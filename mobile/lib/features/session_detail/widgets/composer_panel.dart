@@ -712,8 +712,8 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                             key: const Key('composer_attach_button'),
                             tooltip: '添加图片或文件',
                             icon: const Icon(
-                              Icons.add_photo_alternate_outlined,
-                              size: 21,
+                              Icons.add_circle_outline_rounded,
+                              size: 23,
                               color: ConduitColors.textSecondary,
                             ),
                             onPressed: _showAttachPickerSheet,
@@ -814,6 +814,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                       activeModel: detail?.config.hasModel() == true
                           ? detail!.config.model
                           : null,
+                      fallbackModelName: row?.activeModelLabel ?? '',
                       activeSettings: detail?.config.settings ?? const [],
                       accountLabel: currentAccountLabel,
                       pendingAccountLabel:

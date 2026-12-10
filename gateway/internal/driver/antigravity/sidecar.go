@@ -16,10 +16,30 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 )
 
+const (
+	ModeSidecarFull        = "sidecar_full"
+	ModeSidecarAgentAPI    = "sidecar_agentapi"
+	ModeStandaloneAgy      = "standalone_agy"
+	ModeStandaloneReadOnly = "standalone_readonly"
+)
+
 var (
 	ErrConversationNotFound = errors.New("antigravity: conversation not found")
 	ErrIsSideQuestion       = errors.New("antigravity: conversation is side question")
 )
+
+// EnvProbe summarizes detected Antigravity integration channels using non-secret values only (#400 #6).
+type EnvProbe struct {
+	Mode           string `json:"mode"`
+	HasLSAddr      bool   `json:"has_ls_addr"`
+	HasCSRF        bool   `json:"has_csrf"`
+	HasAgentAPI    bool   `json:"has_agentapi"`
+	HasAgy         bool   `json:"has_agy"`
+	DataDir        string `json:"data_dir"`
+	ConfigDir      string `json:"config_dir"`
+	BrainDir       string `json:"brain_dir"`
+	BrainDirExists bool   `json:"brain_dir_exists"`
+}
 
 type Conversation struct {
 	ID       string `json:"id"`
@@ -53,6 +73,7 @@ type SidecarClient struct {
 	agentAPIDirectExe bool
 	agyBin            string
 	dataDir           string
+	configDir         string
 	httpClient        *http.Client
 }
 
@@ -72,195 +93,411 @@ func ResolveDataDir(explicit string) string {
 	return ""
 }
 
-func NewSidecarClient(dataDir string) *SidecarClient {
-	dd := ResolveDataDir(dataDir)
-	agentBin, direct := resolveAgentAPIBinary()
-	return &SidecarClient{
-		lsAddr:            strings.TrimRight(strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDR")), "/"),
-		csrfToken:         strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")),
-		agentAPIBin:       agentBin,
-		agentAPIDirectExe: direct,
-		agyBin:            resolveAgyBinary(),
-		dataDir:           dd,
-		httpClient:        &http.Client{Timeout: 8 * time.Second},
+func resolveConfigDir(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return filepath.Clean(s)
 	}
+	if gemDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_GEMINI_DIR")); gemDir != "" {
+		return filepath.Clean(filepath.Join(gemDir, "config"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Clean(filepath.Join(home, ".gemini", "config"))
+	}
+	return ""
 }
 
-func resolveAgentAPIBinary() (string, bool) {
+func resolveAgentAPIBinary(explicit string) (string, bool) {
+	if s := strings.TrimSpace(explicit); s != "" {
+		if _, err := os.Stat(s); err == nil {
+			return filepath.Clean(s), false
+		}
+		if p, err := procx.LookPath(s); err == nil {
+			return p, false
+		}
+		return "", false
+	}
 	if exe := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")); exe != "" {
 		if _, err := os.Stat(exe); err == nil {
 			return filepath.Clean(exe), true
 		}
 	}
-	for _, name := range []string{"agentapi", "agentapi.exe", "agentapi.bat"} {
+	for _, name := range []string{"agentapi", "agentapi.bat", "agentapi.exe"} {
 		if p, err := procx.LookPath(name); err == nil {
 			return p, false
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, cand := range []string{
+			filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi.exe"),
+			filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi.bat"),
+			filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi"),
+		} {
+			if _, err := os.Stat(cand); err == nil {
+				return cand, false
+			}
 		}
 	}
 	return "", false
 }
 
-func resolveAgyBinary() string {
+func resolveAgyBinary(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		if _, err := os.Stat(s); err == nil {
+			return filepath.Clean(s)
+		}
+		if p, err := procx.LookPath(s); err == nil {
+			return p
+		}
+		return ""
+	}
 	for _, name := range []string{"agy", "agy.exe"} {
 		if p, err := procx.LookPath(name); err == nil {
 			return p
 		}
 	}
+	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+		cand := filepath.Join(localAppData, "agy", "bin", "agy.exe")
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
 	return ""
 }
 
-func (c *SidecarClient) DataDir() string  { return c.dataDir }
-func (c *SidecarClient) BrainDir() string { return filepath.Join(c.dataDir, "brain") }
-func (c *SidecarClient) HasLS() bool      { return c.lsAddr != "" && c.csrfToken != "" }
-func (c *SidecarClient) CanSend() bool    { return c.HasLS() || c.agentAPIBin != "" || c.agyBin != "" }
+func NewSidecarClient(dataDir string) *SidecarClient {
+	return NewSidecarClientWithConfig(Config{DataDir: dataDir})
+}
 
-func (c *SidecarClient) postRPC(ctx context.Context, service, method string, body any, out any) error {
-	if !c.HasLS() {
-		return errors.New("antigravity LS not configured")
+func NewSidecarClientWithConfig(cfg Config) *SidecarClient {
+	// #400 #1: Prefer ANTIGRAVITY_LS_ADDRESS (verified real env var), fallback to ANTIGRAVITY_LS_ADDR.
+	lsAddr := strings.TrimSpace(cfg.LSAddress)
+	if lsAddr == "" {
+		lsAddr = strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
 	}
-	raw, err := json.Marshal(body)
+	if lsAddr == "" {
+		lsAddr = strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDR"))
+	}
+	csrf := strings.TrimSpace(cfg.CSRFToken)
+	if csrf == "" {
+		csrf = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	}
+	agentBin, direct := resolveAgentAPIBinary(cfg.AgentAPIBinary)
+	return &SidecarClient{
+		lsAddr:            lsAddr,
+		csrfToken:         csrf,
+		agentAPIBin:       agentBin,
+		agentAPIDirectExe: direct,
+		agyBin:            resolveAgyBinary(cfg.AgyBinary),
+		dataDir:           ResolveDataDir(cfg.DataDir),
+		configDir:         resolveConfigDir(cfg.ConfigDir),
+		httpClient:        &http.Client{Timeout: 10 * time.Second},
+	}
+}
+
+func (c *SidecarClient) DataDir() string   { return c.dataDir }
+func (c *SidecarClient) ConfigDir() string { return c.configDir }
+func (c *SidecarClient) BrainDir() string  { return filepath.Join(c.dataDir, "brain") }
+func (c *SidecarClient) HasLS() bool       { return c.lsAddr != "" && c.csrfToken != "" }
+func (c *SidecarClient) HasAgentAPI() bool { return c.agentAPIBin != "" && c.HasLS() }
+func (c *SidecarClient) HasAgy() bool      { return c.agyBin != "" }
+func (c *SidecarClient) CanSend() bool     { return c.HasAgentAPI() || c.HasLS() || c.HasAgy() }
+
+func (c *SidecarClient) BrainDirExists() bool {
+	bd := c.BrainDir()
+	if bd == "" {
+		return false
+	}
+	info, err := os.Stat(bd)
+	return err == nil && info.IsDir()
+}
+
+func (c *SidecarClient) Mode() string {
+	if c.HasLS() {
+		return ModeSidecarFull
+	}
+	if c.agentAPIBin != "" && os.Getenv("ANTIGRAVITY_CONVERSATION_ID") != "" {
+		return ModeSidecarAgentAPI
+	}
+	if c.HasAgy() {
+		return ModeStandaloneAgy
+	}
+	return ModeStandaloneReadOnly
+}
+
+func (c *SidecarClient) Probe() EnvProbe {
+	return EnvProbe{
+		Mode:           c.Mode(),
+		HasLSAddr:      c.lsAddr != "",
+		HasCSRF:        c.csrfToken != "",
+		HasAgentAPI:    c.agentAPIBin != "",
+		HasAgy:         c.agyBin != "",
+		DataDir:        c.dataDir,
+		ConfigDir:      c.configDir,
+		BrainDir:       c.BrainDir(),
+		BrainDirExists: c.BrainDirExists(),
+	}
+}
+
+// callConversationService invokes the verified ConnectRPC endpoint
+// /product.v1.ConversationService/<method> with Connect-Protocol-Version: 1 and x-antigravity-csrf-token.
+func (c *SidecarClient) callConversationService(ctx context.Context, method string, reqBody any, respOut any) error {
+	if !c.HasLS() {
+		return errors.New("ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN not available")
+	}
+	raw, err := json.Marshal(reqBody)
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("%s/%s/%s", c.lsAddr, service, method)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	base := c.lsAddr
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	targetURL := strings.TrimRight(base, "/") + "/product.v1.ConversationService/" + method
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Codeium-Csrf-Token", c.csrfToken)
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", c.csrfToken)
+
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	if resp.StatusCode == http.StatusNotFound {
-		return ErrConversationNotFound
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
 	}
-	if resp.StatusCode >= 400 {
-		msg := string(respBytes)
-		if strings.Contains(msg, "SIDE_QUESTION") {
-			return ErrIsSideQuestion
+	if resp.StatusCode != http.StatusOK {
+		bodyStr := strings.TrimSpace(string(body))
+		if strings.Contains(bodyStr, "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION") {
+			return fmt.Errorf("%w: ConversationService.%s HTTP %d: %s", ErrIsSideQuestion, method, resp.StatusCode, bodyStr)
 		}
-		return fmt.Errorf("antigravity RPC %s/%s HTTP %d: %s", service, method, resp.StatusCode, strings.TrimSpace(msg))
+		low := strings.ToLower(bodyStr)
+		if resp.StatusCode == http.StatusNotFound || strings.Contains(low, `"code":"not_found"`) || strings.Contains(low, `"code": "not_found"`) {
+			return fmt.Errorf("%w: ConversationService.%s HTTP %d: %s", ErrConversationNotFound, method, resp.StatusCode, bodyStr)
+		}
+		return fmt.Errorf("ConversationService.%s HTTP %d: %s", method, resp.StatusCode, bodyStr)
 	}
-	if out != nil && len(respBytes) > 0 {
-		return json.Unmarshal(respBytes, out)
+	if respOut != nil && len(body) > 0 {
+		if err := json.Unmarshal(body, respOut); err != nil {
+			return fmt.Errorf("decode ConversationService.%s: %w", method, err)
+		}
 	}
 	return nil
 }
 
+func (c *SidecarClient) ListConversationsPage(ctx context.Context, pageSize int, pageToken string, includeArchived bool) ([]Conversation, string, error) {
+	if pageSize <= 0 {
+		pageSize = 100
+	}
+	reqBody := map[string]any{
+		"pageSize":        pageSize,
+		"includeArchived": includeArchived,
+	}
+	if pageToken != "" {
+		reqBody["pageToken"] = pageToken
+	}
+	var out struct {
+		Conversations []Conversation `json:"conversations"`
+		NextPageToken string         `json:"nextPageToken"`
+	}
+	if err := c.callConversationService(ctx, "ListConversations", reqBody, &out); err != nil {
+		return nil, "", err
+	}
+	return out.Conversations, out.NextPageToken, nil
+}
+
+// ListConversations paginates up to 10 pages (1000 conversations, includeArchived=true),
+// falling back to strict UUID brain scan only when LS is offline.
 func (c *SidecarClient) ListConversations(ctx context.Context) ([]Conversation, error) {
 	if !c.HasLS() {
 		return c.scanBrainDirFallback(), nil
 	}
-	var resp struct {
+	var all []Conversation
+	seen := make(map[string]bool)
+	pageToken := ""
+	for page := 0; page < 10; page++ {
+		convs, nextToken, err := c.ListConversationsPage(ctx, 100, pageToken, true)
+		if err != nil {
+			if len(all) > 0 {
+				return all, nil
+			}
+			return c.scanBrainDirFallback(), err
+		}
+		for _, cv := range convs {
+			if cv.ID != "" && !seen[cv.ID] {
+				seen[cv.ID] = true
+				all = append(all, cv)
+			}
+		}
+		if nextToken == "" {
+			break
+		}
+		pageToken = nextToken
+	}
+	return all, nil
+}
+
+func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID string) ([]Conversation, error) {
+	var out struct {
 		Conversations []Conversation `json:"conversations"`
 	}
-	if err := c.postRPC(ctx, "exa.conversation_pb.ConversationService", "ListConversations", map[string]any{}, &resp); err != nil {
-		return c.scanBrainDirFallback(), nil
-	}
-	return resp.Conversations, nil
+	err := c.callConversationService(ctx, "ListConversations", map[string]any{
+		"pageSize":             100,
+		"includeArchived":      true,
+		"parentConversationId": parentConvID,
+	}, &out)
+	return out.Conversations, err
 }
 
 func (c *SidecarClient) GetConversation(ctx context.Context, convID string) (*Conversation, error) {
-	var resp struct {
-		Conversation *Conversation `json:"conversation"`
-	}
-	if err := c.postRPC(ctx, "exa.conversation_pb.ConversationService", "GetConversation", map[string]any{"conversationId": convID}, &resp); err != nil {
+	var raw json.RawMessage
+	if err := c.callConversationService(ctx, "GetConversation", map[string]any{"conversationId": convID}, &raw); err != nil {
 		return nil, err
 	}
-	if resp.Conversation == nil {
-		return nil, ErrConversationNotFound
+	var wrapped struct {
+		Conversation *Conversation `json:"conversation"`
 	}
-	return resp.Conversation, nil
+	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.Conversation != nil && wrapped.Conversation.ID != "" {
+		return wrapped.Conversation, nil
+	}
+	var direct Conversation
+	if err := json.Unmarshal(raw, &direct); err != nil {
+		return nil, err
+	}
+	return &direct, nil
 }
 
-func (c *SidecarClient) CreateConversation(ctx context.Context, title, prompt, workspaceRoot string) (string, error) {
+func (c *SidecarClient) UpdateConversation(ctx context.Context, convID string, annotations map[string]any) (*Conversation, error) {
+	var raw json.RawMessage
+	if err := c.callConversationService(ctx, "UpdateConversation", map[string]any{
+		"conversationId": convID,
+		"annotations":    annotations,
+	}, &raw); err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Conversation *Conversation `json:"conversation"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.Conversation != nil && wrapped.Conversation.ID != "" {
+		return wrapped.Conversation, nil
+	}
+	var direct Conversation
+	if err := json.Unmarshal(raw, &direct); err == nil && direct.ID != "" {
+		return &direct, nil
+	}
+	return nil, nil
+}
+
+func (c *SidecarClient) DeleteConversation(ctx context.Context, convID string) error {
+	return c.callConversationService(ctx, "DeleteConversation", map[string]any{
+		"conversationId": convID,
+	}, nil)
+}
+
+func (c *SidecarClient) CreateConversation(ctx context.Context, title, modelName, initialPrompt string) (string, error) {
 	if c.HasLS() {
-		var resp struct {
-			Conversation struct {
-				ID string `json:"id"`
-			} `json:"conversation"`
-			ConversationID string `json:"conversationId"`
-		}
-		body := map[string]any{}
-		if prompt != "" {
-			body["initialPrompt"] = prompt
-		}
+		payload := map[string]any{}
 		if title != "" {
-			body["title"] = title
+			payload["title"] = title
 		}
-		if err := c.postRPC(ctx, "exa.conversation_pb.ConversationService", "CreateConversation", body, &resp); err == nil {
-			if resp.Conversation.ID != "" {
-				return resp.Conversation.ID, nil
+		if modelName != "" {
+			payload["model"] = modelName
+		}
+		if initialPrompt != "" {
+			payload["prompt"] = []map[string]string{{"text": initialPrompt}}
+		}
+		var out struct {
+			Conversation   Conversation `json:"conversation"`
+			ConversationID string       `json:"conversationId"`
+		}
+		if err := c.callConversationService(ctx, "CreateConversation", payload, &out); err == nil {
+			if out.Conversation.ID != "" {
+				return out.Conversation.ID, nil
 			}
-			if resp.ConversationID != "" {
-				return resp.ConversationID, nil
+			if out.ConversationID != "" {
+				return out.ConversationID, nil
 			}
-		}
-	}
-	if c.agyBin != "" {
-		args := []string{"chat", "--new"}
-		if prompt != "" {
-			args = append(args, prompt)
-		}
-		out, err := procx.Run(ctx, procx.Spec{
-			Path:    c.agyBin,
-			Args:    args,
-			Dir:     workspaceRoot,
-			AgentID: "antigravity",
-		})
-		if err == nil {
-			id := strings.TrimSpace(string(out))
-			if id != "" {
-				return id, nil
-			}
-		}
-	}
-	return "", errors.New("antigravity: unable to create conversation (no LS or agy CLI)")
-}
-
-func (c *SidecarClient) SendMessage(ctx context.Context, convID, text, workspaceRoot string) error {
-	if c.HasLS() {
-		if err := c.postRPC(ctx, "exa.conversation_pb.ConversationService", "SendMessage", map[string]any{
-			"conversationId": convID,
-			"message":        text,
-		}, nil); err == nil {
-			return nil
 		}
 	}
 	if c.agentAPIBin != "" {
-		args := []string{"conversations", "send", convID, text}
-		if c.agentAPIDirectExe {
-			args = append([]string{"agentapi"}, args...)
-		}
-		_, err := procx.Run(ctx, procx.Spec{
-			Path:    c.agentAPIBin,
-			Args:    args,
-			Dir:     workspaceRoot,
-			AgentID: "antigravity",
-		})
-		return err
+		return c.NewConversationViaAgentAPI(ctx, title, modelName, initialPrompt)
 	}
-	if c.agyBin != "" {
-		_, err := procx.Run(ctx, procx.Spec{
-			Path:    c.agyBin,
-			Args:    []string{"chat", "--conversation", convID, text},
-			Dir:     workspaceRoot,
-			AgentID: "antigravity",
-		})
-		return err
+	return "", errors.New("antigravity: unable to create conversation (no LS or agentapi)")
+}
+
+func (c *SidecarClient) runAgentAPI(ctx context.Context, args ...string) ([]byte, error) {
+	if c.agentAPIBin == "" {
+		return nil, errors.New("agentapi executable not found")
 	}
-	return errors.New("antigravity: no send channel available")
+	fullArgs := args
+	if c.agentAPIDirectExe {
+		fullArgs = append([]string{"agentapi"}, args...)
+	}
+	// Ensure LS env vars are present when configured explicitly via Config as well as inherited os.Environ().
+	var extraEnv []string
+	if c.lsAddr != "" {
+		extraEnv = append(extraEnv, "ANTIGRAVITY_LS_ADDRESS="+c.lsAddr)
+	}
+	if c.csrfToken != "" {
+		extraEnv = append(extraEnv, "ANTIGRAVITY_CSRF_TOKEN="+c.csrfToken)
+	}
+	return procx.Run(ctx, procx.Spec{
+		Path:    c.agentAPIBin,
+		Args:    fullArgs,
+		AgentID: AgentID,
+		Env:     extraEnv,
+	})
+}
+
+// SendMessageAsUser submits a follow-up user message using the verified official CLI:
+// `agentapi send-message --as-user [--model=<folded>] <convID> <content>` (#400 #1).
+func (c *SidecarClient) SendMessageAsUser(ctx context.Context, convID, content, modelName string) error {
+	args := []string{"send-message", "--as-user"}
+	if strings.TrimSpace(modelName) != "" {
+		args = append(args, "--model="+strings.TrimSpace(modelName))
+	}
+	args = append(args, convID, content)
+	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := c.runAgentAPI(cmdCtx, args...)
+	if err != nil {
+		return fmt.Errorf("agentapi send-message failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// NewConversationViaAgentAPI creates a new conversation via `agentapi new-conversation`.
+func (c *SidecarClient) NewConversationViaAgentAPI(ctx context.Context, title, modelName, prompt string) (string, error) {
+	args := []string{"new-conversation"}
+	if title != "" {
+		args = append(args, "--title="+title)
+	}
+	if modelName != "" {
+		args = append(args, "--model="+modelName)
+	}
+	if prompt == "" {
+		prompt = "Hello"
+	}
+	args = append(args, prompt)
+	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := c.runAgentAPI(cmdCtx, args...)
+	if err != nil {
+		return "", fmt.Errorf("agentapi new-conversation failed: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func (c *SidecarClient) CancelConversation(ctx context.Context, convID string) error {
 	if !c.HasLS() {
 		return nil
 	}
-	return c.postRPC(ctx, "exa.conversation_pb.ConversationService", "CancelConversation", map[string]any{
+	return c.callConversationService(ctx, "CancelConversation", map[string]any{
 		"conversationId": convID,
 	}, nil)
 }
@@ -279,7 +516,6 @@ func (c *SidecarClient) scanBrainDirFallback() []Conversation {
 		tPath := TranscriptPath(c.BrainDir(), name)
 		tInfo, tErr := os.Stat(tPath)
 		if tErr != nil || tInfo.IsDir() {
-			// Skip non-session dirs (e.g. tempmediaStorage or empty dirs without transcript.jsonl)
 			continue
 		}
 		var conv Conversation

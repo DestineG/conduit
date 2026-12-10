@@ -294,27 +294,76 @@ func (k *Kernel) leaseReaperLoop() {
 				a.mu.Lock()
 				res1 := ReapExpiredRuns(a.state, now)
 				res2 := CheckStartingTimeout(a.state, now)
+				res3 := CheckExternalTurnNoEvidenceTimeout(a.state, now)
 				if len(res1.Events) > 0 {
 					a.appendEventsLocked(res1.Events)
 				}
 				if len(res2.Events) > 0 {
 					a.appendEventsLocked(res2.Events)
 				}
-				if res1.QueueDirty || res2.QueueDirty {
+				if len(res3.Events) > 0 {
+					a.appendEventsLocked(res3.Events)
+				}
+				if res1.QueueDirty || res2.QueueDirty || res3.QueueDirty {
 					_ = k.st.SaveQueueState(a.state.Queue)
 				}
 				a.ensureDequeueScheduledLocked(now)
 				row := BuildSessionRow(a.state)
 				canSend := a.state.Record.Capabilities.SendMessage
 				a.mu.Unlock()
-				if res1.DirectoryDirty || res2.DirectoryDirty {
-					k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate)
+				if res1.DirectoryDirty || res2.DirectoryDirty || res3.DirectoryDirty {
+					k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate || res3.DirectoryImmediate)
 				}
 				if res1.Notification != nil {
 					res1.Notification.NotifID = ids.NewPrefixed("ntf")
 					k.proj.PublishNotification(*res1.Notification)
 				}
+				if res3.Notification != nil {
+					res3.Notification.NotifID = ids.NewPrefixed("ntf")
+					k.proj.PublishNotification(*res3.Notification)
+				}
 			}
+			k.syncHotSessions()
+		}
+	}
+}
+
+// syncHotSessions pushes currently hot native session IDs (attached, ActiveTurn, or open Runs)
+// to every active driver Runtime implementing driver.HotSessionHintSetter (#408, #409).
+func (k *Kernel) syncHotSessions() {
+	activeRTs := k.accounts.Pool().ListActiveRuntimes()
+	if len(activeRTs) == 0 {
+		return
+	}
+	k.mu.RLock()
+	list := make([]*SessionActor, 0, len(k.actors))
+	for _, a := range k.actors {
+		list = append(list, a)
+	}
+	k.mu.RUnlock()
+
+	byAccount := make(map[string][]string, len(activeRTs))
+	for _, a := range list {
+		a.mu.Lock()
+		isHot := a.state.ActiveTurn != nil || len(a.subs) > 0
+		if !isHot {
+			for _, r := range a.state.Runs {
+				if r.State == model.RunStateOpen {
+					isHot = true
+					break
+				}
+			}
+		}
+		accID := a.state.Record.AccountID
+		nativeID := a.state.Record.NativeID
+		a.mu.Unlock()
+		if isHot && accID != "" && nativeID != "" {
+			byAccount[accID] = append(byAccount[accID], nativeID)
+		}
+	}
+	for accID, rt := range activeRTs {
+		if setter, ok := rt.(driver.HotSessionHintSetter); ok {
+			setter.SetHotSessions(byAccount[accID])
 		}
 	}
 }
@@ -326,6 +375,15 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	if !rec.Capabilities.SendMessage && rec.Capabilities.ModelScope == 0 && rec.AgentID != "" {
 		if drv, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
 			rec.Capabilities = drv.Capabilities()
+		}
+	}
+	// #415: Always ensure driver default authorized roots (e.g. Antigravity brain/<NativeID>)
+	// are merged for migrated or cold-hydrated sessions so desktop media thumbnails resolve immediately.
+	if rec.AgentID != "" && rec.NativeID != "" {
+		if drv, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
+			if prov, ok := drv.(driver.AuthorizedRootsProvider); ok {
+				rec.AuthorizedRoots = mergeUniqueRoots(rec.AuthorizedRoots, prov.DefaultAuthorizedRoots(rec.NativeID))
+			}
 		}
 	}
 	st := NewSessionState(rec)
@@ -593,6 +651,9 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.mu.Lock()
 		actor.state.WorkspaceName = wsName
 		actor.state.History = model.HistoryWindow{HasOlder: f.HasOlderHistory, OldestCursor: f.OldestCursor}
+		actor.state.RemotePinned = f.Pinned
+		actor.state.RemoteStarred = f.Starred
+		actor.state.RemoteArchived = f.Archived
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
 		actor.mu.Unlock()
@@ -601,27 +662,89 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	}
 
 	actor.mu.Lock()
+	recordChanged := false
 	if wsID != "" && actor.state.Record.WorkspaceID == "" {
 		actor.state.Record.WorkspaceID = wsID
 		actor.state.Record.WorkspaceRoot = wsRoot
 		actor.state.WorkspaceName = wsName
+		recordChanged = true
 	}
-	if len(f.AuthorizedRoots) > 0 && len(actor.state.Record.AuthorizedRoots) == 0 {
-		actor.state.Record.AuthorizedRoots = append([]string(nil), f.AuthorizedRoots...)
+	if len(f.AuthorizedRoots) > 0 {
+		merged := mergeUniqueRoots(actor.state.Record.AuthorizedRoots, f.AuthorizedRoots)
+		if len(merged) != len(actor.state.Record.AuthorizedRoots) {
+			actor.state.Record.AuthorizedRoots = merged
+			recordChanged = true
+		}
 	}
-	if f.Capabilities != nil && !actor.state.Record.Capabilities.SendMessage && actor.state.Record.Capabilities.ModelScope == 0 {
-		actor.state.Record.Capabilities = *f.Capabilities
+	// #405 P0-3: Always refresh Capabilities from driver discovery so upgraded sessions
+	// immediately pick up new capability scopes (e.g. ModelScope READ_ONLY -> NEXT_TURN).
+	if f.Capabilities != nil {
+		if !capabilitiesEqual(actor.state.Record.Capabilities, *f.Capabilities) {
+			actor.state.Record.Capabilities = *f.Capabilities
+			recordChanged = true
+		}
 	}
 	if f.Title != "" && (actor.state.Record.Title == "" || actor.state.Record.Title == actor.state.Record.NativeID) {
 		actor.state.Record.Title = f.Title
+		recordChanged = true
+	}
+	if f.Model != nil && actor.state.Record.ActiveConfig.Model == nil {
+		actor.state.Record.ActiveConfig.Model = f.Model
+		recordChanged = true
 	}
 	if f.UpdatedAtMs > actor.state.Record.UpdatedAtMs {
 		actor.state.Record.UpdatedAtMs = f.UpdatedAtMs
 	}
+	// #405 P0-3: Sync remote Pinned/Starred/Archived as baseline (user session_annotations override wins).
+	actor.state.RemotePinned = f.Pinned
+	actor.state.RemoteStarred = f.Starred
+	actor.state.RemoteArchived = f.Archived
+	var recToSave model.SessionRecord
+	if recordChanged {
+		recToSave = actor.state.Record
+	}
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
+	if recordChanged {
+		_ = k.st.UpsertSession(&recToSave)
+	}
 	k.proj.UpsertSessionRow(row, canSend, false)
+}
+
+func capabilitiesEqual(a, b model.Capabilities) bool {
+	if a.InteractiveApproval != b.InteractiveApproval ||
+		a.StreamingGranularity != b.StreamingGranularity ||
+		a.StructuredDiff != b.StructuredDiff ||
+		a.SubagentGraph != b.SubagentGraph ||
+		a.Artifacts != b.Artifacts ||
+		a.Interrupt != b.Interrupt ||
+		a.Steer != b.Steer ||
+		a.SendMessage != b.SendMessage ||
+		a.CreateSession != b.CreateSession ||
+		a.AttachExistingDesktop != b.AttachExistingDesktop ||
+		a.HistoryPagination != b.HistoryPagination ||
+		a.MessageQueue != b.MessageQueue ||
+		a.FileAccess != b.FileAccess ||
+		a.Automations != b.Automations ||
+		a.CanRenameSession != b.CanRenameSession ||
+		a.CanPinSession != b.CanPinSession ||
+		a.CanArchiveSession != b.CanArchiveSession ||
+		a.CanDeleteSession != b.CanDeleteSession ||
+		a.ModelScope != b.ModelScope ||
+		a.SlashCommandScope != b.SlashCommandScope ||
+		a.PermissionScope != b.PermissionScope ||
+		a.AccountSwitchMode != b.AccountSwitchMode ||
+		a.TurnLifecycleEvents != b.TurnLifecycleEvents ||
+		len(a.SupportedAttachments) != len(b.SupportedAttachments) {
+		return false
+	}
+	for i := range a.SupportedAttachments {
+		if a.SupportedAttachments[i] != b.SupportedAttachments[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // --- Command 1: SubmitInput (AUTO | ENQUEUE | STEER | INTERRUPT_AND_SEND) ---
@@ -864,6 +987,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 			StartedAtMs: now,
 			UpdatedAtMs: now,
 		}
+		actor.state.ActiveTurn.UserItemID = userItem.ItemID
 		actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
 		actor.state.Items = append(actor.state.Items, userItem)
 		actor.appendEventsLocked([]model.SessionEvent{{
@@ -914,14 +1038,52 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 }
 
 func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req driver.SendTurnReq) {
-	rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
-	if err != nil {
+	k.syncHotSessions()
+	failTurn := func(err error, outcome, errClass string) {
+		now := k.clk.NowMs()
+		// #400 #5: Explicitly mark userItem as FAILED and append a visible SystemNotice error bubble!
+		actor.mu.Lock()
+		var userItemCopy *model.Item
+		if actor.state.ActiveTurn != nil && actor.state.ActiveTurn.UserItemID != "" {
+			if idx, ok := actor.state.ItemIndex[actor.state.ActiveTurn.UserItemID]; ok {
+				cp := actor.state.Items[idx]
+				cp.Status = model.ItemStatusFailed
+				cp.UpdatedAtMs = now
+				userItemCopy = &cp
+			}
+		}
+		actor.mu.Unlock()
+
+		if userItemCopy != nil {
+			k.IngestFact(model.FactItemUpsert{
+				FactMeta: model.FactMeta{SID: req.SessionID, TsMs: now},
+				Item:     *userItemCopy,
+			})
+		}
+		k.IngestFact(model.FactItemUpsert{
+			FactMeta: model.FactMeta{SID: req.SessionID, TsMs: now},
+			Item: model.Item{
+				ItemID:      ids.NewPrefixed("err"),
+				TurnID:      req.TurnID,
+				Kind:        model.ItemKindSystemNotice,
+				Status:      model.ItemStatusFailed,
+				Text:        "发送失败: " + err.Error(),
+				StartedAtMs: now,
+				UpdatedAtMs: now,
+			},
+		})
 		k.IngestFact(model.FactTurnCompleted{
-			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: k.clk.NowMs()},
+			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: now},
 			TurnID:       req.TurnID,
-			Outcome:      "failed",
+			Outcome:      outcome,
+			ErrorClass:   errClass,
 			ErrorMessage: err.Error(),
 		})
+	}
+
+	rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
+	if err != nil {
+		failTurn(err, "failed", "fatal")
 		return
 	}
 	k.accounts.Pool().Pin(accID)
@@ -939,13 +1101,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 				errClass = "auth"
 			}
 		}
-		k.IngestFact(model.FactTurnCompleted{
-			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: k.clk.NowMs()},
-			TurnID:       req.TurnID,
-			Outcome:      outcome,
-			ErrorClass:   errClass,
-			ErrorMessage: err.Error(),
-		})
+		failTurn(err, outcome, errClass)
 		return
 	}
 	actor.mu.Lock()
@@ -1776,6 +1932,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 		replayTo = headSeq
 	} else if afterSeq < headSeq {
 		actor.mu.Unlock()
+		k.syncHotSessions()
 		evs, _ := k.st.ListEventsAfter(sessionID, afterSeq, int(maxReplay))
 		return &AttachResult{
 			Detail:           detail,
@@ -1788,6 +1945,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 		}, nil
 	}
 	actor.mu.Unlock()
+	k.syncHotSessions()
 
 	return &AttachResult{
 		Detail:           detail,
@@ -1804,6 +1962,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 func (k *Kernel) DetachSession(subID, sessionID string) {
 	if actor, ok := k.getActor(sessionID); ok {
 		actor.Unsubscribe(subID)
+		k.syncHotSessions()
 	}
 }
 
@@ -2038,10 +2197,20 @@ func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starre
 	stored, _ := k.st.GetAnnotation(sessionID)
 	actor.mu.Lock()
 	actor.state.Annotation = stored
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	// #400 #1: Sync user annotations back to desktop host if runtime implements SessionAnnotator.
+	go func() {
+		if rt, err := k.accounts.AcquireRuntime(context.Background(), accID); err == nil {
+			if sa, ok := rt.(driver.SessionAnnotator); ok {
+				_ = sa.UpdateSessionAnnotations(context.Background(), nativeID, title, pinned, starred, archived)
+			}
+		}
+	}()
 	return row, rev, nil
 }
 
@@ -2122,13 +2291,50 @@ func (k *Kernel) TriggerAutomation(ctx context.Context, agentID, automationID st
 }
 
 func (k *Kernel) SessionRoots(sessionID string) (wsRoot string, authRoots []string) {
+	var agentID, nativeID string
 	if actor, ok := k.getActor(sessionID); ok {
 		actor.mu.Lock()
 		wsRoot = actor.state.Record.WorkspaceRoot
 		authRoots = append([]string(nil), actor.state.Record.AuthorizedRoots...)
+		agentID = actor.state.Record.AgentID
+		nativeID = actor.state.Record.NativeID
 		actor.mu.Unlock()
 	}
+	if agentID != "" && nativeID != "" {
+		if drv, ok := k.accounts.Pool().Driver(agentID); ok {
+			if prov, ok := drv.(driver.AuthorizedRootsProvider); ok {
+				authRoots = mergeUniqueRoots(authRoots, prov.DefaultAuthorizedRoots(nativeID))
+			}
+		}
+	}
 	return wsRoot, authRoots
+}
+
+func mergeUniqueRoots(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	add := func(r string) {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			return
+		}
+		key := strings.ToLower(r)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, r)
+	}
+	for _, r := range base {
+		add(r)
+	}
+	for _, r := range extra {
+		add(r)
+	}
+	return out
 }
 
 func (k *Kernel) resolveAttachmentRefs(blobIDs []string) []model.AttachmentRef {

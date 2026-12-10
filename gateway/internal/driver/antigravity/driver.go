@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +23,21 @@ const (
 	DefaultApprovalTimeout = 5 * time.Minute
 	ExternalTurnLeaseMs    = 25_000
 	BackgroundRunLeaseMs   = 10 * 60 * 1000
+	PollInterval           = 2 * time.Second
+	FullListInterval        = 60 * time.Second
+	HotMtimeWindow          = 15 * time.Minute
+	SwarmHotMtimeWindow     = 2 * time.Hour
+	GenericMaxStaleAge      = 30 * time.Minute
+	ModelHydrateMtimeWindow = 7 * 24 * time.Hour
 )
 
 type Config struct {
 	DataDir         string
+	ConfigDir       string
+	LSAddress       string
+	CSRFToken       string
+	AgentAPIBinary  string
+	AgyBinary       string
 	ApprovalTimeout time.Duration
 	HookToken       string
 }
@@ -36,24 +48,48 @@ type Driver struct {
 
 	hookMu           sync.Mutex
 	pendingHookWaits map[string]chan model.ApprovalDecision
+	activeRuntime    *Runtime
 }
 
 func New(cfg Config) *Driver {
 	if cfg.ApprovalTimeout <= 0 {
 		cfg.ApprovalTimeout = DefaultApprovalTimeout
 	}
-	dd := ResolveDataDir(cfg.DataDir)
+	client := NewSidecarClientWithConfig(cfg)
 	return &Driver{
 		cfg:              cfg,
-		projects:         newProjectCache(resolveProjectsDir(dd)),
+		projects:         newProjectCache(filepath.Join(client.ConfigDir(), "projects")),
 		pendingHookWaits: make(map[string]chan model.ApprovalDecision),
 	}
 }
 
 func (d *Driver) ID() string { return AgentID }
 
+// DefaultAuthorizedRoots returns the per-conversation Antigravity brain directory
+// (containing .user_uploaded/ media and artifacts) so VFS thumbnail/preview access
+// always works even on migrated or cold-attached sessions (#415).
+func (d *Driver) DefaultAuthorizedRoots(nativeID string) []string {
+	nativeID = strings.TrimSpace(nativeID)
+	if nativeID == "" {
+		return nil
+	}
+	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
+	if brainDir == "" {
+		return nil
+	}
+	return []string{filepath.Join(brainDir, nativeID)}
+}
+
+func (d *Driver) Probe() EnvProbe {
+	return NewSidecarClientWithConfig(d.cfg).Probe()
+}
+
 func (d *Driver) Capabilities() model.Capabilities {
-	client := NewSidecarClient(d.cfg.DataDir)
+	client := NewSidecarClientWithConfig(d.cfg)
+	modelScope := model.ControlScopeReadOnly
+	if client.agentAPIBin != "" {
+		modelScope = model.ControlScopeNextTurn
+	}
 	return model.Capabilities{
 		InteractiveApproval:   model.ApprovalCapabilityHook,
 		StreamingGranularity:  model.StreamingGranularityStep,
@@ -73,8 +109,8 @@ func (d *Driver) Capabilities() model.Capabilities {
 		CanPinSession:         true,
 		CanArchiveSession:     true,
 		CanDeleteSession:      true,
-		ModelScope:            model.ControlScopeReadOnly,
-		SlashCommandScope:     model.ControlScopeSessionLive,
+		ModelScope:            modelScope,
+		SlashCommandScope:     model.ControlScopeNextTurn,
 		PermissionScope:       model.ControlScopeReadOnly,
 		SupportedAttachments:  []string{"image/png", "image/jpeg", "image/webp", "*/*"},
 		AccountSwitchMode:     model.AccountSwitchModeHostManaged,
@@ -83,9 +119,8 @@ func (d *Driver) Capabilities() model.Capabilities {
 }
 
 func (d *Driver) Info() model.AgentInfo {
-	client := NewSidecarClient(d.cfg.DataDir)
-	_, err := os.Stat(client.BrainDir())
-	avail := client.CanSend() || err == nil
+	client := NewSidecarClientWithConfig(d.cfg)
+	avail := client.CanSend() || client.BrainDirExists()
 	reason := ""
 	if !avail {
 		reason = "未检测到 Antigravity 数据目录或桌面端 Sidecar"
@@ -102,21 +137,28 @@ func (d *Driver) Info() model.AgentInfo {
 }
 
 func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver.Runtime, error) {
-	return &Runtime{
+	rt := &Runtime{
 		driver:            d,
 		env:               env,
-		client:            NewSidecarClient(d.cfg.DataDir),
+		client:            NewSidecarClientWithConfig(d.cfg),
 		stopCh:            make(chan struct{}),
 		transcriptOffsets: make(map[string]int64),
 		seenArtifacts:     make(map[string]bool),
-	}, nil
+		activeGenericRuns: make(map[string]bool),
+		extTurnActive:     make(map[string]bool),
+		hotSessions:       make(map[string]bool),
+		genericCache:      make(map[string]genericCacheEntry),
+	}
+	d.hookMu.Lock()
+	d.activeRuntime = rt
+	d.hookMu.Unlock()
+	return rt, nil
 }
 
 func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]model.FactSessionDiscovered, error) {
-	client := NewSidecarClient(d.cfg.DataDir)
-	// #383 P0-1: Prefer live ConversationService when LS is online; only fall back to strict UUID brain scan when offline.
+	client := NewSidecarClientWithConfig(d.cfg)
 	convs, err := client.ListConversations(ctx)
-	if err != nil {
+	if err != nil && len(convs) == 0 {
 		convs = client.scanBrainDirFallback()
 	}
 	return d.convsToFacts(env.AccountID, convs), nil
@@ -126,10 +168,8 @@ func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (dr
 	return driver.PortHistoryResult{Attempted: false, Result: "host_managed_unsupported"}, nil
 }
 
-// BackfillUsage scans Antigravity transcript.jsonl files modified within sinceMs (e.g. 30d)
-// and returns idempotent UsageLedgerEntry rows (#388 #3).
 func (d *Driver) BackfillUsage(ctx context.Context, env driver.AccountEnv, sinceMs int64) []model.UsageLedgerEntry {
-	brainDir := NewSidecarClient(d.cfg.DataDir).BrainDir()
+	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
 	entries, err := os.ReadDir(brainDir)
 	if err != nil {
 		return nil
@@ -163,6 +203,7 @@ func (d *Driver) BackfillUsage(ctx context.Context, env driver.AccountEnv, since
 				SessionID:       sid,
 				ModelID:         u.ModelID,
 				ModelLabel:      u.ModelLabel,
+				ModelGroup:      u.ModelGroup,
 				InputTokens:     u.InputTokens,
 				CacheReadTokens: u.CacheReadTokens,
 				OutputTokens:    u.OutputTokens,
@@ -174,9 +215,6 @@ func (d *Driver) BackfillUsage(ctx context.Context, env driver.AccountEnv, since
 	return out
 }
 
-// RegisterHooks registers the loopback-only /internal/hooks/antigravity endpoint
-// supporting real Antigravity hook payloads (eventName/hook_event_name, conversationId,
-// toolCall, workspacePaths, transcriptPath) and synchronous blocking approval (#375 P0-D).
 func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 	if mux == nil {
 		return
@@ -228,6 +266,17 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 		sid := CanonicalSessionID(convID)
 		now := time.Now().UnixMilli()
 
+		// #400 #4: Trigger immediate async pollOnce on lifecycle hook events.
+		if strings.Contains(evName, "preinvocation") || strings.Contains(evName, "posttool") ||
+			strings.Contains(evName, "sessionstart") || evName == "stop" {
+			d.hookMu.Lock()
+			rt := d.activeRuntime
+			d.hookMu.Unlock()
+			if rt != nil {
+				go rt.pollOnce(context.Background())
+			}
+		}
+
 		toolName := payload.ToolName
 		cmdLine := payload.CommandLine
 		filePath := payload.FilePath
@@ -239,7 +288,6 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			toolCallID = payload.ToolCall.ID
 		}
 
-		// Synchronous blocking approval for PreToolUse / approval_required hooks
 		if sink != nil && (strings.Contains(evName, "pretool") || strings.Contains(evName, "before_tool") || strings.Contains(evName, "approval")) {
 			apID := ids.NewPrefixed("ap")
 			ch := make(chan model.ApprovalDecision, 1)
@@ -294,17 +342,9 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 				} else if dec.Action == model.ApprovalActionDeferToDesktop {
 					decisionStr = "ask"
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ok":       true,
-					"decision": decisionStr,
-					"reason":   dec.Reason,
-				})
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": decisionStr, "reason": dec.Reason})
 			case <-time.After(d.cfg.ApprovalTimeout):
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ok":       true,
-					"decision": "ask",
-					"reason":   "approval timed out; deferred to desktop",
-				})
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": "ask", "reason": "approval timed out; deferred to desktop"})
 			case <-r.Context().Done():
 			}
 			return
@@ -345,7 +385,7 @@ func firstNonEmptyStr(vals ...string) string {
 func (d *Driver) convsToFacts(accountID string, convs []Conversation) []model.FactSessionDiscovered {
 	now := time.Now().UnixMilli()
 	caps := d.Capabilities()
-	brainDir := NewSidecarClient(d.cfg.DataDir).BrainDir()
+	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
 	out := make([]model.FactSessionDiscovered, 0, len(convs))
 	for _, c := range convs {
 		if c.ID == "" {
@@ -374,9 +414,16 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation) []model.Fa
 		if brainDir != "" {
 			authRoots = append(authRoots, filepath.Join(brainDir, c.ID))
 		}
+		tPath := TranscriptPath(brainDir, c.ID)
 		hasOlder := false
-		if _, err := os.Stat(TranscriptPath(brainDir, c.ID)); err == nil {
+		var activeModel *model.ModelSelection
+		if tInfo, err := os.Stat(tPath); err == nil {
 			hasOlder = true
+			// #400 #2, #405 P0-5: Hydrate initial ActiveConfig.Model only for recent non-archived sessions
+			// to avoid synchronously reading 512 KiB across 1,000 cold/archived transcripts!
+			if !c.Annotations.Archived && time.Since(tInfo.ModTime()) <= ModelHydrateMtimeWindow {
+				_, activeModel = ComputeSessionContextUsage(tPath)
+			}
 		}
 		wsRoot := strings.TrimSpace(c.Metadata.ProjectID)
 		if wsRoot != "" && !filepath.IsAbs(wsRoot) {
@@ -409,10 +456,14 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation) []model.Fa
 			Origin:               model.SessionOriginAttached,
 			Kind:                 kind,
 			ParentNativeID:       c.Metadata.ParentConversationID,
+			Model:                activeModel,
 			Capabilities:         &caps,
 			CreatedAtMs:          createdMs,
 			UpdatedAtMs:          updatedMs,
 			HasOlderHistory:      hasOlder,
+			Pinned:               c.Annotations.Pinned,
+			Starred:              c.Annotations.Starred,
+			Archived:             c.Annotations.Archived,
 		})
 	}
 	return out
@@ -422,17 +473,44 @@ func CanonicalSessionID(convID string) string {
 	return AgentID + ":" + convID
 }
 
+type genericCacheEntry struct {
+	size    int64
+	mtimeNs int64
+	running []int
+	closed  []int
+}
+
 type Runtime struct {
 	driver *Driver
 	env    driver.AccountEnv
 	client *SidecarClient
 
+	pollMu            sync.Mutex // #405 P0-5: non-reentrant pollOnce guard
 	mu                sync.Mutex
 	sink              driver.FactSink
 	stopCh            chan struct{}
 	stopped           bool
 	transcriptOffsets map[string]int64
 	seenArtifacts     map[string]bool
+	activeGenericRuns map[string]bool
+	extTurnActive     map[string]bool
+	hotSessions       map[string]bool
+	genericCache      map[string]genericCacheEntry
+	lastFullList      time.Time
+}
+
+// SetHotSessions accepts kernel hot-session hints (attached or open-run native IDs)
+// so pollOnce scans them even if transcript mtime > 15m (#404 P0-1).
+func (r *Runtime) SetHotSessions(nativeIDs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[string]bool, len(nativeIDs))
+	for _, id := range nativeIDs {
+		if id != "" {
+			next[id] = true
+		}
+	}
+	r.hotSessions = next
 }
 
 func (r *Runtime) AccountID() string { return r.env.AccountID }
@@ -441,6 +519,7 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.mu.Lock()
 	r.sink = sink
 	r.mu.Unlock()
+	// #400 #4: Execute initial pollOnce immediately on Start() and poll every 2s (online OR offline).
 	go r.pollLoop(ctx)
 	return nil
 }
@@ -456,7 +535,8 @@ func (r *Runtime) Stop() error {
 }
 
 func (r *Runtime) pollLoop(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
+	r.pollOnce(ctx)
+	ticker := time.NewTicker(PollInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -470,27 +550,58 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 	}
 }
 
+// pollOnce implements the 3-source background Run unification (#400 #4):
+// 1. Child conversations (ParentConversationID / RootConversationID) with RunState == RUNNING
+// 2. Swarm members.json working members
+// 3. Tail GENERIC(status="RUNNING") step_index scan across root AND child/Swarm transcripts!
 func (r *Runtime) pollOnce(ctx context.Context) {
-	if !r.client.HasLS() {
+	if !r.pollMu.TryLock() {
 		return
 	}
-	pollCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	convs, err := r.client.ListConversations(pollCtx)
-	if err != nil {
-		return
-	}
+	defer r.pollMu.Unlock()
+
 	r.mu.Lock()
 	sink := r.sink
+	needFull := r.lastFullList.IsZero() || time.Since(r.lastFullList) >= FullListInterval
 	r.mu.Unlock()
 	if sink == nil {
 		return
 	}
-	now := time.Now().UnixMilli()
+
+	pollCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var convs []Conversation
+	var err error
+	if r.client.HasLS() {
+		if needFull {
+			convs, err = r.client.ListConversations(pollCtx)
+			if err == nil {
+				r.mu.Lock()
+				r.lastFullList = time.Now()
+				r.mu.Unlock()
+			}
+		} else {
+			// #404 P0-1: Fast 2s poll only fetches page 1 (recent 100 conversations).
+			convs, _, err = r.client.ListConversationsPage(pollCtx, 100, "", false)
+		}
+	}
+	if err != nil && len(convs) == 0 {
+		convs = r.client.scanBrainDirFallback()
+	}
+
+	nowTime := time.Now()
+	now := nowTime.UnixMilli()
+	brainDir := r.client.BrainDir()
+
 	for _, c := range convs {
 		sid := CanonicalSessionID(c.ID)
 		rs := strings.ToUpper(strings.TrimSpace(c.State.RunState))
-		if rs == "RUNNING" || rs == "RUN_STATE_RUNNING" {
+		isRunning := rs == "RUNNING" || rs == "RUN_STATE_RUNNING"
+
+		if isRunning {
+			r.mu.Lock()
+			r.extTurnActive[sid] = true
+			r.mu.Unlock()
 			sink(model.FactRunHeartbeat{
 				FactMeta: model.FactMeta{SID: sid, TsMs: now},
 				RunID:    sid + ":ext-turn",
@@ -500,18 +611,53 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 				LeaseMs:  ExternalTurnLeaseMs,
 			})
 		} else if rs == "IDLE" || rs == "RUN_STATE_IDLE" {
-			sink(model.FactRunClosed{
-				FactMeta: model.FactMeta{SID: sid, TsMs: now},
-				RunID:    sid + ":ext-turn",
-				Source:   model.RunSourceSnapshot,
-			})
+			// #404 P0-1, #408 P0: Emit ext-turn RunClosed when previously active OR when kernel marks
+			// this session hot (covers fast replies between polls and post-restart recovery!).
+			r.mu.Lock()
+			wasActive := r.extTurnActive[sid]
+			isHotHint := r.hotSessions[c.ID]
+			r.mu.Unlock()
+			if wasActive || isHotHint {
+				sink(model.FactRunClosed{
+					FactMeta: model.FactMeta{SID: sid, TsMs: now},
+					RunID:    sid + ":ext-turn",
+					Source:   model.RunSourceSnapshot,
+				})
+			}
 		}
 
-		if HasSwarmDir(r.client.BrainDir(), c.ID) {
-			if g, err := ParseSwarmFromDir(sid, swarmDirForConv(r.client.BrainDir(), c.ID), 20); err == nil {
+		// Source 1: Child conversation RunState -> report as RunKindSubagent on root/parent session!
+		rootID := firstNonEmptyStr(c.Metadata.RootConversationID, c.Metadata.ParentConversationID)
+		if rootID != "" && rootID != c.ID && rootID != "swarm" {
+			r.processChildConv(sink, brainDir, c, rootID, nowTime)
+		}
+
+		// #404 P0-1: Only scan Swarm / transcript / GENERIC / children for hot conversations!
+		if !r.isHotConv(brainDir, c.ID, isRunning, nowTime) {
+			continue
+		}
+
+		// #405 P0-4: ListConversations only returns top-level conversations; query ListChildConversations
+		// for hot, non-archived top-level sessions so subagents are discovered and tracked!
+		if (rootID == "" || rootID == c.ID) && !c.Annotations.Archived && r.client.HasLS() {
+			if children, cErr := r.client.ListChildConversations(pollCtx, c.ID); cErr == nil {
+				for _, child := range children {
+					if child.ID == "" || child.ID == c.ID {
+						continue
+					}
+					r.processChildConv(sink, brainDir, child, c.ID, nowTime)
+				}
+			}
+		}
+
+		if HasSwarmDir(brainDir, c.ID) {
+			if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 20); err == nil {
 				for _, node := range g.Nodes {
 					runID := sid + ":swarm:" + node.Name
 					if node.Status == model.SubagentStatusWorking {
+						r.mu.Lock()
+						r.extTurnActive[runID] = true
+						r.mu.Unlock()
 						sink(model.FactRunHeartbeat{
 							FactMeta:       model.FactMeta{SID: sid, TsMs: now},
 							RunID:          runID,
@@ -522,17 +668,168 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 							LeaseMs:        BackgroundRunLeaseMs,
 						})
 					} else {
-						sink(model.FactRunClosed{
-							FactMeta: model.FactMeta{SID: sid, TsMs: now},
-							RunID:    runID,
-							Source:   model.RunSourceSnapshot,
-						})
+						r.mu.Lock()
+						wasWorking := r.extTurnActive[runID]
+						r.mu.Unlock()
+						if wasWorking {
+							sink(model.FactRunClosed{
+								FactMeta: model.FactMeta{SID: sid, TsMs: now},
+								RunID:    runID,
+								Source:   model.RunSourceSnapshot,
+							})
+						}
+					}
+					if workerConvID := strings.TrimPrefix(node.SessionID, AgentID+":"); workerConvID != "" && workerConvID != c.ID {
+						if r.isHotConv(brainDir, workerConvID, node.Status == model.SubagentStatusWorking, nowTime) {
+							r.scanGenericRunsForTarget(sink, brainDir, workerConvID, sid, nowTime)
+						}
 					}
 				}
 			}
 		}
 
+		r.scanGenericRunsForTarget(sink, brainDir, c.ID, sid, nowTime)
 		r.tailConvTranscriptAndArtifacts(sink, c.ID, sid, now)
+	}
+}
+
+func (r *Runtime) processChildConv(sink driver.FactSink, brainDir string, c Conversation, rootID string, nowTime time.Time) {
+	now := nowTime.UnixMilli()
+	sid := CanonicalSessionID(c.ID)
+	rootSID := CanonicalSessionID(rootID)
+	childRunID := rootSID + ":child:" + c.ID
+	rs := strings.ToUpper(strings.TrimSpace(c.State.RunState))
+	isRunning := rs == "RUNNING" || rs == "RUN_STATE_RUNNING"
+
+	if isRunning {
+		r.mu.Lock()
+		r.extTurnActive[childRunID] = true
+		r.mu.Unlock()
+		sink(model.FactRunHeartbeat{
+			FactMeta:       model.FactMeta{SID: rootSID, TsMs: now},
+			RunID:          childRunID,
+			Kind:           model.RunKindSubagent,
+			Source:         model.RunSourceSnapshot,
+			Label:          firstNonEmptyStr(c.Annotations.Title, "子代理运行中"),
+			ChildSessionID: sid,
+			LeaseMs:        ExternalTurnLeaseMs,
+		})
+	} else if rs == "IDLE" || rs == "RUN_STATE_IDLE" {
+		r.mu.Lock()
+		wasChildActive := r.extTurnActive[childRunID]
+		r.mu.Unlock()
+		if wasChildActive {
+			sink(model.FactRunClosed{
+				FactMeta: model.FactMeta{SID: rootSID, TsMs: now},
+				RunID:    childRunID,
+				Source:   model.RunSourceSnapshot,
+			})
+		}
+	}
+	if r.isHotConv(brainDir, c.ID, isRunning, nowTime) {
+		r.scanGenericRunsForTarget(sink, brainDir, c.ID, rootSID, nowTime)
+	}
+}
+
+func (r *Runtime) isHotConv(brainDir, convID string, isRunning bool, now time.Time) bool {
+	if isRunning {
+		return true
+	}
+	sidPrefix := CanonicalSessionID(convID) + ":"
+	r.mu.Lock()
+	hot := r.hotSessions[convID]
+	if !hot {
+		for runID := range r.activeGenericRuns {
+			if strings.HasPrefix(runID, sidPrefix) {
+				hot = true
+				break
+			}
+		}
+	}
+	if !hot {
+		for k := range r.extTurnActive {
+			if k == CanonicalSessionID(convID) || strings.HasPrefix(k, sidPrefix) {
+				hot = true
+				break
+			}
+		}
+	}
+	r.mu.Unlock()
+	if hot {
+		return true
+	}
+	// #409 P1: Long-running Swarm sessions whose parent transcript is >15m old still have
+	// active swarm/members.json — check with a single os.Stat (2h window).
+	if sInfo, err := os.Stat(filepath.Join(swarmDirForConv(brainDir, convID), "members.json")); err == nil && !sInfo.IsDir() {
+		if now.Sub(sInfo.ModTime()) <= SwarmHotMtimeWindow {
+			return true
+		}
+	}
+	info, err := os.Stat(TranscriptPath(brainDir, convID))
+	if err != nil {
+		return false
+	}
+	return now.Sub(info.ModTime()) <= HotMtimeWindow
+}
+
+func (r *Runtime) scanGenericRunsForTarget(sink driver.FactSink, brainDir, convID, targetSID string, nowTime time.Time) {
+	tPath := TranscriptPath(brainDir, convID)
+	info, err := os.Stat(tPath)
+	if err != nil || info.IsDir() {
+		return
+	}
+	size := info.Size()
+	mtimeNs := info.ModTime().UnixNano()
+	now := nowTime.UnixMilli()
+
+	// #404 P0-1: (size, mtime) cache — skip reading/parsing when file is unchanged!
+	r.mu.Lock()
+	cached, hit := r.genericCache[tPath]
+	r.mu.Unlock()
+
+	var running, closed []int
+	if hit && cached.size == size && cached.mtimeNs == mtimeNs {
+		// Still enforce 30-minute staleness cutoff on cached entries (#404 P0-2)!
+		if nowTime.Sub(info.ModTime()) <= GenericMaxStaleAge {
+			running = cached.running
+		}
+		closed = cached.closed
+	} else {
+		running, closed = ScanRunningGenericStepsAt(tPath, nowTime, GenericMaxStaleAge)
+		r.mu.Lock()
+		r.genericCache[tPath] = genericCacheEntry{size: size, mtimeNs: mtimeNs, running: running, closed: closed}
+		r.mu.Unlock()
+	}
+
+	for _, stepIdx := range running {
+		runID := targetSID + ":gen:" + convID + ":" + strconv.Itoa(stepIdx)
+		r.mu.Lock()
+		r.activeGenericRuns[runID] = true
+		r.mu.Unlock()
+		sink(model.FactRunHeartbeat{
+			FactMeta: model.FactMeta{SID: targetSID, TsMs: now},
+			RunID:    runID,
+			Kind:     model.RunKindBackgroundTask,
+			Source:   model.RunSourceSnapshot,
+			Label:    "后台命令执行中",
+			LeaseMs:  BackgroundRunLeaseMs,
+		})
+	}
+	for _, stepIdx := range closed {
+		runID := targetSID + ":gen:" + convID + ":" + strconv.Itoa(stepIdx)
+		r.mu.Lock()
+		wasActive := r.activeGenericRuns[runID]
+		if wasActive {
+			delete(r.activeGenericRuns, runID)
+		}
+		r.mu.Unlock()
+		if wasActive {
+			sink(model.FactRunClosed{
+				FactMeta: model.FactMeta{SID: targetSID, TsMs: now},
+				RunID:    runID,
+				Source:   model.RunSourcePush,
+			})
+		}
 	}
 }
 
@@ -604,14 +901,15 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
 	convs, err := r.client.ListConversations(ctx)
-	if err != nil {
+	if err != nil && len(convs) == 0 {
 		return nil, err
 	}
 	return r.driver.convsToFacts(r.env.AccountID, convs), nil
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
-	id, err := r.client.CreateConversation(ctx, req.Title, "", req.WorkspaceRoot)
+	foldedModel := FoldModelSelection(req.InitialConfig.Model)
+	id, err := r.client.CreateConversation(ctx, req.Title, foldedModel, "")
 	if err != nil {
 		return driver.CreateSessionResult{}, err
 	}
@@ -620,11 +918,15 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		Title:         req.Title,
 		WorkspaceRoot: req.WorkspaceRoot,
 		Capabilities:  r.driver.Capabilities(),
+		Model:         req.InitialConfig.Model,
 	}, nil
 }
 
+// SendTurn sends a follow-up user message via verified `agentapi send-message --as-user [--model=<folded>]` (#400 #1).
 func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
-	if err := r.client.SendMessage(ctx, req.NativeID, req.Text, req.WorkspaceRoot); err != nil {
+	effectivePrompt := FormatPromptWithAttachments(req.Text, req.Attachments)
+	foldedModel := FoldModelSelection(req.Config.Model)
+	if err := r.client.SendMessageAsUser(ctx, req.NativeID, effectivePrompt, foldedModel); err != nil {
 		return "", err
 	}
 	return req.TurnID, nil
@@ -651,6 +953,31 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 	return nil
 }
 
+// UpdateSessionAnnotations implements driver.SessionAnnotator to sync pin/star/archive/title back to desktop LS (#400 #1).
+func (r *Runtime) UpdateSessionAnnotations(ctx context.Context, nativeID string, title *string, pinned, starred, archived *bool) error {
+	if !r.client.HasLS() || nativeID == "" {
+		return nil
+	}
+	ann := map[string]any{}
+	if title != nil {
+		ann["title"] = *title
+	}
+	if pinned != nil {
+		ann["pinned"] = *pinned
+	}
+	if starred != nil {
+		ann["starred"] = *starred
+	}
+	if archived != nil {
+		ann["archived"] = *archived
+	}
+	if len(ann) == 0 {
+		return nil
+	}
+	_, err := r.client.UpdateConversation(ctx, nativeID, ann)
+	return err
+}
+
 func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
 	items, hasMore, next := ReadTranscriptPage(r.client.BrainDir(), req.NativeID, req.BeforeCursor, req.Limit)
 	return driver.HistoryPageResult{
@@ -661,44 +988,48 @@ func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageRe
 }
 
 func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot string) (*model.ControlCatalog, error) {
-	cmds := []model.SlashCommand{
-		{Name: "plan", Description: "制定分步执行计划", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
-		{Name: "compact", Description: "压缩上下文摘要", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorImmediateSend, Source: model.SlashSourceAgentBuiltin, Available: true},
-		{Name: "goal", Description: "长时目标模式", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
+	modelScope := model.ControlScopeReadOnly
+	readOnlyReason := antigravityReadOnlyHint
+	if r.client.agentAPIBin != "" {
+		modelScope = model.ControlScopeNextTurn
+		readOnlyReason = ""
 	}
-	skillsDir := filepath.Join(r.client.DataDir(), "builtin", "skills")
-	if entries, err := os.ReadDir(skillsDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				cmds = append(cmds, model.SlashCommand{
-					Name:          e.Name(),
-					Description:   "Skill: " + e.Name(),
-					ExecutionMode: model.SlashExecPromptPrefix,
-					Behavior:      model.SlashBehaviorFillComposer,
-					Source:        model.SlashSourceUserSkill,
-					Available:     true,
-				})
-			}
-		}
+	var ctxUsage *model.ContextUsage
+	if nativeID != "" {
+		ctxUsage, _ = ComputeSessionContextUsage(TranscriptPath(r.client.BrainDir(), nativeID))
 	}
 	return &model.ControlCatalog{
 		AgentID:             AgentID,
 		SessionID:           nativeID,
 		AccountID:           r.env.AccountID,
 		Revision:            fmt.Sprintf("%d", time.Now().Unix()),
-		ModelScope:          model.ControlScopeReadOnly,
-		ModelReadOnlyReason: "由 Antigravity 桌面端统一管理模型与账号",
-		SlashCommandScope:   model.ControlScopeSessionLive,
-		SlashCommands:       cmds,
+		ModelScope:          modelScope,
+		ModelReadOnlyReason: readOnlyReason,
+		Models:              antigravityModelDescriptors(),
+		SlashCommandScope:   model.ControlScopeNextTurn,
+		SlashCommands:       DiscoverSlashCommands(workspaceRoot, r.client.ConfigDir(), r.client.DataDir()),
+		Settings:            antigravityReadOnlySettings(),
+		ContextUsage:        ctxUsage,
 	}, nil
 }
 
 func (r *Runtime) SetSessionConfig(ctx context.Context, nativeID string, cfg model.SessionConfig) error {
-	return model.NewError(model.ErrorCodeUnsupported, "antigravity model/settings are read-only")
+	if r.client.agentAPIBin == "" {
+		return model.NewError(model.ErrorCodeUnsupported, antigravityReadOnlyHint)
+	}
+	return nil
 }
 
 func (r *Runtime) ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, args string) (string, error) {
-	return "", model.NewError(model.ErrorCodeUnsupported, "use prompt submission for /"+cmdName)
+	cmd := strings.TrimPrefix(strings.TrimSpace(cmdName), "/")
+	prompt := "/" + cmd
+	if strings.TrimSpace(args) != "" {
+		prompt += " " + strings.TrimSpace(args)
+	}
+	if err := r.client.SendMessageAsUser(ctx, nativeID, prompt, ""); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("已发送 /%s", cmd), nil
 }
 
 func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLimit int) (*model.SubagentGraph, error) {
@@ -709,10 +1040,17 @@ func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLi
 }
 
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) { return nil, nil }
-func (r *Runtime) DeleteSession(ctx context.Context, nativeID string) error      { return nil }
 
+func (r *Runtime) DeleteSession(ctx context.Context, nativeID string) error {
+	if !r.client.HasLS() || nativeID == "" {
+		return nil
+	}
+	return r.client.DeleteConversation(ctx, nativeID)
+}
+
+// ListAutomations scans filepath.Join(configDir, "sidecars") (#400 #2).
 func (r *Runtime) ListAutomations(ctx context.Context) ([]model.AutomationJob, error) {
-	sidecarsDir := filepath.Join(r.client.DataDir(), "sidecars")
+	sidecarsDir := filepath.Join(r.client.ConfigDir(), "sidecars")
 	entries, err := os.ReadDir(sidecarsDir)
 	if err != nil {
 		return nil, nil
@@ -722,13 +1060,33 @@ func (r *Runtime) ListAutomations(ctx context.Context) ([]model.AutomationJob, e
 		if !e.IsDir() {
 			continue
 		}
+		name := e.Name()
+		desc := "Antigravity Sidecar"
+		restartPolicy := ""
+		if raw, err := os.ReadFile(filepath.Join(sidecarsDir, name, "sidecar.json")); err == nil {
+			var doc struct {
+				Name          string `json:"name"`
+				Description   string `json:"description"`
+				RestartPolicy string `json:"restartPolicy"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				if doc.Name != "" {
+					name = doc.Name
+				}
+				if doc.Description != "" {
+					desc = doc.Description
+				}
+				restartPolicy = doc.RestartPolicy
+			}
+		}
 		out = append(out, model.AutomationJob{
-			ID:          "sidecar:" + e.Name(),
-			AgentID:     AgentID,
-			Name:        e.Name(),
-			Description: "Antigravity Sidecar",
-			Kind:        model.AutomationKindDaemon,
-			Protected:   strings.EqualFold(e.Name(), "conduit"),
+			ID:            "sidecar:" + e.Name(),
+			AgentID:       AgentID,
+			Name:          name,
+			Description:   desc,
+			Kind:          model.AutomationKindDaemon,
+			RestartPolicy: restartPolicy,
+			Protected:     strings.EqualFold(e.Name(), "conduit"),
 		})
 	}
 	return out, nil

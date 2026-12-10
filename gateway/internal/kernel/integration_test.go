@@ -1,13 +1,20 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
+	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
@@ -20,6 +27,7 @@ import (
 type stubDriver struct {
 	mu           sync.Mutex
 	portMode     bool
+	failSendErr  error
 	steeredCount int
 	sentTurns    int
 }
@@ -77,7 +85,11 @@ func (r *stubRuntime) CreateSession(ctx context.Context, req driver.CreateSessio
 func (r *stubRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
 	r.drv.mu.Lock()
 	r.drv.sentTurns++
+	err := r.drv.failSendErr
 	r.drv.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
 	return "nt_" + req.TurnID, nil
 }
 func (r *stubRuntime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error {
@@ -233,5 +245,205 @@ func TestKernelSubmitQueuePullAndAccountSwitch(t *testing.T) {
 	}
 	if !hasDivider {
 		t.Fatalf("expected ItemKindAccountSwitched timeline divider")
+	}
+
+	// 7. #400 #5: Send failure marks userItem FAILED and appends visible SystemNotice error!
+	drv.mu.Lock()
+	drv.failSendErr = model.NewError(model.ErrorCodeInternal, "agentapi failed")
+	drv.mu.Unlock()
+	_, err = k.SubmitInput(ctx, SubmitInputParams{
+		SessionID: sub1.SessionID,
+		Text:      "Will fail",
+		Mode:      model.SubmitInputModeAuto,
+		DeviceID:  "dev1",
+	})
+	if err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	actor.mu.Lock()
+	var failedUser, errNotice bool
+	for _, it := range actor.state.Items {
+		if it.Kind == model.ItemKindUserMessage && it.Text == "Will fail" && it.Status == model.ItemStatusFailed {
+			failedUser = true
+		}
+		if it.Kind == model.ItemKindSystemNotice && it.Status == model.ItemStatusFailed {
+			errNotice = true
+		}
+	}
+	actor.mu.Unlock()
+	if !failedUser || !errNotice {
+		t.Fatalf("expected failed user item (%v) and failed SystemNotice (%v)", failedUser, errNotice)
+	}
+
+	// 8. #405 P0-3: FactSessionDiscovered preserves remote Archived/Pinned/Starred baseline (overridable by user)
+	// and always refreshes Capabilities on existing sessions (e.g. READ_ONLY -> NEXT_TURN)!
+	roCaps := model.Capabilities{SendMessage: true, ModelScope: model.ControlScopeReadOnly}
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta:     model.FactMeta{SID: "fake:remote1", TsMs: clk.NowMs()},
+		AgentID:      "fake",
+		AccountID:    "fake/default",
+		NativeID:     "remote1",
+		Title:        "Remote Archived",
+		Capabilities: &roCaps,
+		Archived:     true,
+		Pinned:       true,
+		CreatedAtMs:  clk.NowMs(),
+		UpdatedAtMs:  clk.NowMs(),
+	})
+	remActor, ok := k.getActor("fake:remote1")
+	if !ok {
+		t.Fatalf("expected fake:remote1 actor")
+	}
+	remActor.mu.Lock()
+	row1 := BuildSessionRow(remActor.state)
+	remActor.mu.Unlock()
+	if !row1.Archived || !row1.Pinned {
+		t.Fatalf("expected remote Archived=true, Pinned=true, got %+v", row1)
+	}
+
+	// Re-discover with ModelScope=NEXT_TURN -> must refresh Capabilities on existing session!
+	ntCaps := model.Capabilities{SendMessage: true, ModelScope: model.ControlScopeNextTurn}
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta:     model.FactMeta{SID: "fake:remote1", TsMs: clk.NowMs()},
+		AgentID:      "fake",
+		AccountID:    "fake/default",
+		NativeID:     "remote1",
+		Capabilities: &ntCaps,
+		Archived:     true,
+		Pinned:       true,
+		UpdatedAtMs:  clk.NowMs(),
+	})
+	remActor.mu.Lock()
+	refreshedScope := remActor.state.Record.Capabilities.ModelScope
+	remActor.mu.Unlock()
+	if refreshedScope != model.ControlScopeNextTurn {
+		t.Fatalf("expected Capabilities.ModelScope refreshed to NEXT_TURN, got %v", refreshedScope)
+	}
+
+	// User AnnotateSession(Archived=false) overrides remote Archived=true!
+	archFalse := false
+	if _, _, err := k.AnnotateSession("fake:remote1", nil, nil, nil, &archFalse); err != nil {
+		t.Fatalf("AnnotateSession: %v", err)
+	}
+	remActor.mu.Lock()
+	row2 := BuildSessionRow(remActor.state)
+	remActor.mu.Unlock()
+	if row2.Archived {
+		t.Fatalf("expected user annotation Archived=false to override remote Archived=true")
+	}
+}
+
+func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
+	// #415: End-to-end verification:
+	// ParseTranscriptLine (USER_INPUT.media) -> migrated v2 session (AuthorizedRoots==nil, virtual wsRoot) ->
+	// AttachSession cold hydration -> SessionRoots -> GetImageThumbnail & PrepareFileAccess return real JPEG!
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tmpData := t.TempDir()
+	convID := "f7c59567-7310-437a-82d7-c42df7297c8c"
+	sid := antigravity.CanonicalSessionID(convID)
+	convDir := filepath.Join(tmpData, "brain", convID)
+	upDir := filepath.Join(convDir, ".user_uploaded")
+	logDir := filepath.Join(convDir, ".system_generated", "logs")
+	if err := os.MkdirAll(upDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll upDir: %v", err)
+	}
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll logDir: %v", err)
+	}
+
+	// Write real JPEG file
+	imgPath := filepath.Join(upDir, "media_1796906930180_773935ef.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 80, 60))
+	img.Set(5, 5, color.RGBA{R: 120, G: 180, B: 240, A: 255})
+	var jbuf bytes.Buffer
+	if err := jpeg.Encode(&jbuf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	if err := os.WriteFile(imgPath, jbuf.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile img: %v", err)
+	}
+
+	// Write real transcript.jsonl with desktop USER_INPUT.media (forward slashes)
+	slashURI := filepath.ToSlash(imgPath)
+	line := `{"step_index":2066,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n图里是我的问题\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"` + slashURI + `"}]}` + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatalf("WriteFile transcript: %v", err)
+	}
+
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// Seed a migrated v2 session with EMPTY AuthorizedRoots and virtual WorkspaceRoot!
+	now := time.Now().UnixMilli()
+	_ = st.UpsertSession(&model.SessionRecord{
+		SessionID:       sid,
+		AgentID:         antigravity.AgentID,
+		AccountID:       "antigravity/default",
+		NativeID:        convID,
+		WorkspaceRoot:   "agy-project:long-term",
+		AuthorizedRoots: nil,
+		Title:           "Conduit",
+		Origin:          model.SessionOriginAttached,
+		Kind:            model.SessionKindUser,
+		CreatedAtMs:     now,
+		UpdatedAtMs:     now,
+	})
+
+	box, _ := secrets.NewEphemeralBox()
+	var k *Kernel
+	pool := account.NewRuntimePool(3, time.Minute, func(f model.Fact) {
+		if k != nil {
+			k.IngestFact(f)
+		}
+	})
+	agyDrv := antigravity.New(antigravity.Config{DataDir: tmpData, ConfigDir: t.TempDir()})
+	pool.RegisterDriver(agyDrv)
+	accSvc := account.NewService(st, pool, account.NewQuotaLedger(st), box, t.TempDir())
+	proj, err := projection.NewEngine(st, 10*time.Millisecond, nil)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	vfsSvc := vfs.NewService(st, t.TempDir())
+	k = New(st, clock.NewFake(time.Now()), workspace.NewResolver(), accSvc, proj, vfsSvc, nil)
+	if err := k.Bootstrap(ctx); err != nil {
+		t.Fatalf("k.Bootstrap: %v", err)
+	}
+	defer k.Close()
+
+	// Cold attach hydrates history from transcript.jsonl
+	attRes, err := k.AttachSession("sub1", sid, 0, true, 100)
+	if err != nil {
+		t.Fatalf("AttachSession: %v", err)
+	}
+	if attRes.Snapshot == nil || len(attRes.Snapshot.Items) != 1 {
+		t.Fatalf("expected 1 hydrated UserMessage item, got snap=%+v", attRes.Snapshot)
+	}
+	userItem := attRes.Snapshot.Items[0]
+	if userItem.Kind != model.ItemKindUserMessage || len(userItem.Attachments) != 1 || !userItem.Attachments[0].IsImage {
+		t.Fatalf("expected UserMessage with 1 image attachment, got %+v", userItem)
+	}
+	att := userItem.Attachments[0]
+
+	// Verify SessionRoots automatically includes brain/<convID> and VFS returns real JPEG thumbnail + PrepareFileAccess!
+	wsRoot, authRoots := k.SessionRoots(sid)
+	mt, thumb, w, h, _, err := k.VFS().GetImageThumbnail(sid, att.FilePath, wsRoot, authRoots, 512)
+	if err != nil {
+		t.Fatalf("GetImageThumbnail failed (wsRoot=%q authRoots=%v path=%q): %v", wsRoot, authRoots, att.FilePath, err)
+	}
+	if mt != "image/jpeg" || len(thumb) < 100 || w != 80 || h != 60 {
+		t.Fatalf("unexpected thumbnail: mt=%q len=%d w=%d h=%d", mt, len(thumb), w, h)
+	}
+	pf, err := k.VFS().PrepareFileAccess(sid, att.FilePath, wsRoot, authRoots)
+	if err != nil {
+		t.Fatalf("PrepareFileAccess failed: %v", err)
+	}
+	if !pf.IsImage || !pf.CanPreview || pf.BlobID == "" {
+		t.Fatalf("unexpected PreparedFile: %+v", pf)
 	}
 }

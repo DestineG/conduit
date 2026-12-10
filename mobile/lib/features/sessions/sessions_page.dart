@@ -1061,7 +1061,7 @@ class _ArchivedBanner extends StatelessWidget {
     case SessionPhase.SESSION_PHASE_RUNNING:
       return (label: '运行中', color: ConduitColors.cyan);
     case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
-      return (label: '后台运行', color: ConduitColors.violet);
+      return (label: '后台运行中', color: ConduitColors.cyan);
     case SessionPhase.SESSION_PHASE_IDLE:
     default:
       if ((attentionFlags & AttentionFlag.ATTENTION_FLAG_ERROR.value) != 0) {

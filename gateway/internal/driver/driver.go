@@ -17,6 +17,20 @@ type HTTPRegistrar interface {
 	HandleHTTP(pattern string, h http.Handler)
 }
 
+// HotSessionHintSetter is optionally implemented by driver runtimes (e.g. Antigravity)
+// so the kernel can inform polling loops which native session IDs are currently hot
+// (attached, have an ActiveTurn, or have open runs) (#408, #409).
+type HotSessionHintSetter interface {
+	SetHotSessions(nativeIDs []string)
+}
+
+// AuthorizedRootsProvider is optionally implemented by drivers (e.g. Antigravity)
+// to supply default per-session authorized roots (such as brain/<nativeID>) even for
+// migrated or cold-attached sessions before discovery completes (#415).
+type AuthorizedRootsProvider interface {
+	DefaultAuthorizedRoots(nativeID string) []string
+}
+
 // AccountEnv provides isolated runtime credentials/directories for one account profile.
 type AccountEnv struct {
 	AccountID string
@@ -127,6 +141,12 @@ type Runtime interface {
 // local history logs (e.g. last 30 days) into idempotent UsageLedgerEntry rows on startup (#388 #3).
 type UsageBackfiller interface {
 	BackfillUsage(ctx context.Context, env AccountEnv, sinceMs int64) []model.UsageLedgerEntry
+}
+
+// SessionAnnotator is an optional interface implemented by runtimes that support syncing
+// user annotations (title/pinned/starred/archived) back to the desktop host (#400 #1).
+type SessionAnnotator interface {
+	UpdateSessionAnnotations(ctx context.Context, nativeID string, title *string, pinned, starred, archived *bool) error
 }
 
 // Driver is the stateless factory contract implemented by each agent backend.

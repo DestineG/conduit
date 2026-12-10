@@ -420,6 +420,7 @@ class _UserMessageBlock extends StatelessWidget {
         item.attachments.where((a) => a.isImage).toList();
     final fileAttachments =
         item.attachments.where((a) => !a.isImage).toList();
+    final isFailed = item.status == ItemStatus.ITEM_STATUS_FAILED;
 
     return Align(
       alignment: Alignment.centerRight,
@@ -429,7 +430,9 @@ class _UserMessageBlock extends StatelessWidget {
         ),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: ConduitColors.accent.withValues(alpha: 0.18),
+          color: isFailed
+              ? ConduitColors.rose.withValues(alpha: 0.14)
+              : ConduitColors.accent.withValues(alpha: 0.18),
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(14),
             topRight: Radius.circular(14),
@@ -437,21 +440,16 @@ class _UserMessageBlock extends StatelessWidget {
             bottomRight: Radius.circular(4),
           ),
           border: Border.all(
-            color: ConduitColors.accent.withValues(alpha: 0.4),
+            color: isFailed
+                ? ConduitColors.rose.withValues(alpha: 0.55)
+                : ConduitColors.accent.withValues(alpha: 0.4),
           ),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (bodyText.isNotEmpty)
-              SelectionArea(
-                child: Text.rich(
-                  TextSpan(children: _buildSpans(bodyText)),
-                ),
-              ),
-            if (imageAttachments.isNotEmpty) ...[
-              if (bodyText.isNotEmpty) const SizedBox(height: 8),
+            if (imageAttachments.isNotEmpty)
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
@@ -473,10 +471,8 @@ class _UserMessageBlock extends StatelessWidget {
                     ),
                 ],
               ),
-            ],
             if (fileAttachments.isNotEmpty) ...[
-              if (bodyText.isNotEmpty || imageAttachments.isNotEmpty)
-                const SizedBox(height: 8),
+              if (imageAttachments.isNotEmpty) const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
@@ -492,6 +488,38 @@ class _UserMessageBlock extends StatelessWidget {
                         }
                       },
                     ),
+                ],
+              ),
+            ],
+            if (bodyText.isNotEmpty) ...[
+              if (imageAttachments.isNotEmpty || fileAttachments.isNotEmpty)
+                const SizedBox(height: 8),
+              SelectionArea(
+                child: Text.rich(
+                  TextSpan(children: _buildSpans(bodyText)),
+                ),
+              ),
+            ],
+            if (isFailed) ...[
+              const SizedBox(height: 6),
+              const Row(
+                key: Key('user_msg_failed_badge'),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 13,
+                    color: ConduitColors.rose,
+                  ),
+                  SizedBox(width: 4),
+                  Text(
+                    '发送失败',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: ConduitColors.rose,
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -1821,6 +1849,17 @@ class GhostSubmitBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
+            if (intent.attachments.isNotEmpty) ...[
+              Text(
+                '📎 ${intent.attachments.length} 个附件',
+                key: Key('ghost_attachments_${intent.cmdId}'),
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: ConduitColors.cyan,
+                ),
+              ),
+              if (intent.text.trim().isNotEmpty) const SizedBox(height: 8),
+            ],
             if (intent.text.trim().isNotEmpty)
               Text(
                 intent.text,
@@ -1829,16 +1868,6 @@ class GhostSubmitBubble extends StatelessWidget {
                   color: ConduitColors.textPrimary,
                 ),
               ),
-            if (intent.attachments.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                '📎 ${intent.attachments.length} 个附件',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  color: ConduitColors.cyan,
-                ),
-              ),
-            ],
             const SizedBox(height: 5),
             Row(
               mainAxisSize: MainAxisSize.min,

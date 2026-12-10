@@ -214,7 +214,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               )
             : const <String>{};
         final hasSwarm = detail?.collaboration.hasSubagentGraph == true ||
-            (row?.activeChildren ?? 0) > 0;
+            (row?.activeChildren ?? 0) > 0 ||
+            row?.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND;
 
         return Scaffold(
           appBar: AppBar(

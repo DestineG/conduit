@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/intent/intent_ledger.dart';
 import 'package:conduit_mobile/core/intent/upload_and_vfs.dart';
 import 'package:conduit_mobile/core/link/rpc_exception.dart';
 import 'package:conduit_mobile/core/mirror/session_mirror.dart';
+import 'package:conduit_mobile/core/storage/device_store.dart';
+import 'package:conduit_mobile/features/session_detail/widgets/composer_panel.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/file_preview_page.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/reverse_timeline_view.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/timeline_widgets.dart';
@@ -42,6 +45,7 @@ void main() {
     final userItem = Item(
       itemId: 'u1',
       kind: ItemKind.ITEM_KIND_USER_MESSAGE,
+      status: ItemStatus.ITEM_STATUS_FAILED,
       text: '/plan 检查截图和日志',
       attachments: [
         AttachmentRef(
@@ -50,6 +54,13 @@ void main() {
           mimeType: 'image/png',
           filePath: '/proj/.conduit/inbox/shot.png',
           isImage: true,
+        ),
+        AttachmentRef(
+          blobId: 'b2',
+          filename: 'app.log',
+          mimeType: 'text/plain',
+          filePath: '/proj/.conduit/inbox/app.log',
+          isImage: false,
         ),
       ],
     );
@@ -86,8 +97,100 @@ void main() {
     expect(thumbFetchCalls, equals(1));
     expect(find.byKey(const Key('user_slash_pill_plan')), findsOneWidget);
     expect(find.byKey(const Key('user_msg_image_0')), findsOneWidget);
+    expect(find.byKey(const Key('user_msg_attachment_0')), findsOneWidget);
+    expect(find.byKey(const Key('user_msg_failed_badge')), findsOneWidget);
     expect(find.byKey(const Key('account_switched_divider')), findsOneWidget);
     expect(find.textContaining('主力号 → 备用号'), findsOneWidget);
+
+    // Verify top-to-bottom visual order: image -> file attachment -> text!
+    final imgY = tester.getTopLeft(find.byKey(const Key('user_msg_image_0'))).dy;
+    final fileY =
+        tester.getTopLeft(find.byKey(const Key('user_msg_attachment_0'))).dy;
+    final textY =
+        tester.getTopLeft(find.byKey(const Key('user_slash_pill_plan'))).dy;
+    expect(imgY, lessThan(fileY));
+    expect(fileY, lessThan(textY));
+  });
+
+  testWidgets('ComposerPanel uses universal add icon, shows fallbackModelName, and RUNNING_BACKGROUND exposes active badge', (WidgetTester tester) async {
+    final scope = ConduitAppScope(
+      store: InMemoryDeviceStore(),
+      lanDiscoverer: ({
+        Duration timeout = const Duration(milliseconds: 500),
+      }) async =>
+          const [],
+    );
+    final mirror = scope.sessions.mirrorFor('s_bg');
+    mirror.applyDetail(
+      SessionDetail(
+        row: SessionRow(
+          sessionId: 's_bg',
+          agentId: 'agent_a',
+          title: 'Background Task',
+          phase: SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND,
+          activeModelLabel: 'Model Alpha · High',
+        ),
+      ),
+    );
+    final ctrl = TextEditingController();
+    final focus = FocusNode();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              Expanded(
+                child: ReverseTimelineView(
+                  mirror: mirror,
+                  detail: mirror.detail,
+                  pendingIntents: const [],
+                  validSlashCommands: const {},
+                  isSubmittingApproval: (_) => false,
+                  onDecideApproval: (_, _) async {},
+                  onOpenSubagent: (_) {},
+                  onFetchBlob: (_) async => '',
+                  onOpenFileLink: (_) {},
+                  onPreviewImagePath: (_) {},
+                  onFetchThumbnail: (_) async => null,
+                  onFetchOlderHistory: () {},
+                  onRetryIntent: (_) {},
+                  onRestoreIntentToDraft: (_) {},
+                  nowMsProvider: () => DateTime.now().millisecondsSinceEpoch,
+                  onOpenSwarm: () {},
+                ),
+              ),
+              SessionComposerPanel(
+                scope: scope,
+                sessionId: 's_bg',
+                mirror: mirror,
+                catalog: null,
+                promptController: ctrl,
+                promptFocusNode: focus,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+
+    final attachBtn = tester.widget<IconButton>(
+      find.byKey(const Key('composer_attach_button')),
+    );
+    expect((attachBtn.icon as Icon).icon, equals(Icons.add_circle_outline_rounded));
+    expect(find.text('Model Alpha · High'), findsOneWidget);
+    expect(find.text('查看协作 ›'), findsOneWidget);
+
+    final bgMeta = sessionPhaseIconMeta(SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND);
+    expect(bgMeta.label, equals('后台运行中'));
+    expect(bgMeta.color, equals(ConduitColors.cyan));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    ctrl.dispose();
+    focus.dispose();
+    scope.dispose();
   });
 
   testWidgets('ReverseTimelineView anchors at bottom, renders GhostSubmitBubble, and formats >=1h LiveActivityBar', (WidgetTester tester) async {

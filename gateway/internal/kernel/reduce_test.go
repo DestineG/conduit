@@ -361,3 +361,110 @@ func TestReduceAGYFastReplyWithoutHeartbeatAndInterruptOldRunGuard(t *testing.T)
 		t.Fatalf("old ext-turn run prematurely completed new ActiveTurn! at=%+v phase=%v", s2.ActiveTurn, s2.Phase)
 	}
 }
+
+func TestDequeuePredicateAllowsBackgroundTaskBlocksSubagent(t *testing.T) {
+	// #404 design calibration:
+	// - RunKindBackgroundTask alone -> phase=RUNNING_BACKGROUND, DequeuePredicate == true!
+	// - RunKindSubagent open -> phase=RUNNING_BACKGROUND, DequeuePredicate == false!
+	s := NewSessionState(model.SessionRecord{SessionID: "antigravity:bg1"})
+	s.Queue.Items = []model.QueueItem{{ItemID: "q1", State: model.QueueItemStateQueued, Text: "next"}}
+
+	Reduce(s, model.FactRunHeartbeat{
+		FactMeta: model.FactMeta{SID: "antigravity:bg1", TsMs: 1000},
+		RunID:    "antigravity:bg1:gen:c1:10",
+		Kind:     model.RunKindBackgroundTask,
+		Source:   model.RunSourceSnapshot,
+	}, 1000)
+	if s.Phase != model.SessionPhaseRunningBackground {
+		t.Fatalf("expected RUNNING_BACKGROUND, got %v", s.Phase)
+	}
+	if !DequeuePredicate(s, 2000) {
+		t.Fatalf("expected DequeuePredicate == true when ONLY BackgroundTask is open")
+	}
+
+	Reduce(s, model.FactRunHeartbeat{
+		FactMeta: model.FactMeta{SID: "antigravity:bg1", TsMs: 2500},
+		RunID:    "antigravity:bg1:child:sub1",
+		Kind:     model.RunKindSubagent,
+		Source:   model.RunSourceSnapshot,
+	}, 2500)
+	if DequeuePredicate(s, 3000) {
+		t.Fatalf("expected DequeuePredicate == false when Subagent is open")
+	}
+}
+
+func TestReduceExcludesSystemNoticeFromExtObserved(t *testing.T) {
+	// #405 P1-1: ItemKindSystemNotice / RetryNotice MUST NOT set ExtObserved=true or Starting=false!
+	s := NewSessionState(model.SessionRecord{
+		SessionID:    "antigravity:sys1",
+		AgentID:      "antigravity",
+		Capabilities: model.Capabilities{TurnLifecycleEvents: false},
+	})
+	s.ActiveTurn = &ActiveTurn{TurnID: "trn1", Starting: true, StartedAtMs: 1000, StartingDeadlineMs: 31000}
+	s.Phase = DerivePhase(s)
+
+	Reduce(s, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "antigravity:sys1", TsMs: 1500},
+		Item:     model.Item{ItemID: "n1", Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: "system notice"},
+	}, 1500)
+	if !s.ActiveTurn.Starting || s.ActiveTurn.ExtObserved || s.Phase != model.SessionPhaseStarting {
+		t.Fatalf("SystemNotice MUST NOT mark ExtObserved or clear Starting! at=%+v phase=%v", s.ActiveTurn, s.Phase)
+	}
+
+	// Genuine agent output (ItemKindThinking) DOES mark ExtObserved=true and Starting=false!
+	Reduce(s, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "antigravity:sys1", TsMs: 2000},
+		Item:     model.Item{ItemID: "th1", Kind: model.ItemKindThinking, Status: model.ItemStatusInProgress, Text: "thinking..."},
+	}, 2000)
+	if s.ActiveTurn.Starting || !s.ActiveTurn.ExtObserved || s.Phase != model.SessionPhaseRunning {
+		t.Fatalf("expected ItemKindThinking to set ExtObserved=true and RUNNING, got at=%+v phase=%v", s.ActiveTurn, s.Phase)
+	}
+}
+
+func TestExternalTurnNoEvidenceFallbackAndFastReplyDequeue(t *testing.T) {
+	// 1. #408 P0: Fast reply with NO RUNNING heartbeat (only Markdown item) + 2x IDLE -> completed & dequeues!
+	s1 := NewSessionState(model.SessionRecord{
+		SessionID:    "antigravity:fast2",
+		AgentID:      "antigravity",
+		Kind:         model.SessionKindUser,
+		Capabilities: model.Capabilities{TurnLifecycleEvents: false},
+	})
+	s1.ActiveTurn = &ActiveTurn{TurnID: "trn1", Starting: true, StartedAtMs: 1000, StartingDeadlineMs: 31000}
+	s1.Queue.Items = []model.QueueItem{{ItemID: "q1", State: model.QueueItemStateQueued, Text: "queued follow-up"}}
+	s1.Phase = DerivePhase(s1)
+
+	Reduce(s1, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "antigravity:fast2", TsMs: 1200},
+		Item:     model.Item{ItemID: "m1", Kind: model.ItemKindMarkdown, Status: model.ItemStatusCompleted, Text: "Instant reply"},
+	}, 1200)
+	Reduce(s1, model.FactRunClosed{FactMeta: model.FactMeta{SID: "antigravity:fast2", TsMs: 3000}, RunID: "antigravity:fast2:ext-turn", Source: model.RunSourceSnapshot}, 3000)
+	Reduce(s1, model.FactRunClosed{FactMeta: model.FactMeta{SID: "antigravity:fast2", TsMs: 5000}, RunID: "antigravity:fast2:ext-turn", Source: model.RunSourceSnapshot}, 5000)
+	if s1.ActiveTurn != nil || s1.Phase != model.SessionPhaseIdle || !DequeuePredicate(s1, 5800) {
+		t.Fatalf("expected completed/IDLE/DequeuePredicate=true, got at=%+v phase=%v deq=%v", s1.ActiveTurn, s1.Phase, DequeuePredicate(s1, 5800))
+	}
+
+	// 2. #408 P0: 10-minute no-evidence safety fallback completes non-Starting ActiveTurn and settles!
+	s2 := NewSessionState(model.SessionRecord{
+		SessionID:    "antigravity:stuck1",
+		AgentID:      "antigravity",
+		Kind:         model.SessionKindUser,
+		Capabilities: model.Capabilities{TurnLifecycleEvents: false},
+	})
+	s2.ActiveTurn = &ActiveTurn{TurnID: "trn_stuck", Starting: false, ExtObserved: true, StartedAtMs: 1000, LastEvidenceMs: 2000}
+	s2.Queue.Items = []model.QueueItem{{ItemID: "q2", State: model.QueueItemStateQueued, Text: "after fallback"}}
+	s2.Phase = DerivePhase(s2)
+
+	// At 9m59s -> still RUNNING
+	CheckExternalTurnNoEvidenceTimeout(s2, 2000+ExternalTurnNoEvidenceTimeoutMs-1)
+	if s2.ActiveTurn == nil || s2.Phase != model.SessionPhaseRunning {
+		t.Fatalf("should NOT complete before 10m timeout")
+	}
+	// At 10m -> synthesizes completed, sets SettleUntilMs, and allows dequeue after settle!
+	res := CheckExternalTurnNoEvidenceTimeout(s2, 2000+ExternalTurnNoEvidenceTimeoutMs)
+	if s2.ActiveTurn != nil || s2.Phase != model.SessionPhaseIdle || !res.DirectoryDirty {
+		t.Fatalf("expected 10m fallback to complete turn and transition to IDLE, got at=%+v phase=%v", s2.ActiveTurn, s2.Phase)
+	}
+	if !DequeuePredicate(s2, 2000+ExternalTurnNoEvidenceTimeoutMs+SettleWindowMs) {
+		t.Fatalf("expected DequeuePredicate == true after 10m fallback + settle window")
+	}
+}

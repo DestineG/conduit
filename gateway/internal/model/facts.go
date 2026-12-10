@@ -39,6 +39,9 @@ type FactSessionDiscovered struct {
 	HasOlderHistory bool
 	OldestCursor    string
 	AccountScoped   *bool
+	Pinned          bool
+	Starred         bool
+	Archived        bool
 }
 
 func (FactSessionDiscovered) factMarker() {}

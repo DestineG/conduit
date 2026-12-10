@@ -261,7 +261,7 @@ func runServe(args []string) error {
 	bridge.SetEndpoints(eps)
 
 	adminToken := ids.NewPrefixed("adm")
-	registerAdminHTTP(srv, st, hostID, eps, shortCodes, adminToken)
+	registerAdminHTTP(srv, st, hostID, eps, shortCodes, adminToken, agyDrv)
 
 	loopbackAddr := normalizeLoopbackAddr(actualAddr)
 	rtCfg := runtimeConfig{
@@ -310,7 +310,7 @@ func runServe(args []string) error {
 	return nil
 }
 
-func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string) {
+func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string, agyDrv *antigravity.Driver) {
 	auth := func(r *http.Request) bool {
 		return access.IsLoopbackAddr(r.RemoteAddr) && r.Header.Get("X-Conduit-Admin-Token") == adminToken
 	}
@@ -320,14 +320,18 @@ func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostId
 			return
 		}
 		devs, _ := st.ListDevices()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		payload := map[string]any{
 			"ok":               true,
 			"host_id":          hostID.HostID,
 			"display_name":     hostID.DisplayName,
 			"protocol_version": access.ProtocolVersion,
 			"paired_devices":   len(devs),
-		})
+		}
+		if agyDrv != nil {
+			payload["antigravity"] = agyDrv.Probe()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(payload)
 	}))
 	srv.HandleHTTP("/internal/admin/pair", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth(r) {

@@ -115,7 +115,8 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
     final hasSwarmEntry = detail != null &&
         (detail.collaboration.hasSubagentGraph ||
             (row?.activeChildren ?? 0) > 0 ||
-            (row?.activeRuns ?? 0) > 1);
+            (row?.activeRuns ?? 0) > 1 ||
+            row?.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND);
 
     final groupedLive = groupTimelineItems(m.liveItems);
     final groupedOlder = groupTimelineItems(m.olderItems);

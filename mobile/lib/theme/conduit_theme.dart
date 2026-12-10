@@ -296,8 +296,8 @@ class ConduitTheme {
       );
     case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
       return (
-        label: '后台运行',
-        color: ConduitColors.violet,
+        label: '后台运行中',
+        color: ConduitColors.cyan,
         icon: Icons.auto_awesome_rounded,
       );
     case SessionPhase.SESSION_PHASE_WAITING_INPUT:

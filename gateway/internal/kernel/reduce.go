@@ -8,12 +8,13 @@ import (
 )
 
 const (
-	SettleWindowMs           int64 = 800
-	ExternalTurnLeaseMs      int64 = 25_000
-	DefaultRunLeaseMs        int64 = 10 * 60 * 1000
-	SnapshotCloseConfirm     int   = 2
-	StartingTimeoutLifecycle int64 = 15_000
-	StartingTimeoutExternal  int64 = 30_000
+	SettleWindowMs                  int64 = 800
+	ExternalTurnLeaseMs             int64 = 25_000
+	ExternalTurnNoEvidenceTimeoutMs int64 = 10 * 60 * 1000
+	DefaultRunLeaseMs               int64 = 10 * 60 * 1000
+	SnapshotCloseConfirm            int   = 2
+	StartingTimeoutLifecycle        int64 = 15_000
+	StartingTimeoutExternal         int64 = 30_000
 )
 
 // StartingDeadlineFor computes the STARTING timeout deadline based on driver capability (#373 P0-2).
@@ -31,12 +32,14 @@ type ActiveTurn struct {
 	ClientTurnToken    string
 	AccountID          string
 	QueueItemID        string
+	UserItemID         string
 	Starting           bool
 	Dispatched         bool
 	ExtObserved        bool
 	IdleCloseCount     int
 	StartedAtMs        int64
 	StartingDeadlineMs int64
+	LastEvidenceMs     int64
 }
 
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
@@ -72,6 +75,9 @@ type SessionState struct {
 	WorkspaceName    string
 	BranchCount      int32
 	PortPendingCheck bool // true after PORT switch until first turn succeeds or downgrades to REBIND
+	RemotePinned     bool
+	RemoteStarred    bool
+	RemoteArchived   bool
 }
 
 func NewSessionState(rec model.SessionRecord) *SessionState {
@@ -142,10 +148,23 @@ func DerivePhase(s *SessionState) model.SessionPhase {
 	return model.SessionPhaseIdle
 }
 
-// ShouldScheduleDequeue is the level-triggered condition for scheduling the settle/dequeue check (#373 P0-3).
+// ShouldScheduleDequeue is the level-triggered condition for scheduling the settle/dequeue check (#373 P0-3, #404).
+// RunKindBackgroundTask (e.g. long-lived dev server/watch) keeps phase=RUNNING_BACKGROUND for display
+// without blocking the queue; ActiveTurn, EXTERNAL_TURN, SUBAGENT, SWARM_MEMBER, approvals, inputs,
+// and AccountBlocked all block dequeue.
 func ShouldScheduleDequeue(s *SessionState) bool {
-	return DerivePhase(s) == model.SessionPhaseIdle &&
-		!s.Queue.Paused &&
+	if s.AccountBlocked || len(s.PendingApprovals) > 0 || len(s.PendingInputs) > 0 || s.ActiveTurn != nil {
+		return false
+	}
+	for _, r := range s.Runs {
+		if r.State != model.RunStateOpen {
+			continue
+		}
+		if r.Kind == model.RunKindExternalTurn || r.Kind == model.RunKindSubagent || r.Kind == model.RunKindSwarmMember {
+			return false
+		}
+	}
+	return !s.Queue.Paused &&
 		len(s.Queue.Items) > 0 &&
 		s.Queue.Items[0].State == model.QueueItemStateQueued
 }
@@ -440,13 +459,14 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Record.UpdatedAtMs = nowMs
 			res.DirectoryDirty = true
 		}
-		// #377 #1: For drivers without TurnLifecycleEvents, any non-user item observed after
-		// ActiveTurn.StartedAtMs counts as execution evidence (prevents fast replies from timing out).
-		if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && item.Kind != model.ItemKindUserMessage && nowMs >= s.ActiveTurn.StartedAtMs {
+		// #377 #1, #405 P1-1: For drivers without TurnLifecycleEvents, only genuine agent output items
+		// (never UserMessage, SystemNotice, RetryNotice, AccountSwitched) count as execution evidence.
+		if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && isAgentOutputItemKind(item.Kind) && nowMs >= s.ActiveTurn.StartedAtMs {
 			s.ActiveTurn.Starting = false
 			s.ActiveTurn.Dispatched = true
 			s.ActiveTurn.ExtObserved = true
 			s.ActiveTurn.IdleCloseCount = 0
+			s.ActiveTurn.LastEvidenceMs = nowMs
 			if s.ActiveTurn.QueueItemID != "" {
 				if removeQueueItemByID(&s.Queue, s.ActiveTurn.QueueItemID) {
 					s.ActiveTurn.QueueItemID = ""
@@ -467,11 +487,12 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 
 	case model.FactItemDelta:
 		// D10: ItemDelta NEVER marks DirectoryDirty and NEVER writes projection_log!
-		if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && f.Kind != model.ItemKindUserMessage && nowMs >= s.ActiveTurn.StartedAtMs {
+		if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && isAgentOutputItemKind(f.Kind) && nowMs >= s.ActiveTurn.StartedAtMs {
 			s.ActiveTurn.Starting = false
 			s.ActiveTurn.Dispatched = true
 			s.ActiveTurn.ExtObserved = true
 			s.ActiveTurn.IdleCloseCount = 0
+			s.ActiveTurn.LastEvidenceMs = nowMs
 		}
 		if idx, ok := s.ItemIndex[f.ItemID]; ok {
 			it := &s.Items[idx]
@@ -604,6 +625,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.ActiveTurn.Dispatched = true
 			s.ActiveTurn.ExtObserved = true
 			s.ActiveTurn.IdleCloseCount = 0
+			s.ActiveTurn.LastEvidenceMs = nowMs
 			if s.ActiveTurn.QueueItemID != "" {
 				if removeQueueItemByID(&s.Queue, s.ActiveTurn.QueueItemID) {
 					s.ActiveTurn.QueueItemID = ""
@@ -789,6 +811,27 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	return res
 }
 
+// CheckExternalTurnNoEvidenceTimeout is the 10-minute safety fallback (#408 P0):
+// For drivers without TurnLifecycleEvents (e.g. AGY), if ActiveTurn is non-Starting
+// and receives neither agent output nor ext-turn heartbeat for 10 minutes, synthesize
+// completed and settle so the session can never stay permanently stuck in RUNNING.
+func CheckExternalTurnNoEvidenceTimeout(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Record.Capabilities.TurnLifecycleEvents || s.ActiveTurn == nil || s.ActiveTurn.Starting {
+		return res
+	}
+	lastEv := s.ActiveTurn.LastEvidenceMs
+	if s.ActiveTurn.StartedAtMs > lastEv {
+		lastEv = s.ActiveTurn.StartedAtMs
+	}
+	if lastEv <= 0 || nowMs-lastEv < ExternalTurnNoEvidenceTimeoutMs {
+		return res
+	}
+	completeActiveTurn(s, s.ActiveTurn.TurnID, "completed", "", "", nil, nowMs, &res)
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
 // MergeDraftCAS implements lockless non-destructive CAS draft merging.
 // #373 P1-7: Same-device pipelined updates overwrite directly without self-conflict merging.
 func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.AttachmentRef, baseRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
@@ -860,7 +903,7 @@ func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev ui
 // BuildSessionRow projects a compact ~200B SessionRow from SessionState.
 func BuildSessionRow(s *SessionState) model.SessionRow {
 	title := effectiveTitle(s)
-	pinned, starred, archived := false, false, false
+	pinned, starred, archived := s.RemotePinned, s.RemoteStarred, s.RemoteArchived
 	if s.Annotation != nil {
 		if s.Annotation.Pinned != nil {
 			pinned = *s.Annotation.Pinned
@@ -950,6 +993,20 @@ func restoreQueueItemQueued(q *model.QueueState, itemID string, nowMs int64) boo
 		}
 	}
 	return false
+}
+
+func isAgentOutputItemKind(k model.ItemKind) bool {
+	switch k {
+	case model.ItemKindMarkdown,
+		model.ItemKindThinking,
+		model.ItemKindToolCall,
+		model.ItemKindTerminalOutput,
+		model.ItemKindFileDiff,
+		model.ItemKindArtifact:
+		return true
+	default:
+		return false
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

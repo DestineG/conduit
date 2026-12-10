@@ -91,6 +91,19 @@ func (p *RuntimePool) IsActive(accountID string) bool {
 	return ok
 }
 
+// ListActiveRuntimes returns a snapshot of currently started account runtimes without lazy-starting new ones.
+func (p *RuntimePool) ListActiveRuntimes() map[string]driver.Runtime {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make(map[string]driver.Runtime, len(p.slots))
+	for accID, sl := range p.slots {
+		if sl != nil && sl.rt != nil {
+			out[accID] = sl.rt
+		}
+	}
+	return out
+}
+
 // Pin increments the active operation count on an account slot so it cannot be
 // evicted by LRU capacity pressure or idle reaping (#375 P1-1).
 func (p *RuntimePool) Pin(accountID string) {

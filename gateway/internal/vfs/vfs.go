@@ -93,12 +93,23 @@ func (s *Service) ResolveAuthorizedPath(sessionID, rawPath string, wsRoot string
 	if rawPath == "" {
 		return "", model.NewError(model.ErrorCodeInvalidArgument, "empty file path")
 	}
+	if strings.HasPrefix(strings.ToLower(rawPath), "file://") {
+		rawPath = strings.TrimPrefix(rawPath, "file://")
+		if runtime.GOOS == "windows" && len(rawPath) >= 3 && rawPath[0] == '/' && rawPath[2] == ':' {
+			rawPath = rawPath[1:]
+		}
+	}
+	rawPath = filepath.FromSlash(rawPath)
 
 	roots := make([]string, 0, len(authRoots)+2)
-	if wsRoot != "" {
+	if wsRoot != "" && isFilesystemRootCandidate(wsRoot) {
 		roots = append(roots, wsRoot)
 	}
-	roots = append(roots, authRoots...)
+	for _, r := range authRoots {
+		if isFilesystemRootCandidate(r) {
+			roots = append(roots, r)
+		}
+	}
 	roots = append(roots, s.inboxDir)
 
 	var resolvedRoots []string
@@ -179,6 +190,19 @@ func isWithinRoot(target, root string) bool {
 		r += string(filepath.Separator)
 	}
 	return strings.HasPrefix(t, r)
+}
+
+// isFilesystemRootCandidate rejects virtual workspace IDs like "agy-project:<id>"
+// so they never interfere with ResolveAuthorizedPath on Windows (#415).
+func isFilesystemRootCandidate(r string) bool {
+	r = strings.TrimSpace(r)
+	if r == "" || strings.HasPrefix(r, "agy-project:") {
+		return false
+	}
+	if !filepath.IsAbs(r) && strings.Contains(r, ":") {
+		return false
+	}
+	return true
 }
 
 type PreparedFile struct {
