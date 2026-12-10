@@ -31,9 +31,15 @@ func NewResolverWithPaths(homeDir string, tempDirs []string) *Resolver {
 	if h := canonicalPath(homeDir); h != "" {
 		r.homeDir = h
 		r.denyExact = append(r.denyExact, normalizeKey(h))
+		// #419 Root Cause D: Reject generic home folders as exact workspace roots.
+		for _, ex := range []string{"Desktop", "Downloads", "Documents", "AppData"} {
+			r.denyExact = append(r.denyExact, normalizeKey(filepath.Join(h, ex)))
+		}
 		for _, sub := range []string{".conduit", ".gemini", ".codex", ".claude"} {
 			r.denyTrees = append(r.denyTrees, normalizeKey(filepath.Join(h, sub)))
 		}
+		// #419 Root Cause D: Reject Codex desktop temporary directory tree (<Home>/Documents/Codex/**).
+		r.denyTrees = append(r.denyTrees, normalizeKey(filepath.Join(h, "Documents", "Codex")))
 	}
 	seenTemp := make(map[string]bool)
 	for _, td := range tempDirs {
@@ -194,6 +200,10 @@ func (r *Resolver) IsDenied(p string) bool {
 		if key == tree || strings.HasPrefix(key, tree+"/") {
 			return true
 		}
+	}
+	// #419 Root Cause D: Reject any path under /documents/codex (Codex desktop ephemeral chats).
+	if strings.Contains(key, "/documents/codex/") || strings.HasSuffix(key, "/documents/codex") {
+		return true
 	}
 	// Reject any path containing sidecars or .conduit/run segments.
 	parts := strings.Split(key, "/")

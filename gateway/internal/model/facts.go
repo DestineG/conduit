@@ -39,12 +39,31 @@ type FactSessionDiscovered struct {
 	HasOlderHistory bool
 	OldestCursor    string
 	AccountScoped   *bool
-	Pinned          bool
-	Starred         bool
-	Archived        bool
+	Pinned             bool
+	Starred            bool
+	Archived           bool
+	TitleAuthoritative bool
 }
 
 func (FactSessionDiscovered) factMarker() {}
+
+// FactSessionDeleted notifies the kernel that a remote session no longer exists (e.g. 404 on LS reconciliation).
+type FactSessionDeleted struct {
+	FactMeta
+}
+
+func (FactSessionDeleted) factMarker() {}
+
+// FactTopLevelSnapshot delivers a complete authoritative list of top-level native IDs from a driver
+// so the kernel can reconcile stale/side-question/deleted local USER sessions (#419).
+type FactTopLevelSnapshot struct {
+	FactMeta
+	AgentID           string
+	AccountID         string
+	TopLevelNativeIDs []string
+}
+
+func (FactTopLevelSnapshot) factMarker() {}
 
 type FactTurnStarted struct {
 	FactMeta

@@ -253,12 +253,12 @@ func TestPollOnceQueriesListChildConversationsForHotNonArchived(t *testing.T) {
 	}
 	foundSubagentHB := false
 	for _, f := range facts {
-		if hb, ok := f.(model.FactRunHeartbeat); ok && hb.SID == "antigravity:parent-1" && hb.Kind == model.RunKindSubagent && hb.ChildSessionID == "antigravity:child-1" {
+		if hb, ok := f.(model.FactRunHeartbeat); ok && hb.SID == "agy:parent-1" && hb.Kind == model.RunKindSubagent && hb.ChildSessionID == "agy:child-1" {
 			foundSubagentHB = true
 		}
 	}
 	if !foundSubagentHB {
-		t.Fatalf("expected FactRunHeartbeat(RunKindSubagent) on antigravity:parent-1 for child-1, got %+v", facts)
+		t.Fatalf("expected FactRunHeartbeat(RunKindSubagent) on agy:parent-1 for child-1, got %+v", facts)
 	}
 }
 
@@ -290,7 +290,7 @@ func TestHotSessionEmitsIdleCloseWithoutPriorRunningAndSwarmMembersHotCheck(t *t
 	var closes int
 	rt.mu.Lock()
 	rt.sink = func(f model.Fact) {
-		if rc, ok := f.(model.FactRunClosed); ok && rc.RunID == "antigravity:fast-1:ext-turn" {
+		if rc, ok := f.(model.FactRunClosed); ok && rc.RunID == "agy:fast-1:ext-turn" {
 			closes++
 		}
 	}

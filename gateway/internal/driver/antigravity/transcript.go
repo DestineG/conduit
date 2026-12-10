@@ -737,10 +737,10 @@ func DiscoverUserArtifacts(brainDir, convID string) []model.ArtifactData {
 	return out
 }
 
-func peekTranscriptSummary(path string) (title string, isSwarmChild bool) {
+func peekTranscriptSummary(path string) (title string, isSwarmChild bool, isQuote bool, hasExplicitUserReq bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", false, false, false
 	}
 	defer f.Close()
 	reader := bufio.NewReaderSize(f, 32*1024)
@@ -754,15 +754,23 @@ func peekTranscriptSummary(path string) (title string, isSwarmChild bool) {
 				if typ == "SYSTEM_MESSAGE" && strings.Contains(content, "You have just started. Your assignment (recorded on the board") {
 					isSwarmChild = true
 				}
-				if typ == "USER_INPUT" && title == "" && !isInternalSystemWakeup(content) {
+				if typ == "USER_INPUT" && !isInternalSystemWakeup(content) {
+					if strings.Contains(content, "<USER_REQUEST>") {
+						hasExplicitUserReq = true
+					}
 					cleaned := cleanUserRequestText(content)
 					cleaned, _ = ExtractUserAttachments(cleaned)
 					cleaned = strings.TrimSpace(strings.ReplaceAll(cleaned, "\n", " "))
-					r := []rune(cleaned)
-					if len(r) > 48 {
-						cleaned = string(r[:48]) + "…"
+					if strings.HasPrefix(cleaned, "@[Quote]") {
+						isQuote = true
 					}
-					title = cleaned
+					if title == "" {
+						r := []rune(cleaned)
+						if len(r) > 48 {
+							cleaned = string(r[:48]) + "…"
+						}
+						title = cleaned
+					}
 				}
 			}
 		}
@@ -770,7 +778,7 @@ func peekTranscriptSummary(path string) (title string, isSwarmChild bool) {
 			break
 		}
 	}
-	return title, isSwarmChild
+	return title, isSwarmChild, isQuote, hasExplicitUserReq
 }
 
 func strField(m map[string]any, keys ...string) string {

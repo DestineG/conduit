@@ -9,6 +9,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/workspace"
 )
 
 func (s *Store) migrate() error {
@@ -56,13 +57,13 @@ CREATE TABLE IF NOT EXISTS pairing_tickets (
 		return fmt.Errorf("ensure identity schema: %w", err)
 	}
 
-	// 2. If upgrading from v2 on a file-backed DB, create an automatic VACUUM INTO backup first.
-	if userVersion == 2 && !s.isMemory && s.dbPath != "" {
+	// 2. If upgrading from v2 or v3 on a file-backed DB, create an automatic VACUUM INTO backup first (#422 P1).
+	if (userVersion == 2 || userVersion == 3) && !s.isMemory && s.dbPath != "" {
 		ts := time.Now().Format("20060102-150405")
-		bakPath := fmt.Sprintf("%s.v2-%s.bak", s.dbPath, ts)
+		bakPath := fmt.Sprintf("%s.v%d-%s.bak", s.dbPath, userVersion, ts)
 		escaped := strings.ReplaceAll(bakPath, "'", "''")
 		if _, err := s.writeDB.Exec(fmt.Sprintf("VACUUM INTO '%s';", escaped)); err != nil {
-			return fmt.Errorf("backup v2 db via VACUUM INTO %q: %w", bakPath, err)
+			return fmt.Errorf("backup v%d db via VACUUM INTO %q: %w", userVersion, bakPath, err)
 		}
 	}
 
@@ -351,9 +352,20 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 		}
 	}
 
-	// 5. Ensure host_epoch exists and set user_version = 3.
-	// Note (#375 P1-3): Default accounts are seeded idempotently by kernel.Bootstrap from registered drivers
-	// rather than hardcoded vendor literals in store.
+	// 4b. Perform v3 -> v4 self-healing dedup & workspace cleanup migration (#419).
+	if userVersion > 0 && userVersion < 4 {
+		if err := s.migrateV3ToV4(); err != nil {
+			return fmt.Errorf("migrate v3 -> v4: %w", err)
+		}
+	}
+
+	// Ensure physical uniqueness on (agent_id, native_id) for active sessions (#419).
+	if _, err := s.writeDB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_agent_native ON sessions(agent_id, native_id) WHERE native_id != '' AND deleted_at_ms = 0;`); err != nil {
+		return fmt.Errorf("create idx_sessions_agent_native: %w", err)
+	}
+
+	// 5. Ensure host_epoch exists (regenerated on upgrade to force clean client ResyncRequired)
+	// and set user_version = CurrentSchemaVersion.
 	if userVersion < CurrentSchemaVersion {
 		ep := ids.NewEpoch()
 		if _, err := s.writeDB.Exec(
@@ -363,7 +375,7 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 			return fmt.Errorf("init host_epoch: %w", err)
 		}
 		if _, err := s.writeDB.Exec(fmt.Sprintf("PRAGMA user_version = %d;", CurrentSchemaVersion)); err != nil {
-			return fmt.Errorf("set user_version=3: %w", err)
+			return fmt.Errorf("set user_version=%d: %w", CurrentSchemaVersion, err)
 		}
 	}
 	return nil
@@ -779,4 +791,392 @@ func readVarint(b []byte) (uint64, int) {
 		s += 7
 	}
 	return 0, 0
+}
+
+// migrateV3ToV4 performs the single-transaction v3 -> v4 self-healing migration (#419):
+// 1. Removes workspaces & session workspace links that match the updated deny-list (e.g. Documents/Codex/**).
+// 2. Merges split (agent_id, native_id) duplicate rows (notably agy:<uuid> + antigravity:<uuid>) into
+//    the single canonical session_id ("agy:<uuid>" for antigravity), merging annotations/queue/drafts/
+//    bindings/lineage/usage_ledger and physically deleting duplicate rows + snapshots + events.
+// 3. Reclassifies @[Quote] side questions to SessionKindBranch (3) and resets projection_log.
+func (s *Store) migrateV3ToV4() error {
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	wsRes := s.resolver
+	if wsRes == nil {
+		wsRes = workspace.NewResolver()
+	}
+
+	// 1. Clean denied workspaces (skip virtual agy-project: workspaces).
+	type wsRow struct {
+		id   string
+		path string
+		kind int
+	}
+	var allWS []wsRow
+	if rows, err := tx.Query(`SELECT workspace_id, canonical_path, kind FROM workspaces`); err == nil {
+		for rows.Next() {
+			var w wsRow
+			if rows.Scan(&w.id, &w.path, &w.kind) == nil {
+				allWS = append(allWS, w)
+			}
+		}
+		_ = rows.Close()
+	}
+	deniedWSIDs := make(map[string]bool)
+	for _, w := range allWS {
+		if w.kind == int(model.WorkspaceKindVirtual) || strings.HasPrefix(w.path, "agy-project:") {
+			continue
+		}
+		if wsRes.IsDenied(w.path) {
+			deniedWSIDs[w.id] = true
+			_, _ = tx.Exec(`UPDATE sessions SET workspace_id = '', workspace_root = '' WHERE workspace_id = ?`, w.id)
+			_, _ = tx.Exec(`DELETE FROM workspaces WHERE workspace_id = ?`, w.id)
+		}
+	}
+
+	// 2. Load all active sessions and group by (agent_id, native_id).
+	type sessRow struct {
+		sessionID    string
+		agentID      string
+		accountID    string
+		nativeID     string
+		workspaceID  string
+		workspaceRt  string
+		authRoots    string
+		title        string
+		origin       int
+		kind         int
+		headSeq      int64
+		configJSON   string
+		capsJSON     string
+		readonlyHint string
+		tagsJSON     string
+		createdAtMs  int64
+		updatedAtMs  int64
+	}
+	var active []sessRow
+	rows, err := tx.Query(`
+		SELECT session_id, agent_id, account_id, native_id, COALESCE(workspace_id, ''), COALESCE(workspace_root, ''),
+		       authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
+		       readonly_hint, tags_json, created_at_ms, updated_at_ms
+		FROM sessions
+		WHERE deleted_at_ms = 0
+	`)
+	if err != nil {
+		return fmt.Errorf("v4 query sessions: %w", err)
+	}
+	for rows.Next() {
+		var r sessRow
+		if err := rows.Scan(
+			&r.sessionID, &r.agentID, &r.accountID, &r.nativeID, &r.workspaceID, &r.workspaceRt,
+			&r.authRoots, &r.title, &r.origin, &r.kind, &r.headSeq, &r.configJSON, &r.capsJSON,
+			&r.readonlyHint, &r.tagsJSON, &r.createdAtMs, &r.updatedAtMs,
+		); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("v4 scan session: %w", err)
+		}
+		// Clear denied workspace_root on individual sessions too.
+		if r.workspaceRt != "" && !strings.HasPrefix(r.workspaceRt, "agy-project:") && wsRes.IsDenied(r.workspaceRt) {
+			r.workspaceID = ""
+			r.workspaceRt = ""
+			_, _ = tx.Exec(`UPDATE sessions SET workspace_id = '', workspace_root = '' WHERE session_id = ?`, r.sessionID)
+		}
+		if deniedWSIDs[r.workspaceID] {
+			r.workspaceID = ""
+			r.workspaceRt = ""
+		}
+		active = append(active, r)
+	}
+	_ = rows.Close()
+
+	type groupKey struct {
+		agentID  string
+		nativeID string
+	}
+	groups := make(map[groupKey][]sessRow)
+	var groupOrder []groupKey
+	for _, r := range active {
+		if r.nativeID == "" {
+			continue
+		}
+		nat := r.nativeID
+		if r.agentID == "antigravity" {
+			nat = stripAGYPrefixStore(nat)
+		}
+		gk := groupKey{agentID: r.agentID, nativeID: nat}
+		if _, exists := groups[gk]; !exists {
+			groupOrder = append(groupOrder, gk)
+		}
+		groups[gk] = append(groups[gk], r)
+	}
+
+	kindPriority := func(k int) int {
+		switch model.SessionKind(k) {
+		case model.SessionKindSubagent:
+			return 4
+		case model.SessionKindBranch:
+			return 3
+		case model.SessionKindBackground:
+			return 2
+		default:
+			return 1
+		}
+	}
+	isGoodTitle := func(t, nat string) bool {
+		t = strings.TrimSpace(t)
+		if t == "" || t == nat || strings.HasPrefix(t, "@[Quote]") || isUUIDLikeStore(t) {
+			return false
+		}
+		return true
+	}
+
+	for _, gk := range groupOrder {
+		grp := groups[gk]
+		canonicalSID := grp[0].sessionID
+		if gk.agentID == "antigravity" {
+			canonicalSID = "agy:" + gk.nativeID
+		} else if len(grp) > 1 {
+			// Pick row with highest updated_at_ms / head_seq as canonical.
+			best := grp[0]
+			for _, r := range grp[1:] {
+				if r.updatedAtMs > best.updatedAtMs || (r.updatedAtMs == best.updatedAtMs && r.headSeq > best.headSeq) {
+					best = r
+				}
+			}
+			canonicalSID = best.sessionID
+		}
+
+		needRewrite := len(grp) > 1
+		if !needRewrite && (grp[0].sessionID != canonicalSID || grp[0].nativeID != gk.nativeID) {
+			needRewrite = true
+		}
+		if !needRewrite {
+			// Still enforce @[Quote] -> SessionKindBranch on single rows.
+			if strings.HasPrefix(strings.TrimSpace(grp[0].title), "@[Quote]") && grp[0].kind == int(model.SessionKindUser) {
+				_, _ = tx.Exec(`UPDATE sessions SET kind = ? WHERE session_id = ?`, int(model.SessionKindBranch), grp[0].sessionID)
+			}
+			continue
+		}
+
+		// Merge all rows in grp into one canonical sessRow.
+		merged := grp[0]
+		merged.sessionID = canonicalSID
+		merged.nativeID = gk.nativeID
+		merged.workspaceID = ""
+		merged.workspaceRt = ""
+		merged.title = ""
+		merged.kind = int(model.SessionKindUser)
+		merged.headSeq = 0
+		merged.createdAtMs = 0
+		merged.updatedAtMs = 0
+		merged.configJSON = "{}"
+		merged.capsJSON = "{}"
+		merged.tagsJSON = "[]"
+
+		rootSeen := make(map[string]bool)
+		var authRootUnion []string
+		hasQuote := false
+
+		// Sort preference: pick canonical-prefix row's title first if good, and prefer non-empty workspace.
+		for _, r := range grp {
+			if strings.HasPrefix(strings.TrimSpace(r.title), "@[Quote]") {
+				hasQuote = true
+			}
+			if kindPriority(r.kind) > kindPriority(merged.kind) {
+				merged.kind = r.kind
+			}
+			if r.workspaceID != "" && (merged.workspaceID == "" || strings.HasPrefix(r.sessionID, "antigravity:")) {
+				merged.workspaceID = r.workspaceID
+				merged.workspaceRt = r.workspaceRt
+			}
+			if isGoodTitle(r.title, gk.nativeID) {
+				if merged.title == "" || strings.HasPrefix(r.sessionID, "agy:") {
+					merged.title = strings.TrimSpace(r.title)
+				}
+			}
+			var roots []string
+			if json.Unmarshal([]byte(r.authRoots), &roots) == nil {
+				for _, rt := range roots {
+					rt = strings.TrimSpace(rt)
+					if rt == "" {
+						continue
+					}
+					lk := strings.ToLower(rt)
+					if !rootSeen[lk] {
+						rootSeen[lk] = true
+						authRootUnion = append(authRootUnion, rt)
+					}
+				}
+			}
+			if r.headSeq > merged.headSeq {
+				merged.headSeq = r.headSeq
+			}
+			if r.createdAtMs > 0 && (merged.createdAtMs == 0 || r.createdAtMs < merged.createdAtMs) {
+				merged.createdAtMs = r.createdAtMs
+			}
+			if r.updatedAtMs > merged.updatedAtMs {
+				merged.updatedAtMs = r.updatedAtMs
+			}
+			if r.configJSON != "" && r.configJSON != "{}" && merged.configJSON == "{}" {
+				merged.configJSON = r.configJSON
+			}
+			if r.capsJSON != "" && r.capsJSON != "{}" {
+				if merged.capsJSON == "{}" || strings.HasPrefix(r.sessionID, "antigravity:") {
+					merged.capsJSON = r.capsJSON
+				}
+			}
+			if r.tagsJSON != "" && r.tagsJSON != "[]" && merged.tagsJSON == "[]" {
+				merged.tagsJSON = r.tagsJSON
+			}
+			if r.readonlyHint != "" && merged.readonlyHint == "" {
+				merged.readonlyHint = r.readonlyHint
+			}
+		}
+		if hasQuote && kindPriority(int(model.SessionKindBranch)) >= kindPriority(merged.kind) {
+			merged.kind = int(model.SessionKindBranch)
+		}
+		if merged.title == "" {
+			for _, r := range grp {
+				if strings.TrimSpace(r.title) != "" {
+					merged.title = strings.TrimSpace(r.title)
+					break
+				}
+			}
+		}
+		if merged.title == "" {
+			merged.title = gk.nativeID
+		}
+		if authRootUnion == nil {
+			authRootUnion = []string{}
+		}
+		authBytes, _ := json.Marshal(authRootUnion)
+		merged.authRoots = string(authBytes)
+
+		// Delete duplicate old session rows first? No: migrate child tables from every oldSID != canonicalSID,
+		// then upsert canonicalSID, then delete oldSID rows!
+		// First ensure canonicalSID exists in sessions so child FKs (if any) are satisfied.
+		if _, err := tx.Exec(`
+			INSERT INTO sessions (
+				session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
+				authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
+				readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+			ON CONFLICT(session_id) DO UPDATE SET
+				agent_id = excluded.agent_id,
+				account_id = excluded.account_id,
+				native_id = excluded.native_id,
+				workspace_id = excluded.workspace_id,
+				workspace_root = excluded.workspace_root,
+				authorized_roots_json = excluded.authorized_roots_json,
+				title = excluded.title,
+				origin = excluded.origin,
+				kind = excluded.kind,
+				head_seq = excluded.head_seq,
+				config_json = excluded.config_json,
+				capabilities_json = excluded.capabilities_json,
+				readonly_hint = excluded.readonly_hint,
+				tags_json = excluded.tags_json,
+				created_at_ms = excluded.created_at_ms,
+				updated_at_ms = excluded.updated_at_ms,
+				deleted_at_ms = 0
+		`,
+			merged.sessionID, merged.agentID, merged.accountID, merged.nativeID, merged.workspaceID, merged.workspaceRt,
+			merged.authRoots, merged.title, merged.origin, merged.kind, merged.headSeq, merged.configJSON, merged.capsJSON,
+			merged.readonlyHint, merged.tagsJSON, merged.createdAtMs, merged.updatedAtMs,
+		); err != nil {
+			return fmt.Errorf("v4 upsert canonical session %s: %w", canonicalSID, err)
+		}
+
+		for _, r := range grp {
+			if r.sessionID == canonicalSID {
+				continue
+			}
+			oldSID := r.sessionID
+			// Merge session_annotations (coalesce missing fields into canonicalSID)
+			_, _ = tx.Exec(`
+				INSERT INTO session_annotations (session_id, title, pinned, starred, archived, updated_at_ms)
+				SELECT ?, title, pinned, starred, archived, updated_at_ms
+				FROM session_annotations WHERE session_id = ?
+				ON CONFLICT(session_id) DO UPDATE SET
+					title = COALESCE(session_annotations.title, excluded.title),
+					pinned = COALESCE(session_annotations.pinned, excluded.pinned),
+					starred = COALESCE(session_annotations.starred, excluded.starred),
+					archived = COALESCE(session_annotations.archived, excluded.archived),
+					updated_at_ms = MAX(session_annotations.updated_at_ms, excluded.updated_at_ms)
+			`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`DELETE FROM session_annotations WHERE session_id = ?`, oldSID)
+
+			// Merge queue_items, drafts, session_bindings, session_lineage
+			_, _ = tx.Exec(`UPDATE OR IGNORE queue_items SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`DELETE FROM queue_items WHERE session_id = ?`, oldSID)
+			_, _ = tx.Exec(`DELETE FROM queue_meta WHERE session_id = ?`, oldSID)
+
+			_, _ = tx.Exec(`
+				INSERT OR IGNORE INTO drafts (session_id, text, attachments_json, rev, updated_by_device, updated_at_ms)
+				SELECT ?, text, attachments_json, rev, updated_by_device, updated_at_ms
+				FROM drafts WHERE session_id = ?
+			`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`DELETE FROM drafts WHERE session_id = ?`, oldSID)
+
+			_, _ = tx.Exec(`UPDATE OR IGNORE session_bindings SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`DELETE FROM session_bindings WHERE session_id = ?`, oldSID)
+
+			_, _ = tx.Exec(`
+				INSERT OR IGNORE INTO session_lineage (session_id, parent_session_id, root_session_id, forked_from_id, kind, parent_title)
+				SELECT ?, parent_session_id, root_session_id, forked_from_id, kind, parent_title
+				FROM session_lineage WHERE session_id = ?
+			`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`DELETE FROM session_lineage WHERE session_id = ?`, oldSID)
+
+			// Rewrite usage_ledger, approvals, blobs, blob_files, notifications
+			_, _ = tx.Exec(`UPDATE usage_ledger SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`UPDATE approvals SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`UPDATE blobs SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`UPDATE blob_files SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+			_, _ = tx.Exec(`UPDATE notifications SET session_id = ? WHERE session_id = ?`, canonicalSID, oldSID)
+
+			// Purge duplicate snapshots, events, runs, transcript_cursors, and the duplicate session row
+			_, _ = tx.Exec(`DELETE FROM session_snapshots WHERE session_id = ?`, oldSID)
+			_, _ = tx.Exec(`DELETE FROM events WHERE session_id = ?`, oldSID)
+			_, _ = tx.Exec(`DELETE FROM runs WHERE session_id = ?`, oldSID)
+			_, _ = tx.Exec(`DELETE FROM transcript_cursors WHERE session_id = ?`, oldSID)
+			_, _ = tx.Exec(`DELETE FROM sessions WHERE session_id = ?`, oldSID)
+		}
+	}
+
+	// 3. Enforce @[Quote] -> Branch on any remaining rows and clean projection_log for fresh epoch.
+	_, _ = tx.Exec(`UPDATE sessions SET kind = ? WHERE title LIKE '@[Quote]%' AND kind = ?`, int(model.SessionKindBranch), int(model.SessionKindUser))
+	_, _ = tx.Exec(`DELETE FROM projection_log`)
+
+	return tx.Commit()
+}
+
+func stripAGYPrefixStore(id string) string {
+	id = strings.TrimSpace(id)
+	id = strings.TrimPrefix(id, "antigravity:")
+	id = strings.TrimPrefix(id, "agy:")
+	return id
+}
+
+func isUUIDLikeStore(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if r != '-' {
+				return false
+			}
+			continue
+		}
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
 }

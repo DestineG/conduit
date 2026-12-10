@@ -3,6 +3,7 @@ package antigravity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -157,11 +158,12 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 
 func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]model.FactSessionDiscovered, error) {
 	client := NewSidecarClientWithConfig(d.cfg)
-	convs, err := client.ListConversations(ctx)
+	convs, _, fromLS, err := client.ListConversationsWithStatus(ctx)
 	if err != nil && len(convs) == 0 {
 		convs = client.scanBrainDirFallback()
+		fromLS = false
 	}
-	return d.convsToFacts(env.AccountID, convs), nil
+	return d.convsToFacts(env.AccountID, convs, fromLS), nil
 }
 
 func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (driver.PortHistoryResult, error) {
@@ -382,7 +384,7 @@ func firstNonEmptyStr(vals ...string) string {
 	return ""
 }
 
-func (d *Driver) convsToFacts(accountID string, convs []Conversation) []model.FactSessionDiscovered {
+func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS bool) []model.FactSessionDiscovered {
 	now := time.Now().UnixMilli()
 	caps := d.Capabilities()
 	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
@@ -399,8 +401,12 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation) []model.Fa
 			title = c.ID
 		}
 		kind := model.SessionKindUser
-		if c.Metadata.ParentConversationID != "" {
+		if c.FallbackKind != model.SessionKindUnspecified {
+			kind = c.FallbackKind
+		} else if c.Metadata.ParentConversationID != "" {
 			kind = model.SessionKindSubagent
+		} else if strings.HasPrefix(title, "@[Quote]") {
+			kind = model.SessionKindBranch
 		}
 		createdMs := parseRFC3339Ms(c.Metadata.CreateTime)
 		updatedMs := parseRFC3339Ms(c.State.UpdateTime)
@@ -464,13 +470,19 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation) []model.Fa
 			Pinned:               c.Annotations.Pinned,
 			Starred:              c.Annotations.Starred,
 			Archived:             c.Annotations.Archived,
+			TitleAuthoritative:   fromLS,
 		})
 	}
 	return out
 }
 
+// CanonicalSessionID returns the canonical v2/v4 Antigravity session ID ("agy:<uuid>"),
+// stripping any legacy "agy:" or "antigravity:" prefix first (#419 Root Cause A).
 func CanonicalSessionID(convID string) string {
-	return AgentID + ":" + convID
+	clean := strings.TrimSpace(convID)
+	clean = strings.TrimPrefix(clean, "antigravity:")
+	clean = strings.TrimPrefix(clean, "agy:")
+	return "agy:" + clean
 }
 
 type genericCacheEntry struct {
@@ -571,11 +583,12 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	pollCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	var convs []Conversation
+	var complete, fromLS bool
 	var err error
 	if r.client.HasLS() {
 		if needFull {
-			convs, err = r.client.ListConversations(pollCtx)
-			if err == nil {
+			convs, complete, fromLS, err = r.client.ListConversationsWithStatus(pollCtx)
+			if err == nil && fromLS {
 				r.mu.Lock()
 				r.lastFullList = time.Now()
 				r.mu.Unlock()
@@ -583,15 +596,41 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		} else {
 			// #404 P0-1: Fast 2s poll only fetches page 1 (recent 100 conversations).
 			convs, _, err = r.client.ListConversationsPage(pollCtx, 100, "", false)
+			fromLS = err == nil
 		}
 	}
 	if err != nil && len(convs) == 0 {
 		convs = r.client.scanBrainDirFallback()
+		fromLS = false
+		complete = false
 	}
 
 	nowTime := time.Now()
 	now := nowTime.UnixMilli()
 	brainDir := r.client.BrainDir()
+
+	// #419 Root Cause B & C: On every full poll (initial + 60s), emit FactSessionDiscovered
+	// so desktop renames/project/archive changes sync live, and emit FactTopLevelSnapshot
+	// when the LS top-level list is complete for stale/side-question/404 reconciliation.
+	if needFull && len(convs) > 0 {
+		for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, fromLS) {
+			sink(f)
+		}
+		if fromLS && complete {
+			topIDs := make([]string, 0, len(convs))
+			for _, c := range convs {
+				if c.ID != "" && c.Metadata.ParentConversationID == "" {
+					topIDs = append(topIDs, c.ID)
+				}
+			}
+			sink(model.FactTopLevelSnapshot{
+				FactMeta:          model.FactMeta{TsMs: now},
+				AgentID:           AgentID,
+				AccountID:         r.env.AccountID,
+				TopLevelNativeIDs: topIDs,
+			})
+		}
+	}
 
 	for _, c := range convs {
 		sid := CanonicalSessionID(c.ID)
@@ -679,7 +718,8 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 							})
 						}
 					}
-					if workerConvID := strings.TrimPrefix(node.SessionID, AgentID+":"); workerConvID != "" && workerConvID != c.ID {
+					workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
+					if workerConvID != "" && workerConvID != c.ID {
 						if r.isHotConv(brainDir, workerConvID, node.Status == model.SubagentStatusWorking, nowTime) {
 							r.scanGenericRunsForTarget(sink, brainDir, workerConvID, sid, nowTime)
 						}
@@ -900,11 +940,33 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 }
 
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
-	convs, err := r.client.ListConversations(ctx)
+	convs, _, fromLS, err := r.client.ListConversationsWithStatus(ctx)
 	if err != nil && len(convs) == 0 {
 		return nil, err
 	}
-	return r.driver.convsToFacts(r.env.AccountID, convs), nil
+	return r.driver.convsToFacts(r.env.AccountID, convs, fromLS), nil
+}
+
+// ReconcileMissingSession queries LS GetConversation for a local USER session missing from
+// the complete top-level list (#419 Root Cause B).
+func (r *Runtime) ReconcileMissingSession(ctx context.Context, nativeID string) (model.SessionKind, bool, bool) {
+	if !r.client.HasLS() || strings.TrimSpace(nativeID) == "" {
+		return 0, false, false
+	}
+	conv, err := r.client.GetConversation(ctx, nativeID)
+	if err != nil {
+		if errors.Is(err, ErrIsSideQuestion) {
+			return model.SessionKindBranch, false, true
+		}
+		if errors.Is(err, ErrConversationNotFound) {
+			return 0, true, true
+		}
+		return 0, false, false
+	}
+	if conv != nil && conv.Metadata.ParentConversationID != "" {
+		return model.SessionKindSubagent, false, true
+	}
+	return 0, false, false
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
@@ -914,6 +976,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		return driver.CreateSessionResult{}, err
 	}
 	return driver.CreateSessionResult{
+		SessionID:     CanonicalSessionID(id),
 		NativeID:      id,
 		Title:         req.Title,
 		WorkspaceRoot: req.WorkspaceRoot,

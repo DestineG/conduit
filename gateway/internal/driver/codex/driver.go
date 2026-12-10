@@ -388,10 +388,11 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 			ParentNativeID: th.ParentThreadID,
 			ForkedFromID:   forked,
 			Capabilities:    &caps,
-			CreatedAtMs:     createdMs,
-			UpdatedAtMs:     updatedMs,
-			HasOlderHistory: true,
-			AccountScoped:   accountScoped,
+			CreatedAtMs:        createdMs,
+			UpdatedAtMs:        updatedMs,
+			HasOlderHistory:    true,
+			AccountScoped:      accountScoped,
+			TitleAuthoritative: true,
 		})
 	}
 	return out, nil
@@ -435,6 +436,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		ms = &model.ModelSelection{ModelID: resp.Thread.Model, DisplayLabel: resp.Thread.Model}
 	}
 	return driver.CreateSessionResult{
+		SessionID:     CanonicalSessionID(tid),
 		NativeID:      tid,
 		Title:         title,
 		WorkspaceRoot: firstNonEmpty(resp.Thread.Cwd, req.WorkspaceRoot),

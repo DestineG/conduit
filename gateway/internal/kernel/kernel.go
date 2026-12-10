@@ -118,9 +118,12 @@ func (k *Kernel) VFS() *vfs.Service            { return k.vfsSvc }
 // Bootstrap loads persisted workspaces, accounts, sessions, queues, drafts, and annotations
 // into memory, marks crashed DISPATCHING queue items NEEDS_CONFIRM, and starts background lease reaping.
 func (k *Kernel) Bootstrap(ctx context.Context) error {
-	// 1. Load workspaces
+	// 1. Load workspaces (filtering out any newly denied workspaces such as Documents/Codex/**; #419)
 	if wsList, err := k.st.ListWorkspaces(true); err == nil {
 		for _, w := range wsList {
+			if w.Kind != model.WorkspaceKindVirtual && !strings.HasPrefix(w.CanonicalPath, "agy-project:") && k.resolver.IsDenied(w.CanonicalPath) {
+				continue
+			}
 			k.proj.SetWorkspace(w)
 		}
 	}
@@ -511,6 +514,12 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	case model.FactSessionDiscovered:
 		k.handleSessionDiscovered(f, now)
 		return
+	case model.FactSessionDeleted:
+		k.handleSessionDeleted(f.SID, now)
+		return
+	case model.FactTopLevelSnapshot:
+		go k.reconcileTopLevelSnapshot(f)
+		return
 	}
 
 	// Session-scoped facts
@@ -600,6 +609,11 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	}
 
 	actor, exists := k.getActor(f.SID)
+	if !exists && f.AgentID != "" && f.NativeID != "" {
+		// #419 Root Cause A: Deduplicate in-memory by (agent_id, native_id) so one native
+		// conversation can NEVER split into two live actors even across prefix transitions.
+		actor, exists = k.findActorByNative(f.AgentID, f.NativeID)
+	}
 	if !exists {
 		caps := model.Capabilities{SendMessage: true}
 		if f.Capabilities != nil {
@@ -663,7 +677,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 
 	actor.mu.Lock()
 	recordChanged := false
-	if wsID != "" && actor.state.Record.WorkspaceID == "" {
+	if wsID != "" && (actor.state.Record.WorkspaceID == "" || (f.TitleAuthoritative && actor.state.Record.WorkspaceID != wsID)) {
 		actor.state.Record.WorkspaceID = wsID
 		actor.state.Record.WorkspaceRoot = wsRoot
 		actor.state.WorkspaceName = wsName
@@ -684,8 +698,15 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			recordChanged = true
 		}
 	}
-	if f.Title != "" && (actor.state.Record.Title == "" || actor.state.Record.Title == actor.state.Record.NativeID) {
+	// #419 Root Cause C: Authoritative LS/Codex titles ALWAYS refresh Record.Title
+	// (user mobile overrides live separately in Annotation.Title and still win in BuildSessionRow).
+	if f.Title != "" && (actor.state.Record.Title == "" || actor.state.Record.Title == actor.state.Record.NativeID ||
+		(f.TitleAuthoritative && f.Title != actor.state.Record.NativeID && f.Title != actor.state.Record.Title)) {
 		actor.state.Record.Title = f.Title
+		recordChanged = true
+	}
+	if f.Kind != model.SessionKindUnspecified && f.Kind != model.SessionKindUser && actor.state.Record.Kind == model.SessionKindUser {
+		actor.state.Record.Kind = f.Kind
 		recordChanged = true
 	}
 	if f.Model != nil && actor.state.Record.ActiveConfig.Model == nil {
@@ -710,6 +731,114 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		_ = k.st.UpsertSession(&recToSave)
 	}
 	k.proj.UpsertSessionRow(row, canSend, false)
+}
+
+func (k *Kernel) findActorByNative(agentID, nativeID string) (*SessionActor, bool) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	for _, a := range k.actors {
+		a.mu.Lock()
+		match := a.state.Record.AgentID == agentID && a.state.Record.NativeID == nativeID
+		a.mu.Unlock()
+		if match {
+			return a, true
+		}
+	}
+	return nil, false
+}
+
+func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
+	if sessionID == "" {
+		return
+	}
+	_ = k.st.MarkSessionDeleted(sessionID, now)
+	k.mu.Lock()
+	actor, ok := k.actors[sessionID]
+	if ok {
+		delete(k.actors, sessionID)
+	}
+	k.mu.Unlock()
+	if ok && actor != nil {
+		actor.Close()
+	}
+	k.proj.RemoveSessionRow(sessionID)
+}
+
+// reconcileTopLevelSnapshot checks local USER sessions missing from a complete online LS
+// top-level list (capped at 50 per cycle) and reclassifies side-questions/subagents or
+// tombstones 404 ghost conversations (#419 Root Cause B).
+func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
+	activeRTs := k.accounts.Pool().ListActiveRuntimes()
+	rt, ok := activeRTs[f.AccountID]
+	if !ok || rt == nil {
+		return
+	}
+	reconciler, ok := rt.(driver.TopLevelReconciler)
+	if !ok {
+		return
+	}
+
+	topSet := make(map[string]bool, len(f.TopLevelNativeIDs))
+	for _, id := range f.TopLevelNativeIDs {
+		if id != "" {
+			topSet[id] = true
+		}
+	}
+
+	type candidate struct {
+		sid      string
+		nativeID string
+		actor    *SessionActor
+	}
+	k.mu.RLock()
+	var cands []candidate
+	for sid, a := range k.actors {
+		a.mu.Lock()
+		isMatch := a.state.Record.AgentID == f.AgentID &&
+			a.state.Record.Kind == model.SessionKindUser &&
+			a.state.Record.NativeID != "" &&
+			!topSet[a.state.Record.NativeID]
+		nat := a.state.Record.NativeID
+		a.mu.Unlock()
+		if isMatch {
+			cands = append(cands, candidate{sid: sid, nativeID: nat, actor: a})
+			if len(cands) >= 50 {
+				break
+			}
+		}
+	}
+	k.mu.RUnlock()
+
+	if len(cands) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	now := k.clk.NowMs()
+
+	for _, c := range cands {
+		if ctx.Err() != nil {
+			break
+		}
+		newKind, deleted, verified := reconciler.ReconcileMissingSession(ctx, c.nativeID)
+		if !verified {
+			continue
+		}
+		if deleted {
+			k.handleSessionDeleted(c.sid, now)
+			continue
+		}
+		if newKind != model.SessionKindUnspecified && newKind != model.SessionKindUser {
+			c.actor.mu.Lock()
+			c.actor.state.Record.Kind = newKind
+			recCopy := c.actor.state.Record
+			row := BuildSessionRow(c.actor.state)
+			canSend := c.actor.state.Record.Capabilities.SendMessage
+			c.actor.mu.Unlock()
+			_ = k.st.UpsertSession(&recCopy)
+			k.proj.UpsertSessionRow(row, canSend, false)
+		}
+	}
 }
 
 func capabilitiesEqual(a, b model.Capabilities) bool {
@@ -1224,7 +1353,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		return nil, err
 	}
 	now := k.clk.NowMs()
-	sid := p.AgentID + ":" + created.NativeID
+	sid := firstNonEmpty(created.SessionID, p.AgentID+":"+created.NativeID)
 	cfg := p.InitialConfig
 	if cfg.Model == nil && created.Model != nil {
 		cfg.Model = created.Model

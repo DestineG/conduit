@@ -21,7 +21,7 @@ var (
 	ErrConflict = errors.New("store: conflict")
 )
 
-const CurrentSchemaVersion = 3
+const CurrentSchemaVersion = 4
 
 type HostIdentity struct {
 	HostID      string

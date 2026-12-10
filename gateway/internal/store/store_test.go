@@ -163,9 +163,9 @@ PRAGMA user_version = 2;
 		t.Fatalf("expected VACUUM INTO .v2-*.bak backup file")
 	}
 
-	// Verify schema version == 3.
-	if ver, _ := st.SchemaVersion(); ver != 3 {
-		t.Fatalf("expected user_version=3, got %d", ver)
+	// Verify schema version == CurrentSchemaVersion (4).
+	if ver, _ := st.SchemaVersion(); ver != CurrentSchemaVersion {
+		t.Fatalf("expected user_version=%d, got %d", CurrentSchemaVersion, ver)
 	}
 
 	// Verify identity & device preserved byte-for-byte.
@@ -204,10 +204,11 @@ PRAGMA user_version = 2;
 		t.Fatalf("unexpected bindings: %+v", bindings)
 	}
 
-	// Verify denied workspace_root was cleaned to empty (Unscoped) and SessionKind=SUBAGENT(4) preserved!
-	s2, err := st.GetSession("antigravity:s2")
+	// Verify denied workspace_root was cleaned to empty (Unscoped), SessionKind=SUBAGENT(4) preserved,
+	// and antigravity:s2 (native_id=conv_2) canonicalized to agy:conv_2 by v4 migration!
+	s2, err := st.GetSession("agy:conv_2")
 	if err != nil {
-		t.Fatalf("GetSession(antigravity:s2): %v", err)
+		t.Fatalf("GetSession(agy:conv_2): %v", err)
 	}
 	if s2.WorkspaceID != "" || s2.WorkspaceRoot != "" || s2.Kind != model.SessionKindSubagent {
 		t.Fatalf("expected denied workspace_root cleaned to NULL & kind=SUBAGENT, got wsID=%q root=%q kind=%v", s2.WorkspaceID, s2.WorkspaceRoot, s2.Kind)
@@ -283,4 +284,104 @@ func buildV2SessionWireBytes(title, wsRoot, parentID, rootID, parentTitle string
 		out = appendWireVarint(out, 1)
 	}
 	return out
+}
+
+func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
+	// #419: Real dirty v3 DB with agy:* + antigravity:* duplicates, @[Quote] side questions,
+	// and Documents/Codex ephemeral workspaces must self-heal cleanly to 0 duplicates on Open!
+	dbPath := filepath.Join(t.TempDir(), "dirty_v3.db")
+	// First open as fresh DB, then downgrade user_version to 3 and inject dirty v3 rows.
+	s0, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	oldEpoch, _ := s0.HostEpoch()
+	_ = s0.Close()
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open raw: %v", err)
+	}
+	// Drop unique index temporarily to simulate pre-v4 dirty state.
+	_, _ = rawDB.Exec(`DROP INDEX IF EXISTS idx_sessions_agent_native;`)
+	_, _ = rawDB.Exec(`PRAGMA user_version = 3;`)
+
+	// Insert virtual valid workspace + denied Documents/Codex workspace
+	_, _ = rawDB.Exec(`INSERT INTO workspaces (workspace_id, canonical_path, display_name, root_display, kind, sort_key, created_at_ms, updated_at_ms) VALUES ('ws_longterm', 'agy-project:longterm', '长期维护项目', '长期维护项目', 3, 'a', 1000, 1000)`)
+	_, _ = rawDB.Exec(`INSERT INTO workspaces (workspace_id, canonical_path, display_name, root_display, kind, sort_key, created_at_ms, updated_at_ms) VALUES ('ws_codex_tmp', 'C:\Users\six\Documents\Codex\2026-11-15\new-chat', 'new-chat', 'new-chat', 2, 'b', 1000, 1000)`)
+
+	u1 := "f7c59567-7310-437a-82d7-c42df7297c8c"
+	u2 := "11111111-2222-4333-8444-555555555555"
+	u3 := "22222222-3333-4444-8555-666666666666"
+
+	// Pair 1: agy:<u1> (good title "Conduit", empty ws, pinned=1) + antigravity:<u1> (ws_longterm, auth_roots, usage_ledger)
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, '', '', '[]', 'Conduit', 2, 1, 5, '{}', '{}', '', '[]', 1000, 2000, 0)`, "agy:"+u1, u1)
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, 'ws_longterm', 'agy-project:longterm', '["C:/brain/u1"]', ?, 2, 1, 2, '{}', '{"SendMessage":true}', '', '[]', 1500, 3000, 0)`, "antigravity:"+u1, u1, u1)
+	_, _ = rawDB.Exec(`INSERT INTO session_annotations (session_id, pinned, updated_at_ms) VALUES (?, 1, 2000)`, "agy:"+u1)
+	_, _ = rawDB.Exec(`INSERT INTO usage_ledger (id, ts_ms, agent_id, account_id, session_id, input_tokens, calls) VALUES ('u_row_1', 3000, 'antigravity', 'antigravity/default', ?, 500, 1)`, "antigravity:"+u1)
+
+	// Pair 2: agy:<u2> (kind=3 BRANCH, @[Quote]) + antigravity:<u2> (kind=1 USER) -> must keep kind=3 BRANCH!
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, '', '', '[]', '@[Quote] side q', 2, 3, 1, '{}', '{}', '', '[]', 1000, 1000, 0)`, "agy:"+u2, u2)
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, '', '', '[]', '@[Quote] side q', 2, 1, 0, '{}', '{}', '', '[]', 1200, 1200, 0)`, "antigravity:"+u2, u2)
+
+	// Row 3: Standalone @[Quote] with kind=1 -> reclassified to kind=3 BRANCH!
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, '', '', '[]', '@[Quote] solo', 2, 1, 0, '{}', '{}', '', '[]', 1000, 1000, 0)`, "antigravity:"+u3, u3)
+
+	// Row 4: Codex session bound to denied Documents/Codex/2026-11-15/new-chat
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES ('codex:th1', 'codex', 'codex/default', 'th1', 'ws_codex_tmp', 'C:\Users\six\Documents\Codex\2026-11-15\new-chat', '[]', 'Codex Chat', 2, 1, 0, '{}', '{}', '', '[]', 1000, 1000, 0)`)
+	_ = rawDB.Close()
+
+	// Re-open -> triggers v3 -> v4 self-healing migration!
+	s4, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open v3->v4: %v", err)
+	}
+	defer s4.Close()
+
+	ver, _ := s4.SchemaVersion()
+	if ver != 4 {
+		t.Fatalf("expected user_version=4, got %d", ver)
+	}
+	newEpoch, _ := s4.HostEpoch()
+	if newEpoch == "" || newEpoch == oldEpoch {
+		t.Fatalf("expected regenerated host_epoch on v4 upgrade (old=%q new=%q)", oldEpoch, newEpoch)
+	}
+
+	sessList, err := s4.ListSessions(false)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessList) != 4 {
+		t.Fatalf("expected exactly 4 deduplicated sessions (0 duplicates), got %d: %+v", len(sessList), sessList)
+	}
+	byID := make(map[string]model.SessionRecord)
+	for _, r := range sessList {
+		if strings.HasPrefix(r.SessionID, "antigravity:") {
+			t.Fatalf("found leftover antigravity: prefix row after v4 migration: %+v", r)
+		}
+		byID[r.SessionID] = r
+	}
+
+	r1 := byID["agy:"+u1]
+	if r1.Title != "Conduit" || r1.WorkspaceID != "ws_longterm" || len(r1.AuthorizedRoots) != 1 || !r1.Capabilities.SendMessage {
+		t.Fatalf("unexpected merged agy:%s: %+v", u1, r1)
+	}
+	r2 := byID["agy:"+u2]
+	if r2.Kind != model.SessionKindBranch {
+		t.Fatalf("expected agy:%s to preserve kind=BRANCH(3), got %v", u2, r2.Kind)
+	}
+	r3 := byID["agy:"+u3]
+	if r3.Kind != model.SessionKindBranch {
+		t.Fatalf("expected solo @[Quote] agy:%s to be reclassified to BRANCH(3), got %v", u3, r3.Kind)
+	}
+	r4 := byID["codex:th1"]
+	if r4.WorkspaceID != "" || r4.WorkspaceRoot != "" {
+		t.Fatalf("expected denied Documents/Codex workspace cleared on codex:th1, got %+v", r4)
+	}
+	wsList, _ := s4.ListWorkspaces(true)
+	for _, w := range wsList {
+		if w.WorkspaceID == "ws_codex_tmp" {
+			t.Fatalf("expected denied ws_codex_tmp deleted from workspaces table")
+		}
+	}
 }

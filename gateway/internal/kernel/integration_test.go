@@ -6,8 +6,11 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -445,5 +448,60 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	}
 	if !pf.IsImage || !pf.CanPreview || pf.BlobID == "" {
 		t.Fatalf("unexpected PreparedFile: %+v", pf)
+	}
+
+	// #419 Root Cause C: Authoritative LS title overwrites stale offline title!
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta:           model.FactMeta{SID: sid, TsMs: time.Now().UnixMilli()},
+		AgentID:            antigravity.AgentID,
+		AccountID:          "antigravity/default",
+		NativeID:           convID,
+		Title:              "Conduit Real LS Title",
+		TitleAuthoritative: true,
+		UpdatedAtMs:        time.Now().UnixMilli(),
+	})
+	act, _ := k.getActor(sid)
+	act.mu.Lock()
+	gotTitle := act.state.Record.Title
+	act.mu.Unlock()
+	if gotTitle != "Conduit Real LS Title" {
+		t.Fatalf("expected authoritative LS title to overwrite old title, got %q", gotTitle)
+	}
+
+	// #422 P0: CreateSession for Antigravity MUST use canonical "agy:<id>" from driver.CreateSessionResult.SessionID
+	// so live FactItemUpsert{SID: "agy:<id>"} routes to the newly created actor without dropping!
+	agySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversationId":"created-999"}`))
+	}))
+	defer agySrv.Close()
+	agyDrv2 := antigravity.New(antigravity.Config{
+		DataDir:   tmpData,
+		ConfigDir: t.TempDir(),
+		LSAddress: strings.TrimPrefix(agySrv.URL, "http://"),
+		CSRFToken: "tok",
+	})
+	pool.RegisterDriver(agyDrv2)
+	pool.Evict("antigravity/default")
+	createdActor, err := k.createManagedSession(ctx, NewSessionParams{
+		AgentID:   antigravity.AgentID,
+		AccountID: "antigravity/default",
+		Title:     "New Mobile AGY",
+	}, "hi")
+	if err != nil {
+		t.Fatalf("createManagedSession: %v", err)
+	}
+	if createdActor.state.Record.SessionID != "agy:created-999" {
+		t.Fatalf("expected canonical session ID agy:created-999, got %q", createdActor.state.Record.SessionID)
+	}
+	k.IngestFact(model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:created-999", TsMs: time.Now().UnixMilli()},
+		Item:     model.Item{ItemID: "reply1", Kind: model.ItemKindMarkdown, Status: model.ItemStatusCompleted, Text: "OK"},
+	})
+	createdActor.mu.Lock()
+	gotItems := len(createdActor.state.Items)
+	createdActor.mu.Unlock()
+	if gotItems != 1 {
+		t.Fatalf("expected FactItemUpsert on agy:created-999 to reach created actor, got %d items", gotItems)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 )
 
@@ -64,6 +65,7 @@ type Conversation struct {
 		RunState   string `json:"runState"`
 		UpdateTime string `json:"updateTime"`
 	} `json:"state"`
+	FallbackKind model.SessionKind `json:"-"`
 }
 
 type SidecarClient struct {
@@ -314,19 +316,27 @@ func (c *SidecarClient) ListConversationsPage(ctx context.Context, pageSize int,
 // ListConversations paginates up to 10 pages (1000 conversations, includeArchived=true),
 // falling back to strict UUID brain scan only when LS is offline.
 func (c *SidecarClient) ListConversations(ctx context.Context) ([]Conversation, error) {
+	convs, _, _, err := c.ListConversationsWithStatus(ctx)
+	return convs, err
+}
+
+// ListConversationsWithStatus returns (convs, complete, fromLS, err) so callers know
+// whether the top-level list is authoritative and complete for LS reconciliation (#419).
+func (c *SidecarClient) ListConversationsWithStatus(ctx context.Context) ([]Conversation, bool, bool, error) {
 	if !c.HasLS() {
-		return c.scanBrainDirFallback(), nil
+		return c.scanBrainDirFallback(), false, false, nil
 	}
 	var all []Conversation
 	seen := make(map[string]bool)
 	pageToken := ""
+	complete := false
 	for page := 0; page < 10; page++ {
 		convs, nextToken, err := c.ListConversationsPage(ctx, 100, pageToken, true)
 		if err != nil {
 			if len(all) > 0 {
-				return all, nil
+				return all, false, true, nil
 			}
-			return c.scanBrainDirFallback(), err
+			return c.scanBrainDirFallback(), false, false, err
 		}
 		for _, cv := range convs {
 			if cv.ID != "" && !seen[cv.ID] {
@@ -335,11 +345,12 @@ func (c *SidecarClient) ListConversations(ctx context.Context) ([]Conversation, 
 			}
 		}
 		if nextToken == "" {
+			complete = true
 			break
 		}
 		pageToken = nextToken
 	}
-	return all, nil
+	return all, complete, true, nil
 }
 
 func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID string) ([]Conversation, error) {
@@ -520,13 +531,20 @@ func (c *SidecarClient) scanBrainDirFallback() []Conversation {
 		}
 		var conv Conversation
 		conv.ID = name
-		title, isSwarmChild := peekTranscriptSummary(tPath)
+		title, isSwarmChild, isQuote, hasExplicitUserReq := peekTranscriptSummary(tPath)
 		if title == "" {
 			title = name
 		}
 		conv.Annotations.Title = title
-		if isSwarmChild {
+		if isQuote {
+			conv.FallbackKind = model.SessionKindBranch
+		} else if isSwarmChild {
 			conv.Metadata.ParentConversationID = "swarm"
+		} else {
+			_, pbErr := os.Stat(filepath.Join(c.dataDir, "annotations", name+".pbtxt"))
+			if pbErr != nil && !hasExplicitUserReq {
+				conv.FallbackKind = model.SessionKindSubagent
+			}
 		}
 		conv.State.UpdateTime = tInfo.ModTime().UTC().Format(time.RFC3339)
 		out = append(out, conv)

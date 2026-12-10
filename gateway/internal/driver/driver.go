@@ -31,6 +31,12 @@ type AuthorizedRootsProvider interface {
 	DefaultAuthorizedRoots(nativeID string) []string
 }
 
+// TopLevelReconciler is optionally implemented by driver runtimes (e.g. Antigravity)
+// to verify local USER sessions missing from a complete online top-level list (#419).
+type TopLevelReconciler interface {
+	ReconcileMissingSession(ctx context.Context, nativeID string) (reconcileKind model.SessionKind, deleted bool, ok bool)
+}
+
 // AccountEnv provides isolated runtime credentials/directories for one account profile.
 type AccountEnv struct {
 	AccountID string
@@ -49,6 +55,7 @@ type CreateSessionReq struct {
 }
 
 type CreateSessionResult struct {
+	SessionID     string
 	NativeID      string
 	Title         string
 	WorkspaceRoot string
