@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../../gen/proto/conduit/v2/approval.pb.dart';
-import '../../../gen/proto/conduit/v2/session.pb.dart';
+import '../../../gen/proto/conduit/v3/approval.pb.dart';
+import '../../../gen/proto/conduit/v3/session.pb.dart';
 import '../../../theme/conduit_theme.dart';
 
 typedef ApprovalDecisionCallback = Future<void> Function(

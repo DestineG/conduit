@@ -2,8 +2,8 @@
 export 'model_picker_sheet.dart' show showModelPickerSheet;
 import 'package:material_ui/material_ui.dart';
 
-import '../../gen/proto/conduit/v2/approval.pbenum.dart';
-import '../../gen/proto/conduit/v2/control.pb.dart';
+import '../../gen/proto/conduit/v3/approval.pbenum.dart';
+import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 
@@ -21,6 +21,10 @@ class ComposerControlBar extends StatelessWidget {
     this.activeSettings = const [],
     this.pendingSettings = const [],
     this.slashMenuOpen = false,
+    this.accountLabel = '',
+    this.pendingAccountLabel = '',
+    this.canSwitchAccount = false,
+    this.onTapAccount,
     this.onModelSelected,
     this.onSettingSelected,
     this.onToggleSlashMenu,
@@ -35,6 +39,10 @@ class ComposerControlBar extends StatelessWidget {
   final List<SettingValue> activeSettings;
   final List<SettingValue> pendingSettings;
   final bool slashMenuOpen;
+  final String accountLabel;
+  final String pendingAccountLabel;
+  final bool canSwitchAccount;
+  final VoidCallback? onTapAccount;
   final Future<void> Function(ModelSelection selection)? onModelSelected;
   final Future<void> Function(SettingValue value, {required bool confirmed})?
       onSettingSelected;
@@ -133,7 +141,9 @@ class ComposerControlBar extends StatelessWidget {
     final anySettingEditable =
         visibleSettings.any((s) => _isEditableScope(s.scope));
 
-    if (!showModel && !showPermissions) {
+    final showAccount = accountLabel.isNotEmpty || pendingAccountLabel.isNotEmpty;
+
+    if (!showModel && !showPermissions && !showAccount) {
       return const SizedBox.shrink();
     }
 
@@ -173,6 +183,24 @@ class ComposerControlBar extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
+            if (showAccount) ...[
+              _ControlPill(
+                key: const Key('control_account_pill'),
+                icon: canSwitchAccount
+                    ? Icons.swap_horiz_rounded
+                    : Icons.person_outline_rounded,
+                label: pendingAccountLabel.isNotEmpty
+                    ? '下轮切至 $pendingAccountLabel'
+                    : accountLabel,
+                badgeText: pendingAccountLabel.isNotEmpty ? '待切换' : null,
+                accentColor: canSwitchAccount
+                    ? ConduitColors.cyan
+                    : ConduitColors.textMuted,
+                muted: !canSwitchAccount,
+                onTap: canSwitchAccount ? (onTapAccount ?? () {}) : () {},
+              ),
+              const SizedBox(width: 6),
+            ],
             if (showModel) ...[
               _ControlPill(
                 key: const Key('control_model_pill'),

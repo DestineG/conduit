@@ -1,0 +1,308 @@
+package account
+
+import (
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
+)
+
+// QuotaLedger records token usage into SQLite usage_ledger/usage_daily and computes
+// honest 5h/7d local-telemetry windows, AccountBriefs, and cross-account UsageStatsReports.
+type QuotaLedger struct {
+	st *store.Store
+}
+
+func NewQuotaLedger(st *store.Store) *QuotaLedger {
+	return &QuotaLedger{st: st}
+}
+
+func (q *QuotaLedger) Record(f model.FactUsageObserved) error {
+	id := ids.NewPrefixed("usg")
+	ts := f.TsMs
+	if ts == 0 {
+		ts = time.Now().UnixMilli()
+	}
+	return q.st.RecordUsage(model.UsageLedgerEntry{
+		ID:              id,
+		TsMs:            ts,
+		AgentID:         f.AgentID,
+		AccountID:       f.AccountID,
+		SessionID:       f.SID,
+		TurnID:          f.TurnID,
+		ModelID:         f.ModelID,
+		ModelLabel:      f.ModelLabel,
+		ModelGroup:      f.ModelGroup,
+		InputTokens:     f.InputTokens,
+		CacheReadTokens: f.CacheReadTokens,
+		OutputTokens:    f.OutputTokens,
+		ReasoningTokens: f.ReasoningTokens,
+		Calls:           f.Calls,
+	})
+}
+
+// LocalWindows returns honest 5h and 7d LOCAL_TELEMETRY quota windows for an account.
+func (q *QuotaLedger) LocalWindows(agentID, accountID string) []model.QuotaWindow {
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	h5Since := now.Add(-5 * time.Hour).UnixMilli()
+	d7Since := now.Add(-7 * 24 * time.Hour).UnixMilli()
+
+	entries, err := q.st.QueryUsageLedger(d7Since, agentID, accountID)
+	if err != nil {
+		return nil
+	}
+
+	build := func(id, label string, sinceMs int64) model.QuotaWindow {
+		w := model.QuotaWindow{
+			WindowID:         id,
+			Label:            label,
+			Source:           model.QuotaSourceLocalTelemetry,
+			HasOfficialQuota: false,
+			Note:             "本地用量统计（未公开官方配额接口）",
+			AsOfMs:           nowMs,
+		}
+		for _, e := range entries {
+			if e.TsMs < sinceMs {
+				continue
+			}
+			w.Calls += e.Calls
+			w.InputTokens += e.InputTokens
+			w.CacheReadTokens += e.CacheReadTokens
+			w.OutputTokens += e.OutputTokens
+		}
+		if totalIn := w.InputTokens + w.CacheReadTokens; totalIn > 0 {
+			w.CacheHitRate = float64(w.CacheReadTokens) / float64(totalIn)
+		}
+		return w
+	}
+
+	return []model.QuotaWindow{
+		build("5h", "近 5 小时用量", h5Since),
+		build("7d", "近 7 天用量", d7Since),
+	}
+}
+
+// BuildAccountBrief creates a compact AccountBrief for HostSummary widgets.
+func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
+	b := model.AccountBrief{
+		AccountID: acc.AccountID,
+		AgentID:   acc.AgentID,
+		Label:     acc.Label,
+		State:     acc.State,
+		AsOfMs:    acc.AsOfMs,
+		Stale:     acc.Stale,
+	}
+	windows := acc.QuotaWindows
+	if len(windows) == 0 {
+		windows = q.LocalWindows(acc.AgentID, acc.AccountID)
+	}
+	for _, w := range windows {
+		lowID := strings.ToLower(w.WindowID)
+		if strings.Contains(lowID, "5h") || lowID == "primary" {
+			if w.HasOfficialQuota {
+				b.HasH5Official = true
+				b.H5RemainingPercent = w.RemainingPercent
+				b.H5ResetAtMs = w.ResetAtMs
+			} else {
+				b.H5LocalTokens = w.InputTokens + w.CacheReadTokens + w.OutputTokens
+			}
+		} else if strings.Contains(lowID, "7d") || lowID == "secondary" {
+			if w.HasOfficialQuota {
+				b.HasD7Official = true
+				b.D7RemainingPercent = w.RemainingPercent
+				b.D7ResetAtMs = w.ResetAtMs
+			} else {
+				b.D7LocalTokens = w.InputTokens + w.CacheReadTokens + w.OutputTokens
+			}
+		}
+	}
+	return b
+}
+
+// BuildReport generates a multi-agent, multi-account UsageStatsReport for range ("today", "7d", "30d", "all").
+func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (*model.UsageStatsReport, error) {
+	now := time.Now()
+	nowMs := now.UnixMilli()
+	var sinceMs int64
+	switch strings.ToLower(strings.TrimSpace(rangeStr)) {
+	case "today", "1d", "24h":
+		rangeStr = "today"
+		y, m, d := now.Date()
+		sinceMs = time.Date(y, m, d, 0, 0, 0, 0, now.Location()).UnixMilli()
+	case "30d":
+		rangeStr = "30d"
+		sinceMs = now.Add(-30 * 24 * time.Hour).UnixMilli()
+	case "all":
+		rangeStr = "all"
+		sinceMs = 0
+	default:
+		rangeStr = "7d"
+		sinceMs = now.Add(-7 * 24 * time.Hour).UnixMilli()
+	}
+
+	entries, err := q.st.QueryUsageLedger(sinceMs, agentFilter, accountFilter)
+	if err != nil {
+		return nil, err
+	}
+	accounts, _ := q.st.ListAccounts("")
+	accLabel := make(map[string]string, len(accounts))
+	for _, a := range accounts {
+		accLabel[a.AccountID] = a.Label
+	}
+
+	rep := &model.UsageStatsReport{
+		Range:           rangeStr,
+		AgentIDFilter:   agentFilter,
+		AccountIDFilter: accountFilter,
+		GeneratedAtMs:   nowMs,
+	}
+
+	agentSet := make(map[string]bool)
+	byAcc := make(map[string]*model.AccountUsageSummary)
+	byModel := make(map[string]*model.ModelUsageBreakdown)
+	byBucket := make(map[string]*model.UsageBucket)
+	bySession := make(map[string]*model.SessionUsageSummary)
+
+	for _, e := range entries {
+		tot := e.InputTokens + e.CacheReadTokens + e.OutputTokens
+		rep.TotalTokens += tot
+		rep.InputTokens += e.InputTokens
+		rep.CacheReadTokens += e.CacheReadTokens
+		rep.OutputTokens += e.OutputTokens
+		rep.Calls += e.Calls
+		if e.AgentID != "" {
+			agentSet[e.AgentID] = true
+		}
+
+		// Account summary
+		as := byAcc[e.AccountID]
+		if as == nil {
+			as = &model.AccountUsageSummary{
+				AccountID: e.AccountID,
+				AgentID:   e.AgentID,
+				Label:     accLabel[e.AccountID],
+			}
+			byAcc[e.AccountID] = as
+		}
+		as.TotalTokens += tot
+		as.InputTokens += e.InputTokens
+		as.CacheReadTokens += e.CacheReadTokens
+		as.OutputTokens += e.OutputTokens
+		as.Calls += e.Calls
+
+		// Model breakdown
+		mk := e.AgentID + "|" + e.AccountID + "|" + e.ModelID
+		mb := byModel[mk]
+		if mb == nil {
+			lbl := e.ModelLabel
+			if lbl == "" {
+				lbl = e.ModelID
+			}
+			mb = &model.ModelUsageBreakdown{
+				ModelID:      e.ModelID,
+				DisplayLabel: lbl,
+				Group:        e.ModelGroup,
+				AgentID:      e.AgentID,
+				AccountID:    e.AccountID,
+			}
+			byModel[mk] = mb
+		}
+		mb.Calls += e.Calls
+		mb.InputTokens += e.InputTokens
+		mb.CacheReadTokens += e.CacheReadTokens
+		mb.OutputTokens += e.OutputTokens
+
+		// Time bucket
+		t := time.UnixMilli(e.TsMs)
+		var bLabel string
+		var bStart int64
+		if rangeStr == "today" {
+			h := (t.Hour() / 2) * 2
+			bt := time.Date(t.Year(), t.Month(), t.Day(), h, 0, 0, 0, t.Location())
+			bLabel = bt.Format("15:04")
+			bStart = bt.UnixMilli()
+		} else {
+			bt := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+			bLabel = bt.Format("01-02")
+			bStart = bt.UnixMilli()
+		}
+		bk := byBucket[bLabel]
+		if bk == nil {
+			bk = &model.UsageBucket{Label: bLabel, BucketStartMs: bStart}
+			byBucket[bLabel] = bk
+		}
+		bk.TotalTokens += tot
+		bk.InputTokens += e.InputTokens
+		bk.CacheReadTokens += e.CacheReadTokens
+		bk.OutputTokens += e.OutputTokens
+		bk.Calls += e.Calls
+
+		// Session summary
+		if e.SessionID != "" {
+			ss := bySession[e.SessionID]
+			if ss == nil {
+				ss = &model.SessionUsageSummary{
+					SessionID:  e.SessionID,
+					AgentID:    e.AgentID,
+					AccountID:  e.AccountID,
+					ModelLabel: e.ModelLabel,
+				}
+				bySession[e.SessionID] = ss
+			}
+			ss.TotalTokens += tot
+			ss.Calls += e.Calls
+			if e.TsMs > ss.UpdatedAtMs {
+				ss.UpdatedAtMs = e.TsMs
+			}
+		}
+	}
+
+	if totalIn := rep.InputTokens + rep.CacheReadTokens; totalIn > 0 {
+		rep.CacheHitRate = float64(rep.CacheReadTokens) / float64(totalIn)
+	}
+	for ag := range agentSet {
+		rep.AvailableAgents = append(rep.AvailableAgents, ag)
+	}
+	sort.Strings(rep.AvailableAgents)
+
+	for _, as := range byAcc {
+		if totalIn := as.InputTokens + as.CacheReadTokens; totalIn > 0 {
+			as.CacheHitRate = float64(as.CacheReadTokens) / float64(totalIn)
+		}
+		rep.AvailableAccounts = append(rep.AvailableAccounts, *as)
+	}
+	sort.Slice(rep.AvailableAccounts, func(i, j int) bool {
+		return rep.AvailableAccounts[i].TotalTokens > rep.AvailableAccounts[j].TotalTokens
+	})
+
+	for _, bk := range byBucket {
+		rep.Buckets = append(rep.Buckets, *bk)
+	}
+	sort.Slice(rep.Buckets, func(i, j int) bool { return rep.Buckets[i].BucketStartMs < rep.Buckets[j].BucketStartMs })
+
+	for _, mb := range byModel {
+		if totalIn := mb.InputTokens + mb.CacheReadTokens; totalIn > 0 {
+			mb.CacheHitRate = float64(mb.CacheReadTokens) / float64(totalIn)
+		}
+		rep.ByModel = append(rep.ByModel, *mb)
+	}
+	sort.Slice(rep.ByModel, func(i, j int) bool {
+		ti := rep.ByModel[i].InputTokens + rep.ByModel[i].CacheReadTokens + rep.ByModel[i].OutputTokens
+		tj := rep.ByModel[j].InputTokens + rep.ByModel[j].CacheReadTokens + rep.ByModel[j].OutputTokens
+		return ti > tj
+	})
+
+	for _, ss := range bySession {
+		rep.TopSessions = append(rep.TopSessions, *ss)
+	}
+	sort.Slice(rep.TopSessions, func(i, j int) bool { return rep.TopSessions[i].TotalTokens > rep.TopSessions[j].TotalTokens })
+	if len(rep.TopSessions) > 20 {
+		rep.TopSessions = rep.TopSessions[:20]
+	}
+
+	return rep, nil
+}

@@ -4,8 +4,7 @@ import 'dart:typed_data';
 
 import 'package:conduit_mobile/core/crypto/conduit_crypto.dart';
 import 'package:conduit_mobile/core/crypto/pairing_uri.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v2/envelope.pb.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v2/session.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
 

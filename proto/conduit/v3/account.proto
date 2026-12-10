@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/control.proto";
+
+// AccountKind describes how a provider account profile stores and supplies credentials.
+enum AccountKind {
+  ACCOUNT_KIND_UNSPECIFIED = 0;
+  // Isolated CLI home directory (e.g. per-account CODEX_HOME or CLAUDE_CONFIG_DIR).
+  ACCOUNT_KIND_OAUTH_HOME = 1;
+  // API key (+ optional custom base_url) stored encrypted via OS credential store / master key.
+  ACCOUNT_KIND_API_KEY = 2;
+  // Read-only account globally managed by an attached desktop host process (e.g. desktop Sidecar).
+  ACCOUNT_KIND_HOST_MANAGED = 3;
+}
+
+// AccountState represents the live operational health of an account profile.
+enum AccountState {
+  ACCOUNT_STATE_UNSPECIFIED = 0;
+  ACCOUNT_STATE_READY = 1;
+  ACCOUNT_STATE_LOGGING_IN = 2;
+  ACCOUNT_STATE_LOGGED_OUT = 3;
+  ACCOUNT_STATE_EXPIRED = 4;
+  ACCOUNT_STATE_QUOTA_EXHAUSTED = 5;
+  ACCOUNT_STATE_ERROR = 6;
+  ACCOUNT_STATE_DISABLED = 7;
+}
+
+// AccountSwitchMode declares the highest-fidelity cross-account continuation mechanism
+// supported by a driver without splitting the user-facing conduit session_id.
+enum AccountSwitchMode {
+  ACCOUNT_SWITCH_MODE_UNSPECIFIED = 0;
+  // Seamless in-place hot switch (stateless API backend).
+  ACCOUNT_SWITCH_MODE_HOT = 1;
+  // Driver-owned PortHistory (atomic local rollout transfer + thread/resume), auto-falling back to REBIND once.
+  ACCOUNT_SWITCH_MODE_PORT = 2;
+  // New native thread under target account seeded with a structured gateway HandoffPacket.
+  ACCOUNT_SWITCH_MODE_REBIND = 3;
+  // Account is locked by desktop host; in-session switch is unsupported.
+  ACCOUNT_SWITCH_MODE_HOST_MANAGED = 4;
+}
+
+// AccountLoginMethod selects the interactive authentication flow for an account profile.
+enum AccountLoginMethod {
+  ACCOUNT_LOGIN_METHOD_UNSPECIFIED = 0;
+  ACCOUNT_LOGIN_METHOD_CHATGPT_DEVICE_CODE = 1;
+  ACCOUNT_LOGIN_METHOD_API_KEY = 2;
+  ACCOUNT_LOGIN_METHOD_BROWSER_OAUTH = 3;
+}
+
+// AccountLoginStatus tracks the progress of an in-flight interactive account login flow.
+enum AccountLoginStatus {
+  ACCOUNT_LOGIN_STATUS_UNSPECIFIED = 0;
+  ACCOUNT_LOGIN_STATUS_PENDING = 1;
+  ACCOUNT_LOGIN_STATUS_COMPLETED = 2;
+  ACCOUNT_LOGIN_STATUS_FAILED = 3;
+  ACCOUNT_LOGIN_STATUS_CANCELLED = 4;
+  ACCOUNT_LOGIN_STATUS_EXPIRED = 5;
+}
+
+// AccountRow is the authoritative client-ready projection of one compute account profile.
+message AccountRow {
+  string account_id = 1;
+  string agent_id = 2;
+  string label = 3;
+  AccountKind kind = 4;
+  AccountState state = 5;
+  string state_reason = 6;
+  string plan = 7;
+  string identity_hint = 8;
+  bool is_default = 9;
+  AccountSwitchMode switch_mode = 10;
+  string base_url = 11;
+  string badge_color = 12;
+  repeated QuotaWindow quota_windows = 13;
+  int64 as_of_ms = 14;
+  bool stale = 15;
+  bool runtime_active = 16;
+  int64 created_at_ms = 17;
+  int64 updated_at_ms = 18;
+}
+
+// AccountLoginChallenge carries device-code or browser OAuth instructions to thin clients.
+message AccountLoginChallenge {
+  string login_id = 1;
+  string account_id = 2;
+  AccountLoginMethod method = 3;
+  AccountLoginStatus status = 4;
+  string user_code = 5;
+  string verification_url = 6;
+  int64 expires_at_ms = 7;
+  string message = 8;
+}
+
+// AccountSwitchSuggestion recommends a healthy fallback account (e.g. on 5h quota exhaustion)
+// so clients can render a one-tap switch trigger without client-side heuristics.
+message AccountSwitchSuggestion {
+  string target_account_id = 1;
+  string target_account_label = 2;
+  string summary = 3;
+  double remaining_percent = 4;
+  bool auto_resume_queue = 5;
+}
+
+// AccountBrief is a compact per-account quota digest embedded in HostSummary for widgets and trays.
+message AccountBrief {
+  string account_id = 1;
+  string agent_id = 2;
+  string label = 3;
+  AccountState state = 4;
+  bool has_h5_official = 5;
+  double h5_remaining_percent = 6;
+  int64 h5_reset_at_ms = 7;
+  int64 h5_local_tokens = 8;
+  bool has_d7_official = 9;
+  double d7_remaining_percent = 10;
+  int64 d7_reset_at_ms = 11;
+  int64 d7_local_tokens = 12;
+  int64 as_of_ms = 13;
+  bool stale = 14;
+}

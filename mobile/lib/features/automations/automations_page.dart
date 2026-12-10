@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_scope.dart';
-import '../../gen/proto/conduit/v2/session.pb.dart';
+import '../../core/conduit_scope.dart';
+import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../session_detail/session_detail_page.dart';
@@ -39,7 +39,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
       _error = null;
     });
     try {
-      await widget.scope.controls.listAutomations();
+      await widget.scope.commands.listAutomations();
       if (!mounted) return;
       setState(() => _loading = false);
     } catch (e) {
@@ -56,10 +56,11 @@ class _AutomationsPageState extends State<AutomationsPage> {
     setState(() => _runningIds.add(job.id));
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final sessionId = await widget.scope.controls.triggerAutomation(
-        job.id,
+      final resp = await widget.scope.commands.triggerAutomation(
+        automationId: job.id,
         agentId: job.agentId,
       );
+      final sessionId = resp.sessionId;
       if (!mounted) return;
       showConduitSnackBar(messenger, '已触发「${job.name}」执行');
       if (sessionId.isNotEmpty) {
@@ -108,9 +109,9 @@ class _AutomationsPageState extends State<AutomationsPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.scope.controls,
+      listenable: widget.scope.directory,
       builder: (context, _) {
-        final items = widget.scope.controls.automations;
+        final items = widget.scope.directory.automations;
         return Scaffold(
           appBar: AppBar(
             title: const Text('自动化与后台任务'),

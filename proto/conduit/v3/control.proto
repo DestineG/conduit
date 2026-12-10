@@ -1,0 +1,336 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/approval.proto";
+
+// ControlScope communicates when and how a control-plane dimension can be mutated
+// for an agent driver or specific session, enabling vendor-neutral client gating.
+enum ControlScope {
+  CONTROL_SCOPE_UNSPECIFIED = 0;
+  CONTROL_SCOPE_UNSUPPORTED = 1;
+  CONTROL_SCOPE_READ_ONLY = 2;
+  CONTROL_SCOPE_CREATE_ONLY = 3;
+  CONTROL_SCOPE_NEXT_TURN = 4;
+  CONTROL_SCOPE_SESSION_LIVE = 5;
+}
+
+// ModelSelection identifies a concrete model and optional reasoning intensity tier.
+message ModelSelection {
+  string model_id = 1;
+  string reasoning_effort = 2;
+  string display_label = 3;
+}
+
+// ReasoningEffortOption describes one selectable reasoning intensity tier for a model.
+message ReasoningEffortOption {
+  string id = 1;
+  string label = 2;
+  string description = 3;
+}
+
+// ModelDescriptor advertises a model offered by a driver along with supported reasoning tiers.
+message ModelDescriptor {
+  string model_id = 1;
+  string display_name = 2;
+  string description = 3;
+  repeated ReasoningEffortOption reasoning_efforts = 4;
+  bool is_default = 5;
+  bool available = 6;
+  string default_reasoning_effort = 7;
+}
+
+// SlashCommandExecutionMode distinguishes prompt-injected commands from gateway/driver RPC actions.
+enum SlashCommandExecutionMode {
+  SLASH_COMMAND_EXECUTION_MODE_UNSPECIFIED = 0;
+  SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX = 1;
+  SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION = 2;
+}
+
+// SlashCommandBehavior tells clients whether selecting a command prefills the composer or runs immediately.
+enum SlashCommandBehavior {
+  SLASH_COMMAND_BEHAVIOR_UNSPECIFIED = 0;
+  SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER = 1;
+  SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND = 2;
+}
+
+// SlashCommandSource identifies the discovery origin of a slash command for grouping and badges.
+enum SlashCommandSource {
+  SLASH_COMMAND_SOURCE_UNSPECIFIED = 0;
+  SLASH_COMMAND_SOURCE_WORKSPACE_SKILL = 1;
+  SLASH_COMMAND_SOURCE_USER_SKILL = 2;
+  SLASH_COMMAND_SOURCE_PLUGIN = 3;
+  SLASH_COMMAND_SOURCE_AGENT_BUILTIN = 4;
+  SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN = 5;
+}
+
+// SlashCommand describes an invokable /command exposed by a driver, skill, plugin, or gateway.
+// By convention, name omits the leading slash (e.g. "plan", "compact", "btw").
+message SlashCommand {
+  string name = 1;
+  string description = 2;
+  string usage_hint = 3;
+  SlashCommandExecutionMode execution_mode = 4;
+  SlashCommandBehavior behavior = 5;
+  SlashCommandSource source = 6;
+  bool requires_confirmation = 7;
+  bool available = 8;
+}
+
+// SettingCategory groups schema-driven settings in client control sheets.
+enum SettingCategory {
+  SETTING_CATEGORY_UNSPECIFIED = 0;
+  SETTING_CATEGORY_GENERAL = 1;
+  SETTING_CATEGORY_PERMISSION = 2;
+  SETTING_CATEGORY_SANDBOX = 3;
+  SETTING_CATEGORY_EXECUTION = 4;
+}
+
+// SettingIcon provides vendor-neutral semantic iconography for setting pickers and badges.
+enum SettingIcon {
+  SETTING_ICON_UNSPECIFIED = 0;
+  SETTING_ICON_DEFAULT = 1;
+  SETTING_ICON_SHIELD = 2;
+  SETTING_ICON_LOCK = 3;
+  SETTING_ICON_TERMINAL = 4;
+  SETTING_ICON_WARNING = 5;
+  SETTING_ICON_BOLT = 6;
+}
+
+// SettingOption describes one discrete choice for a schema-driven SettingDescriptor.
+message SettingOption {
+  string value = 1;
+  string label = 2;
+  string description = 3;
+  RiskLevel risk_level = 4;
+  bool requires_confirmation = 5;
+  SettingIcon icon = 6;
+}
+
+// SettingDescriptor defines one driver-declared control setting (e.g. permission policy,
+// sandbox boundary, execution mode) rendered purely from schema on clients.
+message SettingDescriptor {
+  string key = 1;
+  string label = 2;
+  string description = 3;
+  SettingCategory category = 4;
+  ControlScope scope = 5;
+  string read_only_reason = 6;
+  repeated SettingOption options = 7;
+  string default_value = 8;
+  SettingIcon icon = 9;
+}
+
+// SettingValue represents the active or requested value of a schema-driven setting.
+// On write requests, clients only need to set key and value; display_label and risk_level
+// are populated authoritatively by the gateway.
+message SettingValue {
+  string key = 1;
+  string value = 2;
+  string display_label = 3;
+  RiskLevel risk_level = 4;
+}
+
+// SessionConfig is the sticky per-session execution configuration owned by the gateway kernel.
+// Mutations apply at the next Turn boundary; individual QueueItems either INHERIT this config
+// at dispatch time or hold a PINNED snapshot.
+message SessionConfig {
+  ModelSelection model = 1;
+  repeated SettingValue settings = 2;
+  uint64 config_rev = 3;
+}
+
+// QuotaSource distinguishes authoritative provider quota responses from local telemetry estimates.
+enum QuotaSource {
+  QUOTA_SOURCE_UNSPECIFIED = 0;
+  QUOTA_SOURCE_OFFICIAL_QUOTA = 1;
+  QUOTA_SOURCE_LOCAL_TELEMETRY = 2;
+}
+
+// ContextUsageSnapshot reports the latest-turn context window occupancy and token breakdown
+// for a session, alongside cumulative session token totals.
+message ContextUsageSnapshot {
+  int64 context_window_tokens = 1;
+  int64 used_tokens = 2;
+  int64 remaining_tokens = 3;
+  double used_percent = 4;
+  double remaining_percent = 5;
+  int64 input_tokens = 6;
+  int64 cache_read_tokens = 7;
+  int64 cache_write_tokens = 8;
+  int64 output_tokens = 9;
+  int64 reasoning_tokens = 10;
+  bool reasoning_tokens_available = 11;
+  int64 session_total_input_tokens = 12;
+  int64 session_total_cache_read_tokens = 13;
+  int64 session_total_output_tokens = 14;
+  bool is_window_estimated = 15;
+  string model_id = 16;
+}
+
+// ModelUsageBreakdown summarizes token consumption for one model inside a QuotaWindow
+// or a cross-agent UsageStatsReport.
+message ModelUsageBreakdown {
+  string model_id = 1;
+  string display_label = 2;
+  string group = 3;
+  int64 calls = 4;
+  int64 input_tokens = 5;
+  int64 cache_read_tokens = 6;
+  int64 output_tokens = 7;
+  double cache_hit_rate = 8;
+  string agent_id = 9;
+  string account_id = 10;
+}
+
+// UsageBucket aggregates token consumption for one time bucket (e.g. 2h bucket for "today"
+// or daily bucket for 7d/30d/all windows).
+message UsageBucket {
+  string label = 1;
+  int64 bucket_start_ms = 2;
+  int64 total_tokens = 3;
+  int64 input_tokens = 4;
+  int64 cache_read_tokens = 5;
+  int64 output_tokens = 6;
+  int64 calls = 7;
+}
+
+// SessionUsageSummary ranks one high-consumption session within a UsageStatsReport window.
+message SessionUsageSummary {
+  string session_id = 1;
+  string agent_id = 2;
+  string account_id = 3;
+  string title = 4;
+  string model_label = 5;
+  int64 total_tokens = 6;
+  int64 calls = 7;
+  int64 updated_at_ms = 8;
+}
+
+// AccountUsageSummary aggregates ledger token consumption for one account profile.
+message AccountUsageSummary {
+  string account_id = 1;
+  string agent_id = 2;
+  string label = 3;
+  int64 total_tokens = 4;
+  int64 input_tokens = 5;
+  int64 cache_read_tokens = 6;
+  int64 output_tokens = 7;
+  int64 calls = 8;
+  double cache_hit_rate = 9;
+}
+
+// UsageStatsReport aggregates gateway usage_ledger/usage_daily telemetry across agents and accounts.
+message UsageStatsReport {
+  string range = 1;
+  string agent_id_filter = 2;
+  string account_id_filter = 3;
+  int64 total_tokens = 4;
+  int64 input_tokens = 5;
+  int64 cache_read_tokens = 6;
+  int64 output_tokens = 7;
+  int64 calls = 8;
+  double cache_hit_rate = 9;
+  repeated string available_agents = 10;
+  repeated AccountUsageSummary available_accounts = 11;
+  repeated UsageBucket buckets = 12;
+  repeated ModelUsageBreakdown by_model = 13;
+  repeated SessionUsageSummary top_sessions = 14;
+  int64 generated_at_ms = 15;
+}
+
+// QuotaWindow represents either an official provider rate-limit window (e.g. 5h / 7d)
+// or an honest local-telemetry aggregation when no public quota API is exposed.
+message QuotaWindow {
+  string window_id = 1;
+  string label = 2;
+  QuotaSource source = 3;
+  bool has_official_quota = 4;
+  double used_percent = 5;
+  double remaining_percent = 6;
+  int64 reset_at_ms = 7;
+  int64 calls = 8;
+  int64 input_tokens = 9;
+  int64 cache_read_tokens = 10;
+  int64 output_tokens = 11;
+  double cache_hit_rate = 12;
+  repeated ModelUsageBreakdown by_model = 13;
+  string note = 14;
+  int64 as_of_ms = 15;
+  bool stale = 16;
+}
+
+// SubagentStatus represents the strongly-typed execution state of a participant in a multi-agent graph.
+enum SubagentStatus {
+  SUBAGENT_STATUS_UNSPECIFIED = 0;
+  SUBAGENT_STATUS_WORKING = 1;
+  SUBAGENT_STATUS_WAITING = 2;
+  SUBAGENT_STATUS_WAITING_APPROVAL = 3;
+  SUBAGENT_STATUS_IDLE = 4;
+  SUBAGENT_STATUS_COMPLETED = 5;
+  SUBAGENT_STATUS_STOPPED = 6;
+  SUBAGENT_STATUS_ERROR = 7;
+  SUBAGENT_STATUS_KILLED = 8;
+}
+
+// SubagentNode represents one participant in a multi-agent collaboration topology.
+message SubagentNode {
+  string session_id = 1;
+  string name = 2;
+  string role = 3;
+  string model = 4;
+  SubagentStatus status = 5;
+  string task_summary = 6;
+  int64 updated_at_ms = 7;
+  bool is_coordinator = 8;
+}
+
+// SubagentThread groups related subagent members working toward a shared milestone/workstream.
+message SubagentThread {
+  string id = 1;
+  string title = 2;
+  string goal = 3;
+  repeated string member_names = 4;
+}
+
+// SwarmBoardMessage represents one ordered post on a shared multi-agent collaboration board.
+message SwarmBoardMessage {
+  uint64 seq = 1;
+  string sender = 2;
+  string text = 3;
+  int64 timestamp_ms = 4;
+  string kind = 5;
+}
+
+// SubagentGraph provides a normalized view of a parent session's multi-agent topology,
+// active plan threads, and recent shared collaboration board messages.
+message SubagentGraph {
+  string parent_session_id = 1;
+  string title = 2;
+  string goal_title = 3;
+  string goal_line = 4;
+  repeated SubagentNode nodes = 5;
+  repeated SubagentThread threads = 6;
+  repeated SwarmBoardMessage board_messages = 7;
+  int64 updated_at_ms = 8;
+}
+
+// ControlCatalog is the unified, revisioned snapshot of control-plane capabilities and options
+// available for a given agent/account (pre-creation) or active session.
+message ControlCatalog {
+  string agent_id = 1;
+  string session_id = 2;
+  string account_id = 3;
+  string revision = 4;
+  bool not_modified = 5;
+  ControlScope model_scope = 6;
+  string model_read_only_reason = 7;
+  repeated ModelDescriptor models = 8;
+  ControlScope slash_command_scope = 9;
+  repeated SlashCommand slash_commands = 10;
+  repeated SettingDescriptor settings = 11;
+  ContextUsageSnapshot context_usage = 12;
+  repeated QuotaWindow quota_windows = 13;
+}

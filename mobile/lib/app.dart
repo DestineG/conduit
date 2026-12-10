@@ -2,17 +2,16 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'core/state/conduit_scope.dart';
+import 'core/conduit_scope.dart';
 import 'features/pairing/pairing_page.dart';
 import 'features/session_detail/session_detail_page.dart';
 import 'features/sessions/sessions_page.dart';
 import 'features/settings/settings_page.dart';
 import 'theme/conduit_theme.dart';
 
-/// Root Conduit Mobile v2 application widget.
-/// Deliberately isolates `NavigationBar` badge updates inside a narrow
-/// `ListenableBuilder` so streaming session events NEVER rebuild the root
-/// `IndexedStack` or inactive tabs.
+/// Root Conduit Mobile v3 application widget.
+/// Isolates `NavigationBar` badge updates inside a narrow `ListenableBuilder`
+/// so high-frequency streaming events never rebuild the root `IndexedStack`.
 class ConduitApp extends StatefulWidget {
   const ConduitApp({super.key, this.scope});
 
@@ -55,7 +54,10 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      unawaited(_scope.connection.onAppResumed());
+      _scope.onAppLifecycleChanged(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _scope.onAppLifecycleChanged(false);
     }
   }
 
@@ -70,7 +72,6 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
     if (targetId == null || targetId.isEmpty || !mounted) return;
     _scope.pendingSessionDeepLink.value = null;
     if (_tabIndex != 0) setState(() => _tabIndex = 0);
-    if (_scope.sessions.foregroundSessionId == targetId) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final nav = _navigatorKey.currentState;
       if (nav == null) return;
@@ -112,10 +113,10 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
           ],
         ),
         bottomNavigationBar: ListenableBuilder(
-          listenable: Listenable.merge([_scope.sessions, _scope.connection]),
+          listenable: Listenable.merge([_scope.directory, _scope.link]),
           builder: (_, _) {
-            final pendingApprovals = _scope.sessions.totalPendingApprovals;
-            final statusMeta = connectionStatusMeta(_scope.connection.status);
+            final pendingApprovals = _scope.directory.totalPendingApprovals;
+            final statusMeta = connectionStatusMeta(_scope.link.status);
             return NavigationBar(
               selectedIndex: _tabIndex,
               onDestinationSelected: (idx) => setState(() => _tabIndex = idx),

@@ -10,25 +10,29 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	"github.com/conduit-dev/conduit/gateway/internal/adapter/antigravity"
-	"github.com/conduit-dev/conduit/gateway/internal/adapter/codex"
-	"github.com/conduit-dev/conduit/gateway/internal/adapter/mock"
-	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
+	"github.com/conduit-dev/conduit/gateway/internal/access"
+	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/api"
+	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
+	"github.com/conduit-dev/conduit/gateway/internal/driver/codex"
+	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
+	"github.com/conduit-dev/conduit/gateway/internal/kernel"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/fsx"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
+	"github.com/conduit-dev/conduit/gateway/internal/projection"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
-	"github.com/conduit-dev/conduit/gateway/internal/transport"
+	"github.com/conduit-dev/conduit/gateway/internal/vfs"
+	"github.com/conduit-dev/conduit/gateway/internal/workspace"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
@@ -42,25 +46,16 @@ type runtimeConfig struct {
 	AdminToken string                        `json:"admin_token"`
 	PID        int                           `json:"pid"`
 	Hooks      map[string]hookEndpointConfig `json:"hooks,omitempty"`
-	// Legacy single-hook fields kept for backward compatibility.
-	HookURL   string `json:"hook_url,omitempty"`
-	HookToken string `json:"hook_token,omitempty"`
-}
-
-func defaultConduitDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ".conduit"
-	}
-	return filepath.Join(home, ".conduit")
+	HookURL    string                        `json:"hook_url,omitempty"`
+	HookToken  string                        `json:"hook_token,omitempty"`
 }
 
 func defaultDBPath() string {
-	return filepath.Join(defaultConduitDir(), "gateway.db")
+	return filepath.Join(fsx.DefaultConduitDir(), "gateway.db")
 }
 
 func defaultRuntimePath() string {
-	return filepath.Join(defaultConduitDir(), "runtime.json")
+	return filepath.Join(fsx.DefaultConduitDir(), "runtime.json")
 }
 
 func main() {
@@ -68,10 +63,8 @@ func main() {
 		printUsage()
 		os.Exit(1)
 	}
-
 	subcmd := os.Args[1]
 	args := os.Args[2:]
-
 	var err error
 	switch subcmd {
 	case "serve":
@@ -82,8 +75,6 @@ func main() {
 		err = runStatus(args)
 	case "devices":
 		err = runDevices(args)
-	case "firewall":
-		err = runFirewall(args)
 	case "hook-shim":
 		err = runHookShim(args)
 	case "-h", "--help", "help":
@@ -94,7 +85,6 @@ func main() {
 		printUsage()
 		os.Exit(1)
 	}
-
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
@@ -102,15 +92,14 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`Conduit Gateway CLI
+	fmt.Println(`Conduit Gateway v3 CLI
 
 Usage:
-  conduit serve      Start local Conduit WebSocket gateway and print pairing URI
-  conduit pair       Issue a one-time pairing URI + QR (--adb for MuMu, --web for browser SVG QR)
-  conduit status     Show running gateway status and per-adapter diagnostics
+  conduit serve      Start local Conduit v3 WebSocket gateway and print pairing URI
+  conduit pair       Issue a one-time pairing URI + QR
+  conduit status     Show running gateway status
   conduit devices    List or revoke paired client devices
-  conduit firewall   Manage Windows program-bound LAN firewall rules (status|enable|disable)
-  conduit hook-shim  Generic adapter hook shim (reads stdin JSON, forwards to local gateway)`)
+  conduit hook-shim  Forward hook stdin JSON to local gateway`)
 }
 
 func normalizeLoopbackAddr(addr string) string {
@@ -124,30 +113,29 @@ func normalizeLoopbackAddr(addr string) string {
 	return addr
 }
 
-func buildEndpoints(actualAddr, extraURL string) []*conduitv2.HostEndpoint {
-	loopbackURL := fmt.Sprintf("ws://%s/ws", normalizeLoopbackAddr(actualAddr))
-	extraURL = strings.TrimSpace(extraURL)
-	if extraURL != "" {
-		return []*conduitv2.HostEndpoint{
-			{
-				Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LAN,
-				Url:      extraURL,
-				Priority: 10,
-			},
-			{
-				Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
-				Url:      loopbackURL,
-				Priority: 20,
-			},
-		}
+func buildEndpoints(actualAddr, extraURL string) []*conduitwirev1.HostEndpoint {
+	port := access.ParseListenPort(actualAddr)
+	var eps []*conduitwirev1.HostEndpoint
+	if extra := strings.TrimSpace(extraURL); extra != "" {
+		eps = append(eps, &conduitwirev1.HostEndpoint{
+			Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN,
+			Url:      extra,
+			Priority: 5,
+		})
 	}
-	return []*conduitv2.HostEndpoint{
-		{
-			Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
-			Url:      loopbackURL,
-			Priority: 10,
-		},
+	for i, ip := range access.DetectLANIPs() {
+		eps = append(eps, &conduitwirev1.HostEndpoint{
+			Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN,
+			Url:      fmt.Sprintf("ws://%s:%d/ws", ip, port),
+			Priority: int32(10 + i),
+		})
 	}
+	eps = append(eps, &conduitwirev1.HostEndpoint{
+		Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+		Url:      fmt.Sprintf("ws://%s/ws", normalizeLoopbackAddr(actualAddr)),
+		Priority: 50,
+	})
+	return eps
 }
 
 func parseAdapterSet(raw string) map[string]bool {
@@ -161,44 +149,38 @@ func parseAdapterSet(raw string) map[string]bool {
 	return out
 }
 
-func writeRuntimeConfig(path string, cfg runtimeConfig) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, raw, 0o600)
-}
-
-func readRuntimeConfig(path string) (*runtimeConfig, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var cfg runtimeConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
-}
-
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	addr := fs.String("addr", "127.0.0.1:18420", "listen address (default loopback only)")
-	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+	addr := fs.String("addr", "0.0.0.0:18420", "listen address")
+	dataDirFlag := fs.String("data-dir", "", "Conduit data directory (defaults to dirname(-db) if non-default, else ~/.conduit)")
+	dbPath := fs.String("db", "", "SQLite database path (defaults to <data-dir>/gateway.db)")
 	displayName := fs.String("name", "", "host display name")
-	adaptersFlag := fs.String("adapters", "mock,antigravity,codex", "comma-separated adapters to enable (mock,antigravity,codex)")
+	adaptersFlag := fs.String("adapters", "antigravity,codex", "comma-separated adapters (antigravity,codex)")
 	allowInsecure := fs.Bool("allow-insecure-loopback", false, "allow unencrypted loopback dev mode")
 	pairTTL := fs.Duration("pair-ttl", 10*time.Minute, "initial pairing ticket TTL")
-	approvalTimeout := fs.Duration("approval-timeout", antigravity.DefaultApprovalTimeout, "blocking approval wait timeout before safe fallback")
-	extraURL := fs.String("advertise-url", "", "optional additional ws:// endpoint URL for emulator/LAN")
+	approvalTimeout := fs.Duration("approval-timeout", antigravity.DefaultApprovalTimeout, "approval wait timeout")
+	extraURL := fs.String("advertise-url", "", "optional additional ws:// endpoint URL")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	st, err := store.Open(*dbPath)
+	// #375 P1-2: Anchor master.key, accounts/, inbox/, runtime.json to dataDir so -db <tmp> never pollutes ~/.conduit!
+	dataDir := strings.TrimSpace(*dataDirFlag)
+	resolvedDB := strings.TrimSpace(*dbPath)
+	if dataDir == "" {
+		if resolvedDB != "" && resolvedDB != ":memory:" {
+			dataDir = filepath.Dir(resolvedDB)
+		} else {
+			dataDir = fsx.DefaultConduitDir()
+		}
+	}
+	if resolvedDB == "" {
+		resolvedDB = filepath.Join(dataDir, "gateway.db")
+	}
+
+	logger := log.Default()
+	res := workspace.NewResolver()
+	st, err := store.OpenWithResolver(resolvedDB, res)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -212,604 +194,286 @@ func runServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	gw := core.NewGateway(st, hostID, core.DefaultDeltaBatchWindow)
-	defer gw.Close()
-	cleanupLeftoverBinaries()
-	enabled := parseAdapterSet(*adaptersFlag)
-
-	var enabledNames []string
-	if enabled["mock"] {
-		if err := gw.RegisterAdapter(ctx, mock.New()); err != nil {
-			return fmt.Errorf("register mock adapter: %w", err)
+	ledger := account.NewQuotaLedger(st)
+	proj, err := projection.NewEngine(st, projection.DefaultCoalesceWindow, func(accs []model.Account) []model.AccountBrief {
+		out := make([]model.AccountBrief, 0, len(accs))
+		for _, a := range accs {
+			out = append(out, ledger.BuildAccountBrief(a))
 		}
-		enabledNames = append(enabledNames, "mock")
+		return out
+	})
+	if err != nil {
+		return fmt.Errorf("init projection: %w", err)
 	}
-	if enabled["antigravity"] {
-		agyAdapter := antigravity.New(antigravity.Config{
-			ApprovalTimeout: *approvalTimeout,
-			EnableGitDiff:   true,
-		})
-		if err := gw.RegisterAdapter(ctx, agyAdapter); err != nil {
-			return fmt.Errorf("register antigravity adapter: %w", err)
+
+	var k *kernel.Kernel
+	pool := account.NewRuntimePool(account.DefaultMaxSlots, account.DefaultIdleTTL, func(f model.Fact) {
+		if k != nil {
+			k.IngestFact(f)
 		}
-		enabledNames = append(enabledNames, "antigravity")
+	})
+
+	enabled := parseAdapterSet(*adaptersFlag)
+	hookToken := ids.NewPrefixed("hk")
+	var agyDrv *antigravity.Driver
+	if enabled["antigravity"] {
+		agyDrv = antigravity.New(antigravity.Config{
+			ApprovalTimeout: *approvalTimeout,
+			HookToken:       hookToken,
+		})
+		pool.RegisterDriver(agyDrv)
 	}
 	if enabled["codex"] {
-		codexAdapter := codex.New(codex.Config{
-			ApprovalTimeout: *approvalTimeout,
-		})
-		if err := gw.RegisterAdapter(ctx, codexAdapter); err != nil {
-			return fmt.Errorf("register codex adapter: %w", err)
-		}
-		enabledNames = append(enabledNames, "codex")
+		pool.RegisterDriver(codex.New(codex.Config{ApprovalTimeout: *approvalTimeout}))
+	}
+	registerFakeDriverIfEnabled(pool, enabled, logger)
+
+	box := secrets.NewBox(filepath.Join(dataDir, "master.key"))
+	accSvc := account.NewService(st, pool, ledger, box, dataDir)
+	vfsSvc := vfs.NewService(st, dataDir)
+	k = kernel.New(st, clock.Real(), res, accSvc, proj, vfsSvc, logger)
+	defer k.Close()
+
+	if err := k.Bootstrap(ctx); err != nil {
+		return fmt.Errorf("kernel bootstrap: %w", err)
 	}
 
-	srv := transport.NewServer(transport.ServerConfig{
+	bridge := api.NewBridge(k, hostID, nil, "3.0.0")
+	srv := access.NewServer(access.ServerConfig{
 		Addr:                  *addr,
 		AllowInsecureLoopback: *allowInsecure,
 		HeartbeatInterval:     15 * time.Second,
-		Logger:                log.New(os.Stderr, "[conduit] ", log.LstdFlags),
-	}, st, hostID, gw)
+		Logger:                logger,
+	}, st, hostID, bridge)
 
-	adminSrv := core.NewAdminServer(gw, "", func() map[string]any {
-		return map[string]any{
-			"running":  true,
-			"pid":      os.Getpid(),
-			"firewall": transport.CheckFirewallStatus(""),
-			"adapters": gw.AdapterDiagnostics(),
-		}
-	})
-	adminSrv.Register(srv)
+	if agyDrv != nil {
+		agyDrv.RegisterHooks(srv, k.IngestFact)
+	}
 
-	// Register HTTP hook endpoints generically for any adapter implementing HTTPHookProvider.
-	type hookEntry struct {
-		path  string
-		token string
-	}
-	hookMeta := make(map[string]hookEntry)
-	for id, a := range gw.RegisteredAdapters() {
-		if hp, ok := a.(adapter.HTTPHookProvider); ok {
-			p, tok, h := hp.HookSpec()
-			if p != "" && h != nil {
-				srv.HandleHTTP(p, h)
-				hookMeta[id] = hookEntry{path: p, token: tok}
-			}
-		}
-	}
+	shortCodes := access.NewShortCodeRegistry()
+	srv.HandleHTTP("/pair-code", shortCodes.HTTPHandler())
 
 	actualAddr, err := srv.Start(ctx)
 	if err != nil {
 		return fmt.Errorf("start server: %w", err)
 	}
+	eps := buildEndpoints(actualAddr, *extraURL)
+	bridge.SetEndpoints(eps)
 
-	host, port, _ := net.SplitHostPort(actualAddr)
-	effectiveAdvertiseURL := strings.TrimSpace(*extraURL)
-	lanIP := ""
-	if effectiveAdvertiseURL == "" && (host == "0.0.0.0" || host == "::" || host == "") {
-		if detected := transport.DetectPhysicalLANIPv4(); detected != "" {
-			lanIP = detected
-			effectiveAdvertiseURL = fmt.Sprintf("ws://%s:%s/ws", detected, port)
-		}
-	} else if effectiveAdvertiseURL != "" {
-		if u, err := url.Parse(effectiveAdvertiseURL); err == nil {
-			lanIP = u.Hostname()
-		}
-	}
-	if lanIP == "" {
-		lanIP = transport.DetectPhysicalLANIPv4()
-	}
+	adminToken := ids.NewPrefixed("adm")
+	registerAdminHTTP(srv, st, hostID, eps, shortCodes, adminToken)
 
-	wsPortNum, _ := strconv.Atoi(port)
-	discSrv := transport.NewDiscoveryServer(transport.DiscoveryConfig{
-		Port:            transport.DefaultDiscoveryPort,
-		HostID:          hostID.HostID,
-		DisplayName:     hostID.DisplayName,
-		WSPort:          wsPortNum,
-		LANIP:           lanIP,
-		HostEd25519Pub:  hostID.Ed25519Pub,
-		IsPairingActive: adminSrv.HasActivePairing,
-	})
-	if discAddr, err := discSrv.Start(ctx); err != nil {
-		log.Printf("warning: LAN discovery UDP %d unavailable: %v", transport.DefaultDiscoveryPort, err)
-	} else {
-		log.Printf("LAN discovery active on udp://%s (lan_ip=%s)", discAddr, lanIP)
-	}
-
-	loopbackAddr := fmt.Sprintf("127.0.0.1:%s", port)
+	loopbackAddr := normalizeLoopbackAddr(actualAddr)
 	rtCfg := runtimeConfig{
 		Addr:       loopbackAddr,
-		AdminToken: adminSrv.AdminToken(),
+		AdminToken: adminToken,
 		PID:        os.Getpid(),
-		Hooks:      make(map[string]hookEndpointConfig, len(hookMeta)),
+		HookURL:    fmt.Sprintf("http://%s/internal/hooks/antigravity", loopbackAddr),
+		HookToken:  hookToken,
+		Hooks: map[string]hookEndpointConfig{
+			"antigravity": {
+				URL:   fmt.Sprintf("http://%s/internal/hooks/antigravity", loopbackAddr),
+				Token: hookToken,
+			},
+		},
 	}
-	for id, hm := range hookMeta {
-		rtCfg.Hooks[id] = hookEndpointConfig{
-			URL:   fmt.Sprintf("http://%s%s", loopbackAddr, hm.path),
-			Token: hm.token,
-		}
-	}
-	if err := writeRuntimeConfig(defaultRuntimePath(), rtCfg); err != nil {
-		log.Printf("warning: failed to write runtime.json: %v", err)
-	}
-	defer os.Remove(defaultRuntimePath())
-
-	gw.SetEndpoints(buildEndpoints(actualAddr, effectiveAdvertiseURL))
-	uri, ticket, err := gw.CreatePairingTicket(*pairTTL)
-	if err != nil {
-		return fmt.Errorf("create pairing ticket: %w", err)
+	if raw, err := json.MarshalIndent(rtCfg, "", "  "); err == nil {
+		_ = fsx.WriteFileAtomic(filepath.Join(dataDir, "runtime.json"), raw, 0o600)
 	}
 
-	if host == "0.0.0.0" || host == "::" || host == "" {
-		if fw := transport.CheckFirewallStatus(""); fw.Supported && fw.State != "allowed" {
-			log.Printf("tip: Windows firewall rule not active (state=%s); run 'conduit firewall enable' once for LAN/campus access", fw.State)
-		}
-	}
+	access.StartDiscoveryResponder(ctx, access.DiscoveryInfo{
+		HostID:          hostID.HostID,
+		DisplayName:     hostID.DisplayName,
+		Port:            access.ParseListenPort(actualAddr),
+		ProtocolVersion: access.ProtocolVersion,
+		WSPath:          "/ws",
+	}, logger)
 
-	fmt.Printf("Conduit Gateway %s listening on ws://%s/ws\n", core.GatewayVersion, actualAddr)
-	fmt.Printf("Host ID:     %s (%s)\n", hostID.HostID, hostID.DisplayName)
-	fmt.Printf("Adapters:    %s\n", strings.Join(enabledNames, ", "))
-	fmt.Printf("Database:    %s\n", *dbPath)
-	fmt.Printf("ADB Tip:     adb reverse tcp:%s tcp:%s\n", port, port)
-	fmt.Printf("Expires At:  %s\n", time.UnixMilli(ticket.ExpiresAtMs).Format(time.RFC3339))
-	fmt.Printf("Pairing URI:\n%s\n", uri)
+	ticketRec, err := st.CreatePairingTicket(*pairTTL)
+	if err == nil {
+		uri, _ := access.EncodePairingURI(&conduitwirev1.PairingTicket{
+			Version:         2,
+			HostId:          hostID.HostID,
+			HostDisplayName: hostID.DisplayName,
+			HostEd25519Pub:  hostID.Ed25519Pub,
+			PairingSecret:   ticketRec.PairingSecret,
+			ExpiresAtMs:     ticketRec.ExpiresAtMs,
+			Endpoints:       eps,
+		})
+		pin := shortCodes.Issue(uri, *pairTTL)
+		logger.Printf("Conduit Gateway v3 listening on %s (host_id=%s, epoch=%s)", actualAddr, hostID.HostID, proj.HostEpoch())
+		logger.Printf("Pairing PIN: %s | URI: %s", pin, uri)
+	}
 
 	<-ctx.Done()
-	fmt.Println("\nShutting down Conduit Gateway...")
-	_ = gw.Close()
+	logger.Printf("Conduit Gateway v3 shutting down...")
 	return nil
 }
 
-// cleanupLeftoverBinaries removes any stale conduit.old*.exe files next to the running binary.
-func cleanupLeftoverBinaries() {
-	exe, err := os.Executable()
-	if err != nil || exe == "" {
-		return
+func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string) {
+	auth := func(r *http.Request) bool {
+		return access.IsLoopbackAddr(r.RemoteAddr) && r.Header.Get("X-Conduit-Admin-Token") == adminToken
 	}
-	dir := filepath.Dir(exe)
-	matches, err := filepath.Glob(filepath.Join(dir, "conduit.old*.exe"))
-	if err != nil {
-		return
-	}
-	for _, m := range matches {
-		_ = os.Remove(m)
-	}
+	srv.HandleHTTP("/internal/admin/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		devs, _ := st.ListDevices()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":               true,
+			"host_id":          hostID.HostID,
+			"display_name":     hostID.DisplayName,
+			"protocol_version": access.ProtocolVersion,
+			"paired_devices":   len(devs),
+		})
+	}))
+	srv.HandleHTTP("/internal/admin/pair", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		ttl := 10 * time.Minute
+		rec, err := st.CreatePairingTicket(ttl)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		uri, err := access.EncodePairingURI(&conduitwirev1.PairingTicket{
+			Version:         2,
+			HostId:          hostID.HostID,
+			HostDisplayName: hostID.DisplayName,
+			HostEd25519Pub:  hostID.Ed25519Pub,
+			PairingSecret:   rec.PairingSecret,
+			ExpiresAtMs:     rec.ExpiresAtMs,
+			Endpoints:       eps,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		pin := codes.Issue(uri, ttl)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"pairing_uri": uri,
+			"pin":         pin,
+			"expires_at":  rec.ExpiresAtMs,
+		})
+	}))
 }
 
 func runPair(args []string) error {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
-	addr := fs.String("addr", "127.0.0.1:18420", "gateway listen address (fallback when gateway offline)")
-	dbPath := fs.String("db", defaultDBPath(), "SQLite database path (fallback when gateway offline)")
-	runtimePath := fs.String("runtime", defaultRuntimePath(), "path to runtime.json")
-	ttl := fs.Duration("ttl", 120*time.Second, "pairing ticket TTL")
-	useADB := fs.Bool("adb", false, "automatically run adb connect + reverse + push pairing URI to MuMu/Android")
-	adbSerial := fs.String("adb-serial", "127.0.0.1:16448", "ADB device serial for --adb")
-	useWeb := fs.Bool("web", false, "open a one-time high-res SVG QR page in the local browser")
-	usePIN := fs.Bool("pin", false, "issue a 6-digit one-time LAN pairing PIN (60s TTL)")
-	noQR := fs.Bool("no-qr", false, "skip printing ASCII QR code in terminal")
-	extraURL := fs.String("advertise-url", "", "optional additional ws:// endpoint URL (offline fallback)")
+	showQR := fs.Bool("qr", true, "print ASCII QR code")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	var hostID, uri, webURL, listenAddr string
-	var expiresAtMs int64
-	var pinResp *core.AdminPairPINResponse
-
-	if rt, err := readRuntimeConfig(*runtimePath); err == nil && rt.Addr != "" && rt.AdminToken != "" {
-		rtAddr := normalizeLoopbackAddr(rt.Addr)
-		client := &http.Client{Timeout: 5 * time.Second}
-
-		// Issue 6-digit PIN if --pin requested or alongside normal pair.
-		pinReqBody, _ := json.Marshal(map[string]any{"ttl_seconds": 60})
-		pReq, _ := http.NewRequest(http.MethodPost, "http://"+rtAddr+core.AdminPairPINPath, bytes.NewReader(pinReqBody))
-		pReq.Header.Set("Content-Type", "application/json")
-		pReq.Header.Set(core.AdminTokenHeader, rt.AdminToken)
-		if pResp, err := client.Do(pReq); err == nil {
-			defer pResp.Body.Close()
-			if pResp.StatusCode == http.StatusOK {
-				var out core.AdminPairPINResponse
-				if json.NewDecoder(pResp.Body).Decode(&out) == nil && out.FormattedPIN != "" {
-					pinResp = &out
-				}
-			}
-		}
-
-		if *usePIN {
-			if pinResp == nil {
-				return fmt.Errorf("failed to issue 6-digit PIN from running gateway")
-			}
-			if pinResp.ShortCode != "" {
-				fmt.Printf("Short Code:  %s\n", pinResp.ShortCode)
-			}
-			fmt.Printf("Pairing PIN: %s\n", pinResp.FormattedPIN)
-			if pinResp.Fingerprint != "" {
-				fmt.Printf("Fingerprint: %s\n", pinResp.Fingerprint)
-			}
-			fmt.Printf("Expires At:  %s (%ds TTL, burns after 3 failed attempts)\n",
-				time.UnixMilli(pinResp.ExpiresAtMs).Format(time.RFC3339), pinResp.TTLSeconds)
-			if fw := transport.CheckFirewallStatus(""); fw.Supported && fw.State != "allowed" {
-				fmt.Printf("Tip: Windows firewall not configured (state=%s). Run once: conduit firewall enable\n", fw.State)
-			}
-			return nil
-		}
-
-		reqBody, _ := json.Marshal(map[string]any{
-			"ttl_seconds": int(ttl.Seconds()),
-			"with_web":    *useWeb,
-		})
-		req, _ := http.NewRequest(http.MethodPost, "http://"+rtAddr+core.AdminPairPath, bytes.NewReader(reqBody))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(core.AdminTokenHeader, rt.AdminToken)
-		resp, err := client.Do(req)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				var out core.AdminPairTicketResponse
-				if err := json.NewDecoder(resp.Body).Decode(&out); err == nil && out.PairingURI != "" {
-					hostID = out.HostID
-					uri = out.PairingURI
-					expiresAtMs = out.ExpiresAtMs
-					listenAddr = rtAddr
-					if out.WebToken != "" {
-						webURL = fmt.Sprintf("http://%s%s?t=%s", rtAddr, core.OneTimePairUIPath, out.WebToken)
-					}
-				}
-			}
-		}
-	} else if *usePIN {
-		return fmt.Errorf("--pin requires a running conduit gateway (runtime.json not reachable)")
+	raw, err := os.ReadFile(defaultRuntimePath())
+	if err != nil {
+		return fmt.Errorf("gateway not running (read runtime.json): %w", err)
 	}
-
-	if uri == "" {
-		if *useWeb {
-			return fmt.Errorf("--web requires a running conduit gateway (runtime.json not reachable)")
-		}
-		st, err := store.Open(*dbPath)
-		if err != nil {
-			return err
-		}
-		defer st.Close()
-
-		hid, err := st.GetOrCreateHostIdentity("")
-		if err != nil {
-			return err
-		}
-		gw := core.NewGateway(st, hid, core.DefaultDeltaBatchWindow)
-		gw.SetEndpoints(buildEndpoints(*addr, *extraURL))
-		var ticket *conduitv2.PairingTicket
-		uri, ticket, err = gw.CreatePairingTicket(*ttl)
-		if err != nil {
-			return err
-		}
-		hostID = hid.HostID
-		expiresAtMs = ticket.ExpiresAtMs
-		listenAddr = *addr
+	var cfg runtimeConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return err
 	}
-
-	fmt.Printf("Host ID:    %s\n", hostID)
-	fmt.Printf("Expires At: %s\n", time.UnixMilli(expiresAtMs).Format(time.RFC3339))
-	if pinResp != nil {
-		if pinResp.ShortCode != "" {
-			fmt.Printf("Short Code:  %s\n", pinResp.ShortCode)
+	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://%s/internal/admin/pair", cfg.Addr), nil)
+	req.Header.Set("X-Conduit-Admin-Token", cfg.AdminToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK         bool   `json:"ok"`
+		PairingURI string `json:"pairing_uri"`
+		PIN        string `json:"pin"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || !out.OK {
+		return fmt.Errorf("pair failed (HTTP %d)", resp.StatusCode)
+	}
+	fmt.Printf("Pairing PIN: %s\nPairing URI: %s\n", out.PIN, out.PairingURI)
+	if *showQR {
+		if qr, err := qrcode.New(out.PairingURI, qrcode.Low); err == nil {
+			fmt.Println(qr.ToSmallString(false))
 		}
-		fmt.Printf("Pairing PIN: %s (expires %s)\n", pinResp.FormattedPIN, time.UnixMilli(pinResp.ExpiresAtMs).Format(time.RFC3339))
-		if pinResp.Fingerprint != "" {
-			fmt.Printf("Fingerprint: %s\n", pinResp.Fingerprint)
-		}
-	}
-	if fw := transport.CheckFirewallStatus(""); fw.Supported && fw.State != "allowed" {
-		fmt.Printf("Tip: Windows firewall not configured (state=%s). Run once: conduit firewall enable\n", fw.State)
-	}
-	fmt.Printf("Pairing URI:\n%s\n", uri)
-
-	if !*noQR {
-		if q, err := qrcode.New(uri, qrcode.Low); err == nil {
-			fmt.Println("\n" + q.ToSmallString(false))
-		}
-	}
-
-	if webURL != "" {
-		fmt.Printf("One-Time Web QR URL (single-use, expires in %ds):\n%s\n", int(ttl.Seconds()), webURL)
-		openBrowser(webURL)
-	}
-
-	if *useADB {
-		_, port, err := net.SplitHostPort(listenAddr)
-		if err != nil || port == "" {
-			port = "18420"
-		}
-		if err := pushPairingViaADB(*adbSerial, port, uri); err != nil {
-			return fmt.Errorf("adb push failed: %w", err)
-		}
-		fmt.Printf("Pushed pairing URI to ADB device %s (reverse tcp:%s)\n", *adbSerial, port)
-	}
-	return nil
-}
-
-func openBrowser(targetURL string) {
-	switch runtime.GOOS {
-	case "windows":
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL).Start()
-	case "darwin":
-		_ = exec.Command("open", targetURL).Start()
-	default:
-		_ = exec.Command("xdg-open", targetURL).Start()
-	}
-}
-
-func pushPairingViaADB(serial, port, uri string) error {
-	_ = exec.Command("adb", "connect", serial).Run()
-	if out, err := exec.Command("adb", "-s", serial, "reverse", "tcp:"+port, "tcp:"+port).CombinedOutput(); err != nil {
-		return fmt.Errorf("adb reverse: %v (%s)", err, strings.TrimSpace(string(out)))
-	}
-	shellCmd := fmt.Sprintf("am start -a android.intent.action.VIEW -d '%s'", uri)
-	if out, err := exec.Command("adb", "-s", serial, "shell", shellCmd).CombinedOutput(); err != nil {
-		return fmt.Errorf("adb am start: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
 func runStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	runtimePath := fs.String("runtime", defaultRuntimePath(), "path to runtime.json")
-	if err := fs.Parse(args); err != nil {
+	raw, err := os.ReadFile(defaultRuntimePath())
+	if err != nil {
+		return fmt.Errorf("gateway not running: %w", err)
+	}
+	var cfg runtimeConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
-
-	if rt, err := readRuntimeConfig(*runtimePath); err == nil && rt.Addr != "" && rt.AdminToken != "" {
-		rtAddr := normalizeLoopbackAddr(rt.Addr)
-		req, _ := http.NewRequest(http.MethodGet, "http://"+rtAddr+core.AdminStatusPath, nil)
-		req.Header.Set(core.AdminTokenHeader, rt.AdminToken)
-		client := &http.Client{Timeout: 3 * time.Second}
-		resp, err := client.Do(req)
-		if err == nil {
-			defer resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-				var pretty bytes.Buffer
-				if json.Indent(&pretty, body, "", "  ") == nil {
-					fmt.Println(pretty.String())
-					return nil
-				}
-				fmt.Println(string(body))
-				return nil
-			}
-		}
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/internal/admin/status", cfg.Addr), nil)
+	req.Header.Set("X-Conduit-Admin-Token", cfg.AdminToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
 	}
-
-	// Gateway offline: report generic per-adapter diagnostics.
-	agy := antigravity.New(antigravity.Config{})
-	agyMode, agyDiag := agy.Diagnostics()
-	cdx := codex.New(codex.Config{})
-	cdxMode, cdxDiag := cdx.Diagnostics()
-	out, _ := json.MarshalIndent(map[string]any{
-		"running":  false,
-		"firewall": transport.CheckFirewallStatus(""),
-		"adapters": map[string]any{
-			"mock": map[string]any{
-				"available": true,
-				"mode":      "active",
-			},
-			"antigravity": map[string]any{
-				"available":   true,
-				"mode":        agyMode,
-				"diagnostics": agyDiag,
-			},
-			"codex": map[string]any{
-				"available":   true,
-				"mode":        cdxMode,
-				"diagnostics": cdxDiag,
-			},
-		},
-	}, "", "  ")
-	fmt.Println(string(out))
+	defer resp.Body.Close()
+	_, _ = io.Copy(os.Stdout, resp.Body)
 	return nil
-}
-
-func runFirewall(args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: conduit firewall <status|enable|disable>")
-	}
-	action := strings.ToLower(strings.TrimSpace(args[0]))
-	fs := flag.NewFlagSet("firewall "+action, flag.ExitOnError)
-	elevated := fs.Bool("elevated", false, "internal flag indicating process is already elevated via UAC")
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
-
-	switch action {
-	case "status":
-		st := transport.CheckFirewallStatus("")
-		raw, _ := json.MarshalIndent(st, "", "  ")
-		fmt.Println(string(raw))
-		return nil
-	case "enable":
-		if *elevated || transport.IsProcessElevated() {
-			if err := transport.EnableFirewallRules(""); err != nil {
-				return err
-			}
-			fmt.Println("Windows firewall rules enabled (program-bound TCP 18420 & UDP 18421, private/CGNAT only).")
-			return nil
-		}
-		if err := transport.LaunchElevatedFirewallCommand("", "enable"); err != nil {
-			return err
-		}
-		deadline := time.Now().Add(6 * time.Second)
-		for time.Now().Before(deadline) {
-			if st := transport.CheckFirewallStatus(""); st.State == "allowed" {
-				fmt.Println("Windows firewall rules enabled (program-bound TCP 18420 & UDP 18421, private/CGNAT only).")
-				return nil
-			}
-			time.Sleep(300 * time.Millisecond)
-		}
-		fmt.Println("UAC elevation launched. Run 'conduit firewall status' to verify.")
-		return nil
-	case "disable":
-		if *elevated || transport.IsProcessElevated() {
-			if err := transport.DisableFirewallRules(); err != nil {
-				return err
-			}
-			fmt.Println("Windows firewall rules removed.")
-			return nil
-		}
-		if err := transport.LaunchElevatedFirewallCommand("", "disable"); err != nil {
-			return err
-		}
-		fmt.Println("UAC elevation launched to remove firewall rules.")
-		return nil
-	default:
-		return fmt.Errorf("unknown firewall action %q (expected status, enable, or disable)", action)
-	}
 }
 
 func runDevices(args []string) error {
 	fs := flag.NewFlagSet("devices", flag.ExitOnError)
 	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
-	revokeID := fs.String("revoke", "", "revoke a paired device by device_id")
+	revokeID := fs.String("revoke", "", "revoke device_id")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
 	st, err := store.Open(*dbPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-
 	if *revokeID != "" {
-		if err := st.RevokeDevice(*revokeID, time.Now().UnixMilli()); err != nil {
+		ok, err := st.RevokeDevice(*revokeID, time.Now().UnixMilli())
+		if err != nil {
 			return err
 		}
-		fmt.Printf("Revoked device %s\n", *revokeID)
+		fmt.Printf("revoked=%v device_id=%s\n", ok, *revokeID)
 		return nil
 	}
-
-	devices, err := st.ListDevices()
+	devs, err := st.ListDevices()
 	if err != nil {
 		return err
 	}
-	if len(devices) == 0 {
-		fmt.Println("No paired devices.")
-		return nil
-	}
-	for _, d := range devices {
-		status := "active"
-		if d.RevokedAtMs != 0 {
-			status = "revoked"
-		}
-		fmt.Printf("%s  %-20s  %-10s  %-8s  paired=%s  last_seen=%s\n",
-			d.DeviceID, d.DeviceName, d.Platform, status,
-			time.UnixMilli(d.PairedAtMs).Format(time.RFC3339),
-			time.UnixMilli(d.LastSeenAtMs).Format(time.RFC3339),
-		)
+	for _, d := range devs {
+		fmt.Printf("%s  %-16s  %-8s  revoked=%v\n", d.DeviceID, d.DeviceName, d.Platform, d.RevokedAtMs > 0)
 	}
 	return nil
 }
 
-func isPreToolUseEventName(eventName string) bool {
-	switch strings.ToLower(strings.TrimSpace(eventName)) {
-	case "pretooluse", "pre_tool_use":
-		return true
-	default:
-		return false
-	}
-}
-
-func emitHookFallback(adapterID, eventName, reason string) {
-	if !isPreToolUseEventName(eventName) {
-		fmt.Println("{}")
-		return
-	}
-	switch strings.ToLower(adapterID) {
-	case antigravity.AgentID, "":
-		fmt.Println(string(antigravity.OfflineHookFallback(reason)))
-	default:
-		out, _ := json.Marshal(map[string]string{
-			"decision": "ask",
-			"reason":   reason,
-		})
-		fmt.Println(string(out))
-	}
-}
-
 func runHookShim(args []string) error {
-	fs := flag.NewFlagSet("hook-shim", flag.ExitOnError)
-	adapterID := fs.String("adapter", antigravity.AgentID, "target adapter id (default: antigravity)")
-	eventName := fs.String("event", "", "hook event name")
-	runtimePath := fs.String("runtime", defaultRuntimePath(), "path to runtime.json")
-	timeout := fs.Duration("timeout", 0, "HTTP timeout (default: 85s for PreToolUse, 1500ms for all other events)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	effectiveTimeout := *timeout
-	if effectiveTimeout <= 0 {
-		if isPreToolUseEventName(*eventName) {
-			effectiveTimeout = 85 * time.Second
-		} else {
-			effectiveTimeout = 1500 * time.Millisecond
-		}
-	}
-
-	stdinBytes, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+	raw, err := os.ReadFile(defaultRuntimePath())
 	if err != nil {
-		emitHookFallback(*adapterID, *eventName, "failed to read hook stdin")
 		return nil
 	}
-
-	hookURL := os.Getenv("CONDUIT_HOOK_URL")
-	hookToken := os.Getenv("CONDUIT_HOOK_TOKEN")
-	if hookURL == "" || hookToken == "" {
-		rt, err := readRuntimeConfig(*runtimePath)
-		if err != nil {
-			emitHookFallback(*adapterID, *eventName, "Conduit gateway not running; falling back to desktop")
-			return nil
-		}
-		if hc, ok := rt.Hooks[*adapterID]; ok {
-			hookURL = hc.URL
-			hookToken = hc.Token
-		} else if rt.HookURL != "" && rt.HookToken != "" {
-			hookURL = rt.HookURL
-			hookToken = rt.HookToken
-		}
-	}
-	if hookURL == "" || hookToken == "" {
-		emitHookFallback(*adapterID, *eventName, "Conduit hook runtime config incomplete")
+	var cfg runtimeConfig
+	if json.Unmarshal(raw, &cfg) != nil || cfg.HookURL == "" {
 		return nil
 	}
-
-	targetURL := hookURL
-	if *eventName != "" {
-		if u, err := url.Parse(targetURL); err == nil {
-			q := u.Query()
-			q.Set("event", *eventName)
-			u.RawQuery = q.Encode()
-			targetURL = u.String()
-		}
-	}
-
-	client := &http.Client{Timeout: effectiveTimeout}
-	req, err := http.NewRequest(http.MethodPost, targetURL, bytes.NewReader(stdinBytes))
+	stdinBytes, _ := io.ReadAll(io.LimitReader(os.Stdin, 2*1024*1024))
+	req, err := http.NewRequest(http.MethodPost, cfg.HookURL, bytes.NewReader(stdinBytes))
 	if err != nil {
-		emitHookFallback(*adapterID, *eventName, "invalid hook request")
 		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(adapter.HookTokenHeader, hookToken)
-
-	resp, err := client.Do(req)
+	req.Header.Set("X-Conduit-Hook-Token", cfg.HookToken)
+	resp, err := (&http.Client{Timeout: 6 * time.Minute}).Do(req)
 	if err != nil {
-		emitHookFallback(*adapterID, *eventName, "Conduit gateway unreachable; falling back to desktop")
 		return nil
 	}
 	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || resp.StatusCode != http.StatusOK || !json.Valid(respBody) {
-		emitHookFallback(*adapterID, *eventName, fmt.Sprintf("Conduit gateway returned status %d; falling back to desktop", resp.StatusCode))
-		return nil
-	}
-
-	fmt.Println(strings.TrimSpace(string(respBody)))
+	// #375 P0-D: Forward hook decision JSON response back to stdout for Antigravity hook protocol.
+	_, _ = io.Copy(os.Stdout, io.LimitReader(resp.Body, 1024*1024))
 	return nil
 }

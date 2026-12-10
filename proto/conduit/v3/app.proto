@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/command.proto";
+import "conduit/v3/event.proto";
+
+// AppEnvelope is the top-level Conduit v3 business frame serialized inside
+// conduit.wire.v1.WireEnvelope.app_payload (carried within EncryptedFrame post-handshake).
+// This strictly decouples access/wire from business protocol evolution.
+message AppEnvelope {
+  oneof body {
+    Command command = 10;
+    CommandResult command_result = 11;
+    HostResume host_resume = 12;
+    HostDelta host_delta = 13;
+    SessionSnapshot session_snapshot = 14;
+    SessionEvent session_event = 15;
+    ReplayComplete replay_complete = 16;
+    EventAck event_ack = 17;
+  }
+}

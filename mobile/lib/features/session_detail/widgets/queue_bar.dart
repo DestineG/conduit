@@ -1,51 +1,71 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../../gen/proto/conduit/v2/event.pb.dart';
+import '../../../gen/proto/conduit/v3/event.pb.dart';
 import '../../../theme/conduit_theme.dart';
 
-/// Gateway-persisted message queue bar rendered above the composer.
-/// Shows `#1/#2...` numbering, compact `📎 N` attachment badges even when
-/// prompt text is present, and flush/pull-to-edit/remove/resume actions.
+/// Collapsible gateway message queue bar above the composer.
+/// Supports reordering, pause/resume, pull-to-draft (text + attachments),
+/// immediate flush, deletion, attachment preview, and crash-recovery
+/// `NEEDS_CONFIRM` (resend / discard) actions.
 class MessageQueueBar extends StatelessWidget {
   const MessageQueueBar({
     super.key,
-    required this.count,
-    required this.paused,
-    required this.expanded,
     required this.items,
+    required this.paused,
+    required this.pausedReason,
+    required this.expanded,
     required this.onToggleExpand,
-    required this.onResume,
+    required this.onTogglePause,
+    required this.onPullToDraft,
+    required this.onMoveUp,
+    required this.onMoveDown,
     required this.onFlushNow,
-    required this.onPullToEdit,
     required this.onRemove,
+    required this.onConfirmResend,
+    required this.onConfirmDiscard,
+    this.onPreviewAttachment,
   });
 
-  final int count;
+  final List<QueueItem> items;
   final bool paused;
+  final String pausedReason;
   final bool expanded;
-  final List<QueuedTurn> items;
   final VoidCallback onToggleExpand;
-  final VoidCallback onResume;
-  final ValueChanged<QueuedTurn> onFlushNow;
-  final ValueChanged<QueuedTurn> onPullToEdit;
-  final ValueChanged<QueuedTurn> onRemove;
+  final VoidCallback onTogglePause;
+  final ValueChanged<QueueItem> onPullToDraft;
+  final ValueChanged<QueueItem> onMoveUp;
+  final ValueChanged<QueueItem> onMoveDown;
+  final ValueChanged<QueueItem> onFlushNow;
+  final ValueChanged<QueueItem> onRemove;
+  final ValueChanged<QueueItem> onConfirmResend;
+  final ValueChanged<QueueItem> onConfirmDiscard;
+  final ValueChanged<AttachmentRef>? onPreviewAttachment;
 
   @override
   Widget build(BuildContext context) {
-    final accent = paused ? ConduitColors.rose : ConduitColors.cyan;
+    if (items.isEmpty) return const SizedBox.shrink();
+
+    final needsConfirmCount = items
+        .where((i) => i.state == QueueItemState.QUEUE_ITEM_STATE_NEEDS_CONFIRM)
+        .length;
+    final accent = needsConfirmCount > 0 || paused
+        ? ConduitColors.amber
+        : ConduitColors.cyan;
+
     return Container(
       key: const Key('message_queue_bar'),
+      margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: accent.withValues(alpha: 0.4)),
+        color: ConduitColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           InkWell(
-            key: const Key('message_queue_header'),
-            borderRadius: BorderRadius.circular(10),
+            key: const Key('queue_bar_header'),
+            borderRadius: BorderRadius.circular(12),
             onTap: onToggleExpand,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -55,15 +75,17 @@ class MessageQueueBar extends StatelessWidget {
                     paused
                         ? Icons.pause_circle_outline_rounded
                         : Icons.queue_rounded,
-                    size: 15,
+                    size: 16,
                     color: accent,
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      paused
-                          ? '队列已暂停 ($count)'
-                          : '队列 ($count) · 完成后自动发送',
+                      needsConfirmCount > 0
+                          ? '队列有 $needsConfirmCount 项待确认 · 共 ${items.length} 条'
+                          : (paused
+                              ? '队列已暂停 (${items.length})${pausedReason.isNotEmpty ? " · $pausedReason" : ""}'
+                              : '待发送队列 (${items.length})'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -72,138 +94,229 @@ class MessageQueueBar extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  if (paused)
-                    TextButton(
-                      key: const Key('queue_resume_button'),
-                      onPressed: onResume,
-                      style: TextButton.styleFrom(
-                        foregroundColor: ConduitColors.emerald,
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: Size.zero,
-                      ),
-                      child: const Text('继续', style: TextStyle(fontSize: 12)),
+                  TextButton(
+                    key: const Key('queue_pause_resume_button'),
+                    onPressed: onTogglePause,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      foregroundColor: accent,
                     ),
+                    child: Text(
+                      paused ? '恢复' : '暂停',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
                   Icon(
                     expanded
-                        ? Icons.keyboard_arrow_down_rounded
-                        : Icons.keyboard_arrow_up_rounded,
-                    size: 16,
-                    color: ConduitColors.textSecondary,
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: ConduitColors.textMuted,
                   ),
                 ],
               ),
             ),
           ),
-          if (expanded && items.isNotEmpty) ...[
+          if (expanded) ...[
             const Divider(height: 1, color: ConduitColors.border),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 160),
+              constraints: const BoxConstraints(maxHeight: 220),
               child: ListView.separated(
                 shrinkWrap: true,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.all(8),
                 itemCount: items.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 6),
                 itemBuilder: (_, idx) {
                   final item = items[idx];
-                  final attCount = item.attachments.length;
-                  final textPreview = item.prompt.trim().isNotEmpty
-                      ? item.prompt.trim()
-                      : '[$attCount 个附件]';
-                  return Row(
-                    key: Key('queued_item_${item.queueId}'),
-                    children: [
-                      Text(
-                        '#${idx + 1}',
-                        style: ConduitTheme.monoStyle.copyWith(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: ConduitColors.cyan,
-                        ),
+                  final needsConfirm = item.state ==
+                      QueueItemState.QUEUE_ITEM_STATE_NEEDS_CONFIRM;
+                  final dispatching = item.state ==
+                      QueueItemState.QUEUE_ITEM_STATE_DISPATCHING;
+                  return Container(
+                    key: Key('queue_item_${item.itemId}'),
+                    padding: const EdgeInsets.fromLTRB(9, 7, 6, 7),
+                    decoration: BoxDecoration(
+                      color: ConduitColors.canvas,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: needsConfirm
+                            ? ConduitColors.amber.withValues(alpha: 0.55)
+                            : ConduitColors.border,
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          textPreview,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: ConduitColors.textPrimary,
-                          ),
-                        ),
-                      ),
-                      if (attCount > 0) ...[
-                        const SizedBox(width: 4),
-                        Container(
-                          key: Key('queued_item_att_badge_${item.queueId}'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: ConduitColors.surface,
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(
-                              color: ConduitColors.cyan.withValues(alpha: 0.45),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              '#${idx + 1}',
+                              style: ConduitTheme.monoStyle.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: accent,
+                              ),
                             ),
-                          ),
-                          child: Text(
-                            '📎 $attCount',
-                            style: const TextStyle(
-                              fontSize: 10,
-                              color: ConduitColors.cyan,
-                              fontWeight: FontWeight.w600,
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                item.text.trim().isNotEmpty
+                                    ? item.text.trim()
+                                    : '(仅附件)',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: ConduitColors.textPrimary,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                          ),
+                            if (item.attachments.isNotEmpty)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: onPreviewAttachment == null
+                                    ? null
+                                    : () => onPreviewAttachment!(
+                                          item.attachments.first,
+                                        ),
+                                child: Container(
+                                  margin: const EdgeInsets.only(left: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: ConduitColors.cyan
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '📎 ${item.attachments.length}',
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      color: ConduitColors.cyan,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (!dispatching && !needsConfirm) ...[
+                              IconButton(
+                                key: Key('queue_pull_${item.itemId}'),
+                                tooltip: '拉回编辑',
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 16,
+                                  color: ConduitColors.textSecondary,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.all(4),
+                                onPressed: () => onPullToDraft(item),
+                              ),
+                              if (idx > 0)
+                                IconButton(
+                                  tooltip: '上移',
+                                  icon: const Icon(
+                                    Icons.arrow_upward_rounded,
+                                    size: 15,
+                                    color: ConduitColors.textMuted,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(),
+                                  padding: const EdgeInsets.all(4),
+                                  onPressed: () => onMoveUp(item),
+                                ),
+                              if (idx < items.length - 1)
+                                IconButton(
+                                  tooltip: '下移',
+                                  icon: const Icon(
+                                    Icons.arrow_downward_rounded,
+                                    size: 15,
+                                    color: ConduitColors.textMuted,
+                                  ),
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(),
+                                  padding: const EdgeInsets.all(4),
+                                  onPressed: () => onMoveDown(item),
+                                ),
+                              IconButton(
+                                tooltip: '立即发送',
+                                icon: const Icon(
+                                  Icons.send_rounded,
+                                  size: 15,
+                                  color: ConduitColors.cyan,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.all(4),
+                                onPressed: () => onFlushNow(item),
+                              ),
+                              IconButton(
+                                tooltip: '删除',
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: ConduitColors.rose,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(),
+                                padding: const EdgeInsets.all(4),
+                                onPressed: () => onRemove(item),
+                              ),
+                            ],
+                          ],
                         ),
+                        if (needsConfirm) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  '网关重启前该指令正在派发，请确认是否重发：',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: ConduitColors.amber,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                key: Key('queue_confirm_discard_${item.itemId}'),
+                                onPressed: () => onConfirmDiscard(item),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  foregroundColor: ConduitColors.rose,
+                                ),
+                                child: const Text(
+                                  '丢弃',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                              FilledButton(
+                                key: Key('queue_confirm_resend_${item.itemId}'),
+                                onPressed: () => onConfirmResend(item),
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  backgroundColor: ConduitColors.amber,
+                                  foregroundColor: Colors.black,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                ),
+                                child: const Text(
+                                  '重发',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
-                      IconButton(
-                        key: Key('queue_flush_${item.queueId}'),
-                        tooltip: '立即发出',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
-                        ),
-                        iconSize: 15,
-                        onPressed: () => onFlushNow(item),
-                        icon: const Icon(
-                          Icons.send_rounded,
-                          color: ConduitColors.emerald,
-                        ),
-                      ),
-                      IconButton(
-                        key: Key('queue_edit_${item.queueId}'),
-                        tooltip: '拉回编辑',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
-                        ),
-                        iconSize: 15,
-                        onPressed: () => onPullToEdit(item),
-                        icon: const Icon(
-                          Icons.edit_outlined,
-                          color: ConduitColors.cyan,
-                        ),
-                      ),
-                      IconButton(
-                        key: Key('queue_remove_${item.queueId}'),
-                        tooltip: '移除',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
-                        ),
-                        iconSize: 15,
-                        onPressed: () => onRemove(item),
-                        icon: const Icon(
-                          Icons.close_rounded,
-                          color: ConduitColors.textMuted,
-                        ),
-                      ),
-                    ],
+                    ),
                   );
                 },
               ),

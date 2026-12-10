@@ -1,0 +1,247 @@
+package codex
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"sync/atomic"
+
+	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
+)
+
+type RPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *RPCError) Error() string {
+	return fmt.Sprintf("json-rpc error %d: %s", e.Code, e.Message)
+}
+
+type rpcEnvelope struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+type NotificationHandler func(method string, params json.RawMessage)
+type ServerRequestHandler func(id json.RawMessage, method string, params json.RawMessage)
+
+type RPCClient struct {
+	proc   *procx.Process
+	stdin  io.WriteCloser
+	stdout io.Reader
+
+	writeMu sync.Mutex
+	nextID  atomic.Uint64
+
+	pendingMu sync.Mutex
+	pending   map[string]chan rpcEnvelope
+
+	onNotification  NotificationHandler
+	onServerRequest ServerRequestHandler
+
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func NewRPCClientFromStreams(stdin io.WriteCloser, stdout io.Reader, onNotif NotificationHandler, onReq ServerRequestHandler) *RPCClient {
+	c := &RPCClient{
+		stdin:           stdin,
+		stdout:          stdout,
+		pending:         make(map[string]chan rpcEnvelope),
+		onNotification:  onNotif,
+		onServerRequest: onReq,
+		done:            make(chan struct{}),
+	}
+	go c.readLoop()
+	return c
+}
+
+// StartStdioAppServer launches `codex app-server --listen stdio://` via procx
+// with neutral working directory (~/.conduit/run/codex) and isolated CODEX_HOME.
+func StartStdioAppServer(ctx context.Context, binary, codexHome string, extraEnv []string, onNotif NotificationHandler, onReq ServerRequestHandler) (*RPCClient, error) {
+	env := make([]string, 0, len(extraEnv)+1)
+	if codexHome != "" {
+		env = append(env, "CODEX_HOME="+codexHome)
+	}
+	env = append(env, extraEnv...)
+
+	p, err := procx.StartPipes(ctx, procx.Spec{
+		Path:    binary,
+		Args:    []string{"app-server", "--listen", "stdio://"},
+		AgentID: "codex",
+		Env:     env,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Drain stderr in background so child never blocks on stderr pipe.
+	go func() {
+		_, _ = io.Copy(io.Discard, p.Stderr())
+	}()
+
+	c := NewRPCClientFromStreams(p.Stdin(), p.Stdout(), onNotif, onReq)
+	c.proc = p
+	go func() {
+		_ = p.Wait()
+		c.Close()
+	}()
+	return c, nil
+}
+
+func (c *RPCClient) Done() <-chan struct{} { return c.done }
+
+func (c *RPCClient) Close() error {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		if c.proc != nil {
+			c.proc.Kill()
+		} else if c.stdin != nil {
+			_ = c.stdin.Close()
+		}
+	})
+	return nil
+}
+
+func (c *RPCClient) writeJSON(v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	select {
+	case <-c.done:
+		return errors.New("codex rpc client closed")
+	default:
+	}
+	_, err = c.stdin.Write(raw)
+	return err
+}
+
+func (c *RPCClient) Call(ctx context.Context, method string, params any, resultOut any) error {
+	idNum := c.nextID.Add(1)
+	idKey := fmt.Sprintf("%d", idNum)
+	ch := make(chan rpcEnvelope, 1)
+
+	c.pendingMu.Lock()
+	c.pending[idKey] = ch
+	c.pendingMu.Unlock()
+
+	defer func() {
+		c.pendingMu.Lock()
+		delete(c.pending, idKey)
+		c.pendingMu.Unlock()
+	}()
+
+	req := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      idNum,
+		"method":  method,
+	}
+	if params != nil {
+		req["params"] = params
+	}
+	if err := c.writeJSON(req); err != nil {
+		return err
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return errors.New("codex rpc client disconnected")
+	case resp := <-ch:
+		if resp.Error != nil {
+			return resp.Error
+		}
+		if resultOut != nil && len(resp.Result) > 0 {
+			if err := json.Unmarshal(resp.Result, resultOut); err != nil {
+				return fmt.Errorf("decode %s result: %w", method, err)
+			}
+		}
+		return nil
+	}
+}
+
+func (c *RPCClient) Notify(method string, params any) error {
+	req := map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+	}
+	if params != nil {
+		req["params"] = params
+	}
+	return c.writeJSON(req)
+}
+
+func (c *RPCClient) Respond(id json.RawMessage, result any, rpcErr *RPCError) error {
+	resp := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+	}
+	if rpcErr != nil {
+		resp["error"] = rpcErr
+	} else {
+		resp["result"] = result
+	}
+	return c.writeJSON(resp)
+}
+
+func (c *RPCClient) readLoop() {
+	defer c.Close()
+	reader := bufio.NewReaderSize(c.stdout, 256*1024)
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) > 0 && trimmed[0] == '{' {
+				var env rpcEnvelope
+				if uErr := json.Unmarshal(trimmed, &env); uErr == nil {
+					c.dispatch(env)
+				}
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *RPCClient) dispatch(env rpcEnvelope) {
+	hasID := len(bytes.TrimSpace(env.ID)) > 0 && string(bytes.TrimSpace(env.ID)) != "null"
+	if env.Method != "" {
+		if hasID {
+			if c.onServerRequest != nil {
+				go c.onServerRequest(env.ID, env.Method, env.Params)
+			}
+			return
+		}
+		if c.onNotification != nil {
+			c.onNotification(env.Method, env.Params)
+		}
+		return
+	}
+	if hasID {
+		idKey := string(bytes.Trim(bytes.TrimSpace(env.ID), `"`))
+		c.pendingMu.Lock()
+		ch, ok := c.pending[idKey]
+		c.pendingMu.Unlock()
+		if ok {
+			select {
+			case ch <- env:
+			default:
+			}
+		}
+	}
+}

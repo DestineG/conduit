@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_scope.dart';
-import '../../gen/proto/conduit/v2/control.pb.dart';
+import '../../core/conduit_scope.dart';
+import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_scrollbar.dart';
 import '../session_detail/session_detail_page.dart';
@@ -29,6 +29,7 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
   final ScrollController _scrollController = ScrollController();
   String _selectedRange = '7d';
   String _selectedAgent = '';
+  String _selectedAccount = '';
   int? _selectedBucketIndex;
   bool _loading = false;
 
@@ -52,6 +53,7 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
       await widget.scope.controls.getUsageStats(
         range: _selectedRange,
         agentIdFilter: _selectedAgent,
+        accountIdFilter: _selectedAccount,
       );
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -71,6 +73,16 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
     if (_selectedAgent == agent) return;
     setState(() {
       _selectedAgent = agent;
+      _selectedAccount = '';
+      _selectedBucketIndex = null;
+    });
+    unawaited(_fetch());
+  }
+
+  void _selectAccount(String accountId) {
+    if (_selectedAccount == accountId) return;
+    setState(() {
+      _selectedAccount = accountId;
       _selectedBucketIndex = null;
     });
     unawaited(_fetch());
@@ -84,8 +96,10 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
         final report = widget.scope.controls.cachedUsageStats(
           _selectedRange,
           agentIdFilter: _selectedAgent,
+          accountIdFilter: _selectedAccount,
         );
         final agents = report?.availableAgents ?? const <String>[];
+        final accounts = report?.availableAccounts ?? const <AccountUsageSummary>[];
 
         return Scaffold(
           appBar: AppBar(
@@ -159,6 +173,48 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
                                 selected: _selectedAgent == id,
                                 onSelected: (_) => _selectAgent(
                                   _selectedAgent == id ? '' : id,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  // Dynamic Account filter (only when >=2 accounts exist)
+                  if (accounts.length >= 2) ...[
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: FilterChip(
+                              key: const Key('usage_account_all'),
+                              label: const Text('全部账号'),
+                              selected: _selectedAccount.isEmpty,
+                              onSelected: (_) => _selectAccount(''),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          ...accounts.map(
+                            (acc) => Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: FilterChip(
+                                key: Key('usage_account_${acc.accountId}'),
+                                label: Text(
+                                  acc.label.isNotEmpty
+                                      ? acc.label
+                                      : acc.accountId,
+                                ),
+                                selected: _selectedAccount == acc.accountId,
+                                onSelected: (_) => _selectAccount(
+                                  _selectedAccount == acc.accountId
+                                      ? ''
+                                      : acc.accountId,
                                 ),
                                 visualDensity: VisualDensity.compact,
                               ),

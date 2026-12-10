@@ -1,0 +1,463 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/account.proto";
+import "conduit/v3/approval.proto";
+import "conduit/v3/control.proto";
+import "conduit/v3/session.proto";
+
+// AttachmentRef is a first-class, structured attachment reference carried natively by
+// Timeline Items, QueueItems, and SessionDrafts (never injected as magic text).
+message AttachmentRef {
+  string blob_id = 1;
+  string filename = 2;
+  string mime_type = 3;
+  int64 size_bytes = 4;
+  string sha256_hex = 5;
+  string file_path = 6;
+  bool is_image = 7;
+}
+
+// QueueConfigMode determines whether a queued item inherits the session's sticky config at
+// dispatch time or keeps a pinned one-shot config snapshot.
+enum QueueConfigMode {
+  QUEUE_CONFIG_MODE_UNSPECIFIED = 0;
+  QUEUE_CONFIG_MODE_INHERIT = 1;
+  QUEUE_CONFIG_MODE_PINNED = 2;
+}
+
+// QueueItemState tracks the durable dispatch state machine of a queued user turn.
+enum QueueItemState {
+  QUEUE_ITEM_STATE_UNSPECIFIED = 0;
+  QUEUE_ITEM_STATE_QUEUED = 1;
+  QUEUE_ITEM_STATE_DISPATCHING = 2;
+  // Set on crash recovery when a driver without client_turn_token left an item DISPATCHING.
+  QUEUE_ITEM_STATE_NEEDS_CONFIRM = 3;
+}
+
+// QueueItem represents one persisted message waiting in a session's gateway message queue.
+message QueueItem {
+  string item_id = 1;
+  string session_id = 2;
+  int64 position = 3;
+  string text = 4;
+  repeated AttachmentRef attachments = 5;
+  QueueConfigMode config_mode = 6;
+  SessionConfig config_snapshot = 7;
+  string pinned_account_id = 8;
+  QueueItemState state = 9;
+  string turn_id = 10;
+  string created_by_device = 11;
+  int64 created_at_ms = 12;
+  int64 updated_at_ms = 13;
+}
+
+// QueueState is the authoritative, monotonically versioned snapshot of a session's message queue.
+message QueueState {
+  string session_id = 1;
+  repeated QueueItem items = 2;
+  bool paused = 3;
+  string paused_reason = 4;
+  uint64 version = 5;
+}
+
+// SessionDraft holds the gateway-persisted cross-device composer draft (text + uploaded attachments).
+// Sticky model/settings live on SessionDetail.config rather than SessionDraft.
+message SessionDraft {
+  string session_id = 1;
+  string text = 2;
+  repeated AttachmentRef attachments = 3;
+  uint64 rev = 4;
+  string updated_by_device = 5;
+  int64 updated_at_ms = 6;
+}
+
+// StepRetryInfo captures kernel-converged transient retry attempts on a step/item
+// so auto-recovered API errors fold cleanly instead of splitting step groups with red banners.
+message StepRetryInfo {
+  int32 retrying_attempt = 1;
+  int32 max_attempts = 2;
+  int32 recovered_attempts = 3;
+  string last_error = 4;
+  bool is_retrying = 5;
+}
+
+// AccountSwitchedInfo renders a clear timeline divider whenever a session switches accounts
+// while keeping the user-facing conduit session_id continuous.
+message AccountSwitchedInfo {
+  string from_account_id = 1;
+  string from_label = 2;
+  string to_account_id = 3;
+  string to_label = 4;
+  AccountSwitchMode mode = 5;
+  bool port_attempted = 6;
+  string port_result = 7;
+  string handoff_summary = 8;
+}
+
+// ItemKind classifies logical content blocks inside a session timeline.
+enum ItemKind {
+  ITEM_KIND_UNSPECIFIED = 0;
+  ITEM_KIND_USER_MESSAGE = 1;
+  ITEM_KIND_MARKDOWN = 2;
+  ITEM_KIND_THINKING = 3;
+  ITEM_KIND_TOOL_CALL = 4;
+  ITEM_KIND_FILE_DIFF = 5;
+  ITEM_KIND_TERMINAL_OUTPUT = 6;
+  ITEM_KIND_ARTIFACT = 7;
+  ITEM_KIND_SUBAGENT_SPAWN = 8;
+  ITEM_KIND_SYSTEM_NOTICE = 9;
+  ITEM_KIND_ACCOUNT_SWITCHED = 10;
+  ITEM_KIND_RETRY_NOTICE = 11;
+}
+
+// ItemStatus tracks whether a logical block is still streaming or finalized.
+enum ItemStatus {
+  ITEM_STATUS_UNSPECIFIED = 0;
+  ITEM_STATUS_IN_PROGRESS = 1;
+  ITEM_STATUS_COMPLETED = 2;
+  ITEM_STATUS_FAILED = 3;
+  ITEM_STATUS_CANCELLED = 4;
+}
+
+// FileChangeType indicates how a workspace file was modified in a FileDiffData block.
+enum FileChangeType {
+  FILE_CHANGE_TYPE_UNSPECIFIED = 0;
+  FILE_CHANGE_TYPE_CREATE = 1;
+  FILE_CHANGE_TYPE_MODIFY = 2;
+  FILE_CHANGE_TYPE_DELETE = 3;
+  FILE_CHANGE_TYPE_RENAME = 4;
+}
+
+// ToolCallData holds structured tool invocation metadata and bounded result previews.
+message ToolCallData {
+  string tool_call_id = 1;
+  string tool_name = 2;
+  string args_json = 3;
+  string result_preview = 4;
+  string result_blob_id = 5;
+  bool truncated = 6;
+  string error_message = 7;
+  int64 duration_ms = 8;
+}
+
+// FileDiffData carries a structured unified diff suitable for native client Diff UI.
+message FileDiffData {
+  string file_path = 1;
+  FileChangeType change_type = 2;
+  string old_path = 3;
+  string unified_diff = 4;
+  int32 additions = 5;
+  int32 deletions = 6;
+  bool truncated = 7;
+  string full_blob_id = 8;
+}
+
+// TerminalOutputData captures bounded command output chunks and optional exit status.
+message TerminalOutputData {
+  string command_line = 1;
+  string cwd = 2;
+  optional int32 exit_code = 3;
+  string chunk_text = 4;
+  bool is_ansi = 5;
+  bool truncated = 6;
+  string full_blob_id = 7;
+}
+
+// ArtifactData references a user-visible agent artifact (vendor internal sidecars are filtered in gateway).
+message ArtifactData {
+  string artifact_id = 1;
+  string title = 2;
+  string mime_type = 3;
+  string relative_path = 4;
+  string preview_text = 5;
+  string blob_id = 6;
+  uint64 size_bytes = 7;
+  string rendered_svg_blob_id = 8;
+}
+
+// SubagentSpawnData links a child session so clients can navigate a live topology tree.
+message SubagentSpawnData {
+  string child_session_id = 1;
+  string child_agent_id = 2;
+  string role_name = 3;
+  string task_summary = 4;
+  SessionPhase child_phase = 5;
+}
+
+// Item is a logical timeline block used both during live updates and in compacted snapshots.
+message Item {
+  string item_id = 1;
+  string turn_id = 2;
+  string step_id = 3;
+  ItemKind kind = 4;
+  ItemStatus status = 5;
+  string text = 6;
+  ToolCallData tool_call = 7;
+  FileDiffData file_diff = 8;
+  TerminalOutputData terminal = 9;
+  ArtifactData artifact = 10;
+  SubagentSpawnData subagent = 11;
+  int64 started_at_ms = 12;
+  int64 updated_at_ms = 13;
+  uint64 last_seq = 14;
+  repeated AttachmentRef attachments = 15;
+  StepRetryInfo retry_info = 16;
+  AccountSwitchedInfo account_switched = 17;
+}
+
+// TurnStartedEvent marks the start of a new user/agent execution turn.
+message TurnStartedEvent {
+  string turn_id = 1;
+  string account_id = 2;
+  string prompt_preview = 3;
+}
+
+// TurnCompletedEvent marks the end of a turn along with outcome and token usage.
+message TurnCompletedEvent {
+  string turn_id = 1;
+  string outcome = 2;
+  string error_class = 3;
+  string error_message = 4;
+  UsageMetrics usage = 5;
+}
+
+// ItemUpsertEvent creates or atomically updates a timeline item (covers started, retry-converged, completed).
+message ItemUpsertEvent {
+  Item item = 1;
+}
+
+// ItemDeltaEvent carries an incremental (often 40ms micro-batched) update to an active item.
+message ItemDeltaEvent {
+  string item_id = 1;
+  ItemKind kind = 2;
+  string text_delta = 3;
+  string terminal_chunk = 4;
+  uint32 chunk_index = 5;
+  bool is_batched = 6;
+}
+
+// ApprovalRequestedEvent notifies attached clients that human confirmation is needed.
+message ApprovalRequestedEvent {
+  Approval approval = 1;
+}
+
+// ApprovalResolvedEvent broadcasts the authoritative resolution of an approval.
+message ApprovalResolvedEvent {
+  Approval approval = 1;
+}
+
+// SessionDetailPatch carries partial authoritative updates to per-session state for attached clients.
+// Omitted message fields leave existing client mirror fields untouched.
+message SessionDetailPatch {
+  SessionDetail detail = 1;
+  QueueState queue = 2;
+  SessionDraft draft = 3;
+  SessionConfig config = 4;
+  PendingAccountSwitch pending_account_switch = 5;
+  bool pending_account_switch_cleared = 6;
+  repeated RunInfo runs = 7;
+  bool replace_runs = 8;
+  Capabilities capabilities = 9;
+  string active_account_id = 10;
+  ContextUsageSnapshot context_usage = 11;
+  SubagentGraph subagent_graph = 12;
+}
+
+// ExtensionEvent preserves rare single-vendor semantics without breaking generic clients.
+message ExtensionEvent {
+  string namespace = 1;
+  string event_name = 2;
+  string payload_json = 3;
+  string fallback_markdown = 4;
+}
+
+// SessionEvent is an immutable, strictly ordered append-only log record per session.
+message SessionEvent {
+  uint32 schema_version = 1;
+  string session_id = 2;
+  uint64 seq = 3;
+  int64 ts_ms = 4;
+  string turn_id = 5;
+  string step_id = 6;
+  string item_id = 7;
+  oneof payload {
+    TurnStartedEvent turn_started = 10;
+    TurnCompletedEvent turn_completed = 11;
+    ItemUpsertEvent item_upsert = 12;
+    ItemDeltaEvent item_delta = 13;
+    ApprovalRequestedEvent approval_requested = 14;
+    ApprovalResolvedEvent approval_resolved = 15;
+    SessionDetailPatch detail_patch = 16;
+    ExtensionEvent vendor_extension = 17;
+  }
+}
+
+// SessionSnapshot folds historical deltas up to snapshot_seq into compacted items,
+// active pending approvals, authoritative queue, cross-device draft, and detail state.
+message SessionSnapshot {
+  SessionDetail detail = 1;
+  uint64 snapshot_seq = 2;
+  repeated Item items = 3;
+  repeated Approval pending_approvals = 4;
+  QueueState queue = 5;
+  SessionDraft draft = 6;
+  SubagentGraph subagent_graph = 7;
+  int64 generated_at_ms = 8;
+}
+
+// ReplayComplete signals the exact boundary between historical catch-up events and live tailing.
+message ReplayComplete {
+  string session_id = 1;
+  uint64 replay_to_seq = 2;
+}
+
+// EventAck informs the gateway of the highest durably processed session seq and/or host projection rev.
+message EventAck {
+  string session_id = 1;
+  uint64 acked_seq = 2;
+  string host_epoch = 3;
+  uint64 host_acked_rev = 4;
+}
+
+// HostResume subscribes or resumes the durable host-wide projection stream from (host_epoch, after_rev).
+message HostResume {
+  string host_epoch = 1;
+  uint64 after_rev = 2;
+  bool include_archived = 3;
+}
+
+// DirectorySnapshot delivers the complete initial host mirror on first connect or after ResyncRequired.
+message DirectorySnapshot {
+  string host_epoch = 1;
+  uint64 rev = 2;
+  repeated SessionRow sessions = 3;
+  repeated WorkspaceRow workspaces = 4;
+  repeated AccountRow accounts = 5;
+  repeated AgentRow agents = 6;
+  HostSummary summary = 7;
+  repeated HostNotification unread_notifications = 8;
+  repeated AutomationJob automations = 9;
+  int64 generated_at_ms = 10;
+}
+
+// DirectoryPatch carries incremental row-level directory mutations (thin ~200B SessionRows).
+message DirectoryPatch {
+  repeated SessionRow upserted_sessions = 1;
+  repeated string removed_session_ids = 2;
+  repeated WorkspaceRow upserted_workspaces = 3;
+  repeated string removed_workspace_ids = 4;
+}
+
+// AccountsPatch carries incremental updates to provider account profiles and quota snapshots.
+message AccountsPatch {
+  repeated AccountRow upserted_accounts = 1;
+  repeated string removed_account_ids = 2;
+}
+
+// AgentsPatch carries runtime availability, default account, and capability updates for drivers.
+message AgentsPatch {
+  repeated AgentRow upserted_agents = 1;
+}
+
+// HostSummary is a compact (<=1KB, 1s-throttled) pre-computed digest for Android home widgets and PC trays.
+message HostSummary {
+  int32 running_count = 1;
+  int32 waiting_approval_count = 2;
+  int32 error_count = 3;
+  int32 queue_total = 4;
+  repeated SessionRow top_rows = 5;
+  string quota_summary_line = 6;
+  repeated AccountBrief accounts = 7;
+  int64 updated_at_ms = 8;
+}
+
+// NotificationKind classifies gateway-emitted user notifications generated from derived phase transitions.
+enum NotificationKind {
+  NOTIFICATION_KIND_UNSPECIFIED = 0;
+  NOTIFICATION_KIND_TURN_DONE = 1;
+  NOTIFICATION_KIND_NEEDS_APPROVAL = 2;
+  NOTIFICATION_KIND_TURN_ERROR = 3;
+  NOTIFICATION_KIND_QUOTA_EXHAUSTED = 4;
+  NOTIFICATION_KIND_QUEUE_PAUSED = 5;
+  NOTIFICATION_KIND_NEEDS_CONFIRM = 6;
+  NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED = 7;
+}
+
+// HostNotification is broadcast to all connected devices; each client locally decides OS banner
+// suppression when its own foreground screen is viewing session_id, and syncs reads via AckNotification.
+message HostNotification {
+  string notif_id = 1;
+  NotificationKind kind = 2;
+  string session_id = 3;
+  string title = 4;
+  string body = 5;
+  string collapse_key = 6;
+  bool high_priority = 7;
+  AccountSwitchSuggestion switch_account_suggestion = 8;
+  int64 created_at_ms = 9;
+  bool acked = 10;
+}
+
+// NotificationAckedEvent synchronizes read/dismissed notification state across all paired devices.
+message NotificationAckedEvent {
+  string notif_id = 1;
+  string session_id = 2;
+  bool acked_all_for_session = 3;
+  string acked_by_device_id = 4;
+  int64 acked_at_ms = 5;
+}
+
+// AccountLoginUpdatedEvent streams asynchronous state transitions for an interactive account login flow.
+message AccountLoginUpdatedEvent {
+  AccountLoginChallenge challenge = 1;
+}
+
+// SubagentGraphUpdatedEvent pushes updated multi-agent collaboration topology snapshots.
+message SubagentGraphUpdatedEvent {
+  SubagentGraph graph = 1;
+}
+
+// AutomationUpdatedEvent pushes status updates for host-level automation jobs.
+message AutomationUpdatedEvent {
+  AutomationJob job = 1;
+}
+
+// ApprovalUpdatedEvent pushes cross-session approval mutations regardless of which session is open.
+message ApprovalUpdatedEvent {
+  Approval approval = 1;
+  int32 session_pending_count = 2;
+  int32 host_pending_count = 3;
+}
+
+// ResyncRequired informs a client that its host_epoch changed or after_rev fell out of retention;
+// clients clear their L2 mirror and ingest the immediately following DirectorySnapshot.
+message ResyncRequired {
+  string host_epoch = 1;
+  uint64 current_rev = 2;
+  string reason = 3;
+}
+
+// HostDelta is one ordered frame on the durable host-wide projection log keyed by (host_epoch, rev).
+message HostDelta {
+  string host_epoch = 1;
+  uint64 rev = 2;
+  int64 ts_ms = 3;
+  oneof body {
+    DirectorySnapshot directory_snapshot = 10;
+    DirectoryPatch directory = 11;
+    AccountsPatch accounts = 12;
+    AgentsPatch agents = 13;
+    HostSummary summary = 14;
+    HostNotification notification = 15;
+    NotificationAckedEvent notification_acked = 16;
+    AccountLoginUpdatedEvent account_login_updated = 17;
+    SubagentGraphUpdatedEvent subagent_graph = 18;
+    AutomationUpdatedEvent automation = 19;
+    ApprovalUpdatedEvent approval = 20;
+    ResyncRequired resync = 21;
+  }
+}

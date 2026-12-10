@@ -1,0 +1,195 @@
+syntax = "proto3";
+
+package conduit.wire.v1;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1;conduitwirev1";
+
+// ErrorCode classifies transport, authentication, capability, and RPC failures consistently.
+// Tags 0..10 match conduit.v2 wire values byte-for-byte for seamless upgrade rejection.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  ERROR_CODE_UNAUTHORIZED = 2;
+  ERROR_CODE_FORBIDDEN = 3;
+  ERROR_CODE_NOT_FOUND = 4;
+  ERROR_CODE_CONFLICT = 5;
+  ERROR_CODE_UNSUPPORTED_CAPABILITY = 6;
+  ERROR_CODE_RATE_LIMITED = 7;
+  ERROR_CODE_INTERNAL = 8;
+  ERROR_CODE_AGENT_UNAVAILABLE = 9;
+  ERROR_CODE_TIMEOUT = 10;
+  ERROR_CODE_UPGRADE_REQUIRED = 11;
+  ERROR_CODE_QUOTA_EXHAUSTED = 12;
+  ERROR_CODE_ACCOUNT_AUTH_REQUIRED = 13;
+}
+
+// ProtocolError carries machine-readable and human-readable failure context.
+message ProtocolError {
+  ErrorCode code = 1;
+  string message = 2;
+  bool retryable = 3;
+  string detail_json = 4;
+}
+
+// WireEncoding selects the serialization format for post-handshake WireEnvelope payloads.
+enum WireEncoding {
+  WIRE_ENCODING_UNSPECIFIED = 0;
+  WIRE_ENCODING_PROTO_BINARY = 1;
+}
+
+// CipherSuite selects the transport-independent application-layer AEAD cipher.
+enum CipherSuite {
+  CIPHER_SUITE_UNSPECIFIED = 0;
+  CIPHER_SUITE_X25519_CHACHA20_POLY1305 = 1;
+  // CIPHER_SUITE_NONE_LOOPBACK_DEV is permitted ONLY on 127.0.0.1 loopback for local debugging.
+  CIPHER_SUITE_NONE_LOOPBACK_DEV = 2;
+}
+
+// EndpointKind identifies the network transport class for reaching a paired gateway host.
+enum EndpointKind {
+  ENDPOINT_KIND_UNSPECIFIED = 0;
+  ENDPOINT_KIND_LOOPBACK = 1;
+  ENDPOINT_KIND_LAN = 2;
+  ENDPOINT_KIND_TAILSCALE = 3;
+  ENDPOINT_KIND_RELAY = 4;
+}
+
+// HostEndpoint describes one reachable address for a paired gateway host.
+message HostEndpoint {
+  EndpointKind kind = 1;
+  string url = 2;
+  int32 priority = 3;
+  string mdns_name = 4;
+}
+
+// HostInfo describes the computer-side Conduit gateway instance during handshake.
+// Tags 1..7 remain byte-for-byte compatible with v2; tag 8 (legacy agents) is reserved.
+message HostInfo {
+  string host_id = 1;
+  string display_name = 2;
+  string os = 3;
+  string arch = 4;
+  string gateway_version = 5;
+  uint32 protocol_version = 6;
+  repeated HostEndpoint endpoints = 7;
+  reserved 8;
+  string host_epoch = 9;
+}
+
+// PairingTicket is serialized (base64url) inside conduit://pair?v=1&data=... QR/deep links.
+// Field tags 1..7 and ticket version (1/2) are preserved identically so paired identities stay seamless.
+message PairingTicket {
+  uint32 version = 1;
+  string host_id = 2;
+  string host_display_name = 3;
+  bytes host_ed25519_pub = 4;
+  bytes pairing_secret = 5;
+  int64 expires_at_ms = 6;
+  repeated HostEndpoint endpoints = 7;
+}
+
+// PairRequest registers a new mobile or desktop device with a gateway using a one-time PairingTicket.
+message PairRequest {
+  string device_id = 1;
+  string device_name = 2;
+  string platform = 3;
+  bytes device_ed25519_pub = 4;
+  bytes client_x25519_ephemeral_pub = 5;
+  bytes pairing_proof_hmac = 6;
+  bytes client_signature = 7;
+}
+
+// PairResponse completes device registration and establishes the initial encrypted session keys.
+message PairResponse {
+  bool accepted = 1;
+  ProtocolError error = 2;
+  HostInfo host_info = 3;
+  bytes server_x25519_ephemeral_pub = 4;
+  bytes server_signature = 5;
+  string session_key_id = 6;
+  int64 server_now_ms = 7;
+  // Legacy v2 in-memory sequence; v3 clients use host_epoch + current_host_rev.
+  uint64 current_host_seq = 8;
+  string host_epoch = 9;
+  uint64 current_host_rev = 10;
+}
+
+// ClientHello authenticates an already-paired device and negotiates ephemeral session keys.
+// Tags 1..10 match conduit.v2 byte-for-byte so v3 gateway can cleanly reject v2 clients with UPGRADE_REQUIRED.
+message ClientHello {
+  uint32 protocol_version = 1;
+  string device_id = 2;
+  string client_version = 3;
+  WireEncoding preferred_encoding = 4;
+  CipherSuite cipher_suite = 5;
+  bytes client_x25519_ephemeral_pub = 6;
+  bytes client_nonce = 7;
+  int64 ts_ms = 8;
+  bytes client_signature = 9;
+  // Highest persisted host projection rev already processed by this device (compatible with v2 tag 10).
+  uint64 after_host_rev = 10;
+  // Host epoch associated with after_host_rev for deterministic ResyncRequired detection.
+  string host_epoch = 11;
+}
+
+// ServerHello completes mutual authentication, supplies host_epoch + current_host_rev + server_now_ms,
+// or rejects outdated clients with ERROR_CODE_UPGRADE_REQUIRED without invalidating device keys.
+message ServerHello {
+  bool accepted = 1;
+  ProtocolError error = 2;
+  uint32 protocol_version = 3;
+  WireEncoding selected_encoding = 4;
+  CipherSuite selected_cipher_suite = 5;
+  bytes server_x25519_ephemeral_pub = 6;
+  bytes server_nonce = 7;
+  bytes server_signature = 8;
+  HostInfo host_info = 9;
+  uint32 heartbeat_interval_ms = 10;
+  int64 server_now_ms = 11;
+  uint64 current_host_rev = 12;
+  string host_epoch = 13;
+  string min_client_version = 14;
+}
+
+// EncryptedFrame wraps a serialized inner WireEnvelope using ChaCha20-Poly1305 AEAD so the
+// transport stays end-to-end encrypted across LAN, Tailscale, and untrusted relays.
+message EncryptedFrame {
+  uint32 key_epoch = 1;
+  uint64 counter = 2;
+  bytes ciphertext = 3;
+}
+
+// Ping tests application-layer liveness across flaky mobile networks and OS sleep states.
+message Ping {
+  uint64 nonce = 1;
+  int64 ts_ms = 2;
+}
+
+// Pong replies to Ping with the matching nonce and authoritative server_now_ms for clock sync.
+message Pong {
+  uint64 nonce = 1;
+  int64 ts_ms = 2;
+  int64 server_now_ms = 3;
+}
+
+// WireEnvelope is the top-level transport frame exchanged over WebSocket / local IPC.
+// Legacy v2 business payload tags (17..22, 24) are permanently reserved; v3 business
+// payloads travel via opaque app_payload (tag 30) inside EncryptedFrame so access/wire
+// has ZERO compile-time dependency on business protocol versions.
+message WireEnvelope {
+  uint32 v = 1;
+  string trace_id = 2;
+  reserved 17, 18, 19, 20, 21, 22, 24;
+  oneof message {
+    PairRequest pair_request = 10;
+    PairResponse pair_response = 11;
+    ClientHello client_hello = 12;
+    ServerHello server_hello = 13;
+    EncryptedFrame encrypted_frame = 14;
+    Ping ping = 15;
+    Pong pong = 16;
+    ProtocolError protocol_error = 23;
+    // Serialized application-layer envelope (e.g. conduit.v3.AppEnvelope) carried post-handshake.
+    bytes app_payload = 30;
+  }
+}

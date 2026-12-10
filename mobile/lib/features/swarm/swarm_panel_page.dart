@@ -3,8 +3,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_scope.dart';
-import '../../gen/proto/conduit/v2/control.pb.dart';
+import '../../core/conduit_scope.dart';
+import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_scrollbar.dart';
 import '../session_detail/session_detail_page.dart';

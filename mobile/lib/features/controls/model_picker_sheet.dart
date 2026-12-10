@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../gen/proto/conduit/v2/control.pb.dart';
+import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 
@@ -920,8 +920,9 @@ class _AlwaysExpandedContextCard extends StatelessWidget {
     final input = snapshot.inputTokens.toInt();
     final cacheRead = snapshot.cacheReadTokens.toInt();
     final output = snapshot.outputTokens.toInt();
-    final reasoning =
-        snapshot.hasReasoningTokens_11 ? snapshot.reasoningTokens.toInt() : 0;
+    final reasoning = snapshot.reasoningTokensAvailable
+        ? snapshot.reasoningTokens.toInt()
+        : 0;
     final totalInputSide = input + cacheRead;
     final cacheHitPct =
         totalInputSide > 0 ? (cacheRead * 100.0 / totalInputSide) : 0.0;
@@ -1025,10 +1026,10 @@ class _AlwaysExpandedContextCard extends StatelessWidget {
                 label: '出 ${_formatTokenCount(output)}',
               ),
               _MiniStat(
-                color: snapshot.hasReasoningTokens_11
+                color: snapshot.reasoningTokensAvailable
                     ? ConduitColors.rose
                     : ConduitColors.textMuted,
-                label: snapshot.hasReasoningTokens_11
+                label: snapshot.reasoningTokensAvailable
                     ? '推 ${_formatTokenCount(reasoning)}'
                     : '推 N/A',
               ),

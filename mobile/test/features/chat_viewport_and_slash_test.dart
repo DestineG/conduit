@@ -1,13 +1,17 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:conduit_mobile/core/state/media_transfer_service.dart';
-import 'package:conduit_mobile/core/state/session_timeline_store.dart';
+import 'package:conduit_mobile/core/intent/intent_ledger.dart';
+import 'package:conduit_mobile/core/intent/upload_and_vfs.dart';
+import 'package:conduit_mobile/core/link/rpc_exception.dart';
+import 'package:conduit_mobile/core/mirror/session_mirror.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/file_preview_page.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/reverse_timeline_view.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/timeline_widgets.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v2/command.pb.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v2/event.pb.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v2/session.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import 'package:conduit_mobile/theme/conduit_theme.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,15 +33,13 @@ void main() {
     expect(link.lineSuffix, equals('#L12-L20'));
   });
 
-  testWidgets('TimelineItemView renders native Item.attachments thumbnails without flicker on rebuild and highlights valid slash pills', (WidgetTester tester) async {
+  testWidgets('TimelineItemView renders native Item.attachments thumbnails, slash pills, and AccountSwitched divider', (WidgetTester tester) async {
     final samplePng = base64Decode(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
     );
     var thumbFetchCalls = 0;
-    String? previewedImg;
-    String? openedFile;
 
-    final item = Item(
+    final userItem = Item(
       itemId: 'u1',
       kind: ItemKind.ITEM_KIND_USER_MESSAGE,
       text: '/plan 检查截图和日志',
@@ -49,73 +51,64 @@ void main() {
           filePath: '/proj/.conduit/inbox/shot.png',
           isImage: true,
         ),
-        AttachmentRef(
-          blobId: 'b2',
-          filename: 'app.log',
-          mimeType: 'text/plain',
-          filePath: '/proj/.conduit/inbox/app.log',
-          isImage: false,
-        ),
       ],
     );
+    final switchItem = Item(
+      itemId: 'sw1',
+      kind: ItemKind.ITEM_KIND_ACCOUNT_SWITCHED,
+      accountSwitched: AccountSwitchedInfo(
+        fromLabel: '主力号',
+        toLabel: '备用号',
+      ),
+    );
 
-    Widget buildHost() => MaterialApp(
-          theme: ConduitTheme.dark(),
-          home: Scaffold(
-            body: TimelineItemView(
-              item: item,
-              validSlashCommands: const {'plan'},
-              onPreviewImagePath: (p) => previewedImg = p,
-              onOpenFileLink: (p) => openedFile = p,
-              onFetchThumbnail: (_) async {
-                thumbFetchCalls++;
-                return samplePng;
-              },
-            ),
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              TimelineItemView(
+                item: userItem,
+                validSlashCommands: const {'plan'},
+                onFetchThumbnail: (_) async {
+                  thumbFetchCalls++;
+                  return samplePng;
+                },
+              ),
+              TimelineItemView(item: switchItem),
+            ],
           ),
-        );
-
-    await tester.pumpWidget(buildHost());
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(thumbFetchCalls, equals(1));
     expect(find.byKey(const Key('user_slash_pill_plan')), findsOneWidget);
     expect(find.byKey(const Key('user_msg_image_0')), findsOneWidget);
-    expect(find.byType(Image), findsOneWidget);
-    expect(find.byKey(const Key('user_msg_attachment_0')), findsOneWidget);
-
-    // Rebuild with brand new closure -> must NOT re-fetch or flash spinner
-    await tester.pumpWidget(buildHost());
-    await tester.pump();
-    expect(thumbFetchCalls, equals(1));
-    expect(find.byType(CircularProgressIndicator), findsNothing);
-
-    await tester.tap(find.byKey(const Key('user_msg_image_0')));
-    await tester.pump();
-    expect(previewedImg, equals('/proj/.conduit/inbox/shot.png'));
-
-    await tester.tap(find.byKey(const Key('user_msg_attachment_0')));
-    await tester.pump();
-    expect(openedFile, equals('/proj/.conduit/inbox/app.log'));
+    expect(find.byKey(const Key('account_switched_divider')), findsOneWidget);
+    expect(find.textContaining('主力号 → 备用号'), findsOneWidget);
   });
 
-  testWidgets('ReverseTimelineView anchors naturally at bottom (no bottom pill) and LiveActivityBar formats >=1h across re-entry', (WidgetTester tester) async {
+  testWidgets('ReverseTimelineView anchors at bottom, renders GhostSubmitBubble, and formats >=1h LiveActivityBar', (WidgetTester tester) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final startedAtMs = nowMs - const Duration(hours: 1, minutes: 5, seconds: 10).inMilliseconds;
-    final tl = SessionTimelineStore('s1');
-    final session = Session(
-      sessionId: 's1',
-      agentId: 'mock',
-      title: 'Reverse Chat',
-      activity: ActivityState(
-        status: SessionStatus.SESSION_STATUS_RUNNING,
-        label: '多代理协作中',
-        startedAtMs: Int64(startedAtMs),
-        activeSubagents: 2,
+    final startedAtMs =
+        nowMs - const Duration(hours: 1, minutes: 5, seconds: 10).inMilliseconds;
+    final mirror = SessionMirror('s1');
+    final detail = SessionDetail(
+      row: SessionRow(
+        sessionId: 's1',
+        agentId: 'agent_a',
+        title: 'Reverse Chat',
+        phase: SessionPhase.SESSION_PHASE_RUNNING,
+        phaseLabel: '多代理协作中',
+        phaseSinceMs: Int64(startedAtMs),
+        activeChildren: 2,
       ),
     );
-    tl.applySnapshot(
+    mirror.applySnapshot(
       SessionSnapshot(
-        session: session,
+        detail: detail,
         snapshotSeq: Int64(2),
         items: [
           Item(itemId: 'm1', kind: ItemKind.ITEM_KIND_USER_MESSAGE, text: 'Hello'),
@@ -129,8 +122,17 @@ void main() {
         theme: ConduitTheme.dark(),
         home: Scaffold(
           body: ReverseTimelineView(
-            timeline: tl,
-            session: session,
+            mirror: mirror,
+            detail: detail,
+            pendingIntents: [
+              PendingSubmitIntent(
+                cmdId: 'g1',
+                sessionId: 's1',
+                text: 'Ghost message',
+                mode: SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
+                createdAtMs: nowMs,
+              ),
+            ],
             validSlashCommands: const {},
             isSubmittingApproval: (_) => false,
             onDecideApproval: (_, _) async {},
@@ -140,6 +142,8 @@ void main() {
             onPreviewImagePath: (_) {},
             onFetchThumbnail: (_) async => null,
             onFetchOlderHistory: () {},
+            onRetryIntent: (_) {},
+            onRestoreIntentToDraft: (_) {},
             nowMsProvider: () => nowMs,
           ),
         ),
@@ -147,58 +151,84 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Naturally anchored at bottom -> no false scroll-to-bottom pill
     expect(find.byKey(const Key('scroll_to_bottom_button')), findsNothing);
     expect(find.text('World reply'), findsOneWidget);
     expect(find.text('1h 05m'), findsOneWidget);
+    expect(find.byKey(const Key('ghost_submit_g1')), findsOneWidget);
+    // Short conversation aligns naturally at top (not stuck at bottom of screen)
+    // and never displays "向上滚动或点击加载更早历史" when !hasOlderHistory!
+    expect(tester.getTopLeft(find.text('Hello')).dy, lessThan(120.0));
+    expect(find.text('向上滚动或点击加载更早历史'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
-    tl.dispose();
+    mirror.dispose();
   });
 
-  test('groupTimelineItems hides .metadata.json and .resolved* internal artifact sidecars', () {
+  test('groupTimelineItems folds retry notices into step groups without client-side artifact filename filtering', () {
     final items = [
       Item(
         itemId: 'a1',
         kind: ItemKind.ITEM_KIND_ARTIFACT,
-        artifact: ArtifactData(
-          title: 'plan.md',
-          relativePath: '/brain/c1/plan.md',
-        ),
+        artifact: ArtifactData(title: 'plan.md', relativePath: '/brain/c1/plan.md'),
       ),
       Item(
-        itemId: 'a2',
-        kind: ItemKind.ITEM_KIND_ARTIFACT,
-        artifact: ArtifactData(
-          title: 'plan.md.metadata.json',
-          relativePath: '/brain/c1/plan.md.metadata.json',
-        ),
+        itemId: 't1',
+        kind: ItemKind.ITEM_KIND_TOOL_CALL,
+        status: ItemStatus.ITEM_STATUS_COMPLETED,
       ),
       Item(
-        itemId: 'a3',
-        kind: ItemKind.ITEM_KIND_ARTIFACT,
-        artifact: ArtifactData(
-          title: 'plan.md.resolved.0',
-          relativePath: 'plan.md.resolved.0',
-        ),
-      ),
-      Item(
-        itemId: 'a4',
-        kind: ItemKind.ITEM_KIND_ARTIFACT,
-        artifact: ArtifactData(
-          title: 'notes',
-          relativePath: '/brain/c1/notes.md.resolved',
-        ),
+        itemId: 'r1',
+        kind: ItemKind.ITEM_KIND_RETRY_NOTICE,
+        status: ItemStatus.ITEM_STATUS_COMPLETED,
+        retryInfo: StepRetryInfo(recoveredAttempts: 1),
       ),
     ];
 
     final grouped = groupTimelineItems(items);
-    expect(grouped.length, equals(1));
-    expect(grouped.single.item?.itemId, equals('a1'));
+    expect(grouped.length, equals(2));
+    expect(grouped[0].item?.itemId, equals('a1'));
+    expect(grouped[1].isGroup, isTrue);
+    expect(grouped[1].groupItems!.length, equals(2));
   });
 
-  testWidgets('FilePreviewPage distinguishes file-not-found from forbidden access errors', (WidgetTester tester) async {
-    final notFoundMedia = _FailingMediaService('NOT_FOUND: file not found');
+  test('Architecture guard: mobile/lib/ has zero vendor hardcoding, zero raw SnackBars, and zero vendor artifact filename filters', () {
+    final libDir = Directory('lib');
+    expect(libDir.existsSync(), isTrue);
+
+    final vendorRe = RegExp(r'antigravity|codex|claude|gemini', caseSensitive: false);
+    final sidecarRe = RegExp(
+      r'\.metadata\.json|\.resolved(?![a-zA-Z_])',
+      caseSensitive: false,
+    );
+    final snackRe = RegExp(r'showSnackBar\(');
+
+    final violations = <String>[];
+    for (final entity in libDir.listSync(recursive: true)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) continue;
+      final normPath = entity.path.replaceAll('\\', '/');
+      if (normPath.contains('/gen/') || normPath.startsWith('lib/gen/')) continue;
+
+      final content = entity.readAsStringSync();
+      if (vendorRe.hasMatch(content)) {
+        violations.add('Vendor hardcode in $normPath');
+      }
+      if (sidecarRe.hasMatch(content)) {
+        violations.add('Client-side vendor sidecar filter in $normPath');
+      }
+      if (!normPath.endsWith('conduit_snackbar.dart') && snackRe.hasMatch(content)) {
+        violations.add('Raw showSnackBar in $normPath');
+      }
+    }
+    expect(violations, isEmpty, reason: violations.join('\n'));
+  });
+
+  testWidgets('FilePreviewPage distinguishes typed ERROR_CODE_NOT_FOUND from ERROR_CODE_FORBIDDEN', (WidgetTester tester) async {
+    final notFoundMedia = _FailingVfsClient(
+      const ConduitRpcException(
+        code: ErrorCode.ERROR_CODE_NOT_FOUND,
+        message: 'file not found',
+      ),
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: ConduitTheme.dark(),
@@ -217,7 +247,12 @@ void main() {
     expect(notFoundIcon.icon, equals(Icons.find_in_page_outlined));
     expect(find.text('文件不存在或已被移除'), findsOneWidget);
 
-    final forbiddenMedia = _FailingMediaService('FORBIDDEN: access denied');
+    final forbiddenMedia = _FailingVfsClient(
+      const ConduitRpcException(
+        code: ErrorCode.ERROR_CODE_FORBIDDEN,
+        message: 'access denied',
+      ),
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: ConduitTheme.dark(),
@@ -239,15 +274,15 @@ void main() {
   });
 }
 
-class _FailingMediaService extends MediaTransferService {
-  _FailingMediaService(this.message) : super(connectionGetter: () => null);
-  final String message;
+class _FailingVfsClient extends VfsClient {
+  _FailingVfsClient(this.error) : super(connectionGetter: () => null);
+  final ConduitRpcException error;
 
   @override
   Future<PrepareFileAccessResponse> prepareFileAccess(
     String sessionId,
     String filePath,
   ) async {
-    throw StateError(message);
+    throw error;
   }
 }

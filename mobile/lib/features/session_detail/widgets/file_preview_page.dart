@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/state/media_transfer_service.dart';
-import '../../../gen/proto/conduit/v2/command.pb.dart';
+import '../../../core/intent/upload_and_vfs.dart';
+import '../../../core/link/rpc_exception.dart';
+import '../../../gen/proto/conduit/v3/command.pb.dart';
+import '../../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../../../theme/conduit_theme.dart';
 import '../../../widgets/conduit_snackbar.dart';
 import 'local_preview_pages.dart';
@@ -96,31 +98,30 @@ class ParsedTimelineLink {
 }
 
 ({IconData icon, Color color, String headline}) _classifyPreviewError(
-  String rawError,
+  Object? error,
 ) {
-  final lower = rawError.toLowerCase();
-  if (lower.contains('forbidden') ||
-      lower.contains('access denied') ||
-      lower.contains('permission denied') ||
-      lower.contains('拒绝访问') ||
-      lower.contains('越权')) {
-    return (
-      icon: Icons.lock_outline_rounded,
-      color: ConduitColors.rose,
-      headline: '无权限访问该文件',
-    );
-  }
-  if (lower.contains('not_found') ||
-      lower.contains('file not found') ||
-      lower.contains('not found') ||
-      lower.contains('not accessible') ||
-      lower.contains('no such file') ||
-      lower.contains('不存在')) {
-    return (
-      icon: Icons.find_in_page_outlined,
-      color: ConduitColors.amber,
-      headline: '文件不存在或已被移除',
-    );
+  if (error is ConduitRpcException) {
+    switch (error.code) {
+      case ErrorCode.ERROR_CODE_FORBIDDEN:
+      case ErrorCode.ERROR_CODE_UNAUTHORIZED:
+        return (
+          icon: Icons.lock_outline_rounded,
+          color: ConduitColors.rose,
+          headline: '无权限访问该文件',
+        );
+      case ErrorCode.ERROR_CODE_NOT_FOUND:
+        return (
+          icon: Icons.find_in_page_outlined,
+          color: ConduitColors.amber,
+          headline: '文件不存在或已被移除',
+        );
+      default:
+        return (
+          icon: Icons.error_outline_rounded,
+          color: ConduitColors.textSecondary,
+          headline: '无法加载文件预览',
+        );
+    }
   }
   return (
     icon: Icons.error_outline_rounded,
@@ -139,7 +140,7 @@ bool _isMarkdownAccess(PrepareFileAccessResponse meta) {
 /// Shows the dark-themed File Action BottomSheet for any clicked file/artifact.
 Future<void> showFileActionBottomSheet({
   required BuildContext context,
-  required MediaTransferService media,
+  required VfsClient media,
   required String sessionId,
   required ParsedTimelineLink link,
   required ValueChanged<String> onQuoteIntoComposer,
@@ -289,7 +290,7 @@ Future<void> showFileActionBottomSheet({
 
 Future<void> downloadAndShareOrSaveFile({
   required BuildContext context,
-  required MediaTransferService media,
+  required VfsClient media,
   required String sessionId,
   required String filePath,
   PrepareFileAccessResponse? preloaded,
@@ -465,7 +466,7 @@ class FilePreviewPage extends StatefulWidget {
     this.endLine,
   });
 
-  final MediaTransferService media;
+  final VfsClient media;
   final String sessionId;
   final String filePath;
   final int? startLine;
@@ -478,6 +479,7 @@ class FilePreviewPage extends StatefulWidget {
 class _FilePreviewPageState extends State<FilePreviewPage> {
   PrepareFileAccessResponse? _meta;
   Uint8List? _imageBytes;
+  Object? _errorObj;
   String? _error;
   bool _loading = true;
   bool _showMarkdownSource = false;
@@ -491,6 +493,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
   Future<void> _load() async {
     setState(() {
       _loading = true;
+      _errorObj = null;
       _error = null;
     });
     try {
@@ -514,6 +517,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _errorObj = e;
         _error = e.toString().replaceFirst('Bad state: ', '');
         _loading = false;
       });
@@ -599,7 +603,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
       );
     }
     if (_error != null) {
-      final errInfo = _classifyPreviewError(_error!);
+      final errInfo = _classifyPreviewError(_errorObj);
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),

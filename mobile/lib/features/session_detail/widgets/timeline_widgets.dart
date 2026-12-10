@@ -4,7 +4,9 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
-import '../../../gen/proto/conduit/v2/event.pb.dart';
+import '../../../core/intent/intent_ledger.dart';
+import '../../../gen/proto/conduit/v3/command.pbenum.dart';
+import '../../../gen/proto/conduit/v3/event.pb.dart';
 import '../../../theme/conduit_theme.dart';
 import '../../../widgets/conduit_snackbar.dart';
 
@@ -100,36 +102,13 @@ class TimelineDisplayEntry {
   String get stableKey => isGroup ? groupId! : item!.itemId;
 }
 
-/// Returns true if [raw] is an internal artifact metadata/sidecar file
-/// (`*.metadata.json`, `*.resolved`, `*.resolved.*`) that should be hidden
-/// from the conversation timeline.
-bool isInternalArtifactSidecarName(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return false;
-  final normalized = trimmed.replaceAll('\\', '/');
-  final slashIdx = normalized.lastIndexOf('/');
-  final base = (slashIdx >= 0 ? normalized.substring(slashIdx + 1) : normalized)
-      .toLowerCase();
-  if (base.isEmpty) return false;
-  return base.endsWith('.metadata.json') ||
-      base.endsWith('.resolved') ||
-      base.contains('.resolved.');
-}
-
-bool isHiddenTimelineItem(Item item) {
-  if (item.kind == ItemKind.ITEM_KIND_ARTIFACT && item.hasArtifact()) {
-    return isInternalArtifactSidecarName(item.artifact.title) ||
-        isInternalArtifactSidecarName(item.artifact.relativePath);
-  }
-  return false;
-}
-
 bool _isCollapsibleStep(Item item) {
   if (item.status == ItemStatus.ITEM_STATUS_IN_PROGRESS) return false;
   switch (item.kind) {
     case ItemKind.ITEM_KIND_THINKING:
     case ItemKind.ITEM_KIND_TOOL_CALL:
     case ItemKind.ITEM_KIND_TERMINAL_OUTPUT:
+    case ItemKind.ITEM_KIND_RETRY_NOTICE:
       return true;
     default:
       return false;
@@ -159,7 +138,6 @@ List<TimelineDisplayEntry> groupTimelineItems(List<Item> items) {
   }
 
   for (final item in items) {
-    if (isHiddenTimelineItem(item)) continue;
     if (_isCollapsibleStep(item)) {
       buffer.add(item);
     } else {
@@ -354,6 +332,10 @@ class TimelineItemView extends StatelessWidget {
           item: item,
           onOpenFileLink: onOpenFileLink,
         );
+      case ItemKind.ITEM_KIND_ACCOUNT_SWITCHED:
+        return _AccountSwitchedDivider(info: item.accountSwitched);
+      case ItemKind.ITEM_KIND_RETRY_NOTICE:
+        return _RetryNoticeBlock(item: item);
       case ItemKind.ITEM_KIND_SYSTEM_NOTICE:
       default:
         return _SystemNoticeBlock(item: item);
@@ -1392,7 +1374,7 @@ class _TerminalBlockState extends State<_TerminalBlock> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                if (term.hasExitCode_4)
+                if (term.hasExitCode())
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -1465,7 +1447,7 @@ class _SubagentBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sub = item.subagent;
-    final meta = sessionStatusMeta(sub.childStatus);
+    final meta = sessionPhaseIconMeta(sub.childPhase);
 
     return InkWell(
       onTap: sub.childSessionId.isNotEmpty && onOpenSubagent != null
@@ -1702,6 +1684,217 @@ class _CodeBox extends StatelessWidget {
             fontSize: 12,
             color: ConduitColors.textSecondary,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccountSwitchedDivider extends StatelessWidget {
+  const _AccountSwitchedDivider({required this.info});
+
+  final AccountSwitchedInfo info;
+
+  @override
+  Widget build(BuildContext context) {
+    final from = info.fromLabel.isNotEmpty ? info.fromLabel : info.fromAccountId;
+    final to = info.toLabel.isNotEmpty ? info.toLabel : info.toAccountId;
+    return Container(
+      key: const Key('account_switched_divider'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: ConduitColors.cyan.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: ConduitColors.cyan.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.bolt_rounded, size: 16, color: ConduitColors.cyan),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '已切换算力账号：$from → $to（已承接上下文）',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: ConduitColors.cyan,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RetryNoticeBlock extends StatelessWidget {
+  const _RetryNoticeBlock({required this.item});
+
+  final Item item;
+
+  @override
+  Widget build(BuildContext context) {
+    final info = item.hasRetryInfo() ? item.retryInfo : null;
+    final isRetrying = info?.isRetrying == true;
+    final color = isRetrying ? ConduitColors.amber : ConduitColors.emerald;
+    final text = isRetrying
+        ? '重试中 ${info!.retryingAttempt}/${info.maxAttempts > 0 ? info.maxAttempts : "?"}'
+        : (info != null && info.recoveredAttempts > 0
+            ? '已自动重试恢复（${info.recoveredAttempts} 次）'
+            : (item.text.isNotEmpty ? item.text : '已自动重试恢复'));
+
+    return Container(
+      key: Key('retry_notice_${item.itemId}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isRetrying ? Icons.sync_rounded : Icons.check_circle_outline_rounded,
+            size: 14,
+            color: color,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Ghost bubble overlay rendered from L3 [IntentLedger] while a `SubmitInput`
+/// command is in-flight or failed (never mutating L2 mirrors optimistically).
+class GhostSubmitBubble extends StatelessWidget {
+  const GhostSubmitBubble({
+    super.key,
+    required this.intent,
+    required this.onRetry,
+    required this.onRestoreToDraft,
+  });
+
+  final PendingSubmitIntent intent;
+  final VoidCallback onRetry;
+  final VoidCallback onRestoreToDraft;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFailed = intent.state == PendingIntentState.failed;
+    final statusLabel = isFailed
+        ? '发送失败：${intent.errorMessage ?? "请重试"}'
+        : (intent.mode == SubmitInputMode.SUBMIT_INPUT_MODE_ENQUEUE
+            ? '入队中...'
+            : '发送中...');
+
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Container(
+        key: Key('ghost_submit_${intent.cmdId}'),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.84,
+        ),
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+        decoration: BoxDecoration(
+          color: isFailed
+              ? ConduitColors.rose.withValues(alpha: 0.14)
+              : ConduitColors.accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: isFailed
+                ? ConduitColors.rose.withValues(alpha: 0.5)
+                : ConduitColors.accent.withValues(alpha: 0.4),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (intent.text.trim().isNotEmpty)
+              Text(
+                intent.text,
+                style: const TextStyle(
+                  fontSize: 14,
+                  color: ConduitColors.textPrimary,
+                ),
+              ),
+            if (intent.attachments.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                '📎 ${intent.attachments.length} 个附件',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: ConduitColors.cyan,
+                ),
+              ),
+            ],
+            const SizedBox(height: 5),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!isFailed)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 5),
+                    child: SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: ConduitColors.accent,
+                      ),
+                    ),
+                  ),
+                Flexible(
+                  child: Text(
+                    statusLabel,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: isFailed
+                          ? ConduitColors.rose
+                          : ConduitColors.textSecondary,
+                    ),
+                  ),
+                ),
+                if (isFailed) ...[
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: onRetry,
+                    child: const Text(
+                      '重试',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: ConduitColors.cyan,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: onRestoreToDraft,
+                    child: const Text(
+                      '回填',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: ConduitColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
         ),
       ),
     );

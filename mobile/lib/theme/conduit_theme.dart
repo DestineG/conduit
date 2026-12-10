@@ -1,9 +1,9 @@
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../gen/proto/conduit/v2/approval.pbenum.dart';
-import '../gen/proto/conduit/v2/session.pbenum.dart';
-import '../core/transport/conduit_connection.dart';
+import '../core/link/conduit_connection.dart';
+import '../gen/proto/conduit/v3/approval.pbenum.dart';
+import '../gen/proto/conduit/v3/session.pbenum.dart';
 
 /// Dark developer-tool design tokens for Conduit Mobile.
 class ConduitColors {
@@ -276,54 +276,43 @@ class ConduitTheme {
   }
 }
 
-/// Visual metadata for [SessionStatus].
-({String label, Color color, IconData icon}) sessionStatusMeta(
-  SessionStatus status,
+/// Visual metadata for [SessionPhase].
+({String label, Color color, IconData icon}) sessionPhaseIconMeta(
+  SessionPhase phase,
 ) {
-  switch (status) {
-    case SessionStatus.SESSION_STATUS_WAITING_APPROVAL:
+  switch (phase) {
+    case SessionPhase.SESSION_PHASE_WAITING_APPROVAL:
       return (
         label: '等待审批',
         color: ConduitColors.amber,
         icon: Icons.gpp_maybe_rounded,
       );
-    case SessionStatus.SESSION_STATUS_RUNNING:
+    case SessionPhase.SESSION_PHASE_STARTING:
+    case SessionPhase.SESSION_PHASE_RUNNING:
       return (
         label: '运行中',
         color: ConduitColors.emerald,
         icon: Icons.bolt_rounded,
       );
-    case SessionStatus.SESSION_STATUS_WAITING_INPUT:
+    case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
+      return (
+        label: '后台运行',
+        color: ConduitColors.violet,
+        icon: Icons.auto_awesome_rounded,
+      );
+    case SessionPhase.SESSION_PHASE_WAITING_INPUT:
       return (
         label: '等待输入',
         color: ConduitColors.cyan,
         icon: Icons.chat_bubble_outline_rounded,
       );
-    case SessionStatus.SESSION_STATUS_ERROR:
+    case SessionPhase.SESSION_PHASE_BLOCKED:
       return (
-        label: '错误',
+        label: '已阻塞',
         color: ConduitColors.rose,
         icon: Icons.error_outline_rounded,
       );
-    case SessionStatus.SESSION_STATUS_PAUSED:
-      return (
-        label: '已暂停',
-        color: ConduitColors.violet,
-        icon: Icons.pause_circle_outline_rounded,
-      );
-    case SessionStatus.SESSION_STATUS_COMPLETED:
-      return (
-        label: '已完成',
-        color: ConduitColors.accent,
-        icon: Icons.check_circle_outline_rounded,
-      );
-    case SessionStatus.SESSION_STATUS_CANCELLED:
-      return (
-        label: '已取消',
-        color: ConduitColors.textMuted,
-        icon: Icons.cancel_outlined,
-      );
-    case SessionStatus.SESSION_STATUS_IDLE:
+    case SessionPhase.SESSION_PHASE_IDLE:
     default:
       return (
         label: '空闲',

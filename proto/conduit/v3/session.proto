@@ -1,0 +1,317 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/account.proto";
+import "conduit/v3/control.proto";
+
+// SessionPhase is a pure kernel-derived lifecycle state:
+//   f(active_turn, open_runs, pending_approvals, pending_input_count, account_block).
+// Priority: BLOCKED > WAITING_APPROVAL (pending_approval_count>0) > WAITING_INPUT
+// (pending_input_count>0, e.g. Codex requestUserInput / user question) > STARTING >
+// RUNNING > RUNNING_BACKGROUND > IDLE.
+// Drivers MUST NEVER write SessionPhase directly. ERROR is an orthogonal AttentionFlag, not a phase.
+enum SessionPhase {
+  SESSION_PHASE_UNSPECIFIED = 0;
+  SESSION_PHASE_IDLE = 1;
+  SESSION_PHASE_STARTING = 2;
+  SESSION_PHASE_RUNNING = 3;
+  SESSION_PHASE_RUNNING_BACKGROUND = 4;
+  SESSION_PHASE_WAITING_APPROVAL = 5;
+  SESSION_PHASE_WAITING_INPUT = 6;
+  SESSION_PHASE_BLOCKED = 7;
+}
+
+// AttentionFlag defines bitmask values carried in SessionRow.attention_flags,
+// orthogonal to SessionPhase so error/paused states never deadlock queue dispatch.
+enum AttentionFlag {
+  ATTENTION_FLAG_UNSPECIFIED = 0;
+  ATTENTION_FLAG_APPROVAL = 1;
+  ATTENTION_FLAG_ERROR = 2;
+  ATTENTION_FLAG_QUOTA = 4;
+  ATTENTION_FLAG_QUEUE_PAUSED = 8;
+  ATTENTION_FLAG_NEEDS_CONFIRM = 16;
+  ATTENTION_FLAG_AUTH_REQUIRED = 32;
+}
+
+// DirectorySection is the authoritative server-computed section bucket for SessionRow.
+// Clients render sections declaratively with zero client-side grouping heuristics.
+enum DirectorySection {
+  DIRECTORY_SECTION_UNSPECIFIED = 0;
+  DIRECTORY_SECTION_ATTENTION = 1;
+  DIRECTORY_SECTION_PINNED = 2;
+  DIRECTORY_SECTION_WORKSPACE = 3;
+  DIRECTORY_SECTION_UNSCOPED = 4;
+  DIRECTORY_SECTION_BACKGROUND = 5;
+  DIRECTORY_SECTION_READONLY = 6;
+}
+
+// SessionOrigin distinguishes gateway-managed sessions from attached desktop/IDE sessions.
+enum SessionOrigin {
+  SESSION_ORIGIN_UNSPECIFIED = 0;
+  SESSION_ORIGIN_MANAGED = 1;
+  SESSION_ORIGIN_ATTACHED = 2;
+}
+
+// SessionKind classifies the structural role of a session for lineage and navigation.
+enum SessionKind {
+  SESSION_KIND_UNSPECIFIED = 0;
+  SESSION_KIND_USER = 1;
+  SESSION_KIND_BACKGROUND = 2;
+  SESSION_KIND_BRANCH = 3;
+  SESSION_KIND_SUBAGENT = 4;
+}
+
+// WorkspaceKind classifies a normalized gateway workspace anchor.
+enum WorkspaceKind {
+  WORKSPACE_KIND_UNSPECIFIED = 0;
+  WORKSPACE_KIND_GIT = 1;
+  WORKSPACE_KIND_DIR = 2;
+  WORKSPACE_KIND_VIRTUAL = 3;
+}
+
+// ApprovalCapability describes how interactive approvals are bridged for a driver or session.
+enum ApprovalCapability {
+  APPROVAL_CAPABILITY_UNSPECIFIED = 0;
+  APPROVAL_CAPABILITY_NONE = 1;
+  APPROVAL_CAPABILITY_NATIVE_RPC = 2;
+  APPROVAL_CAPABILITY_HOOK = 3;
+  APPROVAL_CAPABILITY_PTY_HEURISTIC = 4;
+}
+
+// StreamingGranularity advertises the finest real-time event cadence a driver emits.
+enum StreamingGranularity {
+  STREAMING_GRANULARITY_UNSPECIFIED = 0;
+  STREAMING_GRANULARITY_TURN = 1;
+  STREAMING_GRANULARITY_STEP = 2;
+  STREAMING_GRANULARITY_BLOCK = 3;
+  STREAMING_GRANULARITY_TOKEN = 4;
+}
+
+// InterruptCapability describes how mid-turn cancellation is supported.
+enum InterruptCapability {
+  INTERRUPT_CAPABILITY_UNSPECIFIED = 0;
+  INTERRUPT_CAPABILITY_NONE = 1;
+  INTERRUPT_CAPABILITY_GRACEFUL_RPC = 2;
+  INTERRUPT_CAPABILITY_SIGINT = 3;
+}
+
+// RunKind classifies an independently tracked execution run bound to a session.
+enum RunKind {
+  RUN_KIND_UNSPECIFIED = 0;
+  // External turn initiated directly in an attached desktop GUI.
+  RUN_KIND_EXTERNAL_TURN = 1;
+  RUN_KIND_SUBAGENT = 2;
+  RUN_KIND_SWARM_MEMBER = 3;
+  RUN_KIND_BACKGROUND_TASK = 4;
+  RUN_KIND_BRANCH = 5;
+}
+
+// RunState tracks the lease-managed lifecycle of one RunInfo record.
+enum RunState {
+  RUN_STATE_UNSPECIFIED = 0;
+  RUN_STATE_OPEN = 1;
+  RUN_STATE_CLOSED = 2;
+  RUN_STATE_FAILED = 3;
+  RUN_STATE_STALE = 4;
+}
+
+// SwitchAccountMode controls whether an in-session account switch waits for the
+// current turn boundary or interrupts the active turn immediately.
+enum SwitchAccountMode {
+  SWITCH_ACCOUNT_MODE_UNSPECIFIED = 0;
+  SWITCH_ACCOUNT_MODE_AFTER_CURRENT = 1;
+  SWITCH_ACCOUNT_MODE_INTERRUPT = 2;
+}
+
+// Capabilities declares what features a driver or specific session genuinely supports.
+// Clients MUST gate controls purely from Capabilities and ControlScope (zero vendor checks).
+message Capabilities {
+  ApprovalCapability interactive_approval = 1;
+  bool approval_arg_overwrite = 2;
+  StreamingGranularity streaming_granularity = 3;
+  bool structured_diff = 4;
+  bool subagent_graph = 5;
+  bool artifacts = 6;
+  InterruptCapability interrupt = 7;
+  bool steer = 8;
+  bool send_message = 9;
+  bool create_session = 10;
+  bool attach_existing_desktop_session = 11;
+  bool raw_terminal = 12;
+  bool history_pagination = 13;
+  bool message_queue = 14;
+  bool file_access = 15;
+  bool automations = 16;
+  bool can_rename_session = 17;
+  bool can_pin_session = 18;
+  bool can_archive_session = 19;
+  bool can_delete_session = 20;
+  ControlScope model_scope = 21;
+  ControlScope slash_command_scope = 22;
+  ControlScope permission_scope = 23;
+  repeated string supported_attachments = 24;
+  AccountSwitchMode account_switch_mode = 25;
+  bool device_code_login = 26;
+  bool api_key_profile = 27;
+  bool oauth_home_profile = 28;
+  // Strictly reserved for true single-vendor experimental extensions; never for core features.
+  repeated string vendor_extensions = 29;
+}
+
+// AgentRow describes one backend code agent driver registered in the gateway.
+message AgentRow {
+  string agent_id = 1;
+  string display_name = 2;
+  string version = 3;
+  bool available = 4;
+  string unavailable_reason = 5;
+  string default_account_id = 6;
+  bool auto_failover = 7;
+  Capabilities default_capabilities = 8;
+}
+
+// WorkspaceRow is the normalized cross-agent project/repository anchor owned by the gateway.
+message WorkspaceRow {
+  string workspace_id = 1;
+  string display_name = 2;
+  string root_display = 3;
+  WorkspaceKind kind = 4;
+  string git_branch = 5;
+  string sort_key = 6;
+  int32 running_count = 7;
+  int32 attention_count = 8;
+  int32 session_count = 9;
+  bool hidden = 10;
+}
+
+// RunInfo describes one active or recently completed background/subagent/external run on a session.
+message RunInfo {
+  string run_id = 1;
+  string session_id = 2;
+  RunKind kind = 3;
+  RunState state = 4;
+  string label = 5;
+  string child_session_id = 6;
+  int64 opened_at_ms = 7;
+  int64 last_seen_at_ms = 8;
+  int64 closed_at_ms = 9;
+}
+
+// PendingAccountSwitch indicates an account switch scheduled for the next turn boundary.
+message PendingAccountSwitch {
+  string target_account_id = 1;
+  string target_account_label = 2;
+  SwitchAccountMode mode = 3;
+  int64 requested_at_ms = 4;
+}
+
+// HistoryWindow tracks upward pagination availability for cold historical transcript pages.
+message HistoryWindow {
+  bool has_older = 1;
+  string oldest_cursor = 2;
+}
+
+// CollaborationSummary holds parent/branch/subagent lineage pointers without untyped JSON bags.
+message CollaborationSummary {
+  bool has_subagent_graph = 1;
+  int32 branch_count = 2;
+  string parent_session_id = 3;
+  string root_session_id = 4;
+  string parent_title = 5;
+}
+
+// UsageMetrics captures cumulative token and cost accounting on a session.
+message UsageMetrics {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 cached_input_tokens = 3;
+  int64 reasoning_tokens = 4;
+  double estimated_cost_usd = 5;
+}
+
+// SessionRow is the compact (~200B) directory projection card streamed via DirectorySnapshot /
+// DirectoryPatch. Heavy fields (Capabilities, ActiveSettings, Runs) are intentionally excluded
+// and delivered only inside SessionDetail on AttachSession.
+message SessionRow {
+  string session_id = 1;
+  string workspace_id = 2;
+  string workspace_name = 3;
+  string agent_id = 4;
+  string account_id = 5;
+  string account_label = 6;
+  string title = 7;
+  SessionPhase phase = 8;
+  string phase_label = 9;
+  int64 phase_since_ms = 10;
+  uint32 attention_flags = 11;
+  string attention_summary = 12;
+  int32 pending_approval_count = 13;
+  int32 queue_count = 14;
+  bool queue_paused = 15;
+  int32 active_children = 16;
+  int32 active_runs = 17;
+  string active_model_label = 18;
+  bool has_draft = 19;
+  bool pinned = 20;
+  bool starred = 21;
+  bool archived = 22;
+  SessionKind kind = 23;
+  SessionOrigin origin = 24;
+  string parent_session_id = 25;
+  int32 branch_count = 26;
+  DirectorySection section = 27;
+  bool visible_in_main = 28;
+  string sort_key = 29;
+  int64 created_at_ms = 30;
+  // Updated ONLY on turn boundaries or new user-visible Items (1s coalesced; NEVER per ItemDelta).
+  int64 updated_at_ms = 31;
+  int32 pending_input_count = 32;
+}
+
+// SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,
+// SessionSnapshot, and incremental SessionDetailPatch frames.
+message SessionDetail {
+  SessionRow row = 1;
+  string native_id = 2;
+  Capabilities capabilities = 3;
+  string readonly_hint = 4;
+  SessionConfig config = 5;
+  PendingAccountSwitch pending_account_switch = 6;
+  repeated RunInfo runs = 7;
+  HistoryWindow history = 8;
+  CollaborationSummary collaboration = 9;
+  UsageMetrics usage = 10;
+  ContextUsageSnapshot context_usage = 11;
+  repeated string tags = 12;
+  AccountSwitchSuggestion account_switch_suggestion = 13;
+  uint64 head_seq = 14;
+}
+
+// AutomationKind distinguishes scheduled one-shot/recurring automations from long-lived daemons.
+enum AutomationKind {
+  AUTOMATION_KIND_UNSPECIFIED = 0;
+  AUTOMATION_KIND_SCHEDULE = 1;
+  AUTOMATION_KIND_DAEMON = 2;
+}
+
+// AutomationJob describes a read-only or safely triggerable host-level automation/sidecar item.
+message AutomationJob {
+  string id = 1;
+  string agent_id = 2;
+  string name = 3;
+  string description = 4;
+  AutomationKind kind = 5;
+  string schedule_text = 6;
+  string prompt = 7;
+  string model = 8;
+  string restart_policy = 9;
+  bool can_run_now = 10;
+  bool can_toggle = 11;
+  bool protected = 12;
+  string last_run_session_id = 13;
+  SessionPhase last_run_phase = 14;
+  int64 last_run_at_ms = 15;
+}

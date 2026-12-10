@@ -1,0 +1,221 @@
+package model
+
+// Fact is an immutable observation emitted by a driver or internal timer and fed
+// into the kernel's pure Reduce function. Drivers NEVER mutate SessionPhase directly.
+type Fact interface {
+	factMarker()
+	SessionID() string
+	TimestampMs() int64
+}
+
+type FactMeta struct {
+	SID  string
+	TsMs int64
+}
+
+func (m FactMeta) SessionID() string  { return m.SID }
+func (m FactMeta) TimestampMs() int64 { return m.TsMs }
+
+type FactSessionDiscovered struct {
+	FactMeta
+	AgentID         string
+	AccountID       string
+	NativeID        string
+	Title                string
+	WorkspaceRoot        string
+	VirtualWorkspaceID   string
+	VirtualWorkspaceName string
+	AuthorizedRoots      []string
+	Origin          SessionOrigin
+	Kind            SessionKind
+	ParentNativeID  string
+	ForkedFromID    string
+	ParentTitle     string
+	Model           *ModelSelection
+	Capabilities    *Capabilities
+	ReadonlyHint    string
+	CreatedAtMs     int64
+	UpdatedAtMs     int64
+	HasOlderHistory bool
+	OldestCursor    string
+	AccountScoped   *bool
+}
+
+func (FactSessionDiscovered) factMarker() {}
+
+type FactTurnStarted struct {
+	FactMeta
+	TurnID          string
+	NativeTurnID    string
+	ClientTurnToken string
+	AccountID       string
+	PromptPreview   string
+}
+
+func (FactTurnStarted) factMarker() {}
+
+type FactTurnCompleted struct {
+	FactMeta
+	TurnID       string
+	NativeTurnID string
+	Outcome      string // "completed", "failed", "cancelled", "quota_exhausted", "auth_required"
+	ErrorClass   string // "", "transient", "quota", "auth", "scope", "fatal"
+	ErrorMessage string
+	Usage        *UsageMetrics
+}
+
+func (FactTurnCompleted) factMarker() {}
+
+type FactItemUpsert struct {
+	FactMeta
+	Item Item
+}
+
+func (FactItemUpsert) factMarker() {}
+
+type FactItemDelta struct {
+	FactMeta
+	TurnID        string
+	StepID        string
+	ItemID        string
+	Kind          ItemKind
+	TextDelta     string
+	TerminalChunk string
+}
+
+func (FactItemDelta) factMarker() {}
+
+type FactAttemptFailed struct {
+	FactMeta
+	TurnID       string
+	StepID       string
+	ItemID       string
+	Attempt      int32
+	MaxAttempts  int32
+	ErrorMessage string
+}
+
+func (FactAttemptFailed) factMarker() {}
+
+type FactRunHeartbeat struct {
+	FactMeta
+	RunID          string
+	Kind           RunKind
+	Source         RunSource
+	Label          string
+	ChildSessionID string
+	LeaseMs        int64
+}
+
+func (FactRunHeartbeat) factMarker() {}
+
+type FactRunClosed struct {
+	FactMeta
+	RunID  string
+	Source RunSource
+	Failed bool
+}
+
+func (FactRunClosed) factMarker() {}
+
+type FactApprovalRequested struct {
+	FactMeta
+	Approval Approval
+}
+
+func (FactApprovalRequested) factMarker() {}
+
+type FactApprovalResolved struct {
+	FactMeta
+	Approval Approval
+}
+
+func (FactApprovalResolved) factMarker() {}
+
+// FactInputRequested / FactInputResolved drive SESSION_PHASE_WAITING_INPUT
+// (e.g. Codex requestUserInput or AGY interactive user question).
+type FactInputRequested struct {
+	FactMeta
+	RequestID string
+	TurnID    string
+	Prompt    string
+}
+
+func (FactInputRequested) factMarker() {}
+
+type FactInputResolved struct {
+	FactMeta
+	RequestID string
+}
+
+func (FactInputResolved) factMarker() {}
+
+type FactUsageObserved struct {
+	FactMeta
+	AgentID         string
+	AccountID       string
+	TurnID          string
+	ModelID         string
+	ModelLabel      string
+	ModelGroup      string
+	InputTokens     int64
+	CacheReadTokens int64
+	OutputTokens    int64
+	ReasoningTokens int64
+	Calls           int64
+}
+
+func (FactUsageObserved) factMarker() {}
+
+type FactContextUsageUpdated struct {
+	FactMeta
+	Usage ContextUsage
+}
+
+func (FactContextUsageUpdated) factMarker() {}
+
+type FactQuotaUpdated struct {
+	FactMeta
+	AgentID   string
+	AccountID string
+	Windows   []QuotaWindow
+	AsOfMs    int64
+	Stale     bool
+}
+
+func (FactQuotaUpdated) factMarker() {}
+
+type FactAccountStatusChanged struct {
+	FactMeta
+	AgentID      string
+	AccountID    string
+	State        AccountState
+	Reason       string
+	Plan         string
+	IdentityHint string
+}
+
+func (FactAccountStatusChanged) factMarker() {}
+
+type FactSubagentGraphUpdated struct {
+	FactMeta
+	Graph SubagentGraph
+}
+
+func (FactSubagentGraphUpdated) factMarker() {}
+
+type FactCapabilitiesUpdated struct {
+	FactMeta
+	Capabilities Capabilities
+	ReadonlyHint string
+}
+
+func (FactCapabilitiesUpdated) factMarker() {}
+
+type FactExtensionEvent struct {
+	FactMeta
+	TurnID    string
+	Extension ExtensionPayload
+}
+
+func (FactExtensionEvent) factMarker() {}

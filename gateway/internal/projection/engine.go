@@ -1,0 +1,599 @@
+package projection
+
+import (
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
+)
+
+const (
+	DefaultCoalesceWindow = 1 * time.Second
+	DefaultLogRetention   = 2000
+)
+
+type HostSubscriber struct {
+	ID   string
+	Ch   chan model.HostDelta
+	done chan struct{}
+	once sync.Once
+}
+
+func (s *HostSubscriber) Close() {
+	s.once.Do(func() { close(s.done) })
+}
+
+func (s *HostSubscriber) Done() <-chan struct{} { return s.done }
+
+func (s *HostSubscriber) TrySend(d model.HostDelta) {
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+	select {
+	case s.Ch <- d:
+	case <-s.done:
+	default:
+		// Slow subscriber: drop oldest or let client resync on reconnect.
+	}
+}
+
+// Engine owns the durable (host_epoch, rev) projection_log, 6-section directory computation,
+// 1s SessionRow coalescing (D10: ItemDelta never writes projection_log), and HostSummary.
+type Engine struct {
+	st        *store.Store
+	hostEpoch string
+	coalesce  time.Duration
+
+	mu              sync.Mutex
+	rev             uint64
+	sessions        map[string]model.SessionRow
+	workspaces      map[string]model.Workspace
+	accounts        map[string]model.Account
+	agents          map[string]model.AgentInfo
+	automations     []model.AutomationJob
+	accountBriefsFn func([]model.Account) []model.AccountBrief
+
+	// Coalesced pending directory changes flushed at most once per coalesce window (1s)
+	// unless an urgent transition (phase/attention/delete) flushes immediately.
+	pendingUpserts map[string]model.SessionRow
+	pendingRemoves map[string]bool
+	flushTimer     *time.Timer
+
+	subs   map[string]*HostSubscriber
+	stopCh chan struct{}
+}
+
+func NewEngine(st *store.Store, coalesce time.Duration, briefsFn func([]model.Account) []model.AccountBrief) (*Engine, error) {
+	ep, err := st.HostEpoch()
+	if err != nil {
+		return nil, err
+	}
+	rev, err := st.LatestProjectionRev(ep)
+	if err != nil {
+		return nil, err
+	}
+	if coalesce <= 0 {
+		coalesce = DefaultCoalesceWindow
+	}
+	e := &Engine{
+		st:              st,
+		hostEpoch:       ep,
+		coalesce:        coalesce,
+		rev:             rev,
+		sessions:        make(map[string]model.SessionRow),
+		workspaces:      make(map[string]model.Workspace),
+		accounts:        make(map[string]model.Account),
+		agents:          make(map[string]model.AgentInfo),
+		accountBriefsFn: briefsFn,
+		pendingUpserts:  make(map[string]model.SessionRow),
+		pendingRemoves:  make(map[string]bool),
+		subs:            make(map[string]*HostSubscriber),
+		stopCh:          make(chan struct{}),
+	}
+	return e, nil
+}
+
+func (e *Engine) Close() {
+	e.mu.Lock()
+	if e.flushTimer != nil {
+		e.flushTimer.Stop()
+	}
+	for id, sub := range e.subs {
+		sub.Close()
+		delete(e.subs, id)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) HostEpoch() string { return e.hostEpoch }
+
+func (e *Engine) CurrentRev() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.rev
+}
+
+func (e *Engine) Subscribe(id string) *HostSubscriber {
+	sub := &HostSubscriber{
+		ID:   id,
+		Ch:   make(chan model.HostDelta, 128),
+		done: make(chan struct{}),
+	}
+	e.mu.Lock()
+	e.subs[id] = sub
+	e.mu.Unlock()
+	return sub
+}
+
+func (e *Engine) Unsubscribe(id string) {
+	e.mu.Lock()
+	sub, ok := e.subs[id]
+	if ok {
+		delete(e.subs, id)
+	}
+	e.mu.Unlock()
+	if ok {
+		sub.Close()
+	}
+}
+
+// ComputeSection deterministically assigns the authoritative DirectorySection, VisibleInMain,
+// and SortKey for a SessionRow (zero client-side heuristics).
+func ComputeSection(row *model.SessionRow, canSend bool) {
+	isAttention := row.Phase.IsBusy() ||
+		row.AttentionFlags != model.AttentionNone ||
+		row.PendingApprovalCount > 0 ||
+		row.PendingInputCount > 0
+	isBgOrChild := row.Kind == model.SessionKindBackground ||
+		row.Kind == model.SessionKindSubagent ||
+		row.Kind == model.SessionKindBranch
+
+	switch {
+	case isAttention:
+		row.Section = model.DirectorySectionAttention
+		row.VisibleInMain = !row.Archived
+	case isBgOrChild:
+		row.Section = model.DirectorySectionBackground
+		row.VisibleInMain = false
+	case row.Pinned && !row.Archived:
+		row.Section = model.DirectorySectionPinned
+		row.VisibleInMain = true
+	case !canSend:
+		row.Section = model.DirectorySectionReadonly
+		row.VisibleInMain = !row.Archived
+	case row.WorkspaceID != "":
+		row.Section = model.DirectorySectionWorkspace
+		row.VisibleInMain = !row.Archived
+	default:
+		row.Section = model.DirectorySectionUnscoped
+		row.VisibleInMain = !row.Archived
+	}
+
+	// SortKey: descending updated_at_ms within section (lexicographically sortable).
+	invTs := int64(9999999999999) - row.UpdatedAtMs
+	if invTs < 0 {
+		invTs = 0
+	}
+	row.SortKey = fmt.Sprintf("%d:%013d:%s", int32(row.Section), invTs, row.SessionID)
+}
+
+func (e *Engine) SetWorkspace(w model.Workspace) {
+	e.mu.Lock()
+	e.workspaces[w.WorkspaceID] = w
+	e.mu.Unlock()
+}
+
+func (e *Engine) SetAgent(a model.AgentInfo) uint64 {
+	e.mu.Lock()
+	e.agents[a.AgentID] = a
+	delta := e.appendLocked(model.HostDelta{
+		Kind:   model.HostDeltaAgents,
+		Agents: &model.AgentsPatch{UpsertedAgents: []model.AgentInfo{a}},
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	return delta.Rev
+}
+
+func (e *Engine) SetAccounts(upserted []model.Account, removed []string) uint64 {
+	e.mu.Lock()
+	for _, a := range upserted {
+		e.accounts[a.AccountID] = a
+	}
+	for _, id := range removed {
+		delete(e.accounts, id)
+	}
+	delta := e.appendLocked(model.HostDelta{
+		Kind: model.HostDeltaAccounts,
+		Accounts: &model.AccountsPatch{
+			UpsertedAccounts:  upserted,
+			RemovedAccountIDs: removed,
+		},
+	})
+	sumDelta := e.appendLocked(model.HostDelta{
+		Kind:    model.HostDeltaSummary,
+		Summary: e.buildSummaryLocked(),
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	e.broadcast(sumDelta)
+	return sumDelta.Rev
+}
+
+func (e *Engine) SetAutomations(jobs []model.AutomationJob) {
+	e.mu.Lock()
+	e.automations = append([]model.AutomationJob(nil), jobs...)
+	e.mu.Unlock()
+}
+
+// UpsertSessionRow updates a SessionRow in the projection. If immediate is true
+// (e.g. phase transition, approval, annotation, user submit), it flushes immediately;
+// otherwise it coalesces within the 1s window to prevent write amplification.
+func (e *Engine) UpsertSessionRow(row model.SessionRow, canSend bool, immediate bool) uint64 {
+	ComputeSection(&row, canSend)
+	e.mu.Lock()
+	e.sessions[row.SessionID] = row
+	delete(e.pendingRemoves, row.SessionID)
+	e.pendingUpserts[row.SessionID] = row
+	if immediate {
+		deltas := e.flushDirectoryLocked()
+		rev := e.rev
+		e.mu.Unlock()
+		for _, d := range deltas {
+			e.broadcast(d)
+		}
+		return rev
+	}
+	if e.flushTimer == nil {
+		e.flushTimer = time.AfterFunc(e.coalesce, e.flushCoalesced)
+	}
+	rev := e.rev
+	e.mu.Unlock()
+	return rev
+}
+
+func (e *Engine) RemoveSessionRow(sessionID string) uint64 {
+	e.mu.Lock()
+	delete(e.sessions, sessionID)
+	delete(e.pendingUpserts, sessionID)
+	e.pendingRemoves[sessionID] = true
+	deltas := e.flushDirectoryLocked()
+	rev := e.rev
+	e.mu.Unlock()
+	for _, d := range deltas {
+		e.broadcast(d)
+	}
+	return rev
+}
+
+func (e *Engine) flushCoalesced() {
+	e.mu.Lock()
+	e.flushTimer = nil
+	deltas := e.flushDirectoryLocked()
+	e.mu.Unlock()
+	for _, d := range deltas {
+		e.broadcast(d)
+	}
+}
+
+func (e *Engine) flushDirectoryLocked() []model.HostDelta {
+	if len(e.pendingUpserts) == 0 && len(e.pendingRemoves) == 0 {
+		return nil
+	}
+	upserts := make([]model.SessionRow, 0, len(e.pendingUpserts))
+	for _, r := range e.pendingUpserts {
+		upserts = append(upserts, r)
+	}
+	removes := make([]string, 0, len(e.pendingRemoves))
+	for id := range e.pendingRemoves {
+		removes = append(removes, id)
+	}
+	e.pendingUpserts = make(map[string]model.SessionRow)
+	e.pendingRemoves = make(map[string]bool)
+
+	wsList := e.recomputeWorkspacesLocked()
+	dirDelta := e.appendLocked(model.HostDelta{
+		Kind: model.HostDeltaDirectory,
+		Directory: &model.DirectoryPatch{
+			UpsertedSessions:   upserts,
+			RemovedSessionIDs:  removes,
+			UpsertedWorkspaces: wsList,
+		},
+	})
+	sumDelta := e.appendLocked(model.HostDelta{
+		Kind:    model.HostDeltaSummary,
+		Summary: e.buildSummaryLocked(),
+	})
+	return []model.HostDelta{dirDelta, sumDelta}
+}
+
+func (e *Engine) PublishNotification(n model.HostNotification) uint64 {
+	_ = e.st.SaveNotification(&n)
+	e.mu.Lock()
+	delta := e.appendLocked(model.HostDelta{
+		Kind:         model.HostDeltaNotification,
+		Notification: &n,
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	return delta.Rev
+}
+
+func (e *Engine) PublishNotificationAcked(ack model.NotificationAcked) uint64 {
+	e.mu.Lock()
+	delta := e.appendLocked(model.HostDelta{
+		Kind:              model.HostDeltaNotificationAcked,
+		NotificationAcked: &ack,
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	return delta.Rev
+}
+
+func (e *Engine) PublishAccountLogin(ch model.AccountLoginChallenge) uint64 {
+	e.mu.Lock()
+	delta := e.appendLocked(model.HostDelta{
+		Kind:         model.HostDeltaAccountLogin,
+		AccountLogin: &ch,
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	return delta.Rev
+}
+
+func (e *Engine) PublishApproval(ap model.ApprovalUpdated) uint64 {
+	e.mu.Lock()
+	delta := e.appendLocked(model.HostDelta{
+		Kind:     model.HostDeltaApproval,
+		Approval: &ap,
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	return delta.Rev
+}
+
+func (e *Engine) PublishSubagentGraph(g model.SubagentGraph) uint64 {
+	e.mu.Lock()
+	delta := e.appendLocked(model.HostDelta{
+		Kind:          model.HostDeltaSubagentGraph,
+		SubagentGraph: &g,
+	})
+	e.mu.Unlock()
+	e.broadcast(delta)
+	return delta.Rev
+}
+
+func (e *Engine) Snapshot(includeArchived bool) model.DirectorySnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	wsList := e.recomputeWorkspacesLocked()
+
+	sessions := make([]model.SessionRow, 0, len(e.sessions))
+	for _, r := range e.sessions {
+		if !includeArchived && r.Archived {
+			continue
+		}
+		sessions = append(sessions, r)
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].SortKey < sessions[j].SortKey })
+
+	accounts := make([]model.Account, 0, len(e.accounts))
+	for _, a := range e.accounts {
+		accounts = append(accounts, a)
+	}
+	sort.Slice(accounts, func(i, j int) bool { return accounts[i].AccountID < accounts[j].AccountID })
+
+	agents := make([]model.AgentInfo, 0, len(e.agents))
+	for _, ag := range e.agents {
+		agents = append(agents, ag)
+	}
+	sort.Slice(agents, func(i, j int) bool { return agents[i].AgentID < agents[j].AgentID })
+
+	unread, _ := e.st.ListUnreadNotifications(50)
+	return model.DirectorySnapshot{
+		HostEpoch:           e.hostEpoch,
+		Rev:                 e.rev,
+		Sessions:            sessions,
+		Workspaces:          wsList,
+		Accounts:            accounts,
+		Agents:              agents,
+		Summary:             *e.buildSummaryLocked(),
+		UnreadNotifications: unread,
+		Automations:         append([]model.AutomationJob(nil), e.automations...),
+		GeneratedAtMs:       time.Now().UnixMilli(),
+	}
+}
+
+// Resume returns incremental HostDeltas after (clientEpoch, afterRev), or [ResyncRequired, DirectorySnapshot]
+// when the epoch changed or afterRev fell out of retention.
+func (e *Engine) Resume(clientEpoch string, afterRev uint64, includeArchived bool) []model.HostDelta {
+	now := time.Now().UnixMilli()
+	curRev := e.CurrentRev()
+
+	needSnapshot := clientEpoch == "" || clientEpoch != e.hostEpoch || afterRev == 0 || afterRev > curRev
+	if !needSnapshot && afterRev < curRev {
+		minRev, err := e.st.MinProjectionRev(e.hostEpoch)
+		if err != nil || (minRev > 0 && afterRev+1 < minRev) {
+			needSnapshot = true
+		}
+	}
+
+	if needSnapshot {
+		snap := e.Snapshot(includeArchived)
+		out := make([]model.HostDelta, 0, 2)
+		if clientEpoch != "" && clientEpoch != e.hostEpoch {
+			out = append(out, model.HostDelta{
+				HostEpoch: e.hostEpoch,
+				Rev:       snap.Rev,
+				TsMs:      now,
+				Kind:      model.HostDeltaResync,
+				Resync: &model.ResyncRequired{
+					HostEpoch:  e.hostEpoch,
+					CurrentRev: snap.Rev,
+					Reason:     "host_epoch changed",
+				},
+			})
+		}
+		out = append(out, model.HostDelta{
+			HostEpoch:         e.hostEpoch,
+			Rev:               snap.Rev,
+			TsMs:              now,
+			Kind:              model.HostDeltaDirectorySnapshot,
+			DirectorySnapshot: &snap,
+		})
+		return out
+	}
+
+	if afterRev == curRev {
+		return nil
+	}
+	deltas, err := e.st.ListProjectionDeltasAfter(e.hostEpoch, afterRev, 500)
+	if err != nil {
+		snap := e.Snapshot(includeArchived)
+		return []model.HostDelta{{
+			HostEpoch:         e.hostEpoch,
+			Rev:               snap.Rev,
+			TsMs:              now,
+			Kind:              model.HostDeltaDirectorySnapshot,
+			DirectorySnapshot: &snap,
+		}}
+	}
+	return deltas
+}
+
+func (e *Engine) ListWorkspaces(includeHidden bool) []model.Workspace {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	all := e.recomputeWorkspacesLocked()
+	if includeHidden {
+		return all
+	}
+	out := make([]model.Workspace, 0, len(all))
+	for _, w := range all {
+		if !w.Hidden {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (e *Engine) recomputeWorkspacesLocked() []model.Workspace {
+	runCnt := make(map[string]int32)
+	attCnt := make(map[string]int32)
+	sessCnt := make(map[string]int32)
+	latestMs := make(map[string]int64)
+	for _, r := range e.sessions {
+		if r.Archived || r.WorkspaceID == "" {
+			continue
+		}
+		sessCnt[r.WorkspaceID]++
+		if r.UpdatedAtMs > latestMs[r.WorkspaceID] {
+			latestMs[r.WorkspaceID] = r.UpdatedAtMs
+		}
+		if r.Phase.IsBusy() || r.Phase == model.SessionPhaseRunningBackground {
+			runCnt[r.WorkspaceID]++
+		}
+		if r.AttentionFlags != model.AttentionNone || r.PendingApprovalCount > 0 || r.PendingInputCount > 0 {
+			attCnt[r.WorkspaceID]++
+		}
+	}
+	out := make([]model.Workspace, 0, len(e.workspaces))
+	for id, w := range e.workspaces {
+		w.SessionCount = sessCnt[id]
+		w.RunningCount = runCnt[id]
+		w.AttentionCount = attCnt[id]
+		// #388 1(a): Sort workspaces by (running/attention first) -> latest session updated_at_ms DESC -> name.
+		tier := 1
+		if w.RunningCount > 0 || w.AttentionCount > 0 {
+			tier = 0
+		}
+		invTs := int64(9999999999999) - latestMs[id]
+		if invTs < 0 {
+			invTs = 0
+		}
+		w.SortKey = fmt.Sprintf("%d:%013d:%s", tier, invTs, w.WorkspaceID)
+		e.workspaces[id] = w
+		if w.SessionCount > 0 {
+			out = append(out, w)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SortKey < out[j].SortKey })
+	return out
+}
+
+func (e *Engine) buildSummaryLocked() *model.HostSummary {
+	sum := &model.HostSummary{
+		UpdatedAtMs: time.Now().UnixMilli(),
+	}
+	var top []model.SessionRow
+	for _, r := range e.sessions {
+		if r.Archived {
+			continue
+		}
+		if r.Phase.IsBusy() || r.Phase == model.SessionPhaseRunningBackground {
+			sum.RunningCount++
+		}
+		if r.PendingApprovalCount > 0 {
+			sum.WaitingApprovalCount += r.PendingApprovalCount
+		}
+		if r.AttentionFlags&model.AttentionError != 0 {
+			sum.ErrorCount++
+		}
+		sum.QueueTotal += r.QueueCount
+		if r.Section == model.DirectorySectionAttention || r.Pinned {
+			top = append(top, r)
+		}
+	}
+	sort.Slice(top, func(i, j int) bool { return top[i].SortKey < top[j].SortKey })
+	if len(top) > 5 {
+		top = top[:5]
+	}
+	sum.TopRows = top
+
+	accs := make([]model.Account, 0, len(e.accounts))
+	for _, a := range e.accounts {
+		accs = append(accs, a)
+	}
+	sort.Slice(accs, func(i, j int) bool { return accs[i].AccountID < accs[j].AccountID })
+	if e.accountBriefsFn != nil {
+		sum.Accounts = e.accountBriefsFn(accs)
+	}
+	if len(sum.Accounts) > 0 {
+		for _, ab := range sum.Accounts {
+			if ab.HasH5Official {
+				sum.QuotaSummaryLine = fmt.Sprintf("%s 5h 剩余 %.0f%%", ab.Label, ab.H5RemainingPercent)
+				break
+			}
+		}
+	}
+	return sum
+}
+
+func (e *Engine) appendLocked(d model.HostDelta) model.HostDelta {
+	e.rev++
+	d.HostEpoch = e.hostEpoch
+	d.Rev = e.rev
+	d.TsMs = time.Now().UnixMilli()
+	_ = e.st.AppendProjectionDelta(&d)
+	if e.rev%500 == 0 {
+		_ = e.st.PruneProjectionLog(e.hostEpoch, DefaultLogRetention)
+	}
+	return d
+}
+
+func (e *Engine) broadcast(d model.HostDelta) {
+	e.mu.Lock()
+	subs := make([]*HostSubscriber, 0, len(e.subs))
+	for _, s := range e.subs {
+		subs = append(subs, s)
+	}
+	e.mu.Unlock()
+	for _, s := range subs {
+		s.TrySend(d)
+	}
+}

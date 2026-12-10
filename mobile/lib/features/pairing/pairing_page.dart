@@ -3,11 +3,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/crypto/short_code.dart';
-import '../../core/state/conduit_scope.dart';
-import '../../core/state/connection_store.dart';
+import '../../core/conduit_scope.dart';
+import '../../core/link/link_store.dart';
 import '../../core/storage/device_store.dart';
-import '../../core/transport/conduit_connection.dart';
-import '../../core/transport/lan_discovery.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 import 'qr_scanner_page.dart';
@@ -44,7 +42,7 @@ class _PairingPageState extends State<PairingPage> {
     widget.scope.pendingPairUri.addListener(_onDeepLinkChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        unawaited(widget.scope.connection.discoverLanHosts());
+        unawaited(widget.scope.link.discoverLanHosts());
       }
     });
   }
@@ -92,7 +90,7 @@ class _PairingPageState extends State<PairingPage> {
     final paired = await showDialog<PairedHost>(
       context: context,
       builder: (_) => _PinPairDialog(
-        connection: widget.scope.connection,
+        connection: widget.scope.link,
         host: host,
       ),
     );
@@ -148,7 +146,7 @@ class _PairingPageState extends State<PairingPage> {
 
     if (!mounted || action == null) return;
     if (action == 'remove') {
-      await widget.scope.connection.removeHost(host.hostId);
+      await widget.scope.link.removeHost(host.hostId);
       if (mounted) {
         showConduitSnackBar(
           ScaffoldMessenger.of(context),
@@ -166,8 +164,8 @@ class _PairingPageState extends State<PairingPage> {
         ),
       );
       if (!mounted || newAddr == null || newAddr.trim().isEmpty) return;
-      await widget.scope.connection.updateHostPreferredUrl(host.hostId, newAddr);
-      await widget.scope.connection.connectToHost(
+      await widget.scope.link.updateHostPreferredUrl(host.hostId, newAddr);
+      await widget.scope.link.connectToHost(
         host.copyWith(preferredUrl: PairedHost.normalizeWsUrl(newAddr)),
       );
     }
@@ -194,7 +192,7 @@ class _PairingPageState extends State<PairingPage> {
     });
 
     try {
-      final ctrl = widget.scope.connection;
+      final ctrl = widget.scope.link;
       PairedHost host;
       switch (parsed.kind) {
         case UniversalPairKind.pairingUri:
@@ -221,9 +219,9 @@ class _PairingPageState extends State<PairingPage> {
             host = await ctrl.pairWithPin(target: target, pin: parsed.pin!);
           } else {
             final lastIp = ctrl.activeHost != null
-                ? ConnectionStore.extractLastPrivateIp(ctrl.activeHost!)
+                ? LinkStore.extractLastPrivateIp(ctrl.activeHost!)
                 : (ctrl.pairedHosts.isNotEmpty
-                    ? ConnectionStore.extractLastPrivateIp(
+                    ? LinkStore.extractLastPrivateIp(
                         ctrl.pairedHosts.first,
                       )
                     : null);
@@ -262,9 +260,9 @@ class _PairingPageState extends State<PairingPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.scope.connection,
+      listenable: widget.scope.link,
       builder: (context, _) {
-        final ctrl = widget.scope.connection;
+        final ctrl = widget.scope.link;
         final pairedHosts = ctrl.pairedHosts;
         final pairedIds = pairedHosts.map((h) => h.hostId).toSet();
         final nearbyUnpaired = ctrl.discoveredHosts
@@ -639,7 +637,7 @@ class _PinPairDialog extends StatefulWidget {
     required this.host,
   });
 
-  final ConnectionStore connection;
+  final LinkStore connection;
   final DiscoveredHost host;
 
   @override

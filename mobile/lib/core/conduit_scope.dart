@@ -1,0 +1,369 @@
+import 'dart:async';
+
+import 'package:fixnum/fixnum.dart';
+import 'package:flutter/foundation.dart';
+
+import '../gen/proto/conduit/v3/command.pb.dart';
+import '../gen/proto/conduit/v3/event.pb.dart';
+import 'intent/command_intents.dart';
+import 'intent/composer_local.dart';
+import 'intent/device_prefs.dart';
+import 'intent/intent_ledger.dart';
+import 'intent/upload_and_vfs.dart';
+import 'link/conduit_connection.dart';
+import 'link/link_store.dart';
+import 'mirror/accounts_and_agents_mirror.dart';
+import 'mirror/control_cache.dart';
+import 'mirror/directory_mirror.dart';
+import 'mirror/notification_inbox.dart';
+import 'mirror/session_mirror.dart';
+import 'mirror/summary_mirror.dart';
+import 'platform/deep_link_service.dart';
+import 'platform/file_transfer_service.dart';
+import 'platform/home_widget_service.dart';
+import 'platform/keep_alive_service.dart';
+import 'platform/notification_service.dart';
+import 'storage/device_store.dart';
+
+/// Thin 3-layer Conduit v3 composition root:
+/// - **L1 Link**: [link] (`conduit.wire.v1` E2EE, `(host_epoch, after_rev)` resume)
+/// - **L2 Mirror**: [directory], [accounts], [agents], [summary], [notifications], [sessions], [controls]
+/// - **L3 Intent & Ephemeral**: [intents], [composer], [vfs], [prefs], [commands]
+///
+/// Deliberately NOT a `ChangeNotifier` so UI widgets listen only to the exact
+/// narrow mirror or ephemeral store they depend on.
+class ConduitAppScope {
+  ConduitAppScope({
+    DeviceStore? store,
+    WebSocketConnector? connector,
+    DeepLinkService? deepLinkService,
+    HomeWidgetService? homeWidgetService,
+    NotificationService? notificationService,
+    FileTransferService? fileTransferService,
+    KeepAliveService? keepAliveService,
+    LanDiscoverer? lanDiscoverer,
+    HostProber? hostProber,
+    Subnet24Discoverer? subnet24Discoverer,
+  }) : deepLinkService = deepLinkService ?? DeepLinkService() {
+    prefs = DevicePrefs(notificationService: notificationService);
+    link = LinkStore(
+      store: store ?? LocalDeviceStore(),
+      connector: connector,
+      keepAliveService: keepAliveService,
+      lanDiscoverer: lanDiscoverer,
+      hostProber: hostProber,
+      subnet24Discoverer: subnet24Discoverer,
+    );
+    directory = DirectoryMirror();
+    accounts = AccountsMirror();
+    agents = AgentsMirror();
+    summary = SummaryMirror(homeWidgetService: homeWidgetService);
+    notifications = NotificationInbox(
+      connectionGetter: () => link.activeConnection,
+      notificationsEnabledGetter: () => prefs.notificationsEnabled,
+      notificationService: notificationService,
+    );
+    sessions = SessionMirrorHub(linkStore: link);
+    controls = ControlCache(connectionGetter: () => link.activeConnection);
+    intents = IntentLedger();
+    composer = ComposerLocal(
+      connectionGetter: () => link.activeConnection,
+      selfDeviceIdGetter: () => link.identity?.deviceId,
+    );
+    vfs = VfsClient(
+      connectionGetter: () => link.activeConnection,
+      fileTransferService: fileTransferService,
+    );
+    commands = CommandIntents(
+      connectionGetter: () => link.activeConnection,
+      directory: directory,
+      accounts: accounts,
+      agents: agents,
+      sessions: sessions,
+      intents: intents,
+      composer: composer,
+    );
+
+    link.onConnectedCallback = _handleConnected;
+    link.onHostClearedCallback = _handleHostCleared;
+  }
+
+  final DeepLinkService deepLinkService;
+
+  // L1 Link
+  late final LinkStore link;
+
+  // L2 Mirror
+  late final DirectoryMirror directory;
+  late final AccountsMirror accounts;
+  late final AgentsMirror agents;
+  late final SummaryMirror summary;
+  late final NotificationInbox notifications;
+  late final SessionMirrorHub sessions;
+  late final ControlCache controls;
+
+  // L3 Intent & Ephemeral
+  late final IntentLedger intents;
+  late final ComposerLocal composer;
+  late final VfsClient vfs;
+  late final DevicePrefs prefs;
+  late final CommandIntents commands;
+
+  final ValueNotifier<String?> pendingPairUri = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> pendingSessionDeepLink =
+      ValueNotifier<String?>(null);
+
+  final List<StreamSubscription<dynamic>> _connSubs = [];
+  StreamSubscription<String>? _deepLinkSub;
+  Timer? _hostAckTimer;
+  bool _disposed = false;
+
+  Future<void> initialize() async {
+    await prefs.load();
+    await link.loadStoredState();
+    unawaited(vfs.pruneStaleTempCache());
+    unawaited(link.syncKeepAlive(prefs.keepAliveEnabled));
+
+    _deepLinkSub = deepLinkService.links.listen(_handleIncomingDeepLink);
+    await deepLinkService.start();
+
+    final active = link.activeHost;
+    if (active != null) {
+      unawaited(link.connectToHost(active));
+    } else {
+      unawaited(
+        summary.pushToHomeWidgets(
+          isConnected: false,
+          hostName: '未连接主机',
+        ),
+      );
+    }
+  }
+
+  void _handleIncomingDeepLink(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.scheme != 'conduit') return;
+    if (uri.host == 'pair') {
+      pendingPairUri.value = raw.trim();
+    } else if (uri.host == 'session' && uri.pathSegments.isNotEmpty) {
+      final sid = Uri.decodeComponent(uri.pathSegments.first).trim();
+      if (sid.isNotEmpty) pendingSessionDeepLink.value = sid;
+    }
+  }
+
+  void _handleConnected(ConduitConnection conn, HandshakeResult result) {
+    for (final s in _connSubs) {
+      unawaited(s.cancel());
+    }
+    _connSubs.clear();
+
+    _connSubs.add(conn.hostDeltas.listen(_handleHostDelta));
+    _connSubs.add(conn.sessionSnapshots.listen(_handleSessionSnapshot));
+    _connSubs.add(conn.sessionEvents.listen(_handleSessionEvent));
+    _connSubs.add(conn.replayCompletes.listen(_handleReplayComplete));
+
+    // Resume durable (host_epoch, after_rev) projection stream.
+    unawaited(
+      conn.sendHostResume(
+        hostEpoch: link.hostEpoch,
+        afterRev: link.lastHostRev,
+        includeArchived: true,
+      ),
+    );
+    unawaited(sessions.reattachAll());
+    unawaited(composer.migrateLegacyDraftsOnce());
+  }
+
+  void _handleHostDelta(HostDelta delta) {
+    // On ResyncRequired, NEVER persist the new (hostEpoch, rev) before the
+    // following DirectorySnapshot arrives — otherwise a disconnect in between
+    // would skip the snapshot on reconnect and leave the directory blank!
+    if (delta.whichBody() == HostDelta_Body.resync) {
+      _clearAllMirrors();
+      link.resetHostCursorInMemory();
+      return;
+    }
+
+    if (delta.hostEpoch.isNotEmpty && delta.rev > Int64.ZERO) {
+      link.updateHostCursor(delta.hostEpoch, delta.rev);
+      intents.reconcileHostRev(delta.rev);
+      _scheduleHostAck(delta.hostEpoch, delta.rev);
+    }
+
+    switch (delta.whichBody()) {
+      case HostDelta_Body.resync:
+        break;
+      case HostDelta_Body.directorySnapshot:
+        _applyDirectorySnapshot(delta.directorySnapshot);
+      case HostDelta_Body.directory:
+        final patch = delta.directory;
+        directory.applyPatch(
+          patch,
+          hostEpoch: delta.hostEpoch,
+          rev: delta.rev,
+        );
+        for (final row in patch.upsertedSessions) {
+          sessions.existingFor(row.sessionId)?.updateRowFromDirectory(row);
+        }
+      case HostDelta_Body.accounts:
+        accounts.applyPatch(delta.accounts);
+      case HostDelta_Body.agents:
+        agents.applyPatch(delta.agents);
+      case HostDelta_Body.summary:
+        summary.applySummary(
+          delta.summary,
+          isConnected: link.isConnected,
+          hostName: link.activeHost?.displayName ?? 'Conduit Host',
+        );
+      case HostDelta_Body.notification:
+        notifications.applyNotification(delta.notification);
+      case HostDelta_Body.notificationAcked:
+        notifications.applyAcked(delta.notificationAcked);
+      case HostDelta_Body.accountLoginUpdated:
+        accounts.applyLoginChallenge(delta.accountLoginUpdated.challenge);
+      case HostDelta_Body.subagentGraph:
+        final graph = delta.subagentGraph.graph;
+        controls.applySubagentGraphUpdate(graph);
+        sessions.existingFor(graph.parentSessionId)?.applySubagentGraph(graph);
+      case HostDelta_Body.automation:
+        directory.upsertAutomation(delta.automation.job);
+      case HostDelta_Body.approval:
+        final a = delta.approval.approval;
+        sessions.existingFor(a.sessionId)?.applyApproval(a);
+      case HostDelta_Body.notSet:
+        break;
+    }
+  }
+
+  void _applyDirectorySnapshot(DirectorySnapshot snap) {
+    directory.applySnapshot(snap);
+    accounts.applySnapshot(snap.accounts);
+    agents.applySnapshot(snap.agents);
+    notifications.applySnapshot(snap.unreadNotifications);
+    if (snap.hasSummary()) {
+      summary.applySummary(
+        snap.summary,
+        isConnected: link.isConnected,
+        hostName: link.activeHost?.displayName ?? 'Conduit Host',
+      );
+    }
+    if (snap.hostEpoch.isNotEmpty) {
+      link.updateHostCursor(snap.hostEpoch, snap.rev);
+      intents.reconcileHostRev(snap.rev);
+    }
+  }
+
+  /// Explicit pull-to-refresh fallback calling `GetDirectorySnapshot`.
+  Future<void> refreshDirectory() async {
+    final conn = link.activeConnection;
+    if (conn == null || !conn.isConnected) return;
+    final res = await conn.sendCommandOrThrow(
+      Command(
+        getDirectorySnapshot: GetDirectorySnapshotRequest(
+          includeArchived: true,
+        ),
+      ),
+      fallbackError: '刷新会话列表失败',
+    );
+    _applyDirectorySnapshot(res.getDirectorySnapshot.snapshot);
+  }
+
+  void _handleSessionSnapshot(SessionSnapshot snap) {
+    final sid = snap.detail.row.sessionId;
+    if (sid.isEmpty) return;
+    final mirror = sessions.mirrorFor(sid);
+    mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    mirror.applySnapshot(snap);
+    if (snap.detail.hasRow()) {
+      directory.upsertSessionRow(snap.detail.row);
+    }
+    sessions.scheduleAckAndPersist(sid, mirror.lastAckedSeq);
+  }
+
+  void _handleSessionEvent(SessionEvent event) {
+    final sid = event.sessionId;
+    if (sid.isEmpty) return;
+    final mirror = sessions.mirrorFor(sid);
+    mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    final res = mirror.applyEvent(event);
+    if (!res.changed) return;
+
+    if (event.whichPayload() == SessionEvent_Payload.itemUpsert &&
+        event.itemUpsert.item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
+      intents.reconcileSessionEvent(sid);
+    }
+    if (event.whichPayload() == SessionEvent_Payload.detailPatch &&
+        event.detailPatch.hasQueue()) {
+      intents.reconcileSessionEvent(sid);
+    }
+    sessions.scheduleAckAndPersist(sid, mirror.lastAckedSeq);
+  }
+
+  void _handleReplayComplete(ReplayComplete done) {
+    final mirror = sessions.mirrorFor(done.sessionId);
+    mirror.markReplayComplete(done.replayToSeq);
+    sessions.scheduleAckAndPersist(done.sessionId, mirror.lastAckedSeq);
+  }
+
+  void _scheduleHostAck(String hostEpoch, Int64 hostRev) {
+    _hostAckTimer?.cancel();
+    _hostAckTimer = Timer(const Duration(milliseconds: 500), () {
+      if (_disposed) return;
+      final conn = link.activeConnection;
+      if (conn != null && conn.isConnected) {
+        unawaited(
+          conn.sendEventAck(hostEpoch: hostEpoch, hostAckedRev: hostRev),
+        );
+      }
+    });
+  }
+
+  void _clearAllMirrors() {
+    directory.clear();
+    accounts.clear();
+    agents.clear();
+    summary.clear();
+    notifications.clear();
+    controls.clear();
+  }
+
+  void _handleHostCleared() {
+    _clearAllMirrors();
+    sessions.clearAll();
+    intents.clear();
+    composer.clearAll();
+    vfs.clearCache();
+  }
+
+  void onAppLifecycleChanged(bool resumed) {
+    notifications.setAppInForeground(resumed);
+    if (resumed) {
+      unawaited(link.onAppResumed());
+    } else {
+      unawaited(composer.flushAllDirty());
+    }
+  }
+
+  void dispose() {
+    _disposed = true;
+    _hostAckTimer?.cancel();
+    unawaited(_deepLinkSub?.cancel());
+    for (final s in _connSubs) {
+      unawaited(s.cancel());
+    }
+    _connSubs.clear();
+    pendingPairUri.dispose();
+    pendingSessionDeepLink.dispose();
+    sessions.dispose();
+    intents.dispose();
+    composer.dispose();
+    controls.dispose();
+    notifications.dispose();
+    summary.dispose();
+    agents.dispose();
+    accounts.dispose();
+    directory.dispose();
+    link.dispose();
+    prefs.dispose();
+  }
+}

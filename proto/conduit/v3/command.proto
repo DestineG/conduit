@@ -1,0 +1,773 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/account.proto";
+import "conduit/v3/approval.proto";
+import "conduit/v3/control.proto";
+import "conduit/v3/event.proto";
+import "conduit/v3/session.proto";
+import "conduit/wire/v1/wire.proto";
+
+// SubmitInputMode expresses the user's explicit submission intent; the gateway actor atomically
+// arbitrates execution vs queueing instead of clients guessing busy/idle state.
+enum SubmitInputMode {
+  SUBMIT_INPUT_MODE_UNSPECIFIED = 0;
+  // Dispatch immediately if session is IDLE and settled; otherwise atomically append to queue.
+  SUBMIT_INPUT_MODE_AUTO = 1;
+  // Always append to queue even when currently IDLE (or paused).
+  SUBMIT_INPUT_MODE_ENQUEUE = 2;
+  // Inject mid-turn guidance into an active turn (requires capabilities.steer == true).
+  SUBMIT_INPUT_MODE_STEER = 3;
+  // Interrupt active turn and dispatch this input next.
+  SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND = 4;
+}
+
+// SubmitDisposition reports the authoritative atomic outcome of SubmitInput.
+enum SubmitDisposition {
+  SUBMIT_DISPOSITION_UNSPECIFIED = 0;
+  SUBMIT_DISPOSITION_DISPATCHING = 1;
+  SUBMIT_DISPOSITION_QUEUED = 2;
+  SUBMIT_DISPOSITION_STEERED = 3;
+  SUBMIT_DISPOSITION_REJECTED = 4;
+}
+
+// DispatchConfirmAction resolves a QueueItem stuck in NEEDS_CONFIRM after an unclean gateway crash.
+enum DispatchConfirmAction {
+  DISPATCH_CONFIRM_ACTION_UNSPECIFIED = 0;
+  DISPATCH_CONFIRM_ACTION_RESEND = 1;
+  DISPATCH_CONFIRM_ACTION_DISCARD = 2;
+}
+
+// NewSessionTarget creates a new managed session atomically as part of SubmitInput.
+message NewSessionTarget {
+  string agent_id = 1;
+  string workspace_id = 2;
+  string workspace_root = 3;
+  string account_id = 4;
+  string title = 5;
+  SessionConfig initial_config = 6;
+}
+
+// SubmitInputRequest is the single idempotent write intent for sending, queueing, steering,
+// or creating a new session with an initial prompt.
+message SubmitInputRequest {
+  oneof target {
+    string session_id = 1;
+    NewSessionTarget new_session = 2;
+  }
+  string text = 3;
+  repeated string blob_ids = 4;
+  SubmitInputMode mode = 5;
+  // Clears the gateway SessionDraft atomically iff clear_draft == true &&
+  // (base_draft_rev == 0 || base_draft_rev == current_draft.rev). On rev mismatch,
+  // preserves the newer draft and returns it in SubmitInputResponse.draft.
+  uint64 base_draft_rev = 6;
+  bool clear_draft = 7;
+}
+
+// SubmitInputResponse returns immediately after actor persistence (<20ms loopback) while driver
+// execution runs asynchronously via the effect runner.
+message SubmitInputResponse {
+  SubmitDisposition disposition = 1;
+  string session_id = 2;
+  string turn_id = 3;
+  string queue_item_id = 4;
+  int32 queue_position = 5;
+  uint64 applied_rev = 6;
+  QueueState queue = 7;
+  SessionDraft draft = 8;
+}
+
+// PutDraftRequest syncs the cross-device composer draft (800ms client debounce, non-destructive CAS).
+message PutDraftRequest {
+  string session_id = 1;
+  uint64 base_rev = 2;
+  string text = 3;
+  repeated string attachment_blob_ids = 4;
+}
+
+// PutDraftResponse returns the authoritative stored draft and whether a non-destructive merge occurred.
+message PutDraftResponse {
+  SessionDraft draft = 1;
+  bool merged = 2;
+}
+
+// EditQueueItemRequest updates one queued turn's text, attachments, or PINNED/INHERIT config mode.
+message EditQueueItemRequest {
+  string session_id = 1;
+  string item_id = 2;
+  uint64 expected_queue_version = 3;
+  string text = 4;
+  repeated string attachment_blob_ids = 5;
+  QueueConfigMode config_mode = 6;
+  SessionConfig config_snapshot = 7;
+  string pinned_account_id = 8;
+}
+
+// EditQueueItemResponse returns the updated authoritative QueueState.
+message EditQueueItemResponse {
+  QueueState queue = 1;
+  uint64 applied_rev = 2;
+}
+
+// MoveQueueItemRequest reorders one queued turn to a new 0-based target index with CAS protection.
+message MoveQueueItemRequest {
+  string session_id = 1;
+  string item_id = 2;
+  int32 target_index = 3;
+  uint64 expected_queue_version = 4;
+}
+
+// MoveQueueItemResponse returns the updated authoritative QueueState.
+message MoveQueueItemResponse {
+  QueueState queue = 1;
+  uint64 applied_rev = 2;
+}
+
+// RemoveQueueItemRequest removes one queued turn by item_id.
+message RemoveQueueItemRequest {
+  string session_id = 1;
+  string item_id = 2;
+  uint64 expected_queue_version = 3;
+}
+
+// RemoveQueueItemResponse returns the updated authoritative QueueState.
+message RemoveQueueItemResponse {
+  QueueState queue = 1;
+  uint64 applied_rev = 2;
+}
+
+// PullQueueItemToDraftRequest atomically deletes a queued turn and merges its text + attachments
+// into the gateway SessionDraft (appending non-destructively if the draft is non-empty).
+message PullQueueItemToDraftRequest {
+  string session_id = 1;
+  string item_id = 2;
+  uint64 base_draft_rev = 3;
+}
+
+// PullQueueItemToDraftResponse returns both the updated QueueState and merged SessionDraft.
+message PullQueueItemToDraftResponse {
+  QueueState queue = 1;
+  SessionDraft draft = 2;
+  uint64 applied_rev = 3;
+}
+
+// FlushQueueItemRequest immediately dispatches a queued turn ONLY when session phase is IDLE;
+// returns ERROR_CODE_CONFLICT when busy (use SubmitInput INTERRUPT_AND_SEND for interruption).
+message FlushQueueItemRequest {
+  string session_id = 1;
+  string item_id = 2;
+}
+
+// FlushQueueItemResponse returns the newly dispatched turn_id and updated QueueState.
+message FlushQueueItemResponse {
+  string turn_id = 1;
+  QueueState queue = 2;
+  uint64 applied_rev = 3;
+}
+
+// SetQueuePausedRequest pauses or resumes automatic queue draining for a session.
+// Resuming automatically clears the ERROR/QUEUE_PAUSED attention flags and triggers DequeuePredicate.
+message SetQueuePausedRequest {
+  string session_id = 1;
+  bool paused = 2;
+  string reason = 3;
+}
+
+// SetQueuePausedResponse returns the updated authoritative QueueState.
+message SetQueuePausedResponse {
+  QueueState queue = 1;
+  uint64 applied_rev = 2;
+}
+
+// ResolveDispatchConfirmationRequest resolves a NEEDS_CONFIRM item after crash recovery.
+message ResolveDispatchConfirmationRequest {
+  string session_id = 1;
+  string item_id = 2;
+  DispatchConfirmAction action = 3;
+}
+
+// ResolveDispatchConfirmationResponse returns the updated QueueState after resend or discard.
+message ResolveDispatchConfirmationResponse {
+  QueueState queue = 1;
+  uint64 applied_rev = 2;
+}
+
+// GetDirectorySnapshotRequest fetches a fresh full DirectorySnapshot on demand.
+message GetDirectorySnapshotRequest {
+  bool include_archived = 1;
+}
+
+// GetDirectorySnapshotResponse returns the complete current DirectorySnapshot.
+message GetDirectorySnapshotResponse {
+  DirectorySnapshot snapshot = 1;
+}
+
+// ListWorkspacesRequest lists all normalized cross-agent workspaces known to the gateway.
+message ListWorkspacesRequest {
+  bool include_hidden = 1;
+}
+
+// ListWorkspacesResponse returns all normalized WorkspaceRows.
+message ListWorkspacesResponse {
+  repeated WorkspaceRow workspaces = 1;
+}
+
+// AttachSessionRequest subscribes the client to a session starting strictly after after_seq.
+message AttachSessionRequest {
+  string session_id = 1;
+  uint64 after_seq = 2;
+  bool prefer_snapshot = 3;
+  uint32 max_replay_events = 4;
+}
+
+// AttachSessionResponse confirms subscription bounds before Snapshot/Replay/ReplayComplete stream.
+message AttachSessionResponse {
+  SessionDetail detail = 1;
+  uint64 head_seq = 2;
+  bool will_send_snapshot = 3;
+  uint64 replay_from_seq = 4;
+  uint64 replay_to_seq = 5;
+}
+
+// DetachSessionRequest unsubscribes the client from live events for a session.
+message DetachSessionRequest {
+  string session_id = 1;
+}
+
+// DetachSessionResponse confirms unsubscription.
+message DetachSessionResponse {
+  string session_id = 1;
+}
+
+// FetchHistoryPageRequest retrieves one upward-paginated page of cold historical Items.
+message FetchHistoryPageRequest {
+  string session_id = 1;
+  string before_cursor = 2;
+  int32 limit = 3;
+}
+
+// FetchHistoryPageResponse returns chronologically ordered older Items and pagination cursor.
+message FetchHistoryPageResponse {
+  repeated Item items = 1;
+  bool has_more = 2;
+  string next_cursor = 3;
+}
+
+// CancelTurnRequest requests interruption of the active turn if supported by Capabilities.
+message CancelTurnRequest {
+  string session_id = 1;
+  string turn_id = 2;
+  string reason = 3;
+}
+
+// CancelTurnResponse confirms whether the cancellation signal was dispatched.
+message CancelTurnResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+// DecideApprovalRequest submits a client's idempotent decision for a pending Approval.
+message DecideApprovalRequest {
+  ApprovalDecision decision = 1;
+}
+
+// DecideApprovalResponse returns the authoritative Approval record and conflict/replay flags.
+message DecideApprovalResponse {
+  Approval approval = 1;
+  bool idempotent_replay = 2;
+  bool conflict = 3;
+  uint64 applied_rev = 4;
+}
+
+// AckAttentionRequest clears orthogonal attention bits (e.g. ERROR, QUOTA) on a session.
+message AckAttentionRequest {
+  string session_id = 1;
+  // Bitmask of AttentionFlag values to clear; 0 clears all dismissible attention bits.
+  uint32 flags_mask = 2;
+}
+
+// AckAttentionResponse returns the remaining attention bitmask and applied directory rev.
+message AckAttentionResponse {
+  string session_id = 1;
+  uint32 remaining_flags = 2;
+  uint64 applied_rev = 3;
+}
+
+// AckNotificationRequest marks one notification (or all notifications for a session) as read
+// and broadcasts NotificationAckedEvent to all paired devices.
+message AckNotificationRequest {
+  string notif_id = 1;
+  string session_id = 2;
+  bool ack_all_for_session = 3;
+}
+
+// AckNotificationResponse confirms acknowledgement.
+message AckNotificationResponse {
+  uint64 applied_rev = 1;
+}
+
+// SetSessionConfigRequest mutates the sticky SessionConfig applied at the next turn boundary.
+message SetSessionConfigRequest {
+  string session_id = 1;
+  ModelSelection model = 2;
+  repeated SettingValue settings = 3;
+  uint64 expected_config_rev = 4;
+  bool confirmed = 5;
+}
+
+// SetSessionConfigResponse returns the authoritative updated SessionConfig.
+message SetSessionConfigResponse {
+  SessionConfig config = 1;
+  bool effective_next_turn = 2;
+  string notice = 3;
+  uint64 applied_rev = 4;
+}
+
+// GetControlCatalogRequest fetches available models, slash commands, settings, context usage,
+// and quota windows for either an active session or a pre-creation (agent, account, workspace) target.
+message GetControlCatalogRequest {
+  string agent_id = 1;
+  string session_id = 2;
+  string account_id = 3;
+  string workspace_id = 4;
+  string workspace_root = 5;
+  string known_revision = 6;
+  bool force_refresh = 7;
+}
+
+// GetControlCatalogResponse returns the revisioned ControlCatalog.
+message GetControlCatalogResponse {
+  ControlCatalog catalog = 1;
+}
+
+// ExecuteSlashCommandRequest invokes a CONTROL_ACTION slash command on the gateway or driver.
+message ExecuteSlashCommandRequest {
+  string session_id = 1;
+  string command_name = 2;
+  string arguments = 3;
+  bool confirmed = 4;
+  string options_json = 5;
+}
+
+// ExecuteSlashCommandResponse returns the outcome of a CONTROL_ACTION slash command.
+message ExecuteSlashCommandResponse {
+  bool accepted = 1;
+  string message = 2;
+  string output_markdown = 3;
+  string turn_id = 4;
+  uint64 accepted_seq = 5;
+  SessionRow updated_session = 6;
+  SessionRow created_session = 7;
+  string detail_json = 8;
+  uint64 applied_rev = 9;
+}
+
+// AnnotateSessionRequest writes gateway-owned user annotations (never overwritten by driver sync).
+message AnnotateSessionRequest {
+  string session_id = 1;
+  optional string title = 2;
+  optional bool pinned = 3;
+  optional bool starred = 4;
+  optional bool archived = 5;
+}
+
+// AnnotateSessionResponse returns the updated SessionRow projection.
+message AnnotateSessionResponse {
+  SessionRow session = 1;
+  uint64 applied_rev = 2;
+}
+
+// DeleteSessionRequest soft-deletes (tombstones) a session locally and optionally deletes remotely.
+message DeleteSessionRequest {
+  string session_id = 1;
+  bool local_only = 2;
+}
+
+// DeleteSessionResponse confirms deletion and remote status.
+message DeleteSessionResponse {
+  string session_id = 1;
+  bool deleted = 2;
+  bool remote_deleted = 3;
+  uint64 applied_rev = 4;
+}
+
+// AddAccountRequest creates a new isolated provider account profile (OAUTH_HOME or API_KEY).
+message AddAccountRequest {
+  string agent_id = 1;
+  string label = 2;
+  AccountKind kind = 3;
+  string api_key = 4;
+  string base_url = 5;
+  bool set_as_default = 6;
+  string badge_color = 7;
+}
+
+// AddAccountResponse returns the newly created AccountRow projection.
+message AddAccountResponse {
+  AccountRow account = 1;
+  uint64 applied_rev = 2;
+}
+
+// UpdateAccountRequest updates an existing account profile's metadata, API key, base URL, or enabled state.
+message UpdateAccountRequest {
+  string account_id = 1;
+  optional string label = 2;
+  optional string api_key = 3;
+  optional string base_url = 4;
+  optional bool disabled = 5;
+  optional string badge_color = 6;
+}
+
+// UpdateAccountResponse returns the updated AccountRow projection.
+message UpdateAccountResponse {
+  AccountRow account = 1;
+  uint64 applied_rev = 2;
+}
+
+// RemoveAccountRequest removes a non-host-managed account profile (optionally purging isolated home dir).
+message RemoveAccountRequest {
+  string account_id = 1;
+  bool purge_home_dir = 2;
+}
+
+// RemoveAccountResponse confirms account removal.
+message RemoveAccountResponse {
+  string account_id = 1;
+  bool removed = 2;
+  uint64 applied_rev = 3;
+}
+
+// StartAccountLoginRequest initiates an interactive login flow (e.g. chatgptDeviceCode or API key).
+message StartAccountLoginRequest {
+  string account_id = 1;
+  AccountLoginMethod method = 2;
+  string api_key = 3;
+}
+
+// StartAccountLoginResponse returns the initial login challenge (e.g. user_code + verification_url).
+message StartAccountLoginResponse {
+  AccountLoginChallenge challenge = 1;
+}
+
+// CancelAccountLoginRequest cancels an in-flight interactive login flow.
+message CancelAccountLoginRequest {
+  string account_id = 1;
+  string login_id = 2;
+}
+
+// CancelAccountLoginResponse confirms login cancellation.
+message CancelAccountLoginResponse {
+  bool cancelled = 1;
+}
+
+// SetAgentDefaultAccountRequest updates which account profile is used for newly created sessions
+// and optionally toggles automatic quota failover for an agent.
+message SetAgentDefaultAccountRequest {
+  string agent_id = 1;
+  string account_id = 2;
+  optional bool auto_failover = 3;
+}
+
+// SetAgentDefaultAccountResponse returns the updated AgentRow projection.
+message SetAgentDefaultAccountResponse {
+  AgentRow agent = 1;
+  uint64 applied_rev = 2;
+}
+
+// SwitchSessionAccountRequest binds a session to a different account profile of the same agent.
+// Applies immediately when IDLE, or at the next Turn boundary (AFTER_CURRENT) / after cancel (INTERRUPT).
+message SwitchSessionAccountRequest {
+  string session_id = 1;
+  string target_account_id = 2;
+  SwitchAccountMode mode = 3;
+  bool auto_resume_queue = 4;
+  bool auto_continue_after_interrupt = 5;
+}
+
+// SwitchSessionAccountResponse reports the resolved continuation level and timing.
+message SwitchSessionAccountResponse {
+  AccountSwitchMode resolved_mode = 1;
+  bool effective_next_turn = 2;
+  SessionDetail detail = 3;
+  string notice = 4;
+  uint64 applied_rev = 5;
+}
+
+// RefreshAccountQuotaRequest triggers an explicit on-demand quota/health refresh for one account.
+message RefreshAccountQuotaRequest {
+  string account_id = 1;
+}
+
+// RefreshAccountQuotaResponse returns the refreshed AccountRow projection.
+message RefreshAccountQuotaResponse {
+  AccountRow account = 1;
+  uint64 applied_rev = 2;
+}
+
+// GetUsageStatsRequest queries gateway usage_ledger/usage_daily analytics across agents and accounts.
+message GetUsageStatsRequest {
+  string range = 1;
+  string agent_id_filter = 2;
+  string account_id_filter = 3;
+}
+
+// GetUsageStatsResponse returns the aggregated UsageStatsReport.
+message GetUsageStatsResponse {
+  UsageStatsReport report = 1;
+}
+
+// ListAutomationsRequest retrieves host-level automation/sidecar descriptors across drivers.
+message ListAutomationsRequest {
+  string agent_id_filter = 1;
+}
+
+// ListAutomationsResponse returns all discovered AutomationJob entries.
+message ListAutomationsResponse {
+  repeated AutomationJob jobs = 1;
+}
+
+// TriggerAutomationRequest safely triggers a non-protected scheduled automation to run once.
+message TriggerAutomationRequest {
+  string automation_id = 1;
+  string agent_id = 2;
+}
+
+// TriggerAutomationResponse returns the newly spawned run session_id.
+message TriggerAutomationResponse {
+  string automation_id = 1;
+  string session_id = 2;
+}
+
+// GetSubagentGraphRequest retrieves the multi-agent collaboration topology and recent board messages.
+message GetSubagentGraphRequest {
+  string session_id = 1;
+  int32 board_limit = 2;
+}
+
+// GetSubagentGraphResponse returns the normalized SubagentGraph.
+message GetSubagentGraphResponse {
+  SubagentGraph graph = 1;
+}
+
+// PrepareFileAccessRequest authorizes and inspects a workspace/artifact/inbox file for
+// zero-trust read-only preview or chunked download.
+message PrepareFileAccessRequest {
+  string session_id = 1;
+  string path = 2;
+}
+
+// PrepareFileAccessResponse returns file metadata, optional inline text preview, and streaming blob_id.
+message PrepareFileAccessResponse {
+  string name = 1;
+  string resolved_path = 2;
+  int64 size_bytes = 3;
+  string mime_type = 4;
+  bool is_text = 5;
+  bool is_image = 6;
+  bool can_preview = 7;
+  string blob_id = 8;
+  string preview_text = 9;
+}
+
+// ReadFileChunkRequest reads a byte slice from an authorized file path directly (useful for large logs/files).
+message ReadFileChunkRequest {
+  string session_id = 1;
+  string path = 2;
+  uint64 offset = 3;
+  uint32 max_bytes = 4;
+}
+
+// ReadFileChunkResponse returns one chunk of an authorized file along with EOF metadata.
+message ReadFileChunkResponse {
+  string resolved_path = 1;
+  string mime_type = 2;
+  bytes data = 3;
+  uint64 total_size = 4;
+  uint64 next_offset = 5;
+  bool eof = 6;
+}
+
+// GetImageThumbnailRequest requests a downscaled compact binary thumbnail for an authorized image.
+message GetImageThumbnailRequest {
+  string session_id = 1;
+  string path = 2;
+  int32 max_dim = 3;
+}
+
+// GetImageThumbnailResponse returns raw thumbnail bytes directly (zero Base64 bloat).
+message GetImageThumbnailResponse {
+  string mime_type = 1;
+  bytes thumbnail_data = 2;
+  int32 width = 3;
+  int32 height = 4;
+  string fallback_blob_id = 5;
+}
+
+// FetchBlobRequest retrieves chunked large payloads (logs, full diffs, artifacts, files, images).
+message FetchBlobRequest {
+  string session_id = 1;
+  string blob_id = 2;
+  uint64 offset = 3;
+  uint32 max_bytes = 4;
+}
+
+// FetchBlobResponse returns a slice of blob bytes for paginated retrieval.
+message FetchBlobResponse {
+  string blob_id = 1;
+  string mime_type = 2;
+  bytes data = 3;
+  uint64 total_size = 4;
+  uint64 next_offset = 5;
+  bool eof = 6;
+}
+
+// UploadBlobChunkRequest streams one chunk of a client attachment over the E2EE transport.
+message UploadBlobChunkRequest {
+  string upload_id = 1;
+  string session_id = 2;
+  string filename = 3;
+  string mime_type = 4;
+  int64 total_size_bytes = 5;
+  int64 offset = 6;
+  bytes data = 7;
+  bool is_last = 8;
+}
+
+// UploadBlobChunkResponse acknowledges one uploaded chunk and returns AttachmentRef on completion.
+message UploadBlobChunkResponse {
+  string upload_id = 1;
+  int64 received_bytes = 2;
+  bool completed = 3;
+  string blob_id = 4;
+  string sha256_hex = 5;
+  string mime_type = 6;
+  int64 size_bytes = 7;
+  AttachmentRef attachment = 8;
+}
+
+// InvokeExtensionRequest is strictly reserved as a single-vendor experimental escape hatch.
+message InvokeExtensionRequest {
+  string session_id = 1;
+  string namespace = 2;
+  string method = 3;
+  string payload_json = 4;
+}
+
+// InvokeExtensionResponse returns the structured JSON output of a vendor-only extension RPC.
+message InvokeExtensionResponse {
+  string payload_json = 1;
+}
+
+// Command is an idempotent client-to-gateway intent keyed by cmd_id.
+message Command {
+  string cmd_id = 1;
+  int64 sent_at_ms = 2;
+  oneof body {
+    // Input & Queue Intents
+    SubmitInputRequest submit_input = 10;
+    PutDraftRequest put_draft = 11;
+    EditQueueItemRequest edit_queue_item = 12;
+    MoveQueueItemRequest move_queue_item = 13;
+    RemoveQueueItemRequest remove_queue_item = 14;
+    PullQueueItemToDraftRequest pull_queue_item_to_draft = 15;
+    FlushQueueItemRequest flush_queue_item = 16;
+    SetQueuePausedRequest set_queue_paused = 17;
+    ResolveDispatchConfirmationRequest resolve_dispatch_confirmation = 18;
+
+    // Directory, Session, Run & Control Intents
+    GetDirectorySnapshotRequest get_directory_snapshot = 19;
+    ListWorkspacesRequest list_workspaces = 20;
+    AttachSessionRequest attach_session = 21;
+    DetachSessionRequest detach_session = 22;
+    FetchHistoryPageRequest fetch_history_page = 23;
+    CancelTurnRequest cancel_turn = 24;
+    DecideApprovalRequest decide_approval = 25;
+    AckAttentionRequest ack_attention = 26;
+    AckNotificationRequest ack_notification = 27;
+    SetSessionConfigRequest set_session_config = 28;
+    GetControlCatalogRequest get_control_catalog = 29;
+    ExecuteSlashCommandRequest execute_slash_command = 30;
+    AnnotateSessionRequest annotate_session = 31;
+    DeleteSessionRequest delete_session = 32;
+
+    // Account Pool & Switching Intents
+    AddAccountRequest add_account = 33;
+    UpdateAccountRequest update_account = 34;
+    RemoveAccountRequest remove_account = 35;
+    StartAccountLoginRequest start_account_login = 36;
+    CancelAccountLoginRequest cancel_account_login = 37;
+    SetAgentDefaultAccountRequest set_agent_default_account = 38;
+    SwitchSessionAccountRequest switch_session_account = 39;
+    RefreshAccountQuotaRequest refresh_account_quota = 40;
+
+    // Analytics, Automations, Collaboration & VFS Intents
+    GetUsageStatsRequest get_usage_stats = 41;
+    ListAutomationsRequest list_automations = 42;
+    TriggerAutomationRequest trigger_automation = 43;
+    GetSubagentGraphRequest get_subagent_graph = 44;
+    PrepareFileAccessRequest prepare_file_access = 45;
+    ReadFileChunkRequest read_file_chunk = 46;
+    GetImageThumbnailRequest get_image_thumbnail = 47;
+    FetchBlobRequest fetch_blob = 48;
+    UploadBlobChunkRequest upload_blob_chunk = 49;
+    InvokeExtensionRequest invoke_extension = 50;
+  }
+}
+
+// CommandResult is the gateway's correlated response to a Command.
+message CommandResult {
+  string cmd_id = 1;
+  bool ok = 2;
+  conduit.wire.v1.ProtocolError error = 3;
+  uint64 applied_rev = 4;
+  oneof body {
+    SubmitInputResponse submit_input = 10;
+    PutDraftResponse put_draft = 11;
+    EditQueueItemResponse edit_queue_item = 12;
+    MoveQueueItemResponse move_queue_item = 13;
+    RemoveQueueItemResponse remove_queue_item = 14;
+    PullQueueItemToDraftResponse pull_queue_item_to_draft = 15;
+    FlushQueueItemResponse flush_queue_item = 16;
+    SetQueuePausedResponse set_queue_paused = 17;
+    ResolveDispatchConfirmationResponse resolve_dispatch_confirmation = 18;
+
+    GetDirectorySnapshotResponse get_directory_snapshot = 19;
+    ListWorkspacesResponse list_workspaces = 20;
+    AttachSessionResponse attach_session = 21;
+    DetachSessionResponse detach_session = 22;
+    FetchHistoryPageResponse fetch_history_page = 23;
+    CancelTurnResponse cancel_turn = 24;
+    DecideApprovalResponse decide_approval = 25;
+    AckAttentionResponse ack_attention = 26;
+    AckNotificationResponse ack_notification = 27;
+    SetSessionConfigResponse set_session_config = 28;
+    GetControlCatalogResponse get_control_catalog = 29;
+    ExecuteSlashCommandResponse execute_slash_command = 30;
+    AnnotateSessionResponse annotate_session = 31;
+    DeleteSessionResponse delete_session = 32;
+
+    AddAccountResponse add_account = 33;
+    UpdateAccountResponse update_account = 34;
+    RemoveAccountResponse remove_account = 35;
+    StartAccountLoginResponse start_account_login = 36;
+    CancelAccountLoginResponse cancel_account_login = 37;
+    SetAgentDefaultAccountResponse set_agent_default_account = 38;
+    SwitchSessionAccountResponse switch_session_account = 39;
+    RefreshAccountQuotaResponse refresh_account_quota = 40;
+
+    GetUsageStatsResponse get_usage_stats = 41;
+    ListAutomationsResponse list_automations = 42;
+    TriggerAutomationResponse trigger_automation = 43;
+    GetSubagentGraphResponse get_subagent_graph = 44;
+    PrepareFileAccessResponse prepare_file_access = 45;
+    ReadFileChunkResponse read_file_chunk = 46;
+    GetImageThumbnailResponse get_image_thumbnail = 47;
+    FetchBlobResponse fetch_blob = 48;
+    UploadBlobChunkResponse upload_blob_chunk = 49;
+    InvokeExtensionResponse invoke_extension = 50;
+  }
+}

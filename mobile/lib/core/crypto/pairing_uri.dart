@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../../gen/proto/conduit/v2/envelope.pb.dart';
+import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'conduit_crypto.dart';
 
 /// Exception thrown when a `conduit://pair?...` URI is malformed or invalid.
@@ -48,7 +48,8 @@ class PairingUriCodec {
     if (vParam != null &&
         vParam.isNotEmpty &&
         vParam != '1' &&
-        vParam != '2') {
+        vParam != '2' &&
+        vParam != '3') {
       throw PairingUriException('不支持的配对协议版本: v=$vParam');
     }
 
@@ -72,7 +73,10 @@ class PairingUriCodec {
       throw PairingUriException('Protobuf PairingTicket 解析失败: $e');
     }
 
-    if (ticket.version != 0 && ticket.version != 1 && ticket.version != 2) {
+    if (ticket.version != 0 &&
+        ticket.version != 1 &&
+        ticket.version != 2 &&
+        ticket.version != 3) {
       throw PairingUriException('不支持的票据版本: ${ticket.version}');
     }
     if (ticket.hostEd25519Pub.length != 32) {

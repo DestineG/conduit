@@ -1,0 +1,288 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:fixnum/fixnum.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../gen/proto/conduit/v3/command.pb.dart';
+import '../../gen/proto/conduit/v3/event.pb.dart';
+import '../link/conduit_connection.dart';
+import '../platform/file_transfer_service.dart';
+
+/// Stateless L3 VFS & binary transfer client for `UploadBlobChunk`,
+/// `PrepareFileAccess`, `ReadFileChunk`, `GetImageThumbnail` (raw bytes),
+/// and chunked `FetchBlob` downloads.
+class VfsClient {
+  VfsClient({
+    required ConduitConnection? Function() connectionGetter,
+    FileTransferService? fileTransferService,
+  })  : _getConn = connectionGetter,
+        fileTransferService = fileTransferService ?? FileTransferService();
+
+  static const _uuid = Uuid();
+  static const int _maxThumbnailCacheEntries = 64;
+  static const int _uploadChunkBytes = 256 * 1024;
+  static const int _downloadChunkBytes = 256 * 1024;
+
+  final ConduitConnection? Function() _getConn;
+  final FileTransferService fileTransferService;
+
+  final Map<String, Uint8List> _thumbnailCache = {};
+
+  ConduitConnection _requireConn() {
+    final conn = _getConn();
+    if (conn == null || !conn.isConnected) {
+      throw StateError('尚未连接到主机');
+    }
+    return conn;
+  }
+
+  Future<PrepareFileAccessResponse> prepareFileAccess(
+    String sessionId,
+    String filePath,
+  ) async {
+    final conn = _requireConn();
+    final res = await conn.sendCommandOrThrow(
+      Command(
+        prepareFileAccess: PrepareFileAccessRequest(
+          sessionId: sessionId,
+          path: filePath,
+        ),
+      ),
+      fallbackError: '无法访问文件',
+    );
+    return res.prepareFileAccess;
+  }
+
+  Future<ReadFileChunkResponse> readFileChunk(
+    String sessionId,
+    String filePath, {
+    int offset = 0,
+    int maxBytes = 128 * 1024,
+  }) async {
+    final conn = _requireConn();
+    final res = await conn.sendCommandOrThrow(
+      Command(
+        readFileChunk: ReadFileChunkRequest(
+          sessionId: sessionId,
+          path: filePath,
+          offset: Int64(offset),
+          maxBytes: maxBytes,
+        ),
+      ),
+      fallbackError: '读取文件分片失败',
+    );
+    return res.readFileChunk;
+  }
+
+  Future<Uint8List?> getImageThumbnail(
+    String sessionId,
+    String filePath, {
+    int maxDim = 512,
+  }) async {
+    final key = '$sessionId|$filePath|$maxDim';
+    final cached = _thumbnailCache.remove(key);
+    if (cached != null) {
+      _thumbnailCache[key] = cached;
+      return cached;
+    }
+
+    final conn = _getConn();
+    if (conn == null || !conn.isConnected) return null;
+    try {
+      final res = await conn.sendCommand(
+        Command(
+          getImageThumbnail: GetImageThumbnailRequest(
+            sessionId: sessionId,
+            path: filePath,
+            maxDim: maxDim,
+          ),
+        ),
+      );
+      if (!res.ok || !res.hasGetImageThumbnail()) return null;
+      final resp = res.getImageThumbnail;
+      if (resp.thumbnailData.isNotEmpty) {
+        final bytes = Uint8List.fromList(resp.thumbnailData);
+        _putThumbCache(key, bytes);
+        return bytes;
+      }
+      if (resp.fallbackBlobId.isNotEmpty) {
+        final full = await fetchBlob(sessionId, resp.fallbackBlobId);
+        if (full.isNotEmpty) {
+          _putThumbCache(key, full);
+          return full;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Uint8List> fetchBlob(String sessionId, String blobId) async {
+    final conn = _requireConn();
+    final bb = BytesBuilder(copy: false);
+    var offset = 0;
+    while (true) {
+      final res = await conn.sendCommandOrThrow(
+        Command(
+          fetchBlob: FetchBlobRequest(
+            sessionId: sessionId,
+            blobId: blobId,
+            offset: Int64(offset),
+            maxBytes: _downloadChunkBytes,
+          ),
+        ),
+        fallbackError: '下载数据块失败',
+      );
+      final chunk = res.fetchBlob;
+      if (chunk.data.isNotEmpty) {
+        bb.add(chunk.data);
+      }
+      if (chunk.eof || chunk.data.isEmpty) break;
+      offset = chunk.nextOffset.toInt();
+    }
+    return bb.toBytes();
+  }
+
+  Future<String> fetchBlobText(String sessionId, String blobId) async {
+    final bytes = await fetchBlob(sessionId, blobId);
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  Future<File> downloadBlobToFile({
+    required String sessionId,
+    required String blobId,
+    required String targetPath,
+    void Function(int receivedBytes)? onProgress,
+  }) async {
+    final conn = _requireConn();
+    final file = File(targetPath);
+    final sink = file.openWrite();
+    var offset = 0;
+    var received = 0;
+    try {
+      while (true) {
+        final res = await conn.sendCommandOrThrow(
+          Command(
+            fetchBlob: FetchBlobRequest(
+              sessionId: sessionId,
+              blobId: blobId,
+              offset: Int64(offset),
+              maxBytes: _downloadChunkBytes,
+            ),
+          ),
+          fallbackError: '流式下载失败',
+        );
+        final chunk = res.fetchBlob;
+        if (chunk.data.isNotEmpty) {
+          sink.add(chunk.data);
+          received += chunk.data.length;
+          onProgress?.call(received);
+        }
+        if (chunk.eof || chunk.data.isEmpty) break;
+        offset = chunk.nextOffset.toInt();
+      }
+      await sink.flush();
+      return file;
+    } finally {
+      await sink.close();
+    }
+  }
+
+  /// Streams a local file to the gateway via `UploadBlobChunk` and returns
+  /// the authoritative `AttachmentRef`.
+  Future<AttachmentRef> uploadFileChunked({
+    required String sessionId,
+    required File file,
+    required String filename,
+    required String mimeType,
+    void Function(double progress)? onProgress,
+  }) async {
+    final conn = _requireConn();
+    final totalSize = await file.length();
+    final uploadId = _uuid.v4();
+    final raf = await file.open();
+    var offset = 0;
+    UploadBlobChunkResponse? lastResp;
+    try {
+      while (true) {
+        final remaining = totalSize - offset;
+        final chunkLen = remaining > _uploadChunkBytes
+            ? _uploadChunkBytes
+            : remaining.clamp(0, _uploadChunkBytes);
+        final data = chunkLen > 0 ? await raf.read(chunkLen) : Uint8List(0);
+        final isLast = offset + data.length >= totalSize;
+
+        final res = await conn.sendCommandOrThrow(
+          Command(
+            uploadBlobChunk: UploadBlobChunkRequest(
+              uploadId: uploadId,
+              sessionId: sessionId,
+              filename: filename,
+              mimeType: mimeType,
+              totalSizeBytes: Int64(totalSize),
+              offset: Int64(offset),
+              data: data,
+              isLast: isLast,
+            ),
+          ),
+          fallbackError: '附件上传失败',
+        );
+        lastResp = res.uploadBlobChunk;
+        offset += data.length;
+        if (totalSize > 0) {
+          onProgress?.call((offset / totalSize).clamp(0.0, 1.0));
+        } else {
+          onProgress?.call(1.0);
+        }
+        if (isLast) break;
+      }
+    } finally {
+      await raf.close();
+    }
+
+    if (lastResp.hasAttachment()) {
+      return lastResp.attachment;
+    }
+    return AttachmentRef(
+      blobId: lastResp.blobId,
+      filename: filename,
+      mimeType: lastResp.mimeType.isNotEmpty ? lastResp.mimeType : mimeType,
+      sizeBytes: lastResp.sizeBytes > Int64.ZERO
+          ? lastResp.sizeBytes
+          : Int64(totalSize),
+      sha256Hex: lastResp.sha256Hex,
+      isImage: mimeType.toLowerCase().startsWith('image/'),
+    );
+  }
+
+  void _putThumbCache(String key, Uint8List bytes) {
+    _thumbnailCache.remove(key);
+    _thumbnailCache[key] = bytes;
+    while (_thumbnailCache.length > _maxThumbnailCacheEntries) {
+      _thumbnailCache.remove(_thumbnailCache.keys.first);
+    }
+  }
+
+  Future<void> pruneStaleTempCache() async {
+    try {
+      final dir = Directory.systemTemp;
+      final cutoff = DateTime.now().subtract(const Duration(hours: 12));
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (!name.startsWith('conduit_dl_')) continue;
+        final stat = await entity.stat();
+        if (stat.modified.isBefore(cutoff)) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void clearCache() {
+    _thumbnailCache.clear();
+  }
+}

@@ -17,7 +17,7 @@ class ConduitCrypto {
   static final Chacha20 _chacha20Poly1305 = Chacha20.poly1305Aead();
   static final Random _secureRandom = Random.secure();
 
-  static const int protocolVersion = 2;
+  static const int protocolVersion = 3;
   static const int macLength = 16;
 
   /// Generates cryptographically secure random bytes.

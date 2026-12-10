@@ -7,7 +7,7 @@ import 'package:fixnum/fixnum.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../gen/proto/conduit/v2/session.pb.dart';
+import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
 import '../crypto/conduit_crypto.dart';
 
 /// Persistent Ed25519 identity of this mobile device.
@@ -169,6 +169,8 @@ abstract class DeviceStore {
   Future<void> saveActiveHostId(String? hostId);
   Future<Int64> loadLastAckedSeq(String hostId, String sessionId);
   Future<void> saveLastAckedSeq(String hostId, String sessionId, Int64 seq);
+  Future<({String hostEpoch, Int64 rev})> loadHostCursor(String hostId);
+  Future<void> saveHostCursor(String hostId, String hostEpoch, Int64 rev);
 }
 
 /// Production store backed by `FlutterSecureStorage` (software-Keystore friendly,
@@ -188,6 +190,7 @@ class LocalDeviceStore implements DeviceStore {
   static const String _hostsKey = 'conduit.paired_hosts.v1';
   static const String _activeHostKey = 'conduit.active_host_id.v1';
   static const String _seqPrefix = 'conduit.last_seq.v1.';
+  static const String _hostCursorPrefix = 'conduit.host_cursor.v3.';
 
   final FlutterSecureStorage _secureStorage;
   final SharedPreferences? _prefsOverride;
@@ -352,6 +355,36 @@ class LocalDeviceStore implements DeviceStore {
     final prefs = await _prefs();
     await prefs.setString('$_seqPrefix$hostId.$sessionId', seq.toString());
   }
+
+  @override
+  Future<({String hostEpoch, Int64 rev})> loadHostCursor(String hostId) async {
+    final prefs = await _prefs();
+    final raw = prefs.getString('$_hostCursorPrefix$hostId');
+    if (raw == null || raw.isEmpty) {
+      return (hostEpoch: '', rev: Int64.ZERO);
+    }
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final epoch = map['epoch'] as String? ?? '';
+      final revStr = map['rev']?.toString() ?? '0';
+      return (hostEpoch: epoch, rev: Int64.parseInt(revStr));
+    } catch (_) {
+      return (hostEpoch: '', rev: Int64.ZERO);
+    }
+  }
+
+  @override
+  Future<void> saveHostCursor(
+    String hostId,
+    String hostEpoch,
+    Int64 rev,
+  ) async {
+    final prefs = await _prefs();
+    await prefs.setString(
+      '$_hostCursorPrefix$hostId',
+      jsonEncode({'epoch': hostEpoch, 'rev': rev.toString()}),
+    );
+  }
 }
 
 /// In-memory [DeviceStore] for deterministic unit and widget tests.
@@ -362,6 +395,7 @@ class InMemoryDeviceStore implements DeviceStore {
   final List<PairedHost> _hosts = [];
   String? _activeHostId;
   final Map<String, Int64> _seqs = {};
+  final Map<String, ({String hostEpoch, Int64 rev})> _hostCursors = {};
 
   @override
   Future<DeviceIdentity> loadOrCreateIdentity({String? customDeviceName}) async {
@@ -420,5 +454,19 @@ class InMemoryDeviceStore implements DeviceStore {
     Int64 seq,
   ) async {
     _seqs['$hostId.$sessionId'] = seq;
+  }
+
+  @override
+  Future<({String hostEpoch, Int64 rev})> loadHostCursor(String hostId) async {
+    return _hostCursors[hostId] ?? (hostEpoch: '', rev: Int64.ZERO);
+  }
+
+  @override
+  Future<void> saveHostCursor(
+    String hostId,
+    String hostEpoch,
+    Int64 rev,
+  ) async {
+    _hostCursors[hostId] = (hostEpoch: hostEpoch, rev: rev);
   }
 }
