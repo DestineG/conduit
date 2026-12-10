@@ -46,6 +46,7 @@ type AccountEnv struct {
 	HomeDir   string
 	APIKey    string // decrypted in-memory only; never persisted by driver
 	BaseURL   string
+	Resident  bool // #432 P0-1: non-evictable host-managed or default account runtime
 }
 
 type CreateSessionReq struct {

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 )
 
 var (
@@ -162,7 +161,9 @@ func makeAttachmentRef(name, mimeType, filePath string) model.AttachmentRef {
 		}
 	}
 	return model.AttachmentRef{
-		BlobID:    "file_" + ids.HashString(fp),
+		// #447 P0: Do NOT forge an unregistered file_* BlobID; leave BlobID empty so clients
+		// resolve real files through PrepareFileAccess(sessionID, filePath) -> FetchBlob.
+		BlobID:    "",
 		Filename:  name,
 		MimeType:  mt,
 		SizeBytes: size,
@@ -365,12 +366,16 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		}
 		if inTok > 0 || outTok > 0 || cacheTok > 0 {
 			mdl := strField(raw, "model")
+			mdlLabel := mdl
+			if ms := UnfoldModelName(mdl); ms != nil && ms.DisplayLabel != "" {
+				mdlLabel = ms.DisplayLabel
+			}
 			out.UsageFact = &model.FactUsageObserved{
 				FactMeta:        model.FactMeta{SID: sid, TsMs: tsMs},
 				AgentID:         AgentID,
 				AccountID:       accountID,
 				ModelID:         mdl,
-				ModelLabel:      mdl,
+				ModelLabel:      mdlLabel,
 				ModelGroup:      classifyModelGroup(mdl),
 				InputTokens:     inTok,
 				CacheReadTokens: cacheTok,

@@ -339,9 +339,22 @@ class _SessionsPageState extends State<SessionsPage> {
 
     final attention = dir.attentionSessions;
     final pinned = dir.pinnedSessions;
+    final recentActive = dir.recentActiveSessions();
     final workspaces = dir.workspaceGroups;
     final unscoped = dir.unscopedSessions;
     final background = [...dir.backgroundSessions, ...dir.readonlySessions];
+
+    final needsActionCount = attention.where((r) {
+      return r.pendingApprovalCount > 0 ||
+          r.pendingInputCount > 0 ||
+          r.phase == SessionPhase.SESSION_PHASE_WAITING_APPROVAL ||
+          r.phase == SessionPhase.SESSION_PHASE_WAITING_INPUT ||
+          r.phase == SessionPhase.SESSION_PHASE_BLOCKED ||
+          (r.attentionFlags &
+                  (AttentionFlag.ATTENTION_FLAG_ERROR.value |
+                      AttentionFlag.ATTENTION_FLAG_QUOTA.value)) !=
+              0;
+    }).length;
 
     final allEmpty = attention.isEmpty &&
         pinned.isEmpty &&
@@ -382,13 +395,15 @@ class _SessionsPageState extends State<SessionsPage> {
         key: const Key('sessions_directory_list'),
         padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
         children: [
-          // Section 1: Running / Needs Attention (always expanded)
+          // Section 1: Running / Needs Attention (calm cyan accent, always expanded)
           if (attention.isNotEmpty) ...[
             _SectionHeader(
               key: const Key('section_header_attention'),
-              title: '⚡ 运行中 / 需关注',
+              title: needsActionCount > 0
+                  ? '⚡ 运行中 · $needsActionCount 待处理'
+                  : '⚡ 运行中',
               count: attention.length,
-              accent: ConduitColors.amber,
+              accent: ConduitColors.cyan,
             ),
             const SizedBox(height: 8),
             for (final row in attention)
@@ -431,6 +446,55 @@ class _SessionsPageState extends State<SessionsPage> {
                   ),
                 ),
               ),
+            const SizedBox(height: 10),
+          ],
+
+          // Section 2.5: Recently Active Top 5 (72h, collapsible, mutually exclusive with Running & Pinned)
+          if (recentActive.isNotEmpty) ...[
+            InkWell(
+              key: const Key('section_header_recent'),
+              borderRadius: BorderRadius.circular(8),
+              onTap: () => widget.scope.prefs.toggleRecentActiveExpanded(),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    _SectionHeader(
+                      title: '🕒 最近活跃',
+                      count: recentActive.length,
+                      accent: ConduitColors.textSecondary,
+                    ),
+                    const Spacer(),
+                    Icon(
+                      widget.scope.prefs.recentActiveExpanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 18,
+                      color: ConduitColors.textMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (widget.scope.prefs.recentActiveExpanded) ...[
+              const SizedBox(height: 8),
+              for (final row in recentActive)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _SessionRowCard(
+                    key: Key('recent_session_card_${row.sessionId}'),
+                    row: row,
+                    showAccountBadge: showAccountBadge,
+                    showWorkspaceBadge: true,
+                    onTap: () => _openSession(row.sessionId),
+                    onLongPress: () => showSessionActionsSheet(
+                      context: context,
+                      scope: widget.scope,
+                      row: row,
+                    ),
+                  ),
+                ),
+            ],
             const SizedBox(height: 10),
           ],
 
@@ -732,11 +796,13 @@ class _WorkspaceFolderCard extends StatelessWidget {
 
 class _SessionRowCard extends StatelessWidget {
   const _SessionRowCard({
+    super.key,
     required this.row,
     required this.showAccountBadge,
     required this.onTap,
     required this.onLongPress,
     this.compact = false,
+    this.showWorkspaceBadge = false,
   });
 
   final SessionRow row;
@@ -744,6 +810,7 @@ class _SessionRowCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   final bool compact;
+  final bool showWorkspaceBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -855,6 +922,11 @@ class _SessionRowCard extends StatelessWidget {
                   const _MiniBadge(
                     label: '草稿',
                     color: ConduitColors.violet,
+                  ),
+                if (showWorkspaceBadge && row.workspaceName.isNotEmpty)
+                  _MiniBadge(
+                    label: '📁 ${row.workspaceName}',
+                    color: ConduitColors.textSecondary,
                   ),
                 if (showAccountBadge && row.accountLabel.isNotEmpty)
                   _MiniBadge(

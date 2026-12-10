@@ -294,6 +294,7 @@ func ScanRolloutFiles(codexHome string, limit int) []RolloutMeta {
 // ScanRolloutUsage scans Codex rollout JSONLs modified since sinceMs for token_count events (#388 #3).
 func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageLedgerEntry {
 	metas := ScanRolloutFiles(codexHome, 200)
+	defaultModel := readDefaultModelFromConfigTOML(codexHome)
 	var out []model.UsageLedgerEntry
 	for _, m := range metas {
 		if m.UpdatedAtMs < sinceMs {
@@ -306,9 +307,26 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		lineNo := 0
+		currentModel := defaultModel
 		for sc.Scan() {
 			lineNo++
 			line := sc.Text()
+			if strings.Contains(line, `"turn_context"`) || strings.Contains(line, `"session_meta"`) {
+				var meta struct {
+					Model   string `json:"model"`
+					Payload struct {
+						Model string `json:"model"`
+					} `json:"payload"`
+				}
+				if json.Unmarshal([]byte(line), &meta) == nil {
+					if mName := strings.TrimSpace(meta.Payload.Model); mName != "" {
+						currentModel = mName
+					} else if mName := strings.TrimSpace(meta.Model); mName != "" {
+						currentModel = mName
+					}
+				}
+				continue
+			}
 			if !strings.Contains(line, `"token_count"`) {
 				continue
 			}
@@ -347,6 +365,9 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 				AgentID:         AgentID,
 				AccountID:       accountID,
 				SessionID:       CanonicalSessionID(m.ThreadID),
+				ModelID:         currentModel,
+				ModelLabel:      currentModel,
+				ModelGroup:      "codex",
 				InputTokens:     u.InputTokens,
 				CacheReadTokens: u.CachedInputTokens,
 				OutputTokens:    u.OutputTokens,
@@ -357,6 +378,41 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 		_ = f.Close()
 	}
 	return out
+}
+
+func readDefaultModelFromConfigTOML(codexHome string) string {
+	if strings.TrimSpace(codexHome) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		return ""
+	}
+	inSection := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if strings.HasPrefix(l, "[") {
+			inSection = true
+			continue
+		}
+		if inSection {
+			continue
+		}
+		if strings.HasPrefix(l, "model") {
+			parts := strings.SplitN(l, "=", 2)
+			if len(parts) == 2 && strings.TrimSpace(parts[0]) == "model" {
+				v := strings.TrimSpace(parts[1])
+				v = strings.Trim(v, `"'`)
+				if v != "" {
+					return v
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // ReadLatestRolloutQuota scans recent rollout JSONLs for the newest token_count.rate_limits block

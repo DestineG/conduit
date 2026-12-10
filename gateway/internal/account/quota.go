@@ -167,6 +167,98 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 	byBucket := make(map[string]*model.UsageBucket)
 	bySession := make(map[string]*model.SessionUsageSummary)
 
+	// #432 P1-5: Batch-load sessions (including deleted), annotations, and lineage for root-session
+	// roll-up and 4-level human-readable title resolution (never expose raw agy:<uuid>).
+	sessByID := make(map[string]model.SessionRecord)
+	if allSess, sErr := q.st.ListSessions(true); sErr == nil {
+		for _, rec := range allSess {
+			sessByID[rec.SessionID] = rec
+		}
+	}
+	annByID, _ := q.st.ListAnnotations()
+	lineageByID, _ := q.st.ListAllLineage()
+
+	normalizeUsageSID := func(rawSID, agentID string) string {
+		s := strings.TrimSpace(rawSID)
+		if s == "" {
+			return ""
+		}
+		if strings.HasPrefix(s, "antigravity:") {
+			return "agy:" + strings.TrimPrefix(s, "antigravity:")
+		}
+		if !strings.Contains(s, ":") && agentID != "" {
+			if agentID == "antigravity" {
+				return "agy:" + s
+			}
+			return agentID + ":" + s
+		}
+		return s
+	}
+
+	resolveRootSID := func(rawSID, agentID string) string {
+		cur := normalizeUsageSID(rawSID, agentID)
+		if cur == "" {
+			return ""
+		}
+		visited := map[string]bool{cur: true}
+		for hop := 0; hop < 5; hop++ {
+			lin, ok := lineageByID[cur]
+			if !ok {
+				// Also try bare UUID key if lineage was stored without prefix.
+				if idx := strings.IndexByte(cur, ':'); idx >= 0 {
+					lin, ok = lineageByID[cur[idx+1:]]
+				}
+			}
+			if !ok {
+				break
+			}
+			nextRaw := strings.TrimSpace(lin.RootSessionID)
+			if nextRaw == "" {
+				nextRaw = strings.TrimSpace(lin.ParentSessionID)
+			}
+			if nextRaw == "" || nextRaw == "swarm" {
+				break
+			}
+			nextSID := normalizeUsageSID(nextRaw, agentID)
+			if nextSID == "" || visited[nextSID] {
+				break
+			}
+			visited[nextSID] = true
+			cur = nextSID
+		}
+		return cur
+	}
+
+	resolveSessionTitle := func(sid string) string {
+		// 1. User mobile annotation override
+		if ann, ok := annByID[sid]; ok && ann.Title != nil && strings.TrimSpace(*ann.Title) != "" {
+			return strings.TrimSpace(*ann.Title)
+		}
+		// 2. Persisted session title (filtering empty & raw UUID)
+		if rec, ok := sessByID[sid]; ok {
+			t := strings.TrimSpace(rec.Title)
+			if t != "" && t != rec.NativeID && !isUUIDLikeQuota(t) {
+				return t
+			}
+		}
+		// 3. Lineage parent title if any
+		if lin, ok := lineageByID[sid]; ok && strings.TrimSpace(lin.ParentTitle) != "" {
+			return strings.TrimSpace(lin.ParentTitle)
+		}
+		// 4. Clean fallback for deleted/archived sessions without DB record
+		bare := sid
+		if idx := strings.IndexByte(bare, ':'); idx >= 0 {
+			bare = bare[idx+1:]
+		}
+		if len(bare) > 8 {
+			bare = bare[:8]
+		}
+		if bare == "" {
+			return "已清理对话"
+		}
+		return "已清理对话 (" + bare + ")"
+	}
+
 	for _, e := range entries {
 		tot := e.InputTokens + e.CacheReadTokens + e.OutputTokens
 		rep.TotalTokens += tot
@@ -198,9 +290,12 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 		mk := e.AgentID + "|" + e.AccountID + "|" + e.ModelID
 		mb := byModel[mk]
 		if mb == nil {
-			lbl := e.ModelLabel
+			lbl := strings.TrimSpace(e.ModelLabel)
 			if lbl == "" {
-				lbl = e.ModelID
+				lbl = strings.TrimSpace(e.ModelID)
+			}
+			if lbl == "" {
+				lbl = "默认模型"
 			}
 			mb = &model.ModelUsageBreakdown{
 				ModelID:      e.ModelID,
@@ -241,22 +336,38 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 		bk.OutputTokens += e.OutputTokens
 		bk.Calls += e.Calls
 
-		// Session summary
+		// Session summary (rolled up to root session via session_lineage with 4-level title fallback; #432 P1-5)
 		if e.SessionID != "" {
-			ss := bySession[e.SessionID]
+			rootSID := resolveRootSID(e.SessionID, e.AgentID)
+			ss := bySession[rootSID]
 			if ss == nil {
+				mLbl := strings.TrimSpace(e.ModelLabel)
+				if mLbl == "" {
+					mLbl = strings.TrimSpace(e.ModelID)
+				}
+				if mLbl == "" {
+					mLbl = "默认模型"
+				}
 				ss = &model.SessionUsageSummary{
-					SessionID:  e.SessionID,
+					SessionID:  rootSID,
+					Title:      resolveSessionTitle(rootSID),
 					AgentID:    e.AgentID,
 					AccountID:  e.AccountID,
-					ModelLabel: e.ModelLabel,
+					ModelLabel: mLbl,
 				}
-				bySession[e.SessionID] = ss
+				bySession[rootSID] = ss
 			}
 			ss.TotalTokens += tot
 			ss.Calls += e.Calls
 			if e.TsMs > ss.UpdatedAtMs {
 				ss.UpdatedAtMs = e.TsMs
+				ml := strings.TrimSpace(e.ModelLabel)
+				if ml == "" {
+					ml = strings.TrimSpace(e.ModelID)
+				}
+				if ml != "" {
+					ss.ModelLabel = ml
+				}
 			}
 		}
 	}
@@ -305,4 +416,22 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 	}
 
 	return rep, nil
+}
+
+func isUUIDLikeQuota(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if r != '-' {
+				return false
+			}
+			continue
+		}
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return false
+		}
+	}
+	return true
 }

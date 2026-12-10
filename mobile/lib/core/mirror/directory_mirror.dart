@@ -176,6 +176,29 @@ class DirectoryMirror extends ChangeNotifier {
             s.section == DirectorySection.DIRECTORY_SECTION_UNSCOPED,
       );
 
+  /// Declarative top-of-list shortcut for recently active idle sessions:
+  /// strictly takes `visibleInMain && (WORKSPACE || UNSCOPED)` within [maxAge]
+  /// (100% mutually exclusive with `ATTENTION` & `PINNED`), sorted by
+  /// authoritative server `updatedAtMs` descending.
+  List<SessionRow> recentActiveSessions({
+    int limit = 5,
+    Duration maxAge = const Duration(hours: 72),
+    int? nowMs,
+  }) {
+    final cutoffMs =
+        (nowMs ?? DateTime.now().millisecondsSinceEpoch) - maxAge.inMilliseconds;
+    final list = _sessions.values.where((s) {
+      if (!_matchesFilters(s) || !s.visibleInMain) return false;
+      if (s.section != DirectorySection.DIRECTORY_SECTION_WORKSPACE &&
+          s.section != DirectorySection.DIRECTORY_SECTION_UNSCOPED) {
+        return false;
+      }
+      return s.updatedAtMs.toInt() >= cutoffMs;
+    }).toList();
+    list.sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+    return list.take(limit).toList();
+  }
+
   /// Optional collapsible background / system sessions (`DIRECTORY_SECTION_BACKGROUND`).
   List<SessionRow> get backgroundSessions => _sortedFiltered(
         (s) => s.section == DirectorySection.DIRECTORY_SECTION_BACKGROUND,

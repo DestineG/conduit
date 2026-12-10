@@ -20,6 +20,7 @@ type poolSlot struct {
 	rt        driver.Runtime
 	lastUsed  time.Time
 	activeOps int
+	resident  bool
 }
 
 // RuntimePool manages lazy-started per-account driver runtimes with an LRU idle cap (default 3)
@@ -32,6 +33,8 @@ type RuntimePool struct {
 	drivers     map[string]driver.Driver
 	sink        driver.FactSink
 	busyChecker func(accountID string) bool
+	poolCtx     context.Context
+	poolCancel  context.CancelFunc
 	stopCh      chan struct{}
 	stopped     bool
 }
@@ -49,13 +52,16 @@ func NewRuntimePool(maxSlots int, idleTTL time.Duration, sink driver.FactSink) *
 	if idleTTL <= 0 {
 		idleTTL = DefaultIdleTTL
 	}
+	poolCtx, poolCancel := context.WithCancel(context.Background())
 	p := &RuntimePool{
-		maxSlots: maxSlots,
-		idleTTL:  idleTTL,
-		slots:    make(map[string]*poolSlot),
-		drivers:  make(map[string]driver.Driver),
-		sink:     sink,
-		stopCh:   make(chan struct{}),
+		maxSlots:   maxSlots,
+		idleTTL:    idleTTL,
+		slots:      make(map[string]*poolSlot),
+		drivers:    make(map[string]driver.Driver),
+		sink:       sink,
+		poolCtx:    poolCtx,
+		poolCancel: poolCancel,
+		stopCh:     make(chan struct{}),
 	}
 	go p.reapLoop()
 	return p
@@ -143,13 +149,20 @@ func (p *RuntimePool) Acquire(ctx context.Context, env driver.AccountEnv) (drive
 		return nil, model.NewError(model.ErrorCodeAgentUnavailable, "driver not registered: "+env.AgentID)
 	}
 
-	// Evict LRU idle slot if at capacity (#378 P1-B: respect both Pin and external busyChecker).
+	// Evict LRU idle slot if non-resident slots are at capacity (#378 P1-B, #432 P0-1:
+	// resident slots never count toward LRU cap and are never evicted by LRU).
 	var toStop driver.Runtime
-	if len(p.slots) >= p.maxSlots {
+	nonResidentCount := 0
+	for _, sl := range p.slots {
+		if !sl.resident {
+			nonResidentCount++
+		}
+	}
+	if !env.Resident && nonResidentCount >= p.maxSlots {
 		var victimKey string
 		var oldest time.Time
 		for k, sl := range p.slots {
-			if sl.activeOps > 0 || (p.busyChecker != nil && p.busyChecker(k)) {
+			if sl.resident || sl.activeOps > 0 || (p.busyChecker != nil && p.busyChecker(k)) {
 				continue
 			}
 			if victimKey == "" || sl.lastUsed.Before(oldest) {
@@ -163,6 +176,7 @@ func (p *RuntimePool) Acquire(ctx context.Context, env driver.AccountEnv) (drive
 		}
 	}
 	sink := p.sink
+	poolCtx := p.poolCtx
 	p.mu.Unlock()
 
 	if toStop != nil {
@@ -173,14 +187,23 @@ func (p *RuntimePool) Acquire(ctx context.Context, env driver.AccountEnv) (drive
 	if err != nil {
 		return nil, err
 	}
-	if err := rt.Start(ctx, sink); err != nil {
+	// #432 P0-1: Always start long-lived singleton runtimes with poolCtx, NEVER short-lived caller/WS ctx!
+	if err := rt.Start(poolCtx, sink); err != nil {
 		_ = rt.Stop()
 		return nil, err
 	}
 
 	p.mu.Lock()
+	if p.stopped {
+		p.mu.Unlock()
+		_ = rt.Stop()
+		return nil, model.NewError(model.ErrorCodeAgentUnavailable, "runtime pool closed")
+	}
 	if existing, exists := p.slots[env.AccountID]; exists {
 		existing.lastUsed = time.Now()
+		if env.Resident {
+			existing.resident = true
+		}
 		p.mu.Unlock()
 		_ = rt.Stop()
 		return existing.rt, nil
@@ -190,6 +213,7 @@ func (p *RuntimePool) Acquire(ctx context.Context, env driver.AccountEnv) (drive
 		agentID:   env.AgentID,
 		rt:        rt,
 		lastUsed:  time.Now(),
+		resident:  env.Resident,
 	}
 	p.mu.Unlock()
 	return rt, nil
@@ -216,6 +240,9 @@ func (p *RuntimePool) Close() {
 	}
 	p.stopped = true
 	close(p.stopCh)
+	if p.poolCancel != nil {
+		p.poolCancel()
+	}
 	runtimes := make([]driver.Runtime, 0, len(p.slots))
 	for k, sl := range p.slots {
 		runtimes = append(runtimes, sl.rt)
@@ -247,7 +274,7 @@ func (p *RuntimePool) reapIdle() {
 	var victims []driver.Runtime
 	p.mu.Lock()
 	for k, sl := range p.slots {
-		if sl.activeOps == 0 && (p.busyChecker == nil || !p.busyChecker(k)) && sl.lastUsed.Before(cutoff) {
+		if !sl.resident && sl.activeOps == 0 && (p.busyChecker == nil || !p.busyChecker(k)) && sl.lastUsed.Before(cutoff) {
 			victims = append(victims, sl.rt)
 			delete(p.slots, k)
 		}

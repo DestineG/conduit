@@ -3,6 +3,7 @@ import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/mirror/accounts_and_agents_mirror.dart';
 import 'package:conduit_mobile/core/mirror/directory_mirror.dart';
 import 'package:conduit_mobile/core/mirror/notification_inbox.dart';
+import 'package:conduit_mobile/core/mirror/summary_mirror.dart';
 import 'package:conduit_mobile/core/platform/notification_service.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
@@ -245,5 +246,95 @@ void main() {
     inbox.applyAcked(NotificationAckedEvent(notifId: 'n2'));
     expect(inbox.unreadCount, equals(0));
     inbox.dispose();
+  });
+
+  test('SummaryMirror.buildWidgetPayload locks exact snake_case contract for ConduitWidgetProvider.kt', () {
+    final summary = SummaryMirror();
+    final payload = summary.buildWidgetPayload(
+      isPaired: true,
+      isConnected: true,
+      status: ConnectionStatus.connected,
+      hostName: 'MyDesktop',
+      fallbackSessions: [
+        SessionRow(
+          sessionId: 's1',
+          agentId: 'agent_a',
+          title: 'Active Task',
+          phase: SessionPhase.SESSION_PHASE_RUNNING,
+        ),
+      ],
+    );
+
+    expect(payload['paired'], isTrue);
+    expect(payload['connected'], isTrue);
+    expect(payload['host_name'], equals('MyDesktop'));
+    expect(payload['status_label'], equals('已连接'));
+    expect(payload.containsKey('running_count'), isTrue);
+    expect(payload.containsKey('waiting_approval_count'), isTrue);
+    expect(payload.containsKey('error_count'), isTrue);
+    expect(payload.containsKey('queue_total'), isTrue);
+    expect(payload.containsKey('quota_line'), isTrue);
+    expect(payload.containsKey('updated_at_ms'), isTrue);
+
+    final sessions = payload['sessions'] as List<dynamic>;
+    expect(sessions.length, equals(1));
+    final first = sessions.first as Map<String, dynamic>;
+    expect(first['session_id'], equals('s1'));
+    expect(first['title'], equals('Active Task'));
+    expect(first['status'], equals('running'));
+    expect(first['badge'], isNotEmpty);
+    expect(first['agent_id'], equals('agent_a'));
+    summary.dispose();
+  });
+
+  test('DirectoryMirror.recentActiveSessions strictly excludes ATTENTION & PINNED and enforces 72h Top 5', () {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final dir = DirectoryMirror();
+    dir.applySnapshot(
+      DirectorySnapshot(
+        hostEpoch: 'e1',
+        rev: Int64(1),
+        sessions: [
+          SessionRow(
+            sessionId: 's_running',
+            section: DirectorySection.DIRECTORY_SECTION_ATTENTION,
+            visibleInMain: true,
+            updatedAtMs: Int64(nowMs),
+          ),
+          SessionRow(
+            sessionId: 's_pinned',
+            section: DirectorySection.DIRECTORY_SECTION_PINNED,
+            visibleInMain: true,
+            updatedAtMs: Int64(nowMs),
+          ),
+          SessionRow(
+            sessionId: 's_stale',
+            section: DirectorySection.DIRECTORY_SECTION_WORKSPACE,
+            visibleInMain: true,
+            updatedAtMs: Int64(nowMs - const Duration(hours: 80).inMilliseconds),
+          ),
+          SessionRow(
+            sessionId: 's_ws_recent',
+            workspaceName: 'Tools',
+            section: DirectorySection.DIRECTORY_SECTION_WORKSPACE,
+            visibleInMain: true,
+            updatedAtMs: Int64(nowMs - const Duration(hours: 1).inMilliseconds),
+          ),
+          SessionRow(
+            sessionId: 's_unscoped_recent',
+            section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
+            visibleInMain: true,
+            updatedAtMs: Int64(nowMs - const Duration(minutes: 5).inMilliseconds),
+          ),
+        ],
+      ),
+    );
+
+    final recent = dir.recentActiveSessions(nowMs: nowMs);
+    expect(
+      recent.map((s) => s.sessionId),
+      equals(['s_unscoped_recent', 's_ws_recent']),
+    );
+    dir.dispose();
   });
 }

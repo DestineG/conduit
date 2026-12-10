@@ -104,12 +104,49 @@ void main() {
       'c1',
       appliedRev: Int64(50),
       disposition: SubmitDisposition.SUBMIT_DISPOSITION_DISPATCHING,
-      currentMirrorRev: Int64(49),
+      currentHostRev: Int64(49),
     );
     // Still visible until mirror reaches rev 50
     expect(ledger.pendingForSession('s1').length, equals(1));
 
     ledger.reconcileHostRev(Int64(50));
+    expect(ledger.pendingForSession('s1'), isEmpty);
+
+    // Race case: USER_MESSAGE arrives while SubmitInput is still inFlight ->
+    // FIFO retires ONLY 1 matching entry and records turnId!
+    ledger.addInFlight(
+      PendingSubmitIntent(
+        cmdId: 'c_dup1',
+        sessionId: 's1',
+        text: '继续',
+        mode: SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
+        createdAtMs: 1100,
+      ),
+    );
+    ledger.addInFlight(
+      PendingSubmitIntent(
+        cmdId: 'c_dup2',
+        sessionId: 's1',
+        text: '继续',
+        mode: SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
+        createdAtMs: 1200,
+      ),
+    );
+    ledger.reconcileUserMessageEvent(
+      sessionId: 's1',
+      turnId: 'turn_99',
+      text: '继续',
+    );
+    expect(ledger.pendingForSession('s1').map((e) => e.cmdId), equals(['c_dup2']));
+
+    // Even if appliedRev > currentHostRev, matching seen turnId retires immediately
+    ledger.markApplied(
+      'c_dup2',
+      appliedRev: Int64(999),
+      disposition: SubmitDisposition.SUBMIT_DISPOSITION_DISPATCHING,
+      turnId: 'turn_99',
+      currentHostRev: Int64(50),
+    );
     expect(ledger.pendingForSession('s1'), isEmpty);
 
     // Failed intent stays until dismissed

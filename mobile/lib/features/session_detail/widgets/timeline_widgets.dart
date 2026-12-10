@@ -14,6 +14,10 @@ typedef SubagentTapCallback = void Function(String childSessionId);
 typedef FetchBlobCallback = Future<String> Function(String blobId);
 typedef FileLinkTapCallback = void Function(String rawHref);
 typedef ImagePreviewCallback = void Function(String filePath);
+typedef ImageGalleryCallback = void Function(
+  List<AttachmentRef> images,
+  int initialIndex,
+);
 typedef ThumbnailFetchCallback = Future<Uint8List?> Function(String filePath);
 
 /// Fine-grained reactive wrapper that listens ONLY to one item's
@@ -27,6 +31,7 @@ class LiveTimelineItemView extends StatelessWidget {
     this.onFetchBlob,
     this.onOpenFileLink,
     this.onPreviewImagePath,
+    this.onPreviewImageGallery,
     this.onFetchThumbnail,
     this.validSlashCommands = const {},
   });
@@ -36,6 +41,7 @@ class LiveTimelineItemView extends StatelessWidget {
   final FetchBlobCallback? onFetchBlob;
   final FileLinkTapCallback? onOpenFileLink;
   final ImagePreviewCallback? onPreviewImagePath;
+  final ImageGalleryCallback? onPreviewImageGallery;
   final ThumbnailFetchCallback? onFetchThumbnail;
   final Set<String> validSlashCommands;
 
@@ -49,6 +55,7 @@ class LiveTimelineItemView extends StatelessWidget {
         onFetchBlob: onFetchBlob,
         onOpenFileLink: onOpenFileLink,
         onPreviewImagePath: onPreviewImagePath,
+        onPreviewImageGallery: onPreviewImageGallery,
         onFetchThumbnail: onFetchThumbnail,
         validSlashCommands: validSlashCommands,
       ),
@@ -285,6 +292,7 @@ class TimelineItemView extends StatelessWidget {
     this.onFetchBlob,
     this.onOpenFileLink,
     this.onPreviewImagePath,
+    this.onPreviewImageGallery,
     this.onFetchThumbnail,
     this.validSlashCommands = const {},
   });
@@ -294,6 +302,7 @@ class TimelineItemView extends StatelessWidget {
   final FetchBlobCallback? onFetchBlob;
   final FileLinkTapCallback? onOpenFileLink;
   final ImagePreviewCallback? onPreviewImagePath;
+  final ImageGalleryCallback? onPreviewImageGallery;
   final ThumbnailFetchCallback? onFetchThumbnail;
   final Set<String> validSlashCommands;
 
@@ -306,6 +315,7 @@ class TimelineItemView extends StatelessWidget {
           validSlashCommands: validSlashCommands,
           onOpenFileLink: onOpenFileLink,
           onPreviewImagePath: onPreviewImagePath,
+          onPreviewImageGallery: onPreviewImageGallery,
           onFetchThumbnail: onFetchThumbnail,
         );
       case ItemKind.ITEM_KIND_MARKDOWN:
@@ -349,6 +359,7 @@ class _UserMessageBlock extends StatelessWidget {
     this.validSlashCommands = const {},
     this.onOpenFileLink,
     this.onPreviewImagePath,
+    this.onPreviewImageGallery,
     this.onFetchThumbnail,
   });
 
@@ -356,6 +367,7 @@ class _UserMessageBlock extends StatelessWidget {
   final Set<String> validSlashCommands;
   final FileLinkTapCallback? onOpenFileLink;
   final ImagePreviewCallback? onPreviewImagePath;
+  final ImageGalleryCallback? onPreviewImageGallery;
   final ThumbnailFetchCallback? onFetchThumbnail;
 
   List<InlineSpan> _buildSpans(String text) {
@@ -462,7 +474,9 @@ class _UserMessageBlock extends StatelessWidget {
                       onFetchThumbnail: onFetchThumbnail,
                       onTap: () {
                         final att = imageAttachments[i];
-                        if (onPreviewImagePath != null) {
+                        if (onPreviewImageGallery != null) {
+                          onPreviewImageGallery!(imageAttachments, i);
+                        } else if (onPreviewImagePath != null) {
                           onPreviewImagePath!(att.filePath);
                         } else if (onOpenFileLink != null) {
                           onOpenFileLink!(att.filePath);
@@ -1812,11 +1826,13 @@ class GhostSubmitBubble extends StatelessWidget {
     required this.intent,
     required this.onRetry,
     required this.onRestoreToDraft,
+    this.onPreviewImageGallery,
   });
 
   final PendingSubmitIntent intent;
   final VoidCallback onRetry;
   final VoidCallback onRestoreToDraft;
+  final ImageGalleryCallback? onPreviewImageGallery;
 
   @override
   Widget build(BuildContext context) {
@@ -1850,12 +1866,21 @@ class GhostSubmitBubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             if (intent.attachments.isNotEmpty) ...[
-              Text(
-                '📎 ${intent.attachments.length} 个附件',
-                key: Key('ghost_attachments_${intent.cmdId}'),
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  color: ConduitColors.cyan,
+              InkWell(
+                onTap: () {
+                  final imgs =
+                      intent.attachments.where((a) => a.isImage).toList();
+                  if (imgs.isNotEmpty && onPreviewImageGallery != null) {
+                    onPreviewImageGallery!(imgs, 0);
+                  }
+                },
+                child: Text(
+                  '📎 ${intent.attachments.length} 个附件',
+                  key: Key('ghost_attachments_${intent.cmdId}'),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: ConduitColors.cyan,
+                  ),
                 ),
               ),
               if (intent.text.trim().isNotEmpty) const SizedBox(height: 8),

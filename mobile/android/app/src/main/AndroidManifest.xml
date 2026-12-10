@@ -51,7 +51,7 @@
         <receiver
             android:name=".ConduitWidgetSmallProvider"
             android:exported="true"
-            android:label="Conduit · 状态 (2×2)">
+            android:label="Conduit 状态">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -62,7 +62,7 @@
         <receiver
             android:name=".ConduitWidgetProvider"
             android:exported="true"
-            android:label="Conduit · 快捷会话 (4×2)">
+            android:label="Conduit 快捷会话">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -73,7 +73,7 @@
         <receiver
             android:name=".ConduitWidgetLargeProvider"
             android:exported="true"
-            android:label="Conduit · 会话列表 (4×4)">
+            android:label="Conduit 会话面板">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

@@ -57,6 +57,7 @@ type SessionState struct {
 	PendingAccountSwitch *model.PendingAccountSwitch
 	Items                []model.Item
 	ItemIndex            map[string]int
+	AbsorbedUserItems    map[string]bool // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
 	Usage                model.UsageMetrics
 	ContextUsage         *model.ContextUsage
 	SubagentGraph        *model.SubagentGraph
@@ -88,8 +89,9 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 		PendingInputs:    make(map[string]string),
 		Queue:            model.QueueState{SessionID: rec.SessionID},
 		Draft:            model.SessionDraft{SessionID: rec.SessionID},
-		ItemIndex:        make(map[string]int),
-		Phase:            model.SessionPhaseIdle,
+		ItemIndex:         make(map[string]int),
+		AbsorbedUserItems: make(map[string]bool),
+		Phase:             model.SessionPhaseIdle,
 		PhaseSinceMs:     rec.UpdatedAtMs,
 	}
 }
@@ -452,12 +454,38 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 				ri.RecoveredAttempts = ri.RetryingAttempt
 				item.RetryInfo = &ri
 			}
+			// Preserve original canonical ItemID if this transcript ID was absorbed into a usr_* slot.
+			item.ItemID = prev.ItemID
+			if len(item.Attachments) == 0 && len(prev.Attachments) > 0 {
+				item.Attachments = prev.Attachments
+			}
 			s.Items[idx] = item
+		} else if absorbedIdx := findAbsorbableUserItem(s, item, nowMs); absorbedIdx >= 0 {
+			// #432 P0-3: 1:1 idempotent absorption of transcript USER_INPUT into gateway's recent usr_* item!
+			prev := &s.Items[absorbedIdx]
+			if s.AbsorbedUserItems == nil {
+				s.AbsorbedUserItems = make(map[string]bool)
+			}
+			s.AbsorbedUserItems[prev.ItemID] = true
+			s.ItemIndex[item.ItemID] = absorbedIdx
+			if len(prev.Attachments) == 0 && len(item.Attachments) > 0 {
+				prev.Attachments = item.Attachments
+			}
+			prev.Status = model.ItemStatusCompleted
+			prev.UpdatedAtMs = nowMs
+			item = *prev
 		} else {
 			s.ItemIndex[item.ItemID] = len(s.Items)
 			s.Items = append(s.Items, item)
 			s.Record.UpdatedAtMs = nowMs
 			res.DirectoryDirty = true
+		}
+		// #432 P0-2: Genuine agent output clears stale latched AttentionError (never SystemNotice/RetryNotice/UserMessage).
+		if isAgentOutputItemKind(item.Kind) && s.AttentionFlags&model.AttentionError != 0 {
+			s.AttentionFlags &^= model.AttentionError
+			s.AttentionSummary = ""
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
 		}
 		// #377 #1, #405 P1-1: For drivers without TurnLifecycleEvents, only genuine agent output items
 		// (never UserMessage, SystemNotice, RetryNotice, AccountSwitched) count as execution evidence.
@@ -493,6 +521,12 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.ActiveTurn.ExtObserved = true
 			s.ActiveTurn.IdleCloseCount = 0
 			s.ActiveTurn.LastEvidenceMs = nowMs
+		}
+		if isAgentOutputItemKind(f.Kind) && s.AttentionFlags&model.AttentionError != 0 {
+			s.AttentionFlags &^= model.AttentionError
+			s.AttentionSummary = ""
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
 		}
 		if idx, ok := s.ItemIndex[f.ItemID]; ok {
 			it := &s.Items[idx]
@@ -617,6 +651,15 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 		if f.ChildSessionID != "" {
 			r.ChildSessionID = f.ChildSessionID
+		}
+		// #432 P0-2: Active ExternalTurn / Subagent / SwarmMember heartbeat clears stale AttentionError
+		// (explicitly excluding long-lived BackgroundTask such as dev servers).
+		if (f.Kind == model.RunKindExternalTurn || f.Kind == model.RunKindSubagent || f.Kind == model.RunKindSwarmMember) &&
+			s.AttentionFlags&model.AttentionError != 0 {
+			s.AttentionFlags &^= model.AttentionError
+			s.AttentionSummary = ""
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
 		}
 		// #373 P0-1 & #377 #2: For drivers without TurnLifecycleEvents (e.g. AGY), an ext-turn heartbeat
 		// at or after ActiveTurn.StartedAtMs confirms the turn is running (ExtObserved = true).
@@ -1007,6 +1050,36 @@ func isAgentOutputItemKind(k model.ItemKind) bool {
 	default:
 		return false
 	}
+}
+
+// findAbsorbableUserItem locates the earliest unmatched gateway usr_* item within 120s
+// that corresponds to an incoming transcript USER_INPUT item (1:1 absorption; #432 P0-3).
+func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) int {
+	if incoming.Kind != model.ItemKindUserMessage || strings.HasPrefix(incoming.ItemID, "usr_") {
+		return -1
+	}
+	incText := strings.TrimSpace(incoming.Text)
+	const windowMs int64 = 120_000
+	for i, existing := range s.Items {
+		if existing.Kind != model.ItemKindUserMessage || !strings.HasPrefix(existing.ItemID, "usr_") {
+			continue
+		}
+		if s.AbsorbedUserItems != nil && s.AbsorbedUserItems[existing.ItemID] {
+			continue
+		}
+		if existing.StartedAtMs > 0 && nowMs-existing.StartedAtMs > windowMs {
+			continue
+		}
+		exText := strings.TrimSpace(existing.Text)
+		if exText != "" {
+			if incText == exText || strings.HasPrefix(incText, exText) {
+				return i
+			}
+		} else if incText == "" && len(existing.Attachments) > 0 && len(existing.Attachments) == len(incoming.Attachments) {
+			return i
+		}
+	}
+	return -1
 }
 
 func firstNonEmpty(vals ...string) string {

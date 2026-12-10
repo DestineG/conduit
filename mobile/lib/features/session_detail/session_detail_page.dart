@@ -14,6 +14,7 @@ import '../../../widgets/conduit_snackbar.dart';
 import '../swarm/swarm_panel_page.dart';
 import 'widgets/composer_panel.dart';
 import 'widgets/file_preview_page.dart';
+import 'widgets/remote_image_gallery_page.dart';
 import 'widgets/reverse_timeline_view.dart';
 
 /// Thin Conduit v3 Session Detail page wiring [ReverseTimelineView] and
@@ -319,10 +320,28 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                   onOpenFileLink: _handleOpenFileLink,
                   onPreviewImagePath: (path) => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => FilePreviewPage(
+                      builder: (_) => RemoteImageGalleryPage(
                         media: widget.scope.vfs,
                         sessionId: widget.sessionId,
-                        filePath: path,
+                        images: [
+                          GalleryImageItem(
+                            filename: ParsedTimelineLink.parse(path).displayName,
+                            filePath: path,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  onPreviewImageGallery: (images, initialIndex) =>
+                      Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => RemoteImageGalleryPage(
+                        media: widget.scope.vfs,
+                        sessionId: widget.sessionId,
+                        images: images
+                            .map(GalleryImageItem.fromAttachmentRef)
+                            .toList(),
+                        initialIndex: initialIndex,
                       ),
                     ),
                   ),

@@ -145,21 +145,24 @@ func (e *Engine) Unsubscribe(id string) {
 // ComputeSection deterministically assigns the authoritative DirectorySection, VisibleInMain,
 // and SortKey for a SessionRow (zero client-side heuristics).
 func ComputeSection(row *model.SessionRow, canSend bool) {
-	isAttention := row.Phase.IsBusy() ||
-		row.AttentionFlags != model.AttentionNone ||
-		row.PendingApprovalCount > 0 ||
-		row.PendingInputCount > 0
 	isBgOrChild := row.Kind == model.SessionKindBackground ||
 		row.Kind == model.SessionKindSubagent ||
 		row.Kind == model.SessionKindBranch
+	needsDirectHuman := row.PendingApprovalCount > 0 || row.PendingInputCount > 0
+	isAttention := row.Phase.IsBusy() ||
+		row.Phase == model.SessionPhaseRunningBackground ||
+		row.AttentionFlags != model.AttentionNone ||
+		needsDirectHuman
 
 	switch {
+	case isBgOrChild && !needsDirectHuman:
+		// #432 P1-4: Subagents/background/branches stay hidden from main top bar unless they
+		// directly need human approval/input (parents already surface RUNNING_BACKGROUND).
+		row.Section = model.DirectorySectionBackground
+		row.VisibleInMain = false
 	case isAttention:
 		row.Section = model.DirectorySectionAttention
 		row.VisibleInMain = !row.Archived
-	case isBgOrChild:
-		row.Section = model.DirectorySectionBackground
-		row.VisibleInMain = false
 	case row.Pinned && !row.Archived:
 		row.Section = model.DirectorySectionPinned
 		row.VisibleInMain = true
@@ -530,12 +533,13 @@ func (e *Engine) buildSummaryLocked() *model.HostSummary {
 	sum := &model.HostSummary{
 		UpdatedAtMs: time.Now().UnixMilli(),
 	}
-	var top []model.SessionRow
+	var tier1Attention, tier2Pinned, tier3Recent []model.SessionRow
 	for _, r := range e.sessions {
 		if r.Archived {
 			continue
 		}
-		if r.Phase.IsBusy() || r.Phase == model.SessionPhaseRunningBackground {
+		isTopLevel := r.Kind == model.SessionKindUser || r.Kind == model.SessionKindUnspecified
+		if isTopLevel && (r.Phase.IsBusy() || r.Phase == model.SessionPhaseRunningBackground) {
 			sum.RunningCount++
 		}
 		if r.PendingApprovalCount > 0 {
@@ -545,13 +549,42 @@ func (e *Engine) buildSummaryLocked() *model.HostSummary {
 			sum.ErrorCount++
 		}
 		sum.QueueTotal += r.QueueCount
-		if r.Section == model.DirectorySectionAttention || r.Pinned {
-			top = append(top, r)
+		if !isTopLevel {
+			continue
+		}
+		switch {
+		case r.Section == model.DirectorySectionAttention:
+			tier1Attention = append(tier1Attention, r)
+		case r.Pinned:
+			tier2Pinned = append(tier2Pinned, r)
+		default:
+			tier3Recent = append(tier3Recent, r)
 		}
 	}
-	sort.Slice(top, func(i, j int) bool { return top[i].SortKey < top[j].SortKey })
-	if len(top) > 5 {
-		top = top[:5]
+	sort.Slice(tier1Attention, func(i, j int) bool { return tier1Attention[i].SortKey < tier1Attention[j].SortKey })
+	sort.Slice(tier2Pinned, func(i, j int) bool {
+		if tier2Pinned[i].UpdatedAtMs != tier2Pinned[j].UpdatedAtMs {
+			return tier2Pinned[i].UpdatedAtMs > tier2Pinned[j].UpdatedAtMs
+		}
+		return tier2Pinned[i].SessionID < tier2Pinned[j].SessionID
+	})
+	sort.Slice(tier3Recent, func(i, j int) bool {
+		if tier3Recent[i].UpdatedAtMs != tier3Recent[j].UpdatedAtMs {
+			return tier3Recent[i].UpdatedAtMs > tier3Recent[j].UpdatedAtMs
+		}
+		return tier3Recent[i].SessionID < tier3Recent[j].SessionID
+	})
+	top := make([]model.SessionRow, 0, 5)
+	for _, list := range [][]model.SessionRow{tier1Attention, tier2Pinned, tier3Recent} {
+		for _, r := range list {
+			if len(top) >= 5 {
+				break
+			}
+			top = append(top, r)
+		}
+		if len(top) >= 5 {
+			break
+		}
 	}
 	sum.TopRows = top
 
@@ -570,8 +603,36 @@ func (e *Engine) buildSummaryLocked() *model.HostSummary {
 				break
 			}
 		}
+		if sum.QuotaSummaryLine == "" {
+			var best model.AccountBrief
+			for _, ab := range sum.Accounts {
+				if ab.H5LocalTokens > best.H5LocalTokens {
+					best = ab
+				}
+			}
+			if best.H5LocalTokens > 0 {
+				label := best.Label
+				if label == "" {
+					label = best.AccountID
+				}
+				sum.QuotaSummaryLine = fmt.Sprintf("%s 5h 消耗 %s", label, formatCompactTokens(best.H5LocalTokens))
+			}
+		}
 	}
 	return sum
+}
+
+func formatCompactTokens(n int64) string {
+	switch {
+	case n >= 1_000_000_000:
+		return fmt.Sprintf("%.1fB", float64(n)/1_000_000_000)
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fK", float64(n)/1_000)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
 }
 
 func (e *Engine) appendLocked(d model.HostDelta) model.HostDelta {

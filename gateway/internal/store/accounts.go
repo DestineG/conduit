@@ -186,6 +186,22 @@ func (s *Store) RecordUsage(e model.UsageLedgerEntry) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// Already recorded (idempotent backfill dedupe): do NOT double-increment usage_daily!
+		// #432 P1-5, #436 P1-GW-1: Idempotently roll up session_id and fill missing model fields on existing rows.
+		if e.SessionID != "" || e.ModelID != "" || e.ModelLabel != "" {
+			_, _ = tx.Exec(`
+				UPDATE usage_ledger
+				SET session_id = CASE WHEN ? != '' AND session_id != ? THEN ? ELSE session_id END,
+				    model_id = CASE WHEN ? != '' AND model_id = '' THEN ? ELSE model_id END,
+				    model_label = CASE WHEN ? != '' AND (model_label = '' OR model_label = model_id) THEN ? ELSE model_label END,
+				    model_group = CASE WHEN ? != '' AND model_group = '' THEN ? ELSE model_group END
+				WHERE id = ?`,
+				e.SessionID, e.SessionID, e.SessionID,
+				e.ModelID, e.ModelID,
+				e.ModelLabel, e.ModelLabel,
+				e.ModelGroup, e.ModelGroup,
+				e.ID,
+			)
+		}
 		return tx.Commit()
 	}
 	if _, err := tx.Exec(`

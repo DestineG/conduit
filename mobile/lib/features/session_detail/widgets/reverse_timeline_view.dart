@@ -27,6 +27,7 @@ class ReverseTimelineView extends StatefulWidget {
     required this.onFetchBlob,
     required this.onOpenFileLink,
     required this.onPreviewImagePath,
+    this.onPreviewImageGallery,
     required this.onFetchThumbnail,
     required this.onFetchOlderHistory,
     required this.onRetryIntent,
@@ -46,6 +47,7 @@ class ReverseTimelineView extends StatefulWidget {
   final FetchBlobCallback onFetchBlob;
   final FileLinkTapCallback onOpenFileLink;
   final ImagePreviewCallback onPreviewImagePath;
+  final ImageGalleryCallback? onPreviewImageGallery;
   final ThumbnailFetchCallback onFetchThumbnail;
   final VoidCallback onFetchOlderHistory;
   final ValueChanged<PendingSubmitIntent> onRetryIntent;
@@ -198,6 +200,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                       intent: g,
                       onRetry: () => widget.onRetryIntent(g),
                       onRestoreToDraft: () => widget.onRestoreIntentToDraft(g),
+                      onPreviewImageGallery: widget.onPreviewImageGallery,
                     ),
                   );
                 },
@@ -341,6 +344,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         onFetchBlob: widget.onFetchBlob,
         onOpenFileLink: widget.onOpenFileLink,
         onPreviewImagePath: widget.onPreviewImagePath,
+        onPreviewImageGallery: widget.onPreviewImageGallery,
         onFetchThumbnail: widget.onFetchThumbnail,
         validSlashCommands: widget.validSlashCommands,
       );
@@ -352,6 +356,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
       onFetchBlob: widget.onFetchBlob,
       onOpenFileLink: widget.onOpenFileLink,
       onPreviewImagePath: widget.onPreviewImagePath,
+      onPreviewImageGallery: widget.onPreviewImageGallery,
       onFetchThumbnail: widget.onFetchThumbnail,
       validSlashCommands: widget.validSlashCommands,
     );

@@ -21,17 +21,20 @@ import 'intent_ledger.dart';
 class CommandIntents {
   CommandIntents({
     required ConduitConnection? Function() connectionGetter,
+    required Int64 Function() hostRevGetter,
     required this.directory,
     required this.accounts,
     required this.agents,
     required this.sessions,
     required this.intents,
     required this.composer,
-  }) : _getConn = connectionGetter;
+  })  : _getConn = connectionGetter,
+        _getHostRev = hostRevGetter;
 
   static const _uuid = Uuid();
 
   final ConduitConnection? Function() _getConn;
+  final Int64 Function() _getHostRev;
   final DirectoryMirror directory;
   final AccountsMirror accounts;
   final AgentsMirror agents;
@@ -103,7 +106,8 @@ class CommandIntents {
         effectiveCmdId,
         appliedRev: resp.appliedRev,
         disposition: resp.disposition,
-        currentMirrorRev: directory.rev,
+        turnId: resp.turnId,
+        currentHostRev: _getHostRev(),
       );
       return resp;
     } catch (e) {

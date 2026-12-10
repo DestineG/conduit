@@ -21,9 +21,10 @@ import (
 
 const (
 	AgentID                = "antigravity"
-	DefaultApprovalTimeout = 5 * time.Minute
-	ExternalTurnLeaseMs    = 25_000
-	BackgroundRunLeaseMs   = 10 * 60 * 1000
+	DefaultApprovalTimeout  = 5 * time.Minute
+	ExternalTurnLeaseMs     = 25_000
+	SubagentLeaseMs         = 35_000
+	BackgroundRunLeaseMs    = 10 * 60 * 1000
 	PollInterval           = 2 * time.Second
 	FullListInterval        = 60 * time.Second
 	HotMtimeWindow          = 15 * time.Minute
@@ -149,6 +150,7 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		extTurnActive:     make(map[string]bool),
 		hotSessions:       make(map[string]bool),
 		genericCache:      make(map[string]genericCacheEntry),
+		seenSwarmLineage:  make(map[string]bool),
 	}
 	d.hookMu.Lock()
 	d.activeRuntime = rt
@@ -177,6 +179,21 @@ func (d *Driver) BackfillUsage(ctx context.Context, env driver.AccountEnv, since
 		return nil
 	}
 	var out []model.UsageLedgerEntry
+	// #432 P1-5: Build worker -> parent map from Swarm members.json so worker usage rolls up to root session.
+	workerToParent := make(map[string]string)
+	for _, e := range entries {
+		if !e.IsDir() || !isUUIDLike(e.Name()) || !HasSwarmDir(brainDir, e.Name()) {
+			continue
+		}
+		if g, err := ParseSwarmFromDir(CanonicalSessionID(e.Name()), swarmDirForConv(brainDir, e.Name()), 0); err == nil {
+			for _, node := range g.Nodes {
+				wID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
+				if wID != "" && wID != e.Name() {
+					workerToParent[wID] = e.Name()
+				}
+			}
+		}
+	}
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			break
@@ -189,7 +206,11 @@ func (d *Driver) BackfillUsage(ctx context.Context, env driver.AccountEnv, since
 		if err != nil || info.ModTime().UnixMilli() < sinceMs {
 			continue
 		}
-		sid := CanonicalSessionID(e.Name())
+		targetConvID := e.Name()
+		if pID, ok := workerToParent[e.Name()]; ok {
+			targetConvID = pID
+		}
+		sid := CanonicalSessionID(targetConvID)
 		parsed, _ := TailTranscriptFromOffset(tPath, sid, env.AccountID, e.Name(), 0)
 		for idx, p := range parsed {
 			if p.UsageFact == nil || p.UsageFact.TsMs < sinceMs {
@@ -499,6 +520,7 @@ type Runtime struct {
 
 	pollMu            sync.Mutex // #405 P0-5: non-reentrant pollOnce guard
 	mu                sync.Mutex
+	rtCtx             context.Context
 	sink              driver.FactSink
 	stopCh            chan struct{}
 	stopped           bool
@@ -508,6 +530,7 @@ type Runtime struct {
 	extTurnActive     map[string]bool
 	hotSessions       map[string]bool
 	genericCache      map[string]genericCacheEntry
+	seenSwarmLineage  map[string]bool
 	lastFullList      time.Time
 }
 
@@ -529,6 +552,7 @@ func (r *Runtime) AccountID() string { return r.env.AccountID }
 
 func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.mu.Lock()
+	r.rtCtx = ctx
 	r.sink = sink
 	r.mu.Unlock()
 	// #400 #4: Execute initial pollOnce immediately on Start() and poll every 2s (online OR offline).
@@ -580,14 +604,13 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		return
 	}
 
-	pollCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
+	listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
 	var convs []Conversation
 	var complete, fromLS bool
 	var err error
 	if r.client.HasLS() {
 		if needFull {
-			convs, complete, fromLS, err = r.client.ListConversationsWithStatus(pollCtx)
+			convs, complete, fromLS, err = r.client.ListConversationsWithStatus(listCtx)
 			if err == nil && fromLS {
 				r.mu.Lock()
 				r.lastFullList = time.Now()
@@ -595,10 +618,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 			}
 		} else {
 			// #404 P0-1: Fast 2s poll only fetches page 1 (recent 100 conversations).
-			convs, _, err = r.client.ListConversationsPage(pollCtx, 100, "", false)
+			convs, _, err = r.client.ListConversationsPage(listCtx, 100, "", false)
 			fromLS = err == nil
 		}
 	}
+	listCancel()
 	if err != nil && len(convs) == 0 {
 		convs = r.client.scanBrainDirFallback()
 		fromLS = false
@@ -632,6 +656,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		}
 	}
 
+	var hotChildQueryIDs []string
 	for _, c := range convs {
 		sid := CanonicalSessionID(c.ID)
 		rs := strings.ToUpper(strings.TrimSpace(c.State.RunState))
@@ -676,17 +701,9 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 			continue
 		}
 
-		// #405 P0-4: ListConversations only returns top-level conversations; query ListChildConversations
-		// for hot, non-archived top-level sessions so subagents are discovered and tracked!
+		// #405 P0-4, #432 P0-2: Collect hot non-archived top-level IDs for bounded concurrent child queries (1.5s each).
 		if (rootID == "" || rootID == c.ID) && !c.Annotations.Archived && r.client.HasLS() {
-			if children, cErr := r.client.ListChildConversations(pollCtx, c.ID); cErr == nil {
-				for _, child := range children {
-					if child.ID == "" || child.ID == c.ID {
-						continue
-					}
-					r.processChildConv(sink, brainDir, child, c.ID, nowTime)
-				}
-			}
+			hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
 		}
 
 		if HasSwarmDir(brainDir, c.ID) {
@@ -720,6 +737,28 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 					}
 					workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
 					if workerConvID != "" && workerConvID != c.ID {
+						// #432 P1-5: Ensure Swarm worker -> parent lineage is recorded so usage rolls up to root session.
+						r.mu.Lock()
+						lineageSeen := r.seenSwarmLineage[workerConvID]
+						if !lineageSeen {
+							r.seenSwarmLineage[workerConvID] = true
+						}
+						r.mu.Unlock()
+						if !lineageSeen {
+							sink(model.FactSessionDiscovered{
+								FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
+								AgentID:        AgentID,
+								AccountID:      r.env.AccountID,
+								NativeID:       workerConvID,
+								Title:          firstNonEmptyStr(node.Name, workerConvID),
+								Origin:         model.SessionOriginAttached,
+								Kind:           model.SessionKindSubagent,
+								ParentNativeID: c.ID,
+								ParentTitle:    c.Annotations.Title,
+								CreatedAtMs:    now,
+								UpdatedAtMs:    now,
+							})
+						}
 						if r.isHotConv(brainDir, workerConvID, node.Status == model.SubagentStatusWorking, nowTime) {
 							r.scanGenericRunsForTarget(sink, brainDir, workerConvID, sid, nowTime)
 						}
@@ -730,6 +769,37 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 
 		r.scanGenericRunsForTarget(sink, brainDir, c.ID, sid, nowTime)
 		r.tailConvTranscriptAndArtifacts(sink, c.ID, sid, now)
+	}
+
+	// #432 P0-2: Run hot top-level ListChildConversations queries with independent 1500ms timeout
+	// and concurrency cap of 4 so slow child queries never starve top-level heartbeats.
+	if len(hotChildQueryIDs) > 0 {
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+		for _, parentID := range hotChildQueryIDs {
+			if ctx.Err() != nil {
+				break
+			}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(pid string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				cCtx, cCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				children, cErr := r.client.ListChildConversations(cCtx, pid)
+				cCancel()
+				if cErr != nil {
+					return
+				}
+				for _, child := range children {
+					if child.ID == "" || child.ID == pid {
+						continue
+					}
+					r.processChildConv(sink, brainDir, child, pid, nowTime)
+				}
+			}(parentID)
+		}
+		wg.Wait()
 	}
 }
 
@@ -752,7 +822,7 @@ func (r *Runtime) processChildConv(sink driver.FactSink, brainDir string, c Conv
 			Source:         model.RunSourceSnapshot,
 			Label:          firstNonEmptyStr(c.Annotations.Title, "子代理运行中"),
 			ChildSessionID: sid,
-			LeaseMs:        ExternalTurnLeaseMs,
+			LeaseMs:        SubagentLeaseMs,
 		})
 	} else if rs == "IDLE" || rs == "RUN_STATE_IDLE" {
 		r.mu.Lock()
@@ -992,6 +1062,14 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	if err := r.client.SendMessageAsUser(ctx, req.NativeID, effectivePrompt, foldedModel); err != nil {
 		return "", err
 	}
+	// #432 P0-2: Immediately trigger async pollOnce after successful send instead of waiting 2s.
+	r.mu.Lock()
+	pollCtx := r.rtCtx
+	r.mu.Unlock()
+	if pollCtx == nil {
+		pollCtx = context.Background()
+	}
+	go r.pollOnce(pollCtx)
 	return req.TurnID, nil
 }
 

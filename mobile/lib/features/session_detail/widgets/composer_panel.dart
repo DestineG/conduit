@@ -21,6 +21,7 @@ import '../../accounts/account_switch_sheet.dart';
 import '../../controls/control_bar.dart';
 import 'file_preview_page.dart';
 import 'queue_bar.dart';
+import 'remote_image_gallery_page.dart';
 
 /// Thin L3 Session Composer Panel:
 /// - **NEVER** branches send vs enqueue on `phase == ...`! Primary send tap
@@ -666,10 +667,30 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                               action: DispatchConfirmAction
                                   .DISPATCH_CONFIRM_ACTION_DISCARD,
                             ),
-                        onPreviewAttachment: (att) {
-                          final target = att.filePath.isNotEmpty
-                              ? att.filePath
-                              : att.filename;
+                        onPreviewAttachments: (atts, initialIndex) {
+                          final imgs = atts.where((a) => a.isImage).toList();
+                          if (imgs.isNotEmpty) {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => RemoteImageGalleryPage(
+                                  media: widget.scope.vfs,
+                                  sessionId: widget.sessionId,
+                                  images: imgs
+                                      .map(GalleryImageItem.fromAttachmentRef)
+                                      .toList(),
+                                  initialIndex: initialIndex.clamp(
+                                    0,
+                                    imgs.length - 1,
+                                  ),
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          final first = atts.first;
+                          final target = first.filePath.isNotEmpty
+                              ? first.filePath
+                              : first.filename;
                           if (target.isEmpty) return;
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
@@ -884,22 +905,47 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
   }
 
   void _previewPendingAttachment(LocalPendingAttachment att) {
-    if (att.file != null && att.isImage) {
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => LocalImagePreviewPage(
-            images: [
-              LocalPreviewItem(
-                filename: att.filename,
-                mimeType: att.mimeType,
-                file: att.file,
-                sizeBytes: att.sizeBytes,
-              ),
-            ],
+    if (att.isImage) {
+      final allImages = widget.scope.composer
+          .attachmentsFor(widget.sessionId)
+          .where((a) => a.isImage)
+          .toList();
+      final idx = allImages.indexWhere((a) => a.id == att.id);
+      final initialIndex = idx >= 0 ? idx : 0;
+
+      if (allImages.isNotEmpty) {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => RemoteImageGalleryPage(
+              media: widget.scope.vfs,
+              sessionId: widget.sessionId,
+              images: allImages
+                  .map(
+                    (img) => GalleryImageItem(
+                      filename: img.filename,
+                      mimeType: img.mimeType,
+                      localFile: img.file,
+                      filePath: img.remoteFilePath ?? '',
+                      blobId: img.uploadedBlobId ?? '',
+                      sizeBytes: img.sizeBytes,
+                    ),
+                  )
+                  .toList(),
+              initialIndex: initialIndex,
+              onDeleteAt: (delIdx) {
+                if (delIdx >= 0 && delIdx < allImages.length) {
+                  final removed = allImages.removeAt(delIdx);
+                  widget.scope.composer.removeAttachment(
+                    widget.sessionId,
+                    removed.id,
+                  );
+                }
+              },
+            ),
           ),
-        ),
-      );
-      return;
+        );
+        return;
+      }
     }
     if (att.file != null) {
       Navigator.of(context).push(

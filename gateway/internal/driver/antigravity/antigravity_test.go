@@ -145,8 +145,8 @@ func TestTranscriptMediaAttachmentsAndGenericStepLifecycle(t *testing.T) {
 	// 1. Desktop pure-image USER_INPUT.media (empty text!) MUST NOT be dropped
 	imgLine := `{"type":"USER_INPUT","content":"","media":[{"mime_type":"image/jpeg","uri":"C:/Users/six/pic.jpg"}]}`
 	p1 := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 1, imgLine)
-	if len(p1.Items) != 1 || len(p1.Items[0].Attachments) != 1 || !p1.Items[0].Attachments[0].IsImage {
-		t.Fatalf("expected pure-image USER_INPUT with 1 image attachment, got %+v", p1.Items)
+	if len(p1.Items) != 1 || len(p1.Items[0].Attachments) != 1 || !p1.Items[0].Attachments[0].IsImage || p1.Items[0].Attachments[0].BlobID != "" {
+		t.Fatalf("expected pure-image USER_INPUT with 1 image attachment and empty BlobID, got %+v", p1.Items)
 	}
 
 	// 2. Mobile "Attached local files:" round-trip

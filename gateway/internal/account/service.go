@@ -187,6 +187,7 @@ func (s *Service) ResolveAccountEnv(accountID string) (driver.AccountEnv, error)
 		HomeDir:   acc.HomeDir,
 		APIKey:    apiKey,
 		BaseURL:   acc.BaseURL,
+		Resident:  acc.Kind == model.AccountKindHostManaged || acc.IsDefault,
 	}, nil
 }
 

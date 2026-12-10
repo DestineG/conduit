@@ -22,6 +22,7 @@ class PendingSubmitIntent {
     this.attachments = const [],
     this.state = PendingIntentState.inFlight,
     this.appliedRev = Int64.ZERO,
+    this.turnId = '',
     this.disposition = SubmitDisposition.SUBMIT_DISPOSITION_UNSPECIFIED,
     this.errorMessage,
   });
@@ -34,14 +35,19 @@ class PendingSubmitIntent {
   final List<AttachmentRef> attachments;
   PendingIntentState state;
   Int64 appliedRev;
+  String turnId;
   SubmitDisposition disposition;
   String? errorMessage;
 }
 
 /// L3 ephemeral overlay ledger tracking in-flight `cmd_id` intents and
-/// seamlessly retiring them once the authoritative L2 mirror reaches `applied_rev`.
+/// seamlessly retiring them once the authoritative L2 mirror receives the
+/// corresponding `USER_MESSAGE` event, `turnId`, or `applied_rev`.
 class IntentLedger extends ChangeNotifier {
+  static const int _maxSeenTurnIdsPerSession = 32;
+
   final Map<String, PendingSubmitIntent> _byCmdId = {};
+  final Map<String, List<String>> _seenTurnIdsBySession = {};
   bool _disposed = false;
 
   List<PendingSubmitIntent> pendingForSession(String sessionId) {
@@ -57,22 +63,42 @@ class IntentLedger extends ChangeNotifier {
     _notify();
   }
 
+  void _recordSeenTurnId(String sessionId, String turnId) {
+    if (sessionId.isEmpty || turnId.isEmpty) return;
+    final list = _seenTurnIdsBySession.putIfAbsent(sessionId, () => []);
+    if (list.contains(turnId)) return;
+    list.add(turnId);
+    while (list.length > _maxSeenTurnIdsPerSession) {
+      list.removeAt(0);
+    }
+  }
+
+  bool _hasSeenTurnId(String sessionId, String turnId) {
+    if (sessionId.isEmpty || turnId.isEmpty) return false;
+    return _seenTurnIdsBySession[sessionId]?.contains(turnId) ?? false;
+  }
+
   void markApplied(
     String cmdId, {
     required Int64 appliedRev,
     required SubmitDisposition disposition,
-    Int64? currentMirrorRev,
+    String turnId = '',
+    Int64? currentHostRev,
   }) {
     final intent = _byCmdId[cmdId];
     if (intent == null) return;
     intent.state = PendingIntentState.applied;
     intent.appliedRev = appliedRev;
+    intent.turnId = turnId;
     intent.disposition = disposition;
-    // If queued or mirror already caught up to appliedRev, retire immediately.
+
+    final alreadySeenTurn = _hasSeenTurnId(intent.sessionId, turnId);
+    final revReached = currentHostRev != null &&
+        appliedRev > Int64.ZERO &&
+        currentHostRev >= appliedRev;
     if (disposition == SubmitDisposition.SUBMIT_DISPOSITION_QUEUED ||
-        (currentMirrorRev != null &&
-            appliedRev > Int64.ZERO &&
-            currentMirrorRev >= appliedRev)) {
+        alreadySeenTurn ||
+        revReached) {
       _byCmdId.remove(cmdId);
     }
     _notify();
@@ -94,7 +120,6 @@ class IntentLedger extends ChangeNotifier {
 
   /// Retires any `applied` intents whose `appliedRev <= hostRev`.
   void reconcileHostRev(Int64 hostRev) {
-    var removed = false;
     final toRemove = <String>[];
     for (final entry in _byCmdId.entries) {
       final i = entry.value;
@@ -103,15 +128,67 @@ class IntentLedger extends ChangeNotifier {
         toRemove.add(entry.key);
       }
     }
+    if (toRemove.isEmpty) return;
     for (final id in toRemove) {
       _byCmdId.remove(id);
-      removed = true;
     }
-    if (removed) _notify();
+    _notify();
   }
 
-  /// Retires any `applied` intents for [sessionId] once a new user message or
-  /// queue update arrives on that session's mirror.
+  /// Reconciles an incoming authoritative `USER_MESSAGE` item (from either a
+  /// live `SessionEvent` or a `SessionSnapshot`) against both `inFlight` and
+  /// `applied` intents (never `failed`):
+  /// 1. Records `turnId` in the per-session ring buffer (32 cap).
+  /// 2. First attempts exact `turnId` match.
+  /// 3. Otherwise retires AT MOST ONE earliest FIFO intent matching trimmed
+  ///    text (or matching non-zero attachment count for image-only messages).
+  void reconcileUserMessageEvent({
+    required String sessionId,
+    String turnId = '',
+    String text = '',
+    int attachmentCount = 0,
+  }) {
+    _recordSeenTurnId(sessionId, turnId);
+
+    final candidates = _byCmdId.values
+        .where(
+          (i) =>
+              i.sessionId == sessionId &&
+              i.state != PendingIntentState.failed,
+        )
+        .toList()
+      ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    if (candidates.isEmpty) return;
+
+    if (turnId.isNotEmpty) {
+      for (final c in candidates) {
+        if (c.turnId == turnId) {
+          _byCmdId.remove(c.cmdId);
+          _notify();
+          return;
+        }
+      }
+    }
+
+    final normText = text.trim();
+    for (final c in candidates) {
+      final cText = c.text.trim();
+      final textMatches = normText.isNotEmpty &&
+          cText.isNotEmpty &&
+          (cText == normText || normText.startsWith(cText));
+      final attachOnlyMatches = normText.isEmpty &&
+          cText.isEmpty &&
+          attachmentCount > 0 &&
+          c.attachments.length == attachmentCount;
+      if (textMatches || attachOnlyMatches) {
+        _byCmdId.remove(c.cmdId);
+        _notify();
+        return;
+      }
+    }
+  }
+
+  /// Retires any `applied` intents for [sessionId] once a queue update arrives.
   void reconcileSessionEvent(String sessionId) {
     final toRemove = <String>[];
     for (final entry in _byCmdId.entries) {
@@ -128,8 +205,9 @@ class IntentLedger extends ChangeNotifier {
   }
 
   void clear() {
-    if (_byCmdId.isEmpty) return;
+    if (_byCmdId.isEmpty && _seenTurnIdsBySession.isEmpty) return;
     _byCmdId.clear();
+    _seenTurnIdsBySession.clear();
     _notify();
   }
 

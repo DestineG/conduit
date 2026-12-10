@@ -418,6 +418,28 @@ func (s *Store) GetSessionLineage(sessionID string) (*model.SessionLineage, erro
 	return &l, nil
 }
 
+// ListAllLineage returns all session_lineage rows keyed by session_id for usage root-session roll-up (#432 P1-5).
+func (s *Store) ListAllLineage() (map[string]model.SessionLineage, error) {
+	rows, err := s.readDB.Query(`
+		SELECT session_id, parent_session_id, root_session_id, forked_from_id, kind, parent_title
+		FROM session_lineage`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]model.SessionLineage)
+	for rows.Next() {
+		var l model.SessionLineage
+		var kind int
+		if err := rows.Scan(&l.SessionID, &l.ParentSessionID, &l.RootSessionID, &l.ForkedFromID, &kind, &l.ParentTitle); err != nil {
+			return nil, err
+		}
+		l.Kind = model.SessionKind(kind)
+		out[l.SessionID] = l
+	}
+	return out, rows.Err()
+}
+
 // --- Events & Snapshots ---
 
 // AppendEvents persists a batch of SessionEvents in a single SQLite transaction (group commit).

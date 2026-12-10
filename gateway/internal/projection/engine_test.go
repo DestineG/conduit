@@ -37,3 +37,57 @@ func TestWorkspaceSortKeyRecencyAndActivityFirst(t *testing.T) {
 		t.Fatalf("expected order [ws_run, ws_zzz, ws_aaa], got [%s, %s, %s]", ws[0].WorkspaceID, ws[1].WorkspaceID, ws[2].WorkspaceID)
 	}
 }
+
+func TestComputeSectionRunningBackgroundAndSummaryTop5(t *testing.T) {
+	// #432 P1-4:
+	// 1. Top-level USER session with RUNNING_BACKGROUND -> DirectorySectionAttention + VisibleInMain=true.
+	// 2. Subagent with RUNNING (no approval) -> DirectorySectionBackground + VisibleInMain=false.
+	// 3. Subagent with PendingApprovalCount > 0 -> DirectorySectionAttention + VisibleInMain=true.
+	rParentBG := model.SessionRow{SessionID: "agy:p1", Kind: model.SessionKindUser, Phase: model.SessionPhaseRunningBackground, UpdatedAtMs: 5000}
+	ComputeSection(&rParentBG, true)
+	if rParentBG.Section != model.DirectorySectionAttention || !rParentBG.VisibleInMain {
+		t.Fatalf("expected parent RUNNING_BACKGROUND in Attention/VisibleInMain, got %+v", rParentBG)
+	}
+
+	rSubRun := model.SessionRow{SessionID: "agy:sub1", Kind: model.SessionKindSubagent, Phase: model.SessionPhaseRunning, UpdatedAtMs: 6000}
+	ComputeSection(&rSubRun, true)
+	if rSubRun.Section != model.DirectorySectionBackground || rSubRun.VisibleInMain {
+		t.Fatalf("expected subagent RUNNING hidden in Background, got %+v", rSubRun)
+	}
+
+	rSubAppr := model.SessionRow{SessionID: "agy:sub2", Kind: model.SessionKindSubagent, Phase: model.SessionPhaseWaitingApproval, PendingApprovalCount: 1, UpdatedAtMs: 6000}
+	ComputeSection(&rSubAppr, true)
+	if rSubAppr.Section != model.DirectorySectionAttention || !rSubAppr.VisibleInMain {
+		t.Fatalf("expected subagent with pending approval in Attention/VisibleInMain, got %+v", rSubAppr)
+	}
+
+	// 4. HostSummary TopRows 3-tier fill (Attention > Pinned > Recent) up to 5 + 5h local fallback QuotaSummaryLine.
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	eng, _ := NewEngine(st, 10*time.Millisecond, func(accs []model.Account) []model.AccountBrief {
+		return []model.AccountBrief{{AccountID: "antigravity/default", Label: "桌面端账号", H5LocalTokens: 794_400_000}}
+	})
+	defer eng.Close()
+	eng.SetAccounts([]model.Account{{AccountID: "antigravity/default", Label: "桌面端账号"}}, nil)
+
+	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_att", Kind: model.SessionKindUser, Phase: model.SessionPhaseRunningBackground, UpdatedAtMs: 1000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_pin", Kind: model.SessionKindUser, Phase: model.SessionPhaseIdle, Pinned: true, UpdatedAtMs: 2000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_rec1", Kind: model.SessionKindUser, Phase: model.SessionPhaseIdle, UpdatedAtMs: 9000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_rec2", Kind: model.SessionKindUser, Phase: model.SessionPhaseIdle, UpdatedAtMs: 8000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_rec3", Kind: model.SessionKindUser, Phase: model.SessionPhaseIdle, UpdatedAtMs: 7000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_rec4", Kind: model.SessionKindUser, Phase: model.SessionPhaseIdle, UpdatedAtMs: 6000}, true, true)
+
+	snap := eng.Snapshot(false)
+	if len(snap.Summary.TopRows) != 5 {
+		t.Fatalf("expected 5 TopRows, got %+v", snap.Summary)
+	}
+	wantOrder := []string{"s_att", "s_pin", "s_rec1", "s_rec2", "s_rec3"}
+	for i, id := range wantOrder {
+		if snap.Summary.TopRows[i].SessionID != id {
+			t.Fatalf("TopRows[%d] = %s, want %s", i, snap.Summary.TopRows[i].SessionID, id)
+		}
+	}
+	if snap.Summary.QuotaSummaryLine != "桌面端账号 5h 消耗 794.4M" {
+		t.Fatalf("unexpected QuotaSummaryLine: %q", snap.Summary.QuotaSummaryLine)
+	}
+}

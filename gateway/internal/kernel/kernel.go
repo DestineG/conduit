@@ -191,9 +191,10 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		for _, drv := range k.accounts.Pool().ListDrivers() {
 			defAcc := k.accounts.DefaultAccountID(drv.ID())
 			if defAcc != "" {
-				_, _ = k.accounts.AcquireRuntime(ctx, defAcc)
+				_, _ = k.accounts.AcquireRuntime(context.Background(), defAcc)
 			}
 		}
+		k.syncHotSessions()
 	}()
 	// 5. Lease reaper ticker.
 	go k.leaseReaperLoop()
@@ -1101,6 +1102,10 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		StartedAtMs:        now,
 		StartingDeadlineMs: StartingDeadlineFor(caps, now),
 	}
+	if actor.state.AttentionFlags&model.AttentionError != 0 {
+		actor.state.AttentionFlags &^= model.AttentionError
+		actor.state.AttentionSummary = ""
+	}
 	actor.state.Phase = DerivePhase(actor.state)
 	actor.state.PhaseSinceMs = now
 	actor.state.Record.UpdatedAtMs = now
@@ -1234,6 +1239,11 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		return
 	}
 	actor.mu.Lock()
+	var (
+		promoteDir bool
+		row        model.SessionRow
+		canSend    bool
+	)
 	if actor.state.ActiveTurn != nil && actor.state.ActiveTurn.TurnID == req.TurnID {
 		actor.state.ActiveTurn.NativeTurnID = nativeTurnID
 		actor.state.ActiveTurn.Dispatched = true
@@ -1249,8 +1259,27 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 				}})
 			}
 		}
+		// #432 P0-2: For drivers without TurnLifecycleEvents (e.g. Antigravity), once SendTurn succeeds
+		// immediately transition Starting -> Running (keeping ExtObserved=false) and clear stale AttentionError!
+		if !actor.state.Record.Capabilities.TurnLifecycleEvents {
+			now := k.clk.NowMs()
+			actor.state.ActiveTurn.Starting = false
+			actor.state.ActiveTurn.LastEvidenceMs = now
+			if actor.state.AttentionFlags&model.AttentionError != 0 {
+				actor.state.AttentionFlags &^= model.AttentionError
+				actor.state.AttentionSummary = ""
+			}
+			var r ReduceResult
+			updatePhase(actor.state, now, &r)
+			row = BuildSessionRow(actor.state)
+			canSend = actor.state.Record.Capabilities.SendMessage
+			promoteDir = true
+		}
 	}
 	actor.mu.Unlock()
+	if promoteDir {
+		k.proj.UpsertSessionRow(row, canSend, true)
+	}
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {

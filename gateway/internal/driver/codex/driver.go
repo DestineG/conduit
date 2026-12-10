@@ -105,6 +105,7 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		pendingApprovals: make(map[string]json.RawMessage),
 		loginSessions:    make(map[string]*codexLoginSession),
 		threadToSession:  make(map[string]string),
+		threadModels:     make(map[string]string),
 	}, nil
 }
 
@@ -206,11 +207,13 @@ type Runtime struct {
 	binary  string
 
 	mu               sync.Mutex
+	rtCtx            context.Context
 	rpc              *RPCClient
 	sink             driver.FactSink
 	pendingApprovals map[string]json.RawMessage
 	loginSessions    map[string]*codexLoginSession
 	threadToSession  map[string]string
+	threadModels     map[string]string
 	stopped          bool
 }
 
@@ -218,13 +221,14 @@ func (r *Runtime) AccountID() string { return r.env.AccountID }
 
 func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.mu.Lock()
+	r.rtCtx = ctx
 	r.sink = sink
 	r.stopped = false
 	r.mu.Unlock()
 	return r.ensureRPC(ctx)
 }
 
-func (r *Runtime) ensureRPC(ctx context.Context) error {
+func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 	r.mu.Lock()
 	if r.rpc != nil {
 		select {
@@ -235,7 +239,11 @@ func (r *Runtime) ensureRPC(ctx context.Context) error {
 			return nil
 		}
 	}
+	procCtx := r.rtCtx
 	r.mu.Unlock()
+	if procCtx == nil {
+		procCtx = context.Background()
+	}
 
 	var extraEnv []string
 	if r.env.Kind == model.AccountKindAPIKey && r.env.APIKey != "" {
@@ -245,12 +253,17 @@ func (r *Runtime) ensureRPC(ctx context.Context) error {
 		}
 	}
 
-	rpc, err := StartStdioAppServer(ctx, r.binary, r.homeDir, extraEnv, r.handleNotification, r.handleServerRequest)
+	// #432 P0-1: Bind codex app-server subprocess to long-lived rtCtx (poolCtx), NEVER short-lived callerCtx!
+	rpc, err := StartStdioAppServer(procCtx, r.binary, r.homeDir, extraEnv, r.handleNotification, r.handleServerRequest)
 	if err != nil {
 		return err
 	}
 
-	initCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	initBase := callerCtx
+	if initBase == nil {
+		initBase = procCtx
+	}
+	initCtx, cancel := context.WithTimeout(initBase, 15*time.Second)
 	defer cancel()
 	var initRes map[string]any
 	if err := rpc.Call(initCtx, "initialize", map[string]any{
@@ -265,6 +278,23 @@ func (r *Runtime) ensureRPC(ctx context.Context) error {
 	_ = rpc.Notify("initialized", map[string]any{})
 
 	r.mu.Lock()
+	if r.stopped {
+		r.mu.Unlock()
+		_ = rpc.Close()
+		return model.NewError(model.ErrorCodeAgentUnavailable, "codex runtime stopped")
+	}
+	if r.rpc != nil {
+		select {
+		case <-r.rpc.Done():
+			r.rpc = rpc
+			r.mu.Unlock()
+			return nil
+		default:
+			r.mu.Unlock()
+			_ = rpc.Close()
+			return nil
+		}
+	}
 	r.rpc = rpc
 	r.mu.Unlock()
 	return nil
@@ -434,6 +464,9 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 	var ms *model.ModelSelection
 	if resp.Thread.Model != "" {
 		ms = &model.ModelSelection{ModelID: resp.Thread.Model, DisplayLabel: resp.Thread.Model}
+		r.mu.Lock()
+		r.threadModels[tid] = resp.Thread.Model
+		r.mu.Unlock()
 	}
 	return driver.CreateSessionResult{
 		SessionID:     CanonicalSessionID(tid),
@@ -451,6 +484,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	}
 	r.mu.Lock()
 	r.threadToSession[req.NativeID] = req.SessionID
+	if req.Config.Model != nil && req.Config.Model.ModelID != "" {
+		r.threadModels[req.NativeID] = req.Config.Model.ModelID
+	}
 	r.mu.Unlock()
 
 	// Ensure thread is loaded in this app-server instance (e.g. after restart or PORT).
@@ -1088,11 +1124,20 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 				},
 			})
 			if last.InputTokens > 0 || last.OutputTokens > 0 || last.CachedInputTokens > 0 {
+				r.mu.Lock()
+				mdl := r.threadModels[p.ThreadID]
+				r.mu.Unlock()
+				if mdl == "" {
+					mdl = readDefaultModelFromConfigTOML(r.homeDir)
+				}
 				r.emitFact(model.FactUsageObserved{
 					FactMeta:        model.FactMeta{SID: sid, TsMs: now},
 					AgentID:         AgentID,
 					AccountID:       r.env.AccountID,
 					TurnID:          p.TurnID,
+					ModelID:         mdl,
+					ModelLabel:      mdl,
+					ModelGroup:      "codex",
 					InputTokens:     last.InputTokens,
 					CacheReadTokens: last.CachedInputTokens,
 					OutputTokens:    last.OutputTokens,

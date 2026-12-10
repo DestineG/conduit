@@ -1,0 +1,96 @@
+package account
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
+)
+
+func TestQuotaReportRootRollupTitleFallbackAndModelLabels(t *testing.T) {
+	// #432 P1-5:
+	// 1. Swarm worker usage rolls up to root session via session_lineage (handling bare UUID & agy: prefix).
+	// 2. 4-level title fallback: Annotation.Title > Session.Title > "已清理对话 (<8>)".
+	// 3. Empty ModelID displays "默认模型" (never blank); idempotent RecordUsage backfills missing model without double-counting.
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().UnixMilli()
+	rootID := "agy:f7c59567-7310-437a-82d7-c42df7297c8c"
+	workerID := "agy:8742e10f-a70b-430b-8404-99380449ddab"
+	orphanID := "agy:deadbeef-1111-2222-3333-444444444444"
+
+	_ = st.UpsertSession(&model.SessionRecord{
+		SessionID: rootID, AgentID: "antigravity", AccountID: "antigravity/default",
+		NativeID: "f7c59567-7310-437a-82d7-c42df7297c8c", Title: "Conduit", CreatedAtMs: now, UpdatedAtMs: now,
+	})
+	_ = st.UpsertSessionLineage(&model.SessionLineage{
+		SessionID:       workerID,
+		ParentSessionID: "f7c59567-7310-437a-82d7-c42df7297c8c", // bare UUID parent!
+		Kind:            model.SessionKindSubagent,
+	})
+
+	// Record root + worker usage (using old antigravity: prefix on worker to test normalization too)
+	_ = st.RecordUsage(model.UsageLedgerEntry{
+		ID: "u1", TsMs: now, AgentID: "antigravity", AccountID: "antigravity/default",
+		SessionID: rootID, ModelID: "gemini-4-neon-medium", ModelLabel: "Gemini 4 Neon · Medium",
+		ModelGroup: "gemini", InputTokens: 1000, OutputTokens: 200, Calls: 1,
+	})
+	_ = st.RecordUsage(model.UsageLedgerEntry{
+		ID: "u2", TsMs: now, AgentID: "antigravity", AccountID: "antigravity/default",
+		SessionID: "antigravity:8742e10f-a70b-430b-8404-99380449ddab",
+		ModelID:   "gemini-4-neon-medium", ModelLabel: "Gemini 4 Neon · Medium",
+		ModelGroup: "gemini", InputTokens: 3000, OutputTokens: 500, Calls: 2,
+	})
+	// Orphan session with empty model
+	_ = st.RecordUsage(model.UsageLedgerEntry{
+		ID: "u3", TsMs: now, AgentID: "codex", AccountID: "codex/default",
+		SessionID: orphanID, ModelID: "", ModelLabel: "",
+		ModelGroup: "codex", InputTokens: 500, OutputTokens: 100, Calls: 1,
+	})
+	// Idempotent backfill of u3 with real model name should NOT double-count tokens!
+	_ = st.RecordUsage(model.UsageLedgerEntry{
+		ID: "u3", TsMs: now, AgentID: "codex", AccountID: "codex/default",
+		SessionID: orphanID, ModelID: "gpt-5.3-codex", ModelLabel: "gpt-5.3-codex",
+		ModelGroup: "codex", InputTokens: 500, OutputTokens: 100, Calls: 1,
+	})
+	// #436 P1-GW-1: Existing historical worker row with no lineage in DB gets rolled up to rootID on idempotent backfill!
+	_ = st.RecordUsage(model.UsageLedgerEntry{
+		ID: "u4_hist", TsMs: now, AgentID: "antigravity", AccountID: "antigravity/default",
+		SessionID: "agy:99999999-aaaa-bbbb-cccc-dddddddddddd", ModelID: "gemini-4-neon-medium", ModelLabel: "Gemini 4 Neon · Medium",
+		ModelGroup: "gemini", InputTokens: 200, OutputTokens: 100, Calls: 1,
+	})
+	_ = st.RecordUsage(model.UsageLedgerEntry{
+		ID: "u4_hist", TsMs: now, AgentID: "antigravity", AccountID: "antigravity/default",
+		SessionID: rootID, ModelID: "gemini-4-neon-medium", ModelLabel: "Gemini 4 Neon · Medium",
+		ModelGroup: "gemini", InputTokens: 200, OutputTokens: 100, Calls: 1,
+	})
+
+	ledger := NewQuotaLedger(st)
+	rep, err := ledger.BuildReport("7d", "", "")
+	if err != nil {
+		t.Fatalf("BuildReport: %v", err)
+	}
+	if len(rep.TopSessions) != 2 {
+		t.Fatalf("expected 2 rolled-up sessions (root + orphan), got %d: %+v", len(rep.TopSessions), rep.TopSessions)
+	}
+	if rep.TopSessions[0].SessionID != rootID || rep.TopSessions[0].Title != "Conduit" || rep.TopSessions[0].TotalTokens != 5000 {
+		t.Fatalf("expected Conduit rolled up to 5000 tokens, got %+v", rep.TopSessions[0])
+	}
+	if rep.TopSessions[1].Title != "已清理对话 (deadbeef)" {
+		t.Fatalf("expected orphan fallback title '已清理对话 (deadbeef)', got %q", rep.TopSessions[1].Title)
+	}
+	for _, mb := range rep.ByModel {
+		if strings.TrimSpace(mb.DisplayLabel) == "" {
+			t.Fatalf("found blank model DisplayLabel: %+v", mb)
+		}
+	}
+	if rep.TotalTokens != 5600 {
+		t.Fatalf("expected total 5600 tokens (no double-count on idempotent model/session backfill), got %d", rep.TotalTokens)
+	}
+}

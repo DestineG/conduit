@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/intent/intent_ledger.dart';
@@ -9,6 +10,7 @@ import 'package:conduit_mobile/core/mirror/session_mirror.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/composer_panel.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/file_preview_page.dart';
+import 'package:conduit_mobile/features/session_detail/widgets/remote_image_gallery_page.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/reverse_timeline_view.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/timeline_widgets.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
@@ -375,6 +377,153 @@ void main() {
     expect(forbiddenIcon.icon, equals(Icons.lock_outline_rounded));
     expect(find.text('无权限访问该文件'), findsOneWidget);
   });
+
+  testWidgets('RemoteImageGalleryPage supports horizontal swipe across multiple images', (WidgetTester tester) async {
+    final samplePng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+    );
+    final stubMedia = _StubGalleryVfsClient(samplePng);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: RemoteImageGalleryPage(
+          media: stubMedia,
+          sessionId: 's1',
+          images: const [
+            GalleryImageItem(filename: 'first.png', blobId: 'b1'),
+            GalleryImageItem(filename: 'second.png', blobId: 'b2'),
+          ],
+          initialIndex: 0,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('first.png'), findsOneWidget);
+    expect(find.text('1 / 2'), findsOneWidget);
+
+    await tester.fling(
+      find.byKey(const Key('gallery_page_view')),
+      const Offset(-400, 0),
+      1000,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('second.png'), findsOneWidget);
+    expect(find.text('2 / 2'), findsOneWidget);
+  });
+
+  testWidgets('RemoteImageGalleryPage consecutive deletes track shifting indices accurately', (WidgetTester tester) async {
+    final samplePng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+    );
+    final stubMedia = _StubGalleryVfsClient(samplePng);
+    final backing = ['A', 'B', 'C'];
+    final deleted = <String>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: RemoteImageGalleryPage(
+          media: stubMedia,
+          sessionId: 's1',
+          images: const [
+            GalleryImageItem(filename: 'A.png', blobId: 'bA'),
+            GalleryImageItem(filename: 'B.png', blobId: 'bB'),
+            GalleryImageItem(filename: 'C.png', blobId: 'bC'),
+          ],
+          initialIndex: 0,
+          onDeleteAt: (delIdx) {
+            deleted.add(backing.removeAt(delIdx));
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Delete A (idx 0), then immediately delete B (now idx 0)
+    await tester.tap(find.byIcon(Icons.delete_outline_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('B.png'), findsOneWidget);
+    expect(find.text('1 / 2'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.delete_outline_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('C.png'), findsOneWidget);
+    expect(deleted, equals(['A', 'B']));
+    expect(backing, equals(['C']));
+  });
+
+  testWidgets('RemoteImageGalleryPage falls back to prepareFileAccess for legacy unregistered file_* blobIds', (WidgetTester tester) async {
+    final samplePng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+    );
+    final stubMedia = _LegacyFileFallbackVfsClient(samplePng);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: RemoteImageGalleryPage(
+          media: stubMedia,
+          sessionId: 's1',
+          images: const [
+            GalleryImageItem(
+              filename: 'a.png',
+              blobId: 'file_legacy_unregistered',
+              filePath: 'C:/inbox/a.png',
+            ),
+          ],
+          initialIndex: 0,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(stubMedia.prepareCalled, isTrue);
+    expect(stubMedia.fetchedBlobIds, equals(['registered_blob_1']));
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
+  });
+}
+
+class _LegacyFileFallbackVfsClient extends VfsClient {
+  _LegacyFileFallbackVfsClient(this.bytes) : super(connectionGetter: () => null);
+  final Uint8List bytes;
+  bool prepareCalled = false;
+  final List<String> fetchedBlobIds = [];
+
+  @override
+  Future<PrepareFileAccessResponse> prepareFileAccess(
+    String sessionId,
+    String filePath,
+  ) async {
+    prepareCalled = true;
+    return PrepareFileAccessResponse(
+      name: 'a.png',
+      mimeType: 'image/png',
+      isImage: true,
+      canPreview: true,
+      blobId: 'registered_blob_1',
+    );
+  }
+
+  @override
+  Future<Uint8List> fetchBlob(String sessionId, String blobId) async {
+    fetchedBlobIds.add(blobId);
+    if (blobId != 'registered_blob_1') {
+      throw StateError('blob not found: $blobId');
+    }
+    return bytes;
+  }
+}
+
+class _StubGalleryVfsClient extends VfsClient {
+  _StubGalleryVfsClient(this.bytes) : super(connectionGetter: () => null);
+  final Uint8List bytes;
+
+  @override
+  Future<Uint8List> fetchBlob(String sessionId, String blobId) async => bytes;
 }
 
 class _FailingVfsClient extends VfsClient {

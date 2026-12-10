@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../gen/proto/conduit/v3/command.pb.dart';
 import '../gen/proto/conduit/v3/event.pb.dart';
+import '../gen/proto/conduit/v3/session.pb.dart';
 import 'intent/command_intents.dart';
 import 'intent/composer_local.dart';
 import 'intent/device_prefs.dart';
@@ -76,6 +77,7 @@ class ConduitAppScope {
     );
     commands = CommandIntents(
       connectionGetter: () => link.activeConnection,
+      hostRevGetter: () => link.lastHostRev,
       directory: directory,
       accounts: accounts,
       agents: agents,
@@ -84,6 +86,7 @@ class ConduitAppScope {
       composer: composer,
     );
 
+    link.addListener(_syncHomeWidgets);
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
   }
@@ -128,16 +131,29 @@ class ConduitAppScope {
     await deepLinkService.start();
 
     final active = link.activeHost;
+    _syncHomeWidgets();
     if (active != null) {
       unawaited(link.connectToHost(active));
-    } else {
-      unawaited(
-        summary.pushToHomeWidgets(
-          isConnected: false,
-          hostName: '未连接主机',
-        ),
-      );
     }
+  }
+
+  void _syncHomeWidgets() {
+    if (_disposed) return;
+    final active = link.activeHost;
+    final fallbackRows = <SessionRow>[
+      ...directory.attentionSessions,
+      ...directory.pinnedSessions,
+      ...directory.recentActiveSessions(limit: 5),
+    ];
+    unawaited(
+      summary.pushToHomeWidgets(
+        isPaired: active != null,
+        isConnected: link.isConnected,
+        status: link.status,
+        hostName: active?.displayName ?? 'Conduit',
+        fallbackSessions: fallbackRows,
+      ),
+    );
   }
 
   void _handleIncomingDeepLink(String raw) {
@@ -205,6 +221,7 @@ class ConduitAppScope {
         for (final row in patch.upsertedSessions) {
           sessions.existingFor(row.sessionId)?.updateRowFromDirectory(row);
         }
+        _syncHomeWidgets();
       case HostDelta_Body.accounts:
         accounts.applyPatch(delta.accounts);
       case HostDelta_Body.agents:
@@ -212,8 +229,10 @@ class ConduitAppScope {
       case HostDelta_Body.summary:
         summary.applySummary(
           delta.summary,
+          isPaired: link.activeHost != null,
           isConnected: link.isConnected,
-          hostName: link.activeHost?.displayName ?? 'Conduit Host',
+          status: link.status,
+          hostName: link.activeHost?.displayName ?? 'Conduit',
         );
       case HostDelta_Body.notification:
         notifications.applyNotification(delta.notification);
@@ -243,9 +262,13 @@ class ConduitAppScope {
     if (snap.hasSummary()) {
       summary.applySummary(
         snap.summary,
+        isPaired: link.activeHost != null,
         isConnected: link.isConnected,
-        hostName: link.activeHost?.displayName ?? 'Conduit Host',
+        status: link.status,
+        hostName: link.activeHost?.displayName ?? 'Conduit',
       );
+    } else {
+      _syncHomeWidgets();
     }
     if (snap.hostEpoch.isNotEmpty) {
       link.updateHostCursor(snap.hostEpoch, snap.rev);
@@ -274,6 +297,16 @@ class ConduitAppScope {
     final mirror = sessions.mirrorFor(sid);
     mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
     mirror.applySnapshot(snap);
+    for (final item in snap.items) {
+      if (item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
+        intents.reconcileUserMessageEvent(
+          sessionId: sid,
+          turnId: item.turnId,
+          text: item.text,
+          attachmentCount: item.attachments.length,
+        );
+      }
+    }
     if (snap.detail.hasRow()) {
       directory.upsertSessionRow(snap.detail.row);
     }
@@ -290,7 +323,13 @@ class ConduitAppScope {
 
     if (event.whichPayload() == SessionEvent_Payload.itemUpsert &&
         event.itemUpsert.item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
-      intents.reconcileSessionEvent(sid);
+      final item = event.itemUpsert.item;
+      intents.reconcileUserMessageEvent(
+        sessionId: sid,
+        turnId: item.turnId.isNotEmpty ? item.turnId : event.turnId,
+        text: item.text,
+        attachmentCount: item.attachments.length,
+      );
     }
     if (event.whichPayload() == SessionEvent_Payload.detailPatch &&
         event.detailPatch.hasQueue()) {
@@ -333,6 +372,7 @@ class ConduitAppScope {
     intents.clear();
     composer.clearAll();
     vfs.clearCache();
+    _syncHomeWidgets();
   }
 
   void onAppLifecycleChanged(bool resumed) {
@@ -346,6 +386,7 @@ class ConduitAppScope {
 
   void dispose() {
     _disposed = true;
+    link.removeListener(_syncHomeWidgets);
     _hostAckTimer?.cancel();
     unawaited(_deepLinkSub?.cancel());
     for (final s in _connSubs) {

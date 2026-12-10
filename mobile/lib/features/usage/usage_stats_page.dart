@@ -263,6 +263,8 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
                       const SizedBox(height: 14),
                       _TopSessionsCard(
                         sessions: report.topSessions,
+                        isNavigable: (sid) =>
+                            widget.scope.directory.sessionById(sid) != null,
                         onOpenSession: (sid) {
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
@@ -669,17 +671,32 @@ class _ModelDistributionCard extends StatelessWidget {
   }
 }
 
-class _TopSessionsCard extends StatelessWidget {
+class _TopSessionsCard extends StatefulWidget {
   const _TopSessionsCard({
     required this.sessions,
+    required this.isNavigable,
     required this.onOpenSession,
   });
 
   final List<SessionUsageSummary> sessions;
+  final bool Function(String sessionId) isNavigable;
   final ValueChanged<String> onOpenSession;
 
   @override
+  State<_TopSessionsCard> createState() => _TopSessionsCardState();
+}
+
+class _TopSessionsCardState extends State<_TopSessionsCard> {
+  static const int _collapsedLimit = 5;
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
+    final total = widget.sessions.length;
+    final visible = _expanded
+        ? widget.sessions
+        : widget.sessions.take(_collapsedLimit).toList();
+
     return Container(
       key: const Key('usage_top_sessions_card'),
       padding: const EdgeInsets.all(14),
@@ -692,17 +709,17 @@ class _TopSessionsCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Top 5 消耗最高会话',
+            '消耗最高会话',
             style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
-          ...sessions.map(
-            (s) => InkWell(
+          ...visible.map((s) {
+            final canOpen =
+                s.sessionId.isNotEmpty && widget.isNavigable(s.sessionId);
+            return InkWell(
               key: Key('usage_top_session_${s.sessionId}'),
               borderRadius: BorderRadius.circular(8),
-              onTap: s.sessionId.isNotEmpty
-                  ? () => onOpenSession(s.sessionId)
-                  : null,
+              onTap: canOpen ? () => widget.onOpenSession(s.sessionId) : null,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 child: Row(
@@ -715,9 +732,12 @@ class _TopSessionsCard extends StatelessWidget {
                             s.title.isNotEmpty ? s.title : s.sessionId,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
+                              color: canOpen
+                                  ? ConduitColors.textPrimary
+                                  : ConduitColors.textSecondary,
                             ),
                           ),
                           const SizedBox(height: 2),
@@ -741,17 +761,36 @@ class _TopSessionsCard extends StatelessWidget {
                         color: ConduitColors.cyan,
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    const Icon(
-                      Icons.chevron_right_rounded,
-                      size: 16,
-                      color: ConduitColors.textMuted,
-                    ),
+                    if (canOpen) ...[
+                      const SizedBox(width: 4),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: ConduitColors.textMuted,
+                      ),
+                    ],
                   ],
                 ),
               ),
+            );
+          }),
+          if (total > _collapsedLimit) ...[
+            const SizedBox(height: 4),
+            Center(
+              child: TextButton(
+                key: const Key('usage_top_sessions_toggle'),
+                onPressed: () => setState(() => _expanded = !_expanded),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: ConduitColors.cyan,
+                ),
+                child: Text(
+                  _expanded ? '收起' : '展开全部 (共 $total 条)',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );

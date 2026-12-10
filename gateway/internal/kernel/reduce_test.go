@@ -468,3 +468,66 @@ func TestExternalTurnNoEvidenceFallbackAndFastReplyDequeue(t *testing.T) {
 		t.Fatalf("expected DequeuePredicate == true after 10m fallback + settle window")
 	}
 }
+
+func TestReduceAttentionErrorSelfHealAndUserMessageAbsorption(t *testing.T) {
+	// 1. #432 P0-2: AttentionError self-heal boundaries
+	s := NewSessionState(model.SessionRecord{SessionID: "agy:heal1", AgentID: "antigravity"})
+	s.AttentionFlags = model.AttentionError
+	s.AttentionSummary = "启动超时"
+
+	// SystemNotice & BackgroundTask MUST NOT clear AttentionError!
+	Reduce(s, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:heal1", TsMs: 1000},
+		Item:     model.Item{ItemID: "sys1", Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: "发送失败"},
+	}, 1000)
+	Reduce(s, model.FactRunHeartbeat{
+		FactMeta: model.FactMeta{SID: "agy:heal1", TsMs: 1100},
+		RunID:    "agy:heal1:gen:1", Kind: model.RunKindBackgroundTask, Source: model.RunSourceSnapshot,
+	}, 1100)
+	if s.AttentionFlags&model.AttentionError == 0 {
+		t.Fatalf("SystemNotice/BackgroundTask MUST NOT clear AttentionError")
+	}
+
+	// ExternalTurn heartbeat DOES clear AttentionError!
+	resHB := Reduce(s, model.FactRunHeartbeat{
+		FactMeta: model.FactMeta{SID: "agy:heal1", TsMs: 1200},
+		RunID:    "agy:heal1:ext-turn", Kind: model.RunKindExternalTurn, Source: model.RunSourceSnapshot,
+	}, 1200)
+	if s.AttentionFlags&model.AttentionError != 0 || !resHB.DirectoryImmediate {
+		t.Fatalf("ExternalTurn heartbeat MUST clear stale AttentionError and mark DirectoryImmediate")
+	}
+
+	// Agent Markdown output also clears AttentionError!
+	s.AttentionFlags = model.AttentionError
+	resMd := Reduce(s, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:heal1", TsMs: 1300},
+		Item:     model.Item{ItemID: "md1", Kind: model.ItemKindMarkdown, Status: model.ItemStatusCompleted, Text: "OK"},
+	}, 1300)
+	if s.AttentionFlags&model.AttentionError != 0 || !resMd.DirectoryImmediate {
+		t.Fatalf("ItemKindMarkdown MUST clear stale AttentionError")
+	}
+
+	// 2. #432 P0-3: 1:1 idempotent absorption of transcript USER_INPUT into gateway usr_* item
+	s2 := NewSessionState(model.SessionRecord{SessionID: "agy:dup1", AgentID: "antigravity"})
+	// Gateway injects usr_1 "继续"
+	Reduce(s2, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:dup1", TsMs: 2000},
+		Item:     model.Item{ItemID: "usr_1", Kind: model.ItemKindUserMessage, Status: model.ItemStatusCompleted, Text: "继续", StartedAtMs: 2000},
+	}, 2000)
+	// Transcript echo arrives with ID "conv-L1" -> absorbed 1:1 into usr_1 (still 1 item!)
+	Reduce(s2, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:dup1", TsMs: 2500},
+		Item:     model.Item{ItemID: "conv-L1", Kind: model.ItemKindUserMessage, Status: model.ItemStatusCompleted, Text: "继续", StartedAtMs: 2500},
+	}, 2500)
+	if len(s2.Items) != 1 || s2.Items[0].ItemID != "usr_1" {
+		t.Fatalf("expected 1 absorbed user item usr_1, got %d: %+v", len(s2.Items), s2.Items)
+	}
+	// A second identical user message from desktop ("conv-L2") MUST NOT be swallowed!
+	Reduce(s2, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:dup1", TsMs: 3000},
+		Item:     model.Item{ItemID: "conv-L2", Kind: model.ItemKindUserMessage, Status: model.ItemStatusCompleted, Text: "继续", StartedAtMs: 3000},
+	}, 3000)
+	if len(s2.Items) != 2 {
+		t.Fatalf("expected 2nd identical user message NOT to be swallowed, got %d items", len(s2.Items))
+	}
+}

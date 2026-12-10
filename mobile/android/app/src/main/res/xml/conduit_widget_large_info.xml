@@ -8,4 +8,5 @@
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/conduit_widget_large"
     android:previewLayout="@layout/conduit_widget_large"
+    android:description="@string/widget_desc_large"
     android:widgetCategory="home_screen" />

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_desc_small">一眼查看主机连接状态、运行中与待审批计数</string>
+    <string name="widget_desc_medium">快速预览与一键直达最近活跃的 2 条会话</string>
+    <string name="widget_desc_large">实时监控配额余量与最多 5 条活跃会话面板</string>
+</resources>

@@ -28,12 +28,13 @@ func (poolTestDriver) PortHistory(ctx context.Context, req driver.PortHistoryReq
 func (poolTestDriver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {}
 
 type poolTestRuntime struct {
-	id      string
-	stopped bool
+	id       string
+	stopped  bool
+	startCtx context.Context
 }
 
 func (r *poolTestRuntime) AccountID() string                                    { return r.id }
-func (r *poolTestRuntime) Start(ctx context.Context, sink driver.FactSink) error { return nil }
+func (r *poolTestRuntime) Start(ctx context.Context, sink driver.FactSink) error { r.startCtx = ctx; return nil }
 func (r *poolTestRuntime) Stop() error                                          { r.stopped = true; return nil }
 func (r *poolTestRuntime) Health(ctx context.Context) (model.AccountState, string, string, string) {
 	return model.AccountStateReady, "", "", ""
@@ -123,5 +124,48 @@ func TestRuntimePoolPinProtectsActiveSlot(t *testing.T) {
 	_, _ = p.Acquire(ctx, driver.AccountEnv{AccountID: "a5", AgentID: "test"})
 	if !p.IsActive("a3") {
 		t.Fatalf("busyChecker-protected slot a3 was evicted by LRU!")
+	}
+}
+
+func TestRuntimePoolUsesPoolCtxAndProtectsResidentSlots(t *testing.T) {
+	// #432 P0-1:
+	// 1. Cancelling callerCtx after Acquire MUST NOT cancel rt.Start's ctx (bound to poolCtx).
+	// 2. Resident slots are never evicted by LRU or reapIdle and don't count toward maxSlots.
+	p := NewRuntimePool(1, 10*time.Millisecond, nil)
+	defer p.Close()
+	p.RegisterDriver(poolTestDriver{})
+
+	callerCtx, cancel := context.WithCancel(context.Background())
+	rtIface, err := p.Acquire(callerCtx, driver.AccountEnv{AccountID: "agy/default", AgentID: "test", Resident: true})
+	if err != nil {
+		t.Fatalf("Acquire resident: %v", err)
+	}
+	cancel() // simulate WS disconnect!
+	rt := rtIface.(*poolTestRuntime)
+	if rt.startCtx == nil || rt.startCtx.Err() != nil {
+		t.Fatalf("rt.Start ctx was cancelled when callerCtx cancelled! err=%v", rt.startCtx.Err())
+	}
+
+	// Resident slot must survive idle reap
+	time.Sleep(20 * time.Millisecond)
+	p.reapIdle()
+	if !p.IsActive("agy/default") || rt.stopped {
+		t.Fatalf("resident slot was reaped on idle!")
+	}
+
+	// Non-resident slots up to maxSlots=1 must NOT evict resident slot
+	_, _ = p.Acquire(context.Background(), driver.AccountEnv{AccountID: "cdx/1", AgentID: "test", Resident: false})
+	_, _ = p.Acquire(context.Background(), driver.AccountEnv{AccountID: "cdx/2", AgentID: "test", Resident: false})
+	if !p.IsActive("agy/default") {
+		t.Fatalf("resident slot was evicted by non-resident LRU pressure!")
+	}
+	if !p.IsActive("cdx/2") || p.IsActive("cdx/1") {
+		t.Fatalf("expected cdx/2 active and cdx/1 evicted")
+	}
+
+	// Pool.Close cancels poolCtx
+	p.Close()
+	if rt.startCtx.Err() == nil {
+		t.Fatalf("expected poolCtx cancelled on Pool.Close()")
 	}
 }

@@ -13,16 +13,29 @@ class DevicePrefs extends ChangeNotifier {
 
   static const String _notificationsKey = 'conduit.pref.notifications.v1';
   static const String _keepAliveKey = 'conduit.pref.keep_alive.v1';
+  static const String _recentActiveExpandedKey =
+      'conduit.pref.recent_active_expanded.v1';
 
   final NotificationService _notificationService;
 
   bool _notificationsEnabled = true;
   bool _keepAliveEnabled = false;
+  bool _recentActiveExpanded = true;
   final Set<String> _expandedWorkspaceIds = {};
   bool _disposed = false;
 
   bool get notificationsEnabled => _notificationsEnabled;
   bool get keepAliveEnabled => _keepAliveEnabled;
+  bool get recentActiveExpanded => _recentActiveExpanded;
+
+  Future<void> toggleRecentActiveExpanded() async {
+    _recentActiveExpanded = !_recentActiveExpanded;
+    _notify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_recentActiveExpandedKey, _recentActiveExpanded);
+    } catch (_) {}
+  }
 
   /// Workspaces default to collapsed on first open!
   bool isWorkspaceExpanded(String workspaceId) =>
@@ -47,6 +60,7 @@ class DevicePrefs extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       _notificationsEnabled = prefs.getBool(_notificationsKey) ?? true;
       _keepAliveEnabled = prefs.getBool(_keepAliveKey) ?? false;
+      _recentActiveExpanded = prefs.getBool(_recentActiveExpandedKey) ?? true;
       _notify();
     } catch (_) {
       // Safe fallback in unit tests without platform bindings.

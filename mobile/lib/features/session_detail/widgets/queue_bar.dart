@@ -23,7 +23,7 @@ class MessageQueueBar extends StatelessWidget {
     required this.onRemove,
     required this.onConfirmResend,
     required this.onConfirmDiscard,
-    this.onPreviewAttachment,
+    this.onPreviewAttachments,
   });
 
   final List<QueueItem> items;
@@ -39,7 +39,8 @@ class MessageQueueBar extends StatelessWidget {
   final ValueChanged<QueueItem> onRemove;
   final ValueChanged<QueueItem> onConfirmResend;
   final ValueChanged<QueueItem> onConfirmDiscard;
-  final ValueChanged<AttachmentRef>? onPreviewAttachment;
+  final void Function(List<AttachmentRef> attachments, int initialIndex)?
+      onPreviewAttachments;
 
   @override
   Widget build(BuildContext context) {
@@ -175,10 +176,11 @@ class MessageQueueBar extends StatelessWidget {
                             if (item.attachments.isNotEmpty)
                               InkWell(
                                 borderRadius: BorderRadius.circular(6),
-                                onTap: onPreviewAttachment == null
+                                onTap: onPreviewAttachments == null
                                     ? null
-                                    : () => onPreviewAttachment!(
-                                          item.attachments.first,
+                                    : () => onPreviewAttachments!(
+                                          item.attachments,
+                                          0,
                                         ),
                                 child: Container(
                                   margin: const EdgeInsets.only(left: 4),
