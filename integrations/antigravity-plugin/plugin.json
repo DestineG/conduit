@@ -1,0 +1,6 @@
+{
+  "name": "conduit",
+  "display_name": "Conduit Mobile Bridge",
+  "version": "1.1.0",
+  "description": "Lifecycle hooks bridging Antigravity desktop tool approvals and transcripts to the local Conduit E2EE mobile gateway."
+}

@@ -1,0 +1,53 @@
+{
+  "conduit-bridge": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event SessionStart --timeout 1500ms",
+        "timeout": 3
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event PreInvocation --timeout 1500ms",
+        "timeout": 3
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event PostToolUse --timeout 1500ms",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event Stop --timeout 1500ms",
+        "timeout": 3
+      }
+    ]
+  },
+  "conduit-approval-gate": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event PreToolUse --timeout 85s",
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  }
+}
