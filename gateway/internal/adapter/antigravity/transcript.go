@@ -1329,6 +1329,20 @@ func (a *Adapter) publishTranscriptLines(sessionID string, tailer *TranscriptTai
 	return sawDoneFinal
 }
 
+// isInternalArtifactSidecar returns true for Antigravity internal metadata/revision
+// sidecar files (e.g. *.metadata.json, *.resolved, *.resolved.0) that must never be
+// surfaced as user-facing Artifact cards.
+func isInternalArtifactSidecar(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasSuffix(lower, ".metadata.json") || strings.HasSuffix(lower, ".resolved") {
+		return true
+	}
+	if strings.Contains(lower, ".resolved.") {
+		return true
+	}
+	return false
+}
+
 func (a *Adapter) syncArtifacts(sessionID, artifactDir string) {
 	if a.sink == nil || artifactDir == "" {
 		return
@@ -1338,7 +1352,7 @@ func (a *Adapter) syncArtifacts(sessionID, artifactDir string) {
 		return
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || isInternalArtifactSidecar(entry.Name()) {
 			continue
 		}
 		fullPath := filepath.Join(artifactDir, entry.Name())
@@ -1386,7 +1400,7 @@ func (a *Adapter) syncArtifacts(sessionID, artifactDir string) {
 				ArtifactId:   itemID,
 				Title:        entry.Name(),
 				MimeType:     mimeType,
-				RelativePath: entry.Name(),
+				RelativePath: fullPath,
 				PreviewText:  preview,
 				BlobId:       blobID,
 				SizeBytes:    uint64(len(data)),

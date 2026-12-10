@@ -319,3 +319,45 @@ func TestWorkspaceInboxUploadAndGitExclude(t *testing.T) {
 		t.Fatalf("expected .conduit/ in .git/info/exclude, got %q err=%v", string(excludeBytes), err)
 	}
 }
+
+func TestPrepareFileAccessRelativePathResolvesAuthorizedRoots(t *testing.T) {
+	tmp := t.TempDir()
+	convBrain := filepath.Join(tmp, "brain", "conv-bare")
+	_ = os.MkdirAll(convBrain, 0o755)
+	_ = os.WriteFile(filepath.Join(convBrain, "walkthrough.md"), []byte("# Hello Artifact\n"), 0o600)
+
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	hid, _ := st.GetOrCreateHostIdentity("h")
+	gw := core.NewGateway(st, hid, 10*time.Millisecond)
+	defer gw.Close()
+
+	_ = gw.RegisterAdapter(context.Background(), &stubAuthorizedAdapter{
+		id: "antigravity",
+		authRoots: map[string][]string{
+			"agy:conv-bare": {convBrain},
+		},
+	})
+	// Session has NO WorkspaceRoot — relative bare filename must resolve against AuthorizedRoots.
+	_ = gw.UpsertSession(&conduitv2.Session{
+		SessionId: "agy:conv-bare",
+		AgentId:   "antigravity",
+		NativeId:  "conv-bare",
+	})
+
+	res := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
+		CmdId: "prep-bare",
+		Body: &conduitv2.Command_PrepareFileAccess{
+			PrepareFileAccess: &conduitv2.PrepareFileAccessRequest{
+				SessionId: "agy:conv-bare",
+				Path:      "walkthrough.md",
+			},
+		},
+	})
+	if !res.GetOk() {
+		t.Fatalf("expected relative path to resolve via AuthorizedRoots, got err=%+v", res.GetError())
+	}
+	if !strings.Contains(res.GetPrepareFileAccess().GetPreviewText(), "Hello Artifact") {
+		t.Fatalf("unexpected preview text: %+v", res.GetPrepareFileAccess())
+	}
+}

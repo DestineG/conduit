@@ -1116,9 +1116,10 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv2.GetContr
 	var officialRL *OfficialRateLimits
 	if online {
 		var rlOut struct {
-			RateLimits *OfficialRateLimits `json:"rateLimits"`
-			Primary    *OfficialRateWindow `json:"primary"`
-			Secondary  *OfficialRateWindow `json:"secondary"`
+			RateLimits          *OfficialRateLimits            `json:"rateLimits"`
+			RateLimitsByLimitID map[string]*OfficialRateLimits `json:"rateLimitsByLimitId"`
+			Primary             *OfficialRateWindow            `json:"primary"`
+			Secondary           *OfficialRateWindow            `json:"secondary"`
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		if err := a.rpc.Call(callCtx, "account/rateLimits/read", map[string]any{}, &rlOut); err == nil {
@@ -1126,18 +1127,25 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv2.GetContr
 				officialRL = rlOut.RateLimits
 			} else if rlOut.Primary != nil || rlOut.Secondary != nil {
 				officialRL = &OfficialRateLimits{Primary: rlOut.Primary, Secondary: rlOut.Secondary}
+			} else if len(rlOut.RateLimitsByLimitID) > 0 {
+				if preferred, ok := rlOut.RateLimitsByLimitID["codex"]; ok && preferred != nil && (preferred.Primary != nil || preferred.Secondary != nil) {
+					officialRL = preferred
+				} else {
+					for _, bucket := range rlOut.RateLimitsByLimitID {
+						if bucket != nil && (bucket.Primary != nil || bucket.Secondary != nil) {
+							officialRL = bucket
+							break
+						}
+					}
+				}
 			}
 		}
 		cancel()
 	}
-	var quotaWindows []*conduitv2.QuotaWindow
-	if officialRL != nil && (officialRL.Primary != nil || officialRL.Secondary != nil) {
-		for _, w := range a.usageCache.ComputeQuotaWindows(a.codexHome, officialRL, time.Now()) {
-			if w.GetHasOfficialQuota() && w.GetSource() == conduitv2.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA {
-				quotaWindows = append(quotaWindows, w)
-			}
-		}
+	if officialRL == nil && a.usageCache != nil {
+		officialRL = a.usageCache.LatestRateLimitsFromRollouts(a.codexHome)
 	}
+	quotaWindows := a.usageCache.ComputeQuotaWindows(a.codexHome, officialRL, time.Now())
 
 	cat := &conduitv2.ControlCatalog{
 		AgentId:           AgentID,

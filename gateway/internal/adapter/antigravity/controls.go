@@ -337,8 +337,11 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv2.GetContr
 		ctxUsage = a.usageCache.ComputeSessionContextUsage(tp)
 	}
 	// Antigravity public APIs do not expose official remaining quota percentages;
-	// keep quota_windows empty rather than presenting local token totals as official quota.
+	// honestly return 5h/7d QUOTA_SOURCE_LOCAL_TELEMETRY windows (has_official_quota=false).
 	var quotaWindows []*conduitv2.QuotaWindow
+	if a.usageCache != nil && a.sidecar != nil && a.sidecar.BrainDir() != "" {
+		quotaWindows = a.usageCache.ComputeQuotaWindows(a.sidecar.BrainDir(), time.Now())
+	}
 
 	cat := &conduitv2.ControlCatalog{
 		AgentId:             AgentID,

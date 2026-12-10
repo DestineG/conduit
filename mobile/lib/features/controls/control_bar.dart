@@ -187,17 +187,20 @@ class ComposerControlBar extends StatelessWidget {
                 muted: !modelEditable,
                 onTap: () async {
                   FocusManager.instance.primaryFocus?.unfocus();
-                  final officialQuotas = cat?.quotaWindows
+                  final displayQuotas = cat?.quotaWindows
                           .where(
                             (w) =>
+                                (w.source ==
+                                        QuotaSource
+                                            .QUOTA_SOURCE_OFFICIAL_QUOTA &&
+                                    w.hasOfficialQuota) ||
                                 w.source ==
-                                    QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
-                                w.hasOfficialQuota,
+                                    QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY,
                           )
                           .toList() ??
                       const <QuotaWindow>[];
                   final hasTelemetry = cat != null &&
-                      (cat.hasContextUsage() || officialQuotas.isNotEmpty);
+                      (cat.hasContextUsage() || displayQuotas.isNotEmpty);
                   if (!modelEditable && !hasTelemetry) {
                     final reason = (cat?.modelReadOnlyReason ?? '').isNotEmpty
                         ? cat!.modelReadOnlyReason
@@ -221,7 +224,7 @@ class ComposerControlBar extends StatelessWidget {
                         modelScope == ControlScope.CONTROL_SCOPE_NEXT_TURN,
                     contextUsage:
                         cat.hasContextUsage() ? cat.contextUsage : null,
-                    quotaWindows: officialQuotas,
+                    quotaWindows: displayQuotas,
                     readOnly: !modelEditable,
                     readOnlyReason: readOnlyReason,
                     onApply: onModelSelected,

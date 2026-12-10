@@ -1681,14 +1681,19 @@ func TestContextUsageAndQuotaWindows5h7d(t *testing.T) {
 		t.Fatalf("expected CHECKPOINT to reset current UsedTokens=0 while keeping cumulative totals, got %+v", ctxSnap3)
 	}
 
-	// Verify ControlCatalog does NOT fake QuotaWindows with local telemetry.
+	// Verify ControlCatalog returns honest 5h/7d QUOTA_SOURCE_LOCAL_TELEMETRY windows (HasOfficialQuota=false).
 	agy := antigravity.New(antigravity.Config{DataDir: dataDir, ConfigDir: t.TempDir()})
 	cat, err := agy.GetControlCatalog(context.Background(), &conduitv2.GetControlCatalogRequest{AgentId: antigravity.AgentID})
 	if err != nil {
 		t.Fatalf("GetControlCatalog: %v", err)
 	}
-	if len(cat.GetQuotaWindows()) != 0 {
-		t.Fatalf("expected empty QuotaWindows for Antigravity (no official quota API), got %+v", cat.GetQuotaWindows())
+	if len(cat.GetQuotaWindows()) != 2 {
+		t.Fatalf("expected 2 LOCAL_TELEMETRY QuotaWindows (5h, 7d), got %+v", cat.GetQuotaWindows())
+	}
+	for _, qw := range cat.GetQuotaWindows() {
+		if qw.GetSource() != conduitv2.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY || qw.GetHasOfficialQuota() {
+			t.Fatalf("expected LOCAL_TELEMETRY with HasOfficialQuota=false, got %+v", qw)
+		}
 	}
 	recs, err := agy.CollectUsageRecords(context.Background(), now.Add(-7*24*time.Hour).UnixMilli())
 	if err != nil || len(recs) != 4 {
@@ -1943,5 +1948,64 @@ func TestExtractUserAttachmentsFromTranscript(t *testing.T) {
 	}
 	if atts[1].Filename != "notes.txt" || atts[1].IsImage || atts[1].MimeType != "text/plain" {
 		t.Fatalf("unexpected text attachment: %+v", atts[1])
+	}
+}
+
+func TestSyncArtifactsFiltersSidecarsAndStoresFullPath(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	dataDir := t.TempDir()
+	convID := "art-conv-1"
+	brainConvDir := filepath.Join(dataDir, "brain", convID)
+	logDir := filepath.Join(brainConvDir, ".system_generated", "logs")
+	_ = os.MkdirAll(logDir, 0o700)
+	_ = os.MkdirAll(filepath.Join(dataDir, "annotations"), 0o700)
+	_ = os.WriteFile(filepath.Join(dataDir, "annotations", convID+".pbtxt"), []byte(`title:"Artifact Test"`), 0o600)
+	_ = os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(`{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>Make plan</USER_REQUEST>"}`+"\n"), 0o600)
+
+	// Create 1 real artifact + 3 internal sidecar files that must be filtered out.
+	realArtifact := filepath.Join(brainConvDir, "walkthrough.md")
+	_ = os.WriteFile(realArtifact, []byte("# Walkthrough\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(brainConvDir, "walkthrough.md.metadata.json"), []byte(`{"v":1}`), 0o600)
+	_ = os.WriteFile(filepath.Join(brainConvDir, "walkthrough.md.resolved"), []byte("old"), 0o600)
+	_ = os.WriteFile(filepath.Join(brainConvDir, "walkthrough.md.resolved.0"), []byte("old0"), 0o600)
+
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+	hid, _ := st.GetOrCreateHostIdentity("h")
+	gw := core.NewGateway(st, hid, 10*time.Millisecond)
+	defer gw.Close()
+
+	agy := antigravity.New(antigravity.Config{DataDir: dataDir, ConfigDir: t.TempDir(), HookToken: "htok"})
+	_ = gw.RegisterAdapter(context.Background(), agy)
+
+	hookSrv := httptest.NewServer(agy.HookHandler())
+	defer hookSrv.Close()
+	body, _ := json.Marshal(map[string]any{
+		"conversationId":        convID,
+		"artifactDirectoryPath": brainConvDir,
+	})
+	req, _ := http.NewRequest(http.MethodPost, hookSrv.URL+"?event=PostToolUse", bytes.NewReader(body))
+	req.Header.Set(antigravity.HookTokenHeader, "htok")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("post hook: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	evs, _ := st.ListEventsAfter("agy:"+convID, 0, 100)
+	var artItems []*conduitv2.ArtifactData
+	for _, ev := range evs {
+		if ic := ev.GetItemCompleted(); ic != nil && ic.GetItem().GetKind() == conduitv2.ItemKind_ITEM_KIND_ARTIFACT {
+			artItems = append(artItems, ic.GetItem().GetArtifact())
+		}
+	}
+	if len(artItems) != 1 {
+		t.Fatalf("expected exactly 1 real artifact (sidecars filtered), got %+v", artItems)
+	}
+	if artItems[0].Title != "walkthrough.md" || artItems[0].RelativePath != realArtifact {
+		t.Fatalf("expected Title=walkthrough.md and RelativePath=%q, got %+v", realArtifact, artItems[0])
 	}
 }

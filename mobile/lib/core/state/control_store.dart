@@ -29,6 +29,8 @@ class ControlStore extends ChangeNotifier {
 
   List<AutomationJob> get automations => List.unmodifiable(_automations);
 
+  bool get hasAnyCachedCatalog => _catalogCache.isNotEmpty;
+
   String _catalogKey(
     String agentId, {
     String sessionId = '',

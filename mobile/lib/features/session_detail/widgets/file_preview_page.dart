@@ -95,6 +95,40 @@ class ParsedTimelineLink {
   }
 }
 
+({IconData icon, Color color, String headline}) _classifyPreviewError(
+  String rawError,
+) {
+  final lower = rawError.toLowerCase();
+  if (lower.contains('forbidden') ||
+      lower.contains('access denied') ||
+      lower.contains('permission denied') ||
+      lower.contains('拒绝访问') ||
+      lower.contains('越权')) {
+    return (
+      icon: Icons.lock_outline_rounded,
+      color: ConduitColors.rose,
+      headline: '无权限访问该文件',
+    );
+  }
+  if (lower.contains('not_found') ||
+      lower.contains('file not found') ||
+      lower.contains('not found') ||
+      lower.contains('not accessible') ||
+      lower.contains('no such file') ||
+      lower.contains('不存在')) {
+    return (
+      icon: Icons.find_in_page_outlined,
+      color: ConduitColors.amber,
+      headline: '文件不存在或已被移除',
+    );
+  }
+  return (
+    icon: Icons.error_outline_rounded,
+    color: ConduitColors.textSecondary,
+    headline: '无法加载文件预览',
+  );
+}
+
 bool _isMarkdownAccess(PrepareFileAccessResponse meta) {
   final lower = meta.name.toLowerCase();
   return lower.endsWith('.md') ||
@@ -565,24 +599,36 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
       );
     }
     if (_error != null) {
+      final errInfo = _classifyPreviewError(_error!);
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
-                Icons.lock_outline_rounded,
+              Icon(
+                errInfo.icon,
+                key: const Key('file_preview_error_icon'),
                 size: 38,
-                color: ConduitColors.rose,
+                color: errInfo.color,
               ),
               const SizedBox(height: 10),
+              Text(
+                errInfo.headline,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: ConduitColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
               Text(
                 _error!,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
-                  fontSize: 13,
-                  color: ConduitColors.textSecondary,
+                  fontSize: 12,
+                  color: ConduitColors.textMuted,
                 ),
               ),
               const SizedBox(height: 14),

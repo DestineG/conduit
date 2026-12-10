@@ -36,9 +36,17 @@ Future<ModelSelection?> showModelPickerSheet({
             w.hasOfficialQuota,
       )
       .toList();
+  final localTelemetryQuotas = quotaWindows
+      .where((w) => w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY)
+      .toList();
   final hasUsagePanel =
       contextUsage != null && contextUsage.contextWindowTokens > 0;
-  if (models.isEmpty && !hasUsagePanel && officialQuotas.isEmpty) return null;
+  if (models.isEmpty &&
+      !hasUsagePanel &&
+      officialQuotas.isEmpty &&
+      localTelemetryQuotas.isEmpty) {
+    return null;
+  }
 
   var currentModelId = current?.modelId ?? '';
   if (models.isNotEmpty &&
@@ -80,6 +88,7 @@ Future<ModelSelection?> showModelPickerSheet({
         isNextTurn: isNextTurn,
         contextUsage: hasUsagePanel ? contextUsage : null,
         officialQuotas: officialQuotas,
+        localTelemetryQuotas: localTelemetryQuotas,
         readOnly: readOnly,
         readOnlyReason: readOnlyReason,
         onApply: onApply,
@@ -119,6 +128,7 @@ class _ModelPickerSheetBody extends StatefulWidget {
     required this.isNextTurn,
     required this.contextUsage,
     required this.officialQuotas,
+    required this.localTelemetryQuotas,
     required this.readOnly,
     required this.readOnlyReason,
     required this.onApply,
@@ -132,6 +142,7 @@ class _ModelPickerSheetBody extends StatefulWidget {
   final bool isNextTurn;
   final ContextUsageSnapshot? contextUsage;
   final List<QuotaWindow> officialQuotas;
+  final List<QuotaWindow> localTelemetryQuotas;
   final bool readOnly;
   final String readOnlyReason;
   final Future<void> Function(ModelSelection selection)? onApply;
@@ -148,6 +159,7 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
   late List<ModelDescriptor> _models;
   ContextUsageSnapshot? _contextUsage;
   late List<QuotaWindow> _officialQuotas;
+  late List<QuotaWindow> _localTelemetryQuotas;
   final Map<String, String> _rememberedEffortByModel = {};
   int? _draggingEffortIndex;
   bool _isApplying = false;
@@ -164,6 +176,7 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
     _models = widget.models;
     _contextUsage = widget.contextUsage;
     _officialQuotas = widget.officialQuotas;
+    _localTelemetryQuotas = widget.localTelemetryQuotas;
     _draftModelId = widget.initialModelId;
     _draftEffortId = widget.initialEffortId;
     if (_draftModelId.isNotEmpty && _draftEffortId.isNotEmpty) {
@@ -185,6 +198,9 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
                 w.hasOfficialQuota,
           )
           .toList();
+      final freshLocalQuotas = fresh.quotaWindows
+          .where((w) => w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY)
+          .toList();
       final freshUsage =
           fresh.hasContextUsage() && fresh.contextUsage.contextWindowTokens > 0
               ? fresh.contextUsage
@@ -196,6 +212,9 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
         _contextUsage = freshUsage;
         if (freshQuotas.isNotEmpty) {
           _officialQuotas = freshQuotas;
+        }
+        if (freshLocalQuotas.isNotEmpty) {
+          _localTelemetryQuotas = freshLocalQuotas;
         }
       });
     } catch (_) {
@@ -403,6 +422,9 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
               if (_officialQuotas.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 _OfficialQuotaRow(windows: _officialQuotas),
+              ] else if (_localTelemetryQuotas.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _LocalTelemetryQuotaRow(windows: _localTelemetryQuotas),
               ],
               if (_models.isNotEmpty) ...[
                 const SizedBox(height: 12),
@@ -1140,6 +1162,202 @@ class _OfficialQuotaRow extends StatelessWidget {
             ),
           ),
         ],
+      ],
+    );
+  }
+}
+
+class _LocalTelemetryQuotaRow extends StatefulWidget {
+  const _LocalTelemetryQuotaRow({required this.windows});
+
+  final List<QuotaWindow> windows;
+
+  @override
+  State<_LocalTelemetryQuotaRow> createState() =>
+      _LocalTelemetryQuotaRowState();
+}
+
+class _LocalTelemetryQuotaRowState extends State<_LocalTelemetryQuotaRow> {
+  int? _expandedIndex;
+
+  int _totalTokens(QuotaWindow w) =>
+      w.inputTokens.toInt() +
+      w.cacheReadTokens.toInt() +
+      w.outputTokens.toInt();
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = widget.windows.take(2).toList();
+    final expandedWindow = (_expandedIndex != null &&
+            _expandedIndex! >= 0 &&
+            _expandedIndex! < visible.length)
+        ? visible[_expandedIndex!]
+        : null;
+
+    return Column(
+      key: const Key('local_telemetry_quota_bar'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            for (var i = 0; i < visible.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(
+                child: Builder(
+                  builder: (_) {
+                    final w = visible[i];
+                    final selected = _expandedIndex == i;
+                    final label =
+                        w.windowId.isNotEmpty ? w.windowId : w.label;
+                    final total = _totalTokens(w);
+                    return InkWell(
+                      key: Key('local_quota_pill_${w.windowId}'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(
+                        () => _expandedIndex = selected ? null : i,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? ConduitColors.cyan.withValues(alpha: 0.1)
+                              : ConduitColors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: selected
+                                ? ConduitColors.cyan.withValues(alpha: 0.45)
+                                : ConduitColors.border,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '$label 消耗 ${_formatTokenCount(total)} · ${w.calls}次',
+                                style: ConduitTheme.monoStyle.copyWith(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: ConduitColors.textPrimary,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            Icon(
+                              selected
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              size: 14,
+                              color: ConduitColors.textMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 4),
+        const Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            '本机统计 · 无官方余量',
+            style: TextStyle(
+              fontSize: 10,
+              color: ConduitColors.textMuted,
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          child: expandedWindow == null
+              ? const SizedBox.shrink()
+              : Container(
+                  key: const Key('local_quota_breakdown'),
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: ConduitColors.canvas,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: ConduitColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 4,
+                        children: [
+                          _MiniStat(
+                            color: ConduitColors.cyan,
+                            label:
+                                '输 ${_formatTokenCount(expandedWindow.inputTokens.toInt())}',
+                          ),
+                          _MiniStat(
+                            color: ConduitColors.emerald,
+                            label:
+                                '缓 ${_formatTokenCount(expandedWindow.cacheReadTokens.toInt())}',
+                          ),
+                          _MiniStat(
+                            color: ConduitColors.violet,
+                            label:
+                                '出 ${_formatTokenCount(expandedWindow.outputTokens.toInt())}',
+                          ),
+                          if (expandedWindow.cacheHitRate > 0)
+                            _MiniStat(
+                              color: ConduitColors.amber,
+                              label:
+                                  '命中 ${(expandedWindow.cacheHitRate * 100).toStringAsFixed(0)}%',
+                            ),
+                        ],
+                      ),
+                      if (expandedWindow.byModel.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        const Divider(height: 1, color: ConduitColors.border),
+                        const SizedBox(height: 6),
+                        for (final m in expandedWindow.byModel.take(5))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 3),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    m.displayLabel.isNotEmpty
+                                        ? m.displayLabel
+                                        : m.modelId,
+                                    style: ConduitTheme.monoStyle.copyWith(
+                                      fontSize: 10.5,
+                                      color: ConduitColors.textSecondary,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '${_formatTokenCount(m.inputTokens.toInt() + m.cacheReadTokens.toInt() + m.outputTokens.toInt())} · ${m.calls}次',
+                                  style: ConduitTheme.monoStyle.copyWith(
+                                    fontSize: 10.5,
+                                    color: ConduitColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+        ),
       ],
     );
   }

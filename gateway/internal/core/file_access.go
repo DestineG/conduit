@@ -428,8 +428,37 @@ func (g *Gateway) resolveAndAuthorizeFile(cmdID string, sess *conduitv2.Session,
 	if cleaned == "" {
 		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "empty file path")
 	}
-	if !filepath.IsAbs(cleaned) && sess != nil && sess.Project != nil && sess.Project.WorkspaceRoot != "" {
-		cleaned = filepath.Join(sess.Project.WorkspaceRoot, cleaned)
+	if !filepath.IsAbs(cleaned) {
+		var baseDirs []string
+		if sess != nil {
+			if sess.Project != nil && strings.TrimSpace(sess.Project.WorkspaceRoot) != "" {
+				baseDirs = append(baseDirs, sess.Project.WorkspaceRoot)
+			}
+			if adp, ok := g.getAdapter(sess.AgentId); ok {
+				if arp, ok := adp.(adapter.AuthorizedRootsProvider); ok {
+					baseDirs = append(baseDirs, arp.AuthorizedRoots(sess.SessionId)...)
+				}
+			}
+		}
+		if inb := g.inboxDir(); inb != "" {
+			baseDirs = append(baseDirs, inb)
+		}
+		matched := ""
+		for _, base := range baseDirs {
+			if strings.TrimSpace(base) == "" {
+				continue
+			}
+			cand := filepath.Join(base, cleaned)
+			if _, statErr := os.Stat(cand); statErr == nil {
+				matched = cand
+				break
+			}
+		}
+		if matched != "" {
+			cleaned = matched
+		} else if len(baseDirs) > 0 {
+			cleaned = filepath.Join(baseDirs[0], cleaned)
+		}
 	}
 
 	resolved, err := resolveRealPath(cleaned)

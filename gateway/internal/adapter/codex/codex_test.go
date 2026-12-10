@@ -578,8 +578,13 @@ func TestCodexRateLimitsOfficialAndLocalFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetControlCatalog empty official: %v", err)
 	}
-	if len(cat2.GetQuotaWindows()) != 0 {
-		t.Fatalf("expected empty QuotaWindows when official rateLimits empty, got %+v", cat2.GetQuotaWindows())
+	if len(cat2.GetQuotaWindows()) != 2 {
+		t.Fatalf("expected 2 LOCAL_TELEMETRY QuotaWindows when official rateLimits empty, got %+v", cat2.GetQuotaWindows())
+	}
+	for _, qw := range cat2.GetQuotaWindows() {
+		if qw.GetSource() != conduitv2.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY || qw.GetHasOfficialQuota() {
+			t.Fatalf("expected LOCAL_TELEMETRY with HasOfficialQuota=false, got %+v", qw)
+		}
 	}
 	recs, err := adp.CollectUsageRecords(ctx, 0)
 	if err != nil || len(recs) != 1 {
@@ -805,5 +810,34 @@ func TestCodexSupervisorCrashRecovery(t *testing.T) {
 	}
 	if starts.Load() < 2 {
 		t.Fatalf("expected supervisor to restart crashed codex app-server, starts=%d", starts.Load())
+	}
+}
+
+func TestCodexRateLimitsSnakeCaseAndRolloutFallback(t *testing.T) {
+	// 1. Verify OfficialRateWindow UnmarshalJSON handles both snake_case and camelCase.
+	var wSnake codex.OfficialRateWindow
+	if err := json.Unmarshal([]byte(`{"used_percent":42.5,"window_minutes":300,"resets_at":1790000000}`), &wSnake); err != nil {
+		t.Fatalf("unmarshal snake_case: %v", err)
+	}
+	if wSnake.UsedPercent != 42.5 || wSnake.WindowMinutes != 300 || wSnake.ResetsAt != 1790000000 {
+		t.Fatalf("unexpected snake_case window: %+v", wSnake)
+	}
+
+	// 2. Verify LatestRateLimitsFromRollouts extracts token_count.rate_limits when RPC returns empty.
+	tmp := t.TempDir()
+	rolloutDir := filepath.Join(tmp, "sessions", "2026", "12", "10")
+	_ = os.MkdirAll(rolloutDir, 0o755)
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	rolloutLine := `{"timestamp":"` + nowISO + `","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":35.0,"window_minutes":300,"resets_at":1799999999},"secondary":{"used_percent":12.0,"window_minutes":10080,"resets_at":1800000000}},"info":{"last_token_usage":{"input_tokens":5000,"cached_input_tokens":1000,"output_tokens":500},"model_context_window":272000}}}` + "\n"
+	_ = os.WriteFile(filepath.Join(rolloutDir, "rollout-rl.jsonl"), []byte(rolloutLine), 0o600)
+
+	cache := codex.NewRolloutUsageCache()
+	rl := cache.LatestRateLimitsFromRollouts(tmp)
+	if rl == nil || rl.Primary == nil || rl.Primary.UsedPercent != 35.0 || rl.Secondary == nil || rl.Secondary.UsedPercent != 12.0 {
+		t.Fatalf("expected rollout rate_limits fallback, got %+v", rl)
+	}
+	windows := cache.ComputeQuotaWindows(tmp, rl, time.Now())
+	if len(windows) != 2 || !windows[0].HasOfficialQuota || windows[0].RemainingPercent != 65.0 {
+		t.Fatalf("unexpected official windows from rollout fallback: %+v", windows)
 	}
 }

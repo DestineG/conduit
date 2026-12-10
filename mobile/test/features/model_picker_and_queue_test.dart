@@ -150,4 +150,87 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     scope.dispose();
   });
+
+  testWidgets('Model picker renders LOCAL_TELEMETRY 5h/7d strip without fake percentages and expands breakdown', (WidgetTester tester) async {
+    final catalog = ControlCatalog(
+      modelScope: ControlScope.CONTROL_SCOPE_SESSION_LIVE,
+      models: [
+        ModelDescriptor(
+          modelId: 'm1',
+          displayName: 'Model One',
+          available: true,
+          isDefault: true,
+        ),
+      ],
+      quotaWindows: [
+        QuotaWindow(
+          windowId: '5h',
+          label: '5 小时本地统计',
+          source: QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY,
+          hasOfficialQuota: false,
+          calls: Int64(18),
+          inputTokens: Int64(500000),
+          cacheReadTokens: Int64(600000),
+          outputTokens: Int64(100000),
+          cacheHitRate: 0.54,
+          byModel: [
+            ModelUsageBreakdown(
+              modelId: 'm1',
+              displayLabel: 'Model One',
+              calls: Int64(18),
+              inputTokens: Int64(500000),
+              cacheReadTokens: Int64(600000),
+              outputTokens: Int64(100000),
+            ),
+          ],
+        ),
+        QuotaWindow(
+          windowId: '7d',
+          label: '7 天本地统计',
+          source: QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY,
+          hasOfficialQuota: false,
+          calls: Int64(312),
+          inputTokens: Int64(20000000),
+          cacheReadTokens: Int64(25000000),
+          outputTokens: Int64(3000000),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: Scaffold(
+          body: ComposerControlBar(
+            catalog: catalog,
+            isCreateMode: false,
+            activeModel: ModelSelection(
+              modelId: 'm1',
+              displayLabel: 'Model One',
+            ),
+            onModelSelected: (_) async {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('control_model_pill')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('official_quota_bar')), findsNothing);
+    expect(find.byKey(const Key('local_telemetry_quota_bar')), findsOneWidget);
+    expect(find.text('5h 消耗 1.20M · 18次'), findsOneWidget);
+    expect(find.text('7d 消耗 48.00M · 312次'), findsOneWidget);
+    expect(find.text('本机统计 · 无官方余量'), findsOneWidget);
+    // Must NEVER fabricate official remaining percentage
+    expect(find.textContaining('剩 '), findsNothing);
+
+    // Tap 5h pill -> expands per-model breakdown
+    await tester.tap(find.byKey(const Key('local_quota_pill_5h')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('local_quota_breakdown')), findsOneWidget);
+    expect(find.text('输 500.0K'), findsOneWidget);
+    expect(find.text('缓 600.0K'), findsOneWidget);
+    expect(find.text('出 100.0K'), findsOneWidget);
+  });
 }

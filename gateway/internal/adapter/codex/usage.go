@@ -32,9 +32,10 @@ type codexTokenRecord struct {
 }
 
 type cachedRolloutUsage struct {
-	modTime int64
-	size    int64
-	records []codexTokenRecord
+	modTime          int64
+	size             int64
+	records          []codexTokenRecord
+	latestRateLimits *OfficialRateLimits
 }
 
 type RolloutUsageCache struct {
@@ -49,9 +50,14 @@ func NewRolloutUsageCache() *RolloutUsageCache {
 }
 
 func (c *RolloutUsageCache) readRolloutFile(path string) []codexTokenRecord {
+	recs, _ := c.readRolloutFileFull(path)
+	return recs
+}
+
+func (c *RolloutUsageCache) readRolloutFileFull(path string) ([]codexTokenRecord, *OfficialRateLimits) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
-		return nil
+		return nil, nil
 	}
 	mtime := info.ModTime().UnixNano()
 	size := info.Size()
@@ -59,17 +65,18 @@ func (c *RolloutUsageCache) readRolloutFile(path string) []codexTokenRecord {
 	c.mu.Lock()
 	if cached, ok := c.files[path]; ok && cached.modTime == mtime && cached.size == size {
 		c.mu.Unlock()
-		return cached.records
+		return cached.records, cached.latestRateLimits
 	}
 	c.mu.Unlock()
 
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer f.Close()
 
 	var recs []codexTokenRecord
+	var latestRL *OfficialRateLimits
 	curModel := ""
 	br := bufio.NewReaderSize(f, 64*1024)
 	for {
@@ -92,8 +99,9 @@ func (c *RolloutUsageCache) readRolloutFile(path string) []codexTokenRecord {
 						}
 					} else if env.Type == "event_msg" {
 						var ev struct {
-							Type string `json:"type"`
-							Info *struct {
+							Type       string              `json:"type"`
+							RateLimits *OfficialRateLimits `json:"rate_limits"`
+							Info       *struct {
 								ModelContextWindow int64 `json:"model_context_window"`
 								LastTokenUsage     *struct {
 									InputTokens           int64 `json:"input_tokens"`
@@ -108,25 +116,30 @@ func (c *RolloutUsageCache) readRolloutFile(path string) []codexTokenRecord {
 								} `json:"total_token_usage"`
 							} `json:"info"`
 						}
-						if json.Unmarshal(env.Payload, &ev) == nil && ev.Type == "token_count" && ev.Info != nil {
-							rec := codexTokenRecord{
-								tsMs:          parseTimeMs(env.Timestamp, info.ModTime().UnixMilli()),
-								model:         curModel,
-								contextWindow: ev.Info.ModelContextWindow,
+						if json.Unmarshal(env.Payload, &ev) == nil && ev.Type == "token_count" {
+							if ev.RateLimits != nil && (ev.RateLimits.Primary != nil || ev.RateLimits.Secondary != nil) {
+								latestRL = ev.RateLimits
 							}
-							if ev.Info.LastTokenUsage != nil {
-								rec.inputTokens = ev.Info.LastTokenUsage.InputTokens
-								rec.cachedInputTokens = ev.Info.LastTokenUsage.CachedInputTokens
-								rec.outputTokens = ev.Info.LastTokenUsage.OutputTokens
-								rec.reasoningTokens = ev.Info.LastTokenUsage.ReasoningOutputTokens
-							}
-							if ev.Info.TotalTokenUsage != nil {
-								rec.totalInputTokens = ev.Info.TotalTokenUsage.InputTokens
-								rec.totalCachedTokens = ev.Info.TotalTokenUsage.CachedInputTokens
-								rec.totalOutputTokens = ev.Info.TotalTokenUsage.OutputTokens
-							}
-							if rec.inputTokens > 0 || rec.cachedInputTokens > 0 || rec.outputTokens > 0 {
-								recs = append(recs, rec)
+							if ev.Info != nil {
+								rec := codexTokenRecord{
+									tsMs:          parseTimeMs(env.Timestamp, info.ModTime().UnixMilli()),
+									model:         curModel,
+									contextWindow: ev.Info.ModelContextWindow,
+								}
+								if ev.Info.LastTokenUsage != nil {
+									rec.inputTokens = ev.Info.LastTokenUsage.InputTokens
+									rec.cachedInputTokens = ev.Info.LastTokenUsage.CachedInputTokens
+									rec.outputTokens = ev.Info.LastTokenUsage.OutputTokens
+									rec.reasoningTokens = ev.Info.LastTokenUsage.ReasoningOutputTokens
+								}
+								if ev.Info.TotalTokenUsage != nil {
+									rec.totalInputTokens = ev.Info.TotalTokenUsage.InputTokens
+									rec.totalCachedTokens = ev.Info.TotalTokenUsage.CachedInputTokens
+									rec.totalOutputTokens = ev.Info.TotalTokenUsage.OutputTokens
+								}
+								if rec.inputTokens > 0 || rec.cachedInputTokens > 0 || rec.outputTokens > 0 {
+									recs = append(recs, rec)
+								}
 							}
 						}
 					}
@@ -140,12 +153,13 @@ func (c *RolloutUsageCache) readRolloutFile(path string) []codexTokenRecord {
 
 	c.mu.Lock()
 	c.files[path] = cachedRolloutUsage{
-		modTime: mtime,
-		size:    size,
-		records: recs,
+		modTime:          mtime,
+		size:             size,
+		records:          recs,
+		latestRateLimits: latestRL,
 	}
 	c.mu.Unlock()
-	return recs
+	return recs, latestRL
 }
 
 // splitOpenAIInputTokens converts OpenAI's inclusive input_tokens (which already includes
@@ -230,6 +244,70 @@ type OfficialRateWindow struct {
 	UsedPercent   float64 `json:"usedPercent"`
 	WindowMinutes int     `json:"windowDurationMins"`
 	ResetsAt      int64   `json:"resetsAt"` // unix seconds or ms
+}
+
+// UnmarshalJSON supports both camelCase (RPC) and snake_case (rollout JSONL) rate limit fields.
+func (w *OfficialRateWindow) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		UsedPercentCamel *float64 `json:"usedPercent"`
+		UsedPercentSnake *float64 `json:"used_percent"`
+		WindowMinsCamel  *int     `json:"windowDurationMins"`
+		WindowMinsSnake  *int     `json:"window_minutes"`
+		ResetsAtCamel    *int64   `json:"resetsAt"`
+		ResetsAtSnake    *int64   `json:"resets_at"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.UsedPercentCamel != nil {
+		w.UsedPercent = *raw.UsedPercentCamel
+	} else if raw.UsedPercentSnake != nil {
+		w.UsedPercent = *raw.UsedPercentSnake
+	}
+	if raw.WindowMinsCamel != nil {
+		w.WindowMinutes = *raw.WindowMinsCamel
+	} else if raw.WindowMinsSnake != nil {
+		w.WindowMinutes = *raw.WindowMinsSnake
+	}
+	if raw.ResetsAtCamel != nil {
+		w.ResetsAt = *raw.ResetsAtCamel
+	} else if raw.ResetsAtSnake != nil {
+		w.ResetsAt = *raw.ResetsAtSnake
+	}
+	return nil
+}
+
+// LatestRateLimitsFromRollouts scans recently modified rollout JSONL files (newest first)
+// to recover the latest official rate_limits block when RPC account/rateLimits/read is empty.
+func (c *RolloutUsageCache) LatestRateLimitsFromRollouts(codexHome string) *OfficialRateLimits {
+	if codexHome == "" {
+		return nil
+	}
+	type fileEntry struct {
+		path    string
+		modTime int64
+	}
+	var files []fileEntry
+	cutoff := time.Now().Add(-7 * 24 * time.Hour)
+	_ = filepath.WalkDir(filepath.Join(codexHome, "sessions"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".jsonl") {
+			return nil
+		}
+		if info, sErr := d.Info(); sErr == nil && !info.ModTime().Before(cutoff) {
+			files = append(files, fileEntry{path: path, modTime: info.ModTime().UnixNano()})
+		}
+		return nil
+	})
+	sort.Slice(files, func(i, j int) bool { return files[i].modTime > files[j].modTime })
+	for i, fe := range files {
+		if i >= 20 {
+			break
+		}
+		if _, rl := c.readRolloutFileFull(fe.path); rl != nil && (rl.Primary != nil || rl.Secondary != nil) {
+			return rl
+		}
+	}
+	return nil
 }
 
 // ComputeQuotaWindows merges official rate limits (when non-empty) with local 5h/7d rollout telemetry.

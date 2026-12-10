@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:conduit_mobile/core/state/media_transfer_service.dart';
 import 'package:conduit_mobile/core/state/session_timeline_store.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/file_preview_page.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/reverse_timeline_view.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/timeline_widgets.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v2/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v2/event.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v2/session.pb.dart';
 import 'package:conduit_mobile/theme/conduit_theme.dart';
@@ -153,4 +155,99 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     tl.dispose();
   });
+
+  test('groupTimelineItems hides .metadata.json and .resolved* internal artifact sidecars', () {
+    final items = [
+      Item(
+        itemId: 'a1',
+        kind: ItemKind.ITEM_KIND_ARTIFACT,
+        artifact: ArtifactData(
+          title: 'plan.md',
+          relativePath: '/brain/c1/plan.md',
+        ),
+      ),
+      Item(
+        itemId: 'a2',
+        kind: ItemKind.ITEM_KIND_ARTIFACT,
+        artifact: ArtifactData(
+          title: 'plan.md.metadata.json',
+          relativePath: '/brain/c1/plan.md.metadata.json',
+        ),
+      ),
+      Item(
+        itemId: 'a3',
+        kind: ItemKind.ITEM_KIND_ARTIFACT,
+        artifact: ArtifactData(
+          title: 'plan.md.resolved.0',
+          relativePath: 'plan.md.resolved.0',
+        ),
+      ),
+      Item(
+        itemId: 'a4',
+        kind: ItemKind.ITEM_KIND_ARTIFACT,
+        artifact: ArtifactData(
+          title: 'notes',
+          relativePath: '/brain/c1/notes.md.resolved',
+        ),
+      ),
+    ];
+
+    final grouped = groupTimelineItems(items);
+    expect(grouped.length, equals(1));
+    expect(grouped.single.item?.itemId, equals('a1'));
+  });
+
+  testWidgets('FilePreviewPage distinguishes file-not-found from forbidden access errors', (WidgetTester tester) async {
+    final notFoundMedia = _FailingMediaService('NOT_FOUND: file not found');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: FilePreviewPage(
+          media: notFoundMedia,
+          sessionId: 's1',
+          filePath: 'missing.md',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final notFoundIcon = tester.widget<Icon>(
+      find.byKey(const Key('file_preview_error_icon')),
+    );
+    expect(notFoundIcon.icon, equals(Icons.find_in_page_outlined));
+    expect(find.text('文件不存在或已被移除'), findsOneWidget);
+
+    final forbiddenMedia = _FailingMediaService('FORBIDDEN: access denied');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: FilePreviewPage(
+          key: const ValueKey('forbidden'),
+          media: forbiddenMedia,
+          sessionId: 's1',
+          filePath: '/etc/shadow',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final forbiddenIcon = tester.widget<Icon>(
+      find.byKey(const Key('file_preview_error_icon')),
+    );
+    expect(forbiddenIcon.icon, equals(Icons.lock_outline_rounded));
+    expect(find.text('无权限访问该文件'), findsOneWidget);
+  });
+}
+
+class _FailingMediaService extends MediaTransferService {
+  _FailingMediaService(this.message) : super(connectionGetter: () => null);
+  final String message;
+
+  @override
+  Future<PrepareFileAccessResponse> prepareFileAccess(
+    String sessionId,
+    String filePath,
+  ) async {
+    throw StateError(message);
+  }
 }

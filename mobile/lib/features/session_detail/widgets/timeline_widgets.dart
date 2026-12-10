@@ -100,6 +100,30 @@ class TimelineDisplayEntry {
   String get stableKey => isGroup ? groupId! : item!.itemId;
 }
 
+/// Returns true if [raw] is an internal artifact metadata/sidecar file
+/// (`*.metadata.json`, `*.resolved`, `*.resolved.*`) that should be hidden
+/// from the conversation timeline.
+bool isInternalArtifactSidecarName(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return false;
+  final normalized = trimmed.replaceAll('\\', '/');
+  final slashIdx = normalized.lastIndexOf('/');
+  final base = (slashIdx >= 0 ? normalized.substring(slashIdx + 1) : normalized)
+      .toLowerCase();
+  if (base.isEmpty) return false;
+  return base.endsWith('.metadata.json') ||
+      base.endsWith('.resolved') ||
+      base.contains('.resolved.');
+}
+
+bool isHiddenTimelineItem(Item item) {
+  if (item.kind == ItemKind.ITEM_KIND_ARTIFACT && item.hasArtifact()) {
+    return isInternalArtifactSidecarName(item.artifact.title) ||
+        isInternalArtifactSidecarName(item.artifact.relativePath);
+  }
+  return false;
+}
+
 bool _isCollapsibleStep(Item item) {
   if (item.status == ItemStatus.ITEM_STATUS_IN_PROGRESS) return false;
   switch (item.kind) {
@@ -135,6 +159,7 @@ List<TimelineDisplayEntry> groupTimelineItems(List<Item> items) {
   }
 
   for (final item in items) {
+    if (isHiddenTimelineItem(item)) continue;
     if (_isCollapsibleStep(item)) {
       buffer.add(item);
     } else {

@@ -168,7 +168,44 @@ class ConduitAppScope {
       }),
     );
 
-    unawaited(sessions.refreshSessions().then((_) => timelines.reattachAll()));
+    unawaited(
+      sessions.refreshSessions().then((_) {
+        unawaited(timelines.reattachAll());
+        unawaited(_warmUpHomeWidgetQuotaIfNeeded());
+      }),
+    );
+  }
+
+  Future<void> _warmUpHomeWidgetQuotaIfNeeded() async {
+    if (controls.buildOfficialQuotaLine().isNotEmpty) return;
+    final list = sessions.sortedSessions;
+    if (list.isEmpty) return;
+
+    final seenAgents = <String>{};
+    for (final s in list) {
+      if (s.agentId.isEmpty || !seenAgents.add(s.agentId)) continue;
+      if (controls.cachedControlCatalog(
+            s.agentId,
+            sessionId: s.sessionId,
+            workspaceRoot: s.project.workspaceRoot,
+          ) !=
+          null) {
+        continue;
+      }
+      try {
+        await controls.getControlCatalog(
+          s.agentId,
+          sessionId: s.sessionId,
+          workspaceRoot: s.project.workspaceRoot,
+        );
+        if (controls.buildOfficialQuotaLine().isNotEmpty) {
+          await sessions.pushHomeWidgetSnapshot();
+          break;
+        }
+      } catch (_) {
+        // Best-effort silent warm-up for home widget quota line.
+      }
+    }
   }
 
   void _handleHostEvent(HostEvent ev) {
