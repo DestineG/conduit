@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -289,16 +291,23 @@ class ConduitTheme {
       );
     case SessionPhase.SESSION_PHASE_STARTING:
     case SessionPhase.SESSION_PHASE_RUNNING:
+    case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
       return (
         label: '运行中',
         color: ConduitColors.emerald,
         icon: Icons.bolt_rounded,
       );
-    case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
+    case SessionPhase.SESSION_PHASE_CANCELLING:
       return (
-        label: '后台运行中',
-        color: ConduitColors.cyan,
-        icon: Icons.auto_awesome_rounded,
+        label: '正在停止…',
+        color: ConduitColors.amber,
+        icon: Icons.hourglass_top_rounded,
+      );
+    case SessionPhase.SESSION_PHASE_UNKNOWN:
+      return (
+        label: '未同步',
+        color: ConduitColors.textMuted,
+        icon: Icons.cloud_off_rounded,
       );
     case SessionPhase.SESSION_PHASE_WAITING_INPUT:
       return (
@@ -354,4 +363,70 @@ class ConduitTheme {
     case ConnectionStatus.disconnected:
       return (label: '未连接', color: ConduitColors.textMuted);
   }
+}
+
+/// Phase indicator dot: renders a muted dashed circle for `SESSION_PHASE_UNKNOWN`
+/// and a solid circle for all other phases.
+class SessionPhaseDot extends StatelessWidget {
+  const SessionPhaseDot({
+    super.key,
+    required this.phase,
+    required this.color,
+    this.size = 8,
+  });
+
+  final SessionPhase phase;
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    if (phase == SessionPhase.SESSION_PHASE_UNKNOWN) {
+      return SizedBox(
+        key: const Key('phase_dot_unknown'),
+        width: size,
+        height: size,
+        child: CustomPaint(
+          painter: _DashedCirclePainter(color: color),
+        ),
+      );
+    }
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: color,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+}
+
+class _DashedCirclePainter extends CustomPainter {
+  const _DashedCirclePainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    final rect = Rect.fromLTWH(
+      0.7,
+      0.7,
+      size.width - 1.4,
+      size.height - 1.4,
+    );
+    const dashCount = 4;
+    const sweep = (math.pi * 2) / (dashCount * 2);
+    for (var i = 0; i < dashCount; i++) {
+      canvas.drawArc(rect, i * sweep * 2, sweep, false, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedCirclePainter oldDelegate) =>
+      oldDelegate.color != color;
 }

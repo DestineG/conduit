@@ -604,6 +604,8 @@ type SessionRow struct {
 	SortKey              string
 	CreatedAtMs          int64
 	UpdatedAtMs          int64
+	PhaseReason          string
+	ActionMask           uint32
 }
 
 type SessionDetail struct {

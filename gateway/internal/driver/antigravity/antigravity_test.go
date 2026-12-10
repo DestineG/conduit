@@ -158,31 +158,14 @@ func TestTranscriptMediaAttachmentsAndGenericStepLifecycle(t *testing.T) {
 		t.Fatalf("ExtractUserAttachments = %q, %+v", clean, atts)
 	}
 
-	// 3. step_index GENERIC(RUNNING -> DONE) lifecycle
-	tmpFile := filepath.Join(t.TempDir(), "transcript.jsonl")
-	_ = os.WriteFile(tmpFile, []byte(
-		`{"step_index":10,"type":"GENERIC","status":"RUNNING"}`+"\n"+
-			`{"step_index":11,"type":"GENERIC","status":"RUNNING"}`+"\n"+
-			`{"step_index":10,"type":"GENERIC","status":"DONE"}`+"\n",
-	), 0o600)
-	running, closed := ScanRunningGenericSteps(tmpFile)
-	if len(running) != 1 || running[0] != 11 || len(closed) != 1 || closed[0] != 10 {
-		t.Fatalf("ScanRunningGenericSteps = running:%v closed:%v", running, closed)
+	// 3. #459: GENERIC(RUNNING) steps (timers, async commands) NEVER emit running facts!
+	genLine := `{"step_index":1047,"type":"GENERIC","status":"RUNNING","content":"Timer: 2h 30m"}`
+	pGen := ParseTranscriptLine("agy:c1", "antigravity/default", "c1", 1047, genLine)
+	if len(pGen.Items) != 0 {
+		t.Fatalf("expected GENERIC(RUNNING) to emit zero items/facts, got %+v", pGen)
 	}
 
-	// 4. #404 P0-2: GENERIC(RUNNING) older than 30 minutes stops emitting heartbeat!
-	oldTime := time.Now().Add(-45 * time.Minute)
-	oldFile := filepath.Join(t.TempDir(), "old_transcript.jsonl")
-	_ = os.WriteFile(oldFile, []byte(
-		`{"step_index":5,"type":"GENERIC","status":"RUNNING","created_at":"`+oldTime.UTC().Format(time.RFC3339)+`"}`+"\n",
-	), 0o600)
-	_ = os.Chtimes(oldFile, oldTime, oldTime)
-	oldRunning, _ := ScanRunningGenericStepsAt(oldFile, time.Now(), 30*time.Minute)
-	if len(oldRunning) != 0 {
-		t.Fatalf("expected stale >30m GENERIC(RUNNING) to emit NO heartbeat, got %v", oldRunning)
-	}
-
-	// 5. #404 P0-1: Hot-set filter skips conversations whose transcript mtime > 15 minutes
+	// 4. Hot-set filter skips conversations whose transcript mtime > 15 minutes unless hinted
 	hotDir := t.TempDir()
 	bDir := filepath.Join(hotDir, "brain")
 	coldID := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -199,23 +182,11 @@ func TestTranscriptMediaAttachmentsAndGenericStepLifecycle(t *testing.T) {
 	if !rt.isHotConv(bDir, coldID, false, time.Now()) {
 		t.Fatalf("expected SetHotSessions-hinted conversation to be in hot-set")
 	}
-
-	// 6. #405 P0-5: Subsequent USER_INPUT or terminal PLANNER_RESPONSE (no tool_calls) closes earlier GENERIC(RUNNING) immediately!
-	cancelFile := filepath.Join(t.TempDir(), "cancelled_transcript.jsonl")
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	_ = os.WriteFile(cancelFile, []byte(
-		`{"step_index":3,"type":"GENERIC","status":"RUNNING","created_at":"`+nowStr+`"}`+"\n"+
-			`{"step_index":4,"type":"PLANNER_RESPONSE","content":"Done!","created_at":"`+nowStr+`"}`+"\n",
-	), 0o600)
-	runAfterFinal, closedAfterFinal := ScanRunningGenericStepsAt(cancelFile, time.Now(), 30*time.Minute)
-	if len(runAfterFinal) != 0 || len(closedAfterFinal) != 1 || closedAfterFinal[0] != 3 {
-		t.Fatalf("expected terminal PLANNER_RESPONSE to close earlier GENERIC(RUNNING), got run=%v closed=%v", runAfterFinal, closedAfterFinal)
-	}
 }
 
-func TestPollOnceQueriesListChildConversationsForHotNonArchived(t *testing.T) {
-	// #405 P0-4: ListConversations returns only top-level conv; pollOnce must query ListChildConversations
-	// for hot non-archived top-level convs and emit RunKindSubagent heartbeat on parent rootSID!
+func TestPollOnceQueriesListChildConversationsAndEmitsLevelActivity(t *testing.T) {
+	// #459: Stateless T1 LS polling emits FactActivityObserved(Busy/Idle) for main & child convs,
+	// and binds child -> parent topology via FactSessionDiscovered!
 	childCalled := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
@@ -223,10 +194,10 @@ func TestPollOnceQueriesListChildConversationsForHotNonArchived(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if parentID, ok := body["parentConversationId"].(string); ok && parentID == "parent-1" {
 			childCalled++
-			_, _ = w.Write([]byte(`{"conversations":[{"id":"child-1","metadata":{"parentConversationId":"parent-1"},"state":{"runState":"RUNNING"},"annotations":{"title":"Worker"}}]}`))
+			_, _ = w.Write([]byte(`{"conversations":[{"id":"child-1","metadata":{"parentConversationId":"parent-1"},"state":{"runState":"RUN_STATE_RUNNING"},"annotations":{"title":"Worker"}}]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"conversations":[{"id":"parent-1","state":{"runState":"RUNNING"},"annotations":{"title":"Main","archived":false}},{"id":"arch-1","state":{"runState":"IDLE"},"annotations":{"title":"Archived","archived":true}}]}`))
+		_, _ = w.Write([]byte(`{"conversations":[{"id":"parent-1","state":{"runState":"RUN_STATE_RUNNING"},"annotations":{"title":"Main","archived":false}},{"id":"arch-1","state":{"runState":"RUN_STATE_IDLE"},"annotations":{"title":"Archived","archived":true}}]}`))
 	}))
 	defer srv.Close()
 
@@ -251,23 +222,21 @@ func TestPollOnceQueriesListChildConversationsForHotNonArchived(t *testing.T) {
 	if childCalled != 1 {
 		t.Fatalf("expected ListChildConversations to be called once for hot non-archived parent-1, got %d", childCalled)
 	}
-	foundSubagentHB := false
+	foundChildBusy := false
 	for _, f := range facts {
-		if hb, ok := f.(model.FactRunHeartbeat); ok && hb.SID == "agy:parent-1" && hb.Kind == model.RunKindSubagent && hb.ChildSessionID == "agy:child-1" {
-			foundSubagentHB = true
+		if act, ok := f.(model.FactActivityObserved); ok && act.SID == "agy:child-1" && act.State == model.ActivityBusy {
+			foundChildBusy = true
 		}
 	}
-	if !foundSubagentHB {
-		t.Fatalf("expected FactRunHeartbeat(RunKindSubagent) on agy:parent-1 for child-1, got %+v", facts)
+	if !foundChildBusy {
+		t.Fatalf("expected FactActivityObserved(Busy) for agy:child-1, got %+v", facts)
 	}
 }
 
-func TestHotSessionEmitsIdleCloseWithoutPriorRunningAndSwarmMembersHotCheck(t *testing.T) {
-	// 1. #408 P0: Fast reply where driver NEVER saw RUNNING (only IDLE), but session is in SetHotSessions ->
-	// pollOnce MUST emit FactRunClosed(ext-turn) on each IDLE poll so kernel 2x hysteresis completes & dequeues!
+func TestLSConsecutiveFailuresEmitAccountUnknownAndSwarmMembersHotCheck(t *testing.T) {
+	// 1. #459: 2 consecutive LS failures emit account-level FactActivityObserved(ActivityUnknown)!
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"conversations":[{"id":"fast-1","state":{"runState":"IDLE"},"annotations":{"title":"Fast"}}]}`))
+		http.Error(w, "ls down", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 
@@ -283,26 +252,28 @@ func TestHotSessionEmitsIdleCloseWithoutPriorRunningAndSwarmMembersHotCheck(t *t
 		t.Fatalf("OpenRuntime: %v", err)
 	}
 	rt := rtIface.(*Runtime)
-	// Verify Runtime satisfies driver.HotSessionHintSetter
 	var setter driver.HotSessionHintSetter = rt
 	setter.SetHotSessions([]string{"fast-1"})
 
-	var closes int
+	var unknowns int
 	rt.mu.Lock()
 	rt.sink = func(f model.Fact) {
-		if rc, ok := f.(model.FactRunClosed); ok && rc.RunID == "agy:fast-1:ext-turn" {
-			closes++
+		if act, ok := f.(model.FactActivityObserved); ok && act.SID == "" && act.State == model.ActivityUnknown {
+			unknowns++
 		}
 	}
 	rt.mu.Unlock()
 
-	rt.pollOnce(context.Background())
-	rt.pollOnce(context.Background())
-	if closes != 2 {
-		t.Fatalf("expected 2 ext-turn RunClosed facts for hot IDLE session without prior RUNNING, got %d", closes)
+	rt.pollOnce(context.Background()) // 1st failure -> no Unknown yet
+	if unknowns != 0 {
+		t.Fatalf("expected 0 Unknown on 1st failure, got %d", unknowns)
+	}
+	rt.pollOnce(context.Background()) // 2nd consecutive failure -> emits Unknown!
+	if unknowns != 1 {
+		t.Fatalf("expected 1 Unknown on 2nd consecutive failure, got %d", unknowns)
 	}
 
-	// 2. #409 P1: Parent transcript.jsonl mtime > 15m, NOT running, NOT in hotSessions,
+	// 2. Parent transcript.jsonl mtime > 15m, NOT running, NOT in hotSessions,
 	// BUT swarm/members.json is active (mtime <= 2h) -> isHotConv MUST return true!
 	bDir := filepath.Join(dataDir, "brain")
 	swarmConvID := "11111111-2222-4333-8444-555555555555"
@@ -317,5 +288,76 @@ func TestHotSessionEmitsIdleCloseWithoutPriorRunningAndSwarmMembersHotCheck(t *t
 	rt.SetHotSessions(nil)
 	if !rt.isHotConv(bDir, swarmConvID, false, time.Now()) {
 		t.Fatalf("expected conversation with active swarm/members.json to be hot even when parent transcript mtime > 15m")
+	}
+}
+
+func TestHotSessionCoverageInvariantAndHealthyRecovery(t *testing.T) {
+	// #466 P0(b) + P0(c):
+	// 1. After 2 LS failures, next successful poll emits account-level ActivityHealthy.
+	// 2. A hot session NOT returned by ListConversations MUST be queried via GetConversation
+	//    and receive a per-session FactActivityObserved!
+	failLS := true
+	getConvCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failLS {
+			http.Error(w, "ls down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "ListConversations"):
+			_, _ = w.Write([]byte(`{"conversations":[]}`))
+		case strings.HasSuffix(r.URL.Path, "GetConversation"):
+			getConvCalls++
+			_, _ = w.Write([]byte(`{"conversation":{"conversationId":"hot-orphan-1","state":{"runState":"RUN_STATE_IDLE"}}}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	drv := New(Config{
+		DataDir:   t.TempDir(),
+		ConfigDir: t.TempDir(),
+		LSAddress: strings.TrimPrefix(srv.URL, "http://"),
+		CSRFToken: "tok",
+	})
+	rtIface, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	if err != nil {
+		t.Fatalf("OpenRuntime: %v", err)
+	}
+	rt := rtIface.(*Runtime)
+	rt.SetHotSessions([]string{"hot-orphan-1"})
+
+	var facts []model.Fact
+	rt.mu.Lock()
+	rt.sink = func(f model.Fact) { facts = append(facts, f) }
+	rt.mu.Unlock()
+
+	// 2 consecutive failures -> ActivityUnknown
+	rt.pollOnce(context.Background())
+	rt.pollOnce(context.Background())
+
+	// LS recovers -> must emit account-level ActivityHealthy AND query GetConversation for hot-orphan-1!
+	facts = nil
+	failLS = false
+	rt.pollOnce(context.Background())
+
+	if getConvCalls != 1 {
+		t.Fatalf("P0(b) VIOLATION: expected GetConversation called once for unobserved hot session, got %d", getConvCalls)
+	}
+	var gotHealthy, gotOrphanIdle bool
+	for _, f := range facts {
+		if act, ok := f.(model.FactActivityObserved); ok {
+			if act.SID == "" && act.State == model.ActivityHealthy {
+				gotHealthy = true
+			}
+			if act.SID == "agy:hot-orphan-1" && act.State == model.ActivityIdle {
+				gotOrphanIdle = true
+			}
+		}
+	}
+	if !gotHealthy || !gotOrphanIdle {
+		t.Fatalf("expected ActivityHealthy=%v and hot-orphan-1 ActivityIdle=%v, got facts=%+v", gotHealthy, gotOrphanIdle, facts)
 	}
 }

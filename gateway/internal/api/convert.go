@@ -209,6 +209,8 @@ func toProtoSessionRow(r model.SessionRow) *conduitv3.SessionRow {
 		SortKey:              r.SortKey,
 		CreatedAtMs:          r.CreatedAtMs,
 		UpdatedAtMs:          r.UpdatedAtMs,
+		PhaseReason:          r.PhaseReason,
+		ActionMask:           r.ActionMask,
 	}
 }
 

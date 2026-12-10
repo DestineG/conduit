@@ -2,22 +2,23 @@ package kernel
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
 const (
-	SettleWindowMs                  int64 = 800
-	ExternalTurnLeaseMs             int64 = 25_000
+	SettleWindowLifecycleMs         int64 = 800
+	SettleWindowSnapshotMs          int64 = 2_000
 	ExternalTurnNoEvidenceTimeoutMs int64 = 10 * 60 * 1000
-	DefaultRunLeaseMs               int64 = 10 * 60 * 1000
 	SnapshotCloseConfirm            int   = 2
 	StartingTimeoutLifecycle        int64 = 15_000
 	StartingTimeoutExternal         int64 = 30_000
+	CancellingTimeoutMs             int64 = 10_000
 )
 
-// StartingDeadlineFor computes the STARTING timeout deadline based on driver capability (#373 P0-2).
+// StartingDeadlineFor computes the DISPATCHING timeout deadline based on driver capability (#459).
 func StartingDeadlineFor(caps model.Capabilities, nowMs int64) int64 {
 	if caps.TurnLifecycleEvents {
 		return nowMs + StartingTimeoutLifecycle
@@ -25,21 +26,58 @@ func StartingDeadlineFor(caps model.Capabilities, nowMs int64) int64 {
 	return nowMs + StartingTimeoutExternal
 }
 
-// ActiveTurn tracks a gateway-dispatched or driver-observed foreground turn.
-type ActiveTurn struct {
-	TurnID             string
-	NativeTurnID       string
-	ClientTurnToken    string
-	AccountID          string
-	QueueItemID        string
-	UserItemID         string
-	Starting           bool
-	Dispatched         bool
-	ExtObserved        bool
-	IdleCloseCount     int
-	StartedAtMs        int64
-	StartingDeadlineMs int64
-	LastEvidenceMs     int64
+// SettleWindowFor returns max(800ms, poll) for snapshot drivers and 800ms for lifecycle drivers (#459).
+func SettleWindowFor(caps model.Capabilities) int64 {
+	if caps.TurnLifecycleEvents {
+		return SettleWindowLifecycleMs
+	}
+	return SettleWindowSnapshotMs
+}
+
+// ForegroundKind represents the single authoritative foreground execution slot of a session (#459).
+type ForegroundKind int
+
+const (
+	FGNone ForegroundKind = iota
+	FGDispatching
+	FGActive
+	FGCancelling
+	FGUnknown
+)
+
+// TurnProvenance distinguishes gateway-dispatched turns from externally observed desktop turns.
+type TurnProvenance int
+
+const (
+	ProvenanceNone TurnProvenance = iota
+	ProvenanceOurs
+	ProvenanceObserved
+)
+
+// ForegroundSlot is the single unified foreground state machine replacing ActiveTurn + Runs[ExternalTurn].
+type ForegroundSlot struct {
+	Kind                     ForegroundKind
+	Provenance               TurnProvenance
+	TurnID                   string
+	NativeTurnID             string
+	ClientTurnToken          string
+	AccountID                string
+	QueueItemID              string
+	UserItemID               string
+	Dispatched               bool
+	HasEvidenceAfterDispatch bool
+	IdleConfirmCount         int
+	StartedAtMs              int64
+	DeadlineMs               int64 // Dispatching deadline (15s/30s) or Cancelling deadline (10s)
+	LastEvidenceMs           int64
+	Reason                   string
+	Saved                    *ForegroundSlot // Saved prior state while in FGCancelling or FGUnknown
+}
+
+func (f ForegroundSlot) clone() *ForegroundSlot {
+	cp := f
+	cp.Saved = nil
+	return &cp
 }
 
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
@@ -47,8 +85,9 @@ type SessionState struct {
 	Record               model.SessionRecord
 	Annotation           *model.SessionAnnotation
 	Lineage              model.SessionLineage
-	ActiveTurn           *ActiveTurn
-	Runs                 map[string]*model.RunInfo
+	Foreground           ForegroundSlot
+	ChildrenBusy         map[string]string // childSessionID -> childDisplayName (recursively aggregated; #459)
+	DriverUnhealthy      bool              // true while backing driver/LS is unreachable (freezes dequeue)
 	PendingApprovals     map[string]model.Approval
 	PendingInputs        map[string]string
 	Queue                model.QueueState
@@ -83,22 +122,33 @@ type SessionState struct {
 
 func NewSessionState(rec model.SessionRecord) *SessionState {
 	return &SessionState{
-		Record:           rec,
-		Runs:             make(map[string]*model.RunInfo),
-		PendingApprovals: make(map[string]model.Approval),
-		PendingInputs:    make(map[string]string),
-		Queue:            model.QueueState{SessionID: rec.SessionID},
-		Draft:            model.SessionDraft{SessionID: rec.SessionID},
+		Record:            rec,
+		ChildrenBusy:      make(map[string]string),
+		PendingApprovals:  make(map[string]model.Approval),
+		PendingInputs:     make(map[string]string),
+		Queue:             model.QueueState{SessionID: rec.SessionID},
+		Draft:             model.SessionDraft{SessionID: rec.SessionID},
 		ItemIndex:         make(map[string]int),
 		AbsorbedUserItems: make(map[string]bool),
 		Phase:             model.SessionPhaseIdle,
-		PhaseSinceMs:     rec.UpdatedAtMs,
+		PhaseSinceMs:      rec.UpdatedAtMs,
 	}
 }
 
+// IsExternallyBusy reports whether this session should count as busy in its parent's ChildrenBusy map (#459, #466 P0a).
+// Conservatively keeps FGUnknown busy when its Saved state was busy (or had ChildrenBusy) so LS flickers
+// never drop a child from its parent's ChildrenBusy or trigger premature parent dequeue!
+func (s *SessionState) IsExternallyBusy() bool {
+	if s.Foreground.Kind == FGUnknown {
+		return (s.Foreground.Saved != nil && s.Foreground.Saved.Kind != FGNone) || len(s.ChildrenBusy) > 0
+	}
+	if s.Foreground.Kind != FGNone {
+		return true
+	}
+	return len(s.ChildrenBusy) > 0
+}
+
 // ReduceResult describes pure side-effect outputs produced by Reduce.
-// Note (#373 P0-3): Dequeue scheduling is strictly level-triggered via ShouldScheduleDequeue,
-// NOT edge-triggered via a ReduceResult flag.
 type ReduceResult struct {
 	PhaseChanged       bool
 	OldPhase           model.SessionPhase
@@ -111,8 +161,9 @@ type ReduceResult struct {
 	TriggerSwitchCheck bool
 }
 
-// DerivePhase computes SessionPhase purely from authoritative facts (#364 priority):
-// BLOCKED > WAITING_APPROVAL > WAITING_INPUT > STARTING > RUNNING > RUNNING_BACKGROUND > IDLE.
+// DerivePhase computes SessionPhase purely from authoritative facts (#459 priority):
+// BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
+// Note: SessionPhaseRunningBackground is deprecated and never emitted in v3.1.0.
 func DerivePhase(s *SessionState) model.SessionPhase {
 	if s.AccountBlocked {
 		return model.SessionPhaseBlocked
@@ -123,55 +174,86 @@ func DerivePhase(s *SessionState) model.SessionPhase {
 	if len(s.PendingInputs) > 0 {
 		return model.SessionPhaseWaitingInput
 	}
-	if s.ActiveTurn != nil {
-		if s.ActiveTurn.Starting {
-			return model.SessionPhaseStarting
-		}
+	switch s.Foreground.Kind {
+	case FGUnknown:
+		return model.SessionPhaseUnknown
+	case FGCancelling:
+		return model.SessionPhaseCancelling
+	case FGDispatching:
+		return model.SessionPhaseStarting
+	case FGActive:
 		return model.SessionPhaseRunning
 	}
-	hasExternal := false
-	hasBackground := false
-	for _, r := range s.Runs {
-		if r.State != model.RunStateOpen {
-			continue
-		}
-		if r.Kind == model.RunKindExternalTurn {
-			hasExternal = true
-		} else {
-			hasBackground = true
-		}
-	}
-	if hasExternal {
+	if len(s.ChildrenBusy) > 0 {
 		return model.SessionPhaseRunning
-	}
-	if hasBackground {
-		return model.SessionPhaseRunningBackground
 	}
 	return model.SessionPhaseIdle
 }
 
-// ShouldScheduleDequeue is the level-triggered condition for scheduling the settle/dequeue check (#373 P0-3, #404).
-// RunKindBackgroundTask (e.g. long-lived dev server/watch) keeps phase=RUNNING_BACKGROUND for display
-// without blocking the queue; ActiveTurn, EXTERNAL_TURN, SUBAGENT, SWARM_MEMBER, approvals, inputs,
-// and AccountBlocked all block dequeue.
-func ShouldScheduleDequeue(s *SessionState) bool {
-	if s.AccountBlocked || len(s.PendingApprovals) > 0 || len(s.PendingInputs) > 0 || s.ActiveTurn != nil {
-		return false
+// ComputeActionMask computes the server-authoritative action bitmask for clients (#459).
+func ComputeActionMask(s *SessionState) uint32 {
+	var mask model.SessionActionFlag
+	caps := s.Record.Capabilities
+
+	// ActionInterrupt: only when driver supports Interrupt and foreground/children are interruptible.
+	// Codex (TurnLifecycleEvents=true) Active(Observed) runs in an external desktop process that our
+	// app-server cannot reliably interrupt -> omit ActionInterrupt and ActionSteer!
+	if caps.Interrupt != model.InterruptCapabilityNone &&
+		s.Foreground.Kind != FGCancelling &&
+		s.Foreground.Kind != FGUnknown &&
+		!s.DriverUnhealthy {
+		switch s.Foreground.Kind {
+		case FGDispatching:
+			mask |= model.ActionInterrupt
+		case FGActive:
+			if s.Foreground.Provenance == ProvenanceOurs || !caps.TurnLifecycleEvents {
+				mask |= model.ActionInterrupt
+			}
+		case FGNone:
+			if len(s.ChildrenBusy) > 0 && !caps.TurnLifecycleEvents {
+				mask |= model.ActionInterrupt
+			}
+		}
 	}
-	for _, r := range s.Runs {
-		if r.State != model.RunStateOpen {
-			continue
-		}
-		if r.Kind == model.RunKindExternalTurn || r.Kind == model.RunKindSubagent || r.Kind == model.RunKindSwarmMember {
-			return false
-		}
+
+	// ActionSteer: only when driver supports Steer AND foreground is Active(Ours).
+	if caps.Steer &&
+		s.Foreground.Kind == FGActive &&
+		s.Foreground.Provenance == ProvenanceOurs &&
+		!s.DriverUnhealthy {
+		mask |= model.ActionSteer
+	}
+
+	// ActionSendNow: immediate dispatch allowed only when completely idle & healthy.
+	if caps.SendMessage &&
+		s.Foreground.Kind == FGNone &&
+		len(s.ChildrenBusy) == 0 &&
+		!s.DriverUnhealthy &&
+		!s.AccountBlocked &&
+		len(s.PendingApprovals) == 0 &&
+		len(s.PendingInputs) == 0 {
+		mask |= model.ActionSendNow
+	}
+	return uint32(mask)
+}
+
+// ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459):
+// foreground==None && children_busy==0 && no approvals/inputs && !paused && driver healthy.
+func ShouldScheduleDequeue(s *SessionState) bool {
+	if s.AccountBlocked ||
+		s.DriverUnhealthy ||
+		len(s.PendingApprovals) > 0 ||
+		len(s.PendingInputs) > 0 ||
+		s.Foreground.Kind != FGNone ||
+		len(s.ChildrenBusy) > 0 {
+		return false
 	}
 	return !s.Queue.Paused &&
 		len(s.Queue.Items) > 0 &&
 		s.Queue.Items[0].State == model.QueueItemStateQueued
 }
 
-// DequeuePredicate is the level-triggered condition controlling immediate queue dispatch.
+// DequeuePredicate controls immediate queue dispatch after settle window elapses.
 func DequeuePredicate(s *SessionState, nowMs int64) bool {
 	if !ShouldScheduleDequeue(s) {
 		return false
@@ -220,44 +302,54 @@ func updatePhase(s *SessionState, nowMs int64, res *ReduceResult) {
 	}
 }
 
-func matchesActiveTurn(at *ActiveTurn, turnID, nativeTurnID string) bool {
-	if at == nil {
+func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool {
+	if fg.Kind == FGNone {
 		return true
 	}
-	if turnID != "" && turnID == at.TurnID {
+	if turnID != "" && turnID == fg.TurnID {
 		return true
 	}
-	if nativeTurnID != "" && at.NativeTurnID != "" && nativeTurnID == at.NativeTurnID {
+	if nativeTurnID != "" && fg.NativeTurnID != "" && nativeTurnID == fg.NativeTurnID {
 		return true
 	}
-	// If driver doesn't know our TurnID yet (e.g. external or starting turn before SendTurn returned),
-	// allow matching when NativeTurnID is not set yet on ActiveTurn and TurnID matches NativeTurnID.
-	if at.NativeTurnID == "" && at.Starting {
+	if fg.NativeTurnID == "" && fg.Kind == FGDispatching {
 		return true
 	}
 	return false
 }
 
-func completeActiveTurn(s *SessionState, turnID, outcome, errClass, errMsg string, usage *model.UsageMetrics, nowMs int64, res *ReduceResult) {
-	if s.ActiveTurn != nil && turnID == "" {
-		turnID = s.ActiveTurn.TurnID
+func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg string, usage *model.UsageMetrics, nowMs int64, res *ReduceResult) {
+	fg := s.Foreground
+	if fg.Kind == FGCancelling && fg.Saved != nil {
+		if turnID == "" {
+			turnID = fg.Saved.TurnID
+		}
+		if fg.QueueItemID == "" {
+			fg.QueueItemID = fg.Saved.QueueItemID
+		}
+		if !fg.Dispatched {
+			fg.Dispatched = fg.Saved.Dispatched
+		}
+	}
+	if turnID == "" {
+		turnID = fg.TurnID
 	}
 
-	// #373 P1-4: Only remove QueueItemID when dispatched or completed; on dispatch failure,
-	// restore item to QUEUED at the head of the queue so user messages are never lost!
-	if s.ActiveTurn != nil && s.ActiveTurn.QueueItemID != "" {
-		if outcome == "completed" || outcome == "cancelled" || s.ActiveTurn.Dispatched {
-			if removeQueueItemByID(&s.Queue, s.ActiveTurn.QueueItemID) {
+	// Only remove QueueItemID when dispatched/completed/cancelled; on dispatch failure restore to QUEUED.
+	if fg.QueueItemID != "" {
+		if outcome == "completed" || outcome == "cancelled" || fg.Dispatched {
+			if removeQueueItemByID(&s.Queue, fg.QueueItemID) {
 				res.QueueDirty = true
 			}
 		} else {
-			if restoreQueueItemQueued(&s.Queue, s.ActiveTurn.QueueItemID, nowMs) {
+			if restoreQueueItemQueued(&s.Queue, fg.QueueItemID, nowMs) {
 				res.QueueDirty = true
 			}
 		}
 	}
-	s.ActiveTurn = nil
-	s.SettleUntilMs = nowMs + SettleWindowMs
+
+	s.Foreground = ForegroundSlot{Kind: FGNone}
+	s.SettleUntilMs = nowMs + SettleWindowFor(s.Record.Capabilities)
 	s.Record.UpdatedAtMs = nowMs
 
 	if usage != nil {
@@ -332,7 +424,6 @@ func completeActiveTurn(s *SessionState, turnID, outcome, errClass, errMsg strin
 		}
 	case "completed":
 		s.PortPendingCheck = false
-		// #373 P2: Only notify TurnDone for root USER sessions (avoid subagent/background spam).
 		if s.Record.Kind == model.SessionKindUser || s.Record.Kind == model.SessionKindUnspecified {
 			res.Notification = &model.HostNotification{
 				Kind:        model.NotificationKindTurnDone,
@@ -343,6 +434,9 @@ func completeActiveTurn(s *SessionState, turnID, outcome, errClass, errMsg strin
 				CreatedAtMs: nowMs,
 			}
 		}
+	case "cancelled":
+		// #459: Cancelling -> None records cancelled and NEVER emits a TurnDone notification!
+		s.PortPendingCheck = false
 	}
 
 	res.Events = append(res.Events, model.SessionEvent{
@@ -377,6 +471,31 @@ func completeActiveTurn(s *SessionState, turnID, outcome, errClass, errMsg strin
 	}
 }
 
+// BeginCancel transitions an interruptible foreground slot into FGCancelling with a 10s deadline (#459).
+func BeginCancel(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Foreground.Kind == FGNone || s.Foreground.Kind == FGCancelling || s.Foreground.Kind == FGUnknown {
+		return res
+	}
+	saved := s.Foreground.clone()
+	s.Foreground = ForegroundSlot{
+		Kind:        FGCancelling,
+		Provenance:  saved.Provenance,
+		TurnID:      saved.TurnID,
+		NativeTurnID: saved.NativeTurnID,
+		QueueItemID: saved.QueueItemID,
+		Dispatched:  saved.Dispatched,
+		StartedAtMs: nowMs,
+		DeadlineMs:  nowMs + CancellingTimeoutMs,
+		Reason:      "已发送停止信号",
+		Saved:       saved,
+	}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
 // Reduce applies one immutable model.Fact to SessionState purely (no IO, no locks).
 func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	var res ReduceResult
@@ -385,30 +504,66 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	}
 
 	switch f := fact.(type) {
+	case model.FactActivityObserved:
+		applyActivityObserved(s, f, nowMs, &res)
+
+	case model.FactRuntimeLost:
+		// #459 M4: Only fail Dispatching / Active(Ours) / Cancelling(Ours); NEVER touch Active(Observed)!
+		failOurs := false
+		switch s.Foreground.Kind {
+		case FGDispatching:
+			failOurs = true
+		case FGActive:
+			failOurs = s.Foreground.Provenance == ProvenanceOurs
+		case FGCancelling:
+			failOurs = s.Foreground.Provenance == ProvenanceOurs
+		case FGUnknown:
+			if s.Foreground.Saved != nil && (s.Foreground.Saved.Kind == FGDispatching || s.Foreground.Saved.Provenance == ProvenanceOurs) {
+				s.Foreground = *s.Foreground.Saved
+				failOurs = true
+			}
+		}
+		if failOurs {
+			completeForeground(s, s.Foreground.TurnID, "failed", "fatal", firstNonEmpty(f.Reason, "驱动进程意外退出"), nil, nowMs, &res)
+		}
+
 	case model.FactTurnStarted:
-		// #373 P1-5: Discard stale TurnStarted that doesn't match current non-starting ActiveTurn.
-		if s.ActiveTurn != nil && !matchesActiveTurn(s.ActiveTurn, f.TurnID, f.NativeTurnID) {
+		// Discard stale TurnStarted that doesn't match current active foreground turn.
+		if s.Foreground.Kind == FGActive && !matchesForegroundTurn(s.Foreground, f.TurnID, f.NativeTurnID) {
 			return res
 		}
-		if s.ActiveTurn == nil {
-			s.ActiveTurn = &ActiveTurn{
-				TurnID:          f.TurnID,
-				NativeTurnID:    f.NativeTurnID,
-				ClientTurnToken: f.ClientTurnToken,
-				AccountID:       f.AccountID,
-				Dispatched:      true,
-				StartedAtMs:     nowMs,
+		if s.Foreground.Kind == FGUnknown && s.Foreground.Saved != nil {
+			s.Foreground = *s.Foreground.Saved
+		}
+		s.DriverUnhealthy = false
+		if s.Foreground.Kind == FGNone {
+			s.Foreground = ForegroundSlot{
+				Kind:                     FGActive,
+				Provenance:               ProvenanceOurs,
+				TurnID:                   f.TurnID,
+				NativeTurnID:             f.NativeTurnID,
+				ClientTurnToken:          f.ClientTurnToken,
+				AccountID:                f.AccountID,
+				Dispatched:               true,
+				HasEvidenceAfterDispatch: true,
+				StartedAtMs:              nowMs,
+				LastEvidenceMs:           nowMs,
+				Reason:                   "正在回复",
 			}
 		} else {
+			s.Foreground.Kind = FGActive
+			s.Foreground.Provenance = ProvenanceOurs
 			if f.NativeTurnID != "" {
-				s.ActiveTurn.NativeTurnID = f.NativeTurnID
+				s.Foreground.NativeTurnID = f.NativeTurnID
 			}
-			s.ActiveTurn.Starting = false
-			s.ActiveTurn.Dispatched = true
-			// #373 P1-4: Once TurnStarted arrives, queued item is durably dispatched -> remove from visible queue.
-			if s.ActiveTurn.QueueItemID != "" {
-				if removeQueueItemByID(&s.Queue, s.ActiveTurn.QueueItemID) {
-					s.ActiveTurn.QueueItemID = ""
+			s.Foreground.Dispatched = true
+			s.Foreground.HasEvidenceAfterDispatch = true
+			s.Foreground.IdleConfirmCount = 0
+			s.Foreground.LastEvidenceMs = nowMs
+			s.Foreground.Reason = "正在回复"
+			if s.Foreground.QueueItemID != "" {
+				if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
+					s.Foreground.QueueItemID = ""
 					res.QueueDirty = true
 				}
 			}
@@ -420,10 +575,10 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			SchemaVersion: 3,
 			SessionID:     s.Record.SessionID,
 			TsMs:          nowMs,
-			TurnID:        s.ActiveTurn.TurnID,
+			TurnID:        s.Foreground.TurnID,
 			Kind:          model.EventTurnStarted,
 			TurnStarted: &model.TurnStartedPayload{
-				TurnID:        s.ActiveTurn.TurnID,
+				TurnID:        s.Foreground.TurnID,
 				AccountID:     f.AccountID,
 				PromptPreview: f.PromptPreview,
 			},
@@ -432,11 +587,11 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryImmediate = true
 
 	case model.FactTurnCompleted:
-		// #373 P1-5: Discard stale TurnCompleted from a previous interrupted turn!
-		if s.ActiveTurn != nil && !matchesActiveTurn(s.ActiveTurn, f.TurnID, f.NativeTurnID) {
+		if s.Foreground.Kind != FGNone && !matchesForegroundTurn(s.Foreground, f.TurnID, f.NativeTurnID) {
 			return res
 		}
-		completeActiveTurn(s, f.TurnID, f.Outcome, f.ErrorClass, f.ErrorMessage, f.Usage, nowMs, &res)
+		s.DriverUnhealthy = false
+		completeForeground(s, f.TurnID, f.Outcome, f.ErrorClass, f.ErrorMessage, f.Usage, nowMs, &res)
 
 	case model.FactItemUpsert:
 		item := f.Item
@@ -454,14 +609,12 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 				ri.RecoveredAttempts = ri.RetryingAttempt
 				item.RetryInfo = &ri
 			}
-			// Preserve original canonical ItemID if this transcript ID was absorbed into a usr_* slot.
 			item.ItemID = prev.ItemID
 			if len(item.Attachments) == 0 && len(prev.Attachments) > 0 {
 				item.Attachments = prev.Attachments
 			}
 			s.Items[idx] = item
 		} else if absorbedIdx := findAbsorbableUserItem(s, item, nowMs); absorbedIdx >= 0 {
-			// #432 P0-3: 1:1 idempotent absorption of transcript USER_INPUT into gateway's recent usr_* item!
 			prev := &s.Items[absorbedIdx]
 			if s.AbsorbedUserItems == nil {
 				s.AbsorbedUserItems = make(map[string]bool)
@@ -480,28 +633,38 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Record.UpdatedAtMs = nowMs
 			res.DirectoryDirty = true
 		}
-		// #432 P0-2: Genuine agent output clears stale latched AttentionError (never SystemNotice/RetryNotice/UserMessage).
-		if isAgentOutputItemKind(item.Kind) && s.AttentionFlags&model.AttentionError != 0 {
-			s.AttentionFlags &^= model.AttentionError
-			s.AttentionSummary = ""
-			res.DirectoryDirty = true
-			res.DirectoryImmediate = true
-		}
-		// #377 #1, #405 P1-1: For drivers without TurnLifecycleEvents, only genuine agent output items
-		// (never UserMessage, SystemNotice, RetryNotice, AccountSwitched) count as execution evidence.
-		if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && isAgentOutputItemKind(item.Kind) && nowMs >= s.ActiveTurn.StartedAtMs {
-			s.ActiveTurn.Starting = false
-			s.ActiveTurn.Dispatched = true
-			s.ActiveTurn.ExtObserved = true
-			s.ActiveTurn.IdleCloseCount = 0
-			s.ActiveTurn.LastEvidenceMs = nowMs
-			if s.ActiveTurn.QueueItemID != "" {
-				if removeQueueItemByID(&s.Queue, s.ActiveTurn.QueueItemID) {
-					s.ActiveTurn.QueueItemID = ""
-					res.QueueDirty = true
+
+		// Genuine agent output clears stale latched AttentionError (never SystemNotice/RetryNotice/UserMessage).
+		if isAgentOutputItemKind(item.Kind) {
+			if s.AttentionFlags&model.AttentionError != 0 {
+				s.AttentionFlags &^= model.AttentionError
+				s.AttentionSummary = ""
+				res.DirectoryDirty = true
+				res.DirectoryImmediate = true
+			}
+			// #459 §3: T2 agent output after Dispatching promotes Dispatching -> Active(Ours)
+			// and refreshes LastEvidenceMs on Active(Ours).
+			if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.Kind = FGActive
+				s.Foreground.Provenance = ProvenanceOurs
+				s.Foreground.Dispatched = true
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+				s.Foreground.Reason = "正在回复"
+				if s.Foreground.QueueItemID != "" {
+					if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
+						s.Foreground.QueueItemID = ""
+						res.QueueDirty = true
+					}
 				}
+			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
 			}
 		}
+
 		res.Events = append(res.Events, model.SessionEvent{
 			SchemaVersion: 3,
 			SessionID:     s.Record.SessionID,
@@ -514,19 +677,27 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		})
 
 	case model.FactItemDelta:
-		// D10: ItemDelta NEVER marks DirectoryDirty and NEVER writes projection_log!
-		if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && isAgentOutputItemKind(f.Kind) && nowMs >= s.ActiveTurn.StartedAtMs {
-			s.ActiveTurn.Starting = false
-			s.ActiveTurn.Dispatched = true
-			s.ActiveTurn.ExtObserved = true
-			s.ActiveTurn.IdleCloseCount = 0
-			s.ActiveTurn.LastEvidenceMs = nowMs
-		}
-		if isAgentOutputItemKind(f.Kind) && s.AttentionFlags&model.AttentionError != 0 {
-			s.AttentionFlags &^= model.AttentionError
-			s.AttentionSummary = ""
-			res.DirectoryDirty = true
-			res.DirectoryImmediate = true
+		// D10: ItemDelta NEVER marks DirectoryDirty unless clearing stale AttentionError or changing phase!
+		if isAgentOutputItemKind(f.Kind) {
+			if s.AttentionFlags&model.AttentionError != 0 {
+				s.AttentionFlags &^= model.AttentionError
+				s.AttentionSummary = ""
+				res.DirectoryDirty = true
+				res.DirectoryImmediate = true
+			}
+			if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.Kind = FGActive
+				s.Foreground.Provenance = ProvenanceOurs
+				s.Foreground.Dispatched = true
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+				s.Foreground.Reason = "正在回复"
+			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+			}
 		}
 		if idx, ok := s.ItemIndex[f.ItemID]; ok {
 			it := &s.Items[idx]
@@ -619,103 +790,6 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			ItemUpsert:    &item,
 		})
 
-	case model.FactRunHeartbeat:
-		leaseMs := f.LeaseMs
-		if leaseMs <= 0 {
-			if f.Kind == model.RunKindExternalTurn {
-				leaseMs = ExternalTurnLeaseMs
-			} else {
-				leaseMs = DefaultRunLeaseMs
-			}
-		}
-		r, exists := s.Runs[f.RunID]
-		if !exists {
-			r = &model.RunInfo{
-				RunID:          f.RunID,
-				SessionID:      s.Record.SessionID,
-				Kind:           f.Kind,
-				State:          model.RunStateOpen,
-				Source:         f.Source,
-				Label:          f.Label,
-				ChildSessionID: f.ChildSessionID,
-				OpenedAtMs:     nowMs,
-			}
-			s.Runs[f.RunID] = r
-		}
-		r.State = model.RunStateOpen
-		r.LastSeenAtMs = nowMs
-		r.LeaseExpiresAtMs = nowMs + leaseMs
-		r.PendingCloseCount = 0
-		if f.Label != "" {
-			r.Label = f.Label
-		}
-		if f.ChildSessionID != "" {
-			r.ChildSessionID = f.ChildSessionID
-		}
-		// #432 P0-2: Active ExternalTurn / Subagent / SwarmMember heartbeat clears stale AttentionError
-		// (explicitly excluding long-lived BackgroundTask such as dev servers).
-		if (f.Kind == model.RunKindExternalTurn || f.Kind == model.RunKindSubagent || f.Kind == model.RunKindSwarmMember) &&
-			s.AttentionFlags&model.AttentionError != 0 {
-			s.AttentionFlags &^= model.AttentionError
-			s.AttentionSummary = ""
-			res.DirectoryDirty = true
-			res.DirectoryImmediate = true
-		}
-		// #373 P0-1 & #377 #2: For drivers without TurnLifecycleEvents (e.g. AGY), an ext-turn heartbeat
-		// at or after ActiveTurn.StartedAtMs confirms the turn is running (ExtObserved = true).
-		if f.Kind == model.RunKindExternalTurn && !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && nowMs >= s.ActiveTurn.StartedAtMs {
-			s.ActiveTurn.Starting = false
-			s.ActiveTurn.Dispatched = true
-			s.ActiveTurn.ExtObserved = true
-			s.ActiveTurn.IdleCloseCount = 0
-			s.ActiveTurn.LastEvidenceMs = nowMs
-			if s.ActiveTurn.QueueItemID != "" {
-				if removeQueueItemByID(&s.Queue, s.ActiveTurn.QueueItemID) {
-					s.ActiveTurn.QueueItemID = ""
-					res.QueueDirty = true
-				}
-			}
-		}
-
-	case model.FactRunClosed:
-		r, exists := s.Runs[f.RunID]
-		if exists && r.State == model.RunStateOpen {
-			if f.Source == model.RunSourceSnapshot {
-				r.PendingCloseCount++
-				if r.PendingCloseCount < SnapshotCloseConfirm {
-					break
-				}
-			}
-			if f.Failed {
-				r.State = model.RunStateFailed
-			} else {
-				r.State = model.RunStateClosed
-			}
-			r.ClosedAtMs = nowMs
-			if r.Kind == model.RunKindExternalTurn {
-				s.SettleUntilMs = nowMs + SettleWindowMs
-				// #377 #2: Only synthesize TurnCompleted if ExtObserved is true (evidence observed after StartedAtMs),
-				// so closing a stale pre-interrupt run NEVER prematurely completes a newly dispatched turn!
-				if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && s.ActiveTurn.ExtObserved {
-					completeActiveTurn(s, s.ActiveTurn.TurnID, "completed", "", "", nil, nowMs, &res)
-				}
-			}
-		} else if !s.Record.Capabilities.TurnLifecycleEvents &&
-			s.ActiveTurn != nil &&
-			s.ActiveTurn.ExtObserved &&
-			!s.ActiveTurn.Starting &&
-			strings.HasSuffix(f.RunID, ":ext-turn") {
-			// #377 #1: Fast reply where no ext-turn run was ever opened (only transcript items observed):
-			// apply 2-check hysteresis directly on ActiveTurn.IdleCloseCount!
-			if f.Source == model.RunSourceSnapshot {
-				s.ActiveTurn.IdleCloseCount++
-				if s.ActiveTurn.IdleCloseCount < SnapshotCloseConfirm {
-					break
-				}
-			}
-			completeActiveTurn(s, s.ActiveTurn.TurnID, "completed", "", "", nil, nowMs, &res)
-		}
-
 	case model.FactApprovalRequested:
 		ap := f.Approval
 		s.PendingApprovals[ap.ApprovalID] = ap
@@ -781,42 +855,147 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	return res
 }
 
-// ReapExpiredRuns marks any open run whose lease has expired as STALE and re-derives SessionPhase.
-// For drivers without TurnLifecycleEvents, reaping an expired EXTERNAL_TURN synthesizes TurnCompleted (#373 P0-1).
-func ReapExpiredRuns(s *SessionState, nowMs int64) ReduceResult {
-	var res ReduceResult
-	changed := false
-	for _, r := range s.Runs {
-		if r.State == model.RunStateOpen && r.LeaseExpiresAtMs > 0 && nowMs >= r.LeaseExpiresAtMs {
-			r.State = model.RunStateStale
-			r.ClosedAtMs = nowMs
-			changed = true
-			if r.Kind == model.RunKindExternalTurn {
-				s.SettleUntilMs = nowMs + SettleWindowMs
-				if !s.Record.Capabilities.TurnLifecycleEvents && s.ActiveTurn != nil && s.ActiveTurn.ExtObserved {
-					completeActiveTurn(s, s.ActiveTurn.TurnID, "completed", "", "", nil, nowMs, &res)
+// applyActivityObserved implements every level-triggered foreground transition in #459 §3.
+func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs int64, res *ReduceResult) {
+	if f.State == model.ActivityHealthy {
+		// #466 P0(c): Account-level LS recovery clears DriverUnhealthy without altering Foreground;
+		// FGUnknown sessions still wait for their own per-session Busy/Idle observation.
+		if s.DriverUnhealthy {
+			s.DriverUnhealthy = false
+			res.DirectoryDirty = true
+		}
+		return
+	}
+	if f.State == model.ActivityUnknown {
+		s.DriverUnhealthy = true
+		// #459 §2 & §3: Only busy sessions (foreground != None || children_busy > 0) enter FGUnknown;
+		// IDLE sessions remain IDLE (with DriverUnhealthy=true freezing dequeue).
+		if s.Foreground.Kind == FGUnknown {
+			return
+		}
+		if s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 {
+			return
+		}
+		saved := s.Foreground.clone()
+		s.Foreground = ForegroundSlot{
+			Kind:        FGUnknown,
+			StartedAtMs: nowMs,
+			Reason:      firstNonEmpty(f.Reason, "桌面端未连接"),
+			Saved:       saved,
+		}
+		res.DirectoryDirty = true
+		res.DirectoryImmediate = true
+		return
+	}
+
+	// Driver is healthy again (received Busy or Idle).
+	if s.DriverUnhealthy {
+		s.DriverUnhealthy = false
+		res.DirectoryDirty = true
+	}
+	// If recovering from FGUnknown, restore saved foreground state before applying Busy/Idle (#459 §3).
+	if s.Foreground.Kind == FGUnknown {
+		if s.Foreground.Saved != nil {
+			s.Foreground = *s.Foreground.Saved
+		} else {
+			s.Foreground = ForegroundSlot{Kind: FGNone}
+		}
+		s.Foreground.IdleConfirmCount = 0
+		res.DirectoryDirty = true
+		res.DirectoryImmediate = true
+	}
+
+	switch f.State {
+	case model.ActivityBusy:
+		if s.AttentionFlags&model.AttentionError != 0 {
+			s.AttentionFlags &^= model.AttentionError
+			s.AttentionSummary = ""
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+		}
+		switch s.Foreground.Kind {
+		case FGNone:
+			s.Foreground = ForegroundSlot{
+				Kind:           FGActive,
+				Provenance:     ProvenanceObserved,
+				StartedAtMs:    nowMs,
+				LastEvidenceMs: nowMs,
+				Reason:         firstNonEmpty(f.Reason, "桌面端运行中"),
+			}
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+		case FGDispatching:
+			s.Foreground.Kind = FGActive
+			s.Foreground.Provenance = ProvenanceOurs
+			s.Foreground.Dispatched = true
+			s.Foreground.HasEvidenceAfterDispatch = true
+			s.Foreground.IdleConfirmCount = 0
+			s.Foreground.LastEvidenceMs = nowMs
+			s.Foreground.Reason = firstNonEmpty(f.Reason, "正在回复")
+			if s.Foreground.QueueItemID != "" {
+				if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
+					s.Foreground.QueueItemID = ""
+					res.QueueDirty = true
 				}
 			}
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+		case FGActive:
+			s.Foreground.IdleConfirmCount = 0
+			s.Foreground.LastEvidenceMs = nowMs
+			if s.Foreground.Provenance == ProvenanceOurs {
+				s.Foreground.HasEvidenceAfterDispatch = true
+			}
+		case FGCancelling:
+			// Still busy while cancelling; wait for Idle or 10s timeout.
+		}
+
+	case model.ActivityIdle:
+		switch s.Foreground.Kind {
+		case FGNone:
+			// Already idle.
+		case FGDispatching:
+			// #459 §3: Dispatching + Idle MUST NOT complete unless T2 evidence was already observed!
+			if !s.Foreground.HasEvidenceAfterDispatch {
+				return
+			}
+			if f.SourceQuality == model.ActivityQualitySnapshot {
+				s.Foreground.IdleConfirmCount++
+				if s.Foreground.IdleConfirmCount < SnapshotCloseConfirm {
+					return
+				}
+			}
+			completeForeground(s, s.Foreground.TurnID, "completed", "", "", nil, nowMs, res)
+		case FGActive:
+			if f.SourceQuality == model.ActivityQualitySnapshot {
+				s.Foreground.IdleConfirmCount++
+				if s.Foreground.IdleConfirmCount < SnapshotCloseConfirm {
+					return
+				}
+			}
+			completeForeground(s, s.Foreground.TurnID, "completed", "", "", nil, nowMs, res)
+		case FGCancelling:
+			// #459 §3: Cancelling + Idle -> None, outcome=cancelled, NO TurnDone notification!
+			completeForeground(s, s.Foreground.TurnID, "cancelled", "", "", nil, nowMs, res)
 		}
 	}
-	if changed {
-		updatePhase(s, nowMs, &res)
-	}
-	return res
 }
 
-// CheckStartingTimeout enforces the STARTING deadline (#373 P0-2):
-// If ActiveTurn stays Starting past StartingDeadlineMs, marks its queue item NEEDS_CONFIRM,
-// clears ActiveTurn, sets AttentionError, and pauses the queue.
+// CheckStartingTimeout enforces the DISPATCHING deadline (#459 §3):
+// If Foreground stays FGDispatching past DeadlineMs without Busy or T2 evidence,
+// marks its queue item NEEDS_CONFIRM, clears Foreground to FGNone, sets AttentionError, and pauses queue.
 func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
-	if s.ActiveTurn == nil || !s.ActiveTurn.Starting || s.ActiveTurn.StartingDeadlineMs <= 0 || nowMs < s.ActiveTurn.StartingDeadlineMs {
+	if s.Foreground.Kind != FGDispatching ||
+		s.Foreground.HasEvidenceAfterDispatch ||
+		s.Foreground.DeadlineMs <= 0 ||
+		nowMs < s.Foreground.DeadlineMs {
 		return res
 	}
-	turnID := s.ActiveTurn.TurnID
-	if s.ActiveTurn.QueueItemID != "" {
+	turnID := s.Foreground.TurnID
+	if s.Foreground.QueueItemID != "" {
 		for i := range s.Queue.Items {
-			if s.Queue.Items[i].ItemID == s.ActiveTurn.QueueItemID {
+			if s.Queue.Items[i].ItemID == s.Foreground.QueueItemID {
 				s.Queue.Items[i].State = model.QueueItemStateNeedsConfirm
 				s.Queue.Items[i].UpdatedAtMs = nowMs
 				s.Queue.Version++
@@ -825,7 +1004,7 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 			}
 		}
 	}
-	s.ActiveTurn = nil
+	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = "启动超时，请确认状态后重试"
 	if len(s.Queue.Items) > 0 {
@@ -854,29 +1033,82 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	return res
 }
 
-// CheckExternalTurnNoEvidenceTimeout is the 10-minute safety fallback (#408 P0):
-// For drivers without TurnLifecycleEvents (e.g. AGY), if ActiveTurn is non-Starting
-// and receives neither agent output nor ext-turn heartbeat for 10 minutes, synthesize
-// completed and settle so the session can never stay permanently stuck in RUNNING.
-func CheckExternalTurnNoEvidenceTimeout(s *SessionState, nowMs int64) ReduceResult {
+// CheckCancellingTimeout enforces the 10s Cancelling deadline (#459 §3):
+// If Idle hasn't arrived within 10s, restores Active and appends a visible notice ("停止超时，会话仍在运行").
+func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
-	if s.Record.Capabilities.TurnLifecycleEvents || s.ActiveTurn == nil || s.ActiveTurn.Starting {
+	if s.Foreground.Kind != FGCancelling || s.Foreground.DeadlineMs <= 0 || nowMs < s.Foreground.DeadlineMs {
 		return res
 	}
-	lastEv := s.ActiveTurn.LastEvidenceMs
-	if s.ActiveTurn.StartedAtMs > lastEv {
-		lastEv = s.ActiveTurn.StartedAtMs
+	if s.Foreground.Saved != nil {
+		s.Foreground = *s.Foreground.Saved
+		if s.Foreground.Kind == FGDispatching {
+			s.Foreground.Kind = FGActive
+		}
+	} else {
+		s.Foreground = ForegroundSlot{
+			Kind:           FGActive,
+			Provenance:     ProvenanceObserved,
+			StartedAtMs:    nowMs,
+			LastEvidenceMs: nowMs,
+			Reason:         "运行中",
+		}
+	}
+	s.Foreground.IdleConfirmCount = 0
+	s.Foreground.LastEvidenceMs = nowMs
+	notice := model.Item{
+		ItemID:      fmt.Sprintf("cancel_timeout:%d", nowMs),
+		Kind:        model.ItemKindSystemNotice,
+		Status:      model.ItemStatusFailed,
+		Text:        "停止超时，会话仍在运行",
+		StartedAtMs: nowMs,
+		UpdatedAtMs: nowMs,
+	}
+	s.ItemIndex[notice.ItemID] = len(s.Items)
+	s.Items = append(s.Items, notice)
+	res.Events = append(res.Events, model.SessionEvent{
+		SchemaVersion: 3,
+		SessionID:     s.Record.SessionID,
+		TsMs:          nowMs,
+		ItemID:        notice.ItemID,
+		Kind:          model.EventItemUpsert,
+		ItemUpsert:    &notice,
+	})
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
+// CheckExternalTurnNoEvidenceTimeout is the 10-minute safety guard for snapshot drivers (#466 P1-1):
+// if Foreground is FGActive and healthy but receives no Busy/agent output for 10m, transition to
+// FGUnknown("状态丢失") WITHOUT fabricating a completion, WITHOUT notifying, and WITHOUT dequeuing!
+func CheckExternalTurnNoEvidenceTimeout(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Record.Capabilities.TurnLifecycleEvents || s.DriverUnhealthy || s.Foreground.Kind != FGActive {
+		return res
+	}
+	lastEv := s.Foreground.LastEvidenceMs
+	if s.Foreground.StartedAtMs > lastEv {
+		lastEv = s.Foreground.StartedAtMs
 	}
 	if lastEv <= 0 || nowMs-lastEv < ExternalTurnNoEvidenceTimeoutMs {
 		return res
 	}
-	completeActiveTurn(s, s.ActiveTurn.TurnID, "completed", "", "", nil, nowMs, &res)
+	saved := s.Foreground.clone()
+	s.Foreground = ForegroundSlot{
+		Kind:        FGUnknown,
+		StartedAtMs: nowMs,
+		Reason:      "状态丢失",
+		Saved:       saved,
+	}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
 	updatePhase(s, nowMs, &res)
 	return res
 }
 
 // MergeDraftCAS implements lockless non-destructive CAS draft merging.
-// #373 P1-7: Same-device pipelined updates overwrite directly without self-conflict merging.
 func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.AttachmentRef, baseRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
 	next := cur
 	next.Rev = cur.Rev + 1
@@ -890,7 +1122,6 @@ func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.Attac
 		return next, false
 	}
 
-	// Cross-device CAS conflict merge: preserve both texts and union attachments by BlobID.
 	merged := true
 	curT := strings.TrimSpace(cur.Text)
 	reqT := strings.TrimSpace(reqText)
@@ -921,8 +1152,7 @@ func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.Attac
 	return next, merged
 }
 
-// ClearDraftOnSubmit implements #363 #5:
-// Clears draft iff clearDraft && (baseDraftRev == 0 || baseDraftRev == cur.Rev).
+// ClearDraftOnSubmit clears draft iff clearDraft && (baseDraftRev == 0 || baseDraftRev == cur.Rev).
 func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
 	if !clearDraft {
 		return cur, false
@@ -943,7 +1173,54 @@ func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev ui
 	}, true
 }
 
-// BuildSessionRow projects a compact ~200B SessionRow from SessionState.
+// DeriveRunsFromChildrenBusy synthesizes display-only RunInfo entries from ChildrenBusy (#459).
+func DeriveRunsFromChildrenBusy(s *SessionState) []model.RunInfo {
+	if len(s.ChildrenBusy) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(s.ChildrenBusy))
+	for cid := range s.ChildrenBusy {
+		ids = append(ids, cid)
+	}
+	sort.Strings(ids)
+	out := make([]model.RunInfo, 0, len(ids))
+	for _, cid := range ids {
+		out = append(out, model.RunInfo{
+			RunID:          cid,
+			SessionID:      s.Record.SessionID,
+			Kind:           model.RunKindSubagent,
+			State:          model.RunStateOpen,
+			Source:         model.RunSourceSnapshot,
+			Label:          s.ChildrenBusy[cid],
+			ChildSessionID: cid,
+		})
+	}
+	return out
+}
+
+func formatChildrenReason(children map[string]string) string {
+	if len(children) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(children))
+	for _, n := range children {
+		n = strings.TrimSpace(n)
+		if n != "" {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return fmt.Sprintf("%d 个子代理工作中", len(children))
+	}
+	if len(names) <= 2 {
+		return "子代理 " + strings.Join(names, ", ") + " 工作中"
+	}
+	return fmt.Sprintf("子代理 %s 等 %d 个工作中", strings.Join(names[:2], ", "), len(names))
+}
+
+// BuildSessionRow projects a compact SessionRow from SessionState (#459).
+// PhaseReason NEVER includes ticking elapsed seconds (D10 compliant).
 func BuildSessionRow(s *SessionState) model.SessionRow {
 	title := effectiveTitle(s)
 	pinned, starred, archived := s.RemotePinned, s.RemoteStarred, s.RemoteArchived
@@ -958,15 +1235,36 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 			archived = *s.Annotation.Archived
 		}
 	}
-	var activeRuns, activeChildren int32
-	for _, r := range s.Runs {
-		if r.State == model.RunStateOpen {
-			activeRuns++
-			if r.Kind == model.RunKindSubagent || r.Kind == model.RunKindSwarmMember {
-				activeChildren++
+
+	activeChildren := int32(len(s.ChildrenBusy))
+	activeRuns := activeChildren
+	if s.Foreground.Kind == FGActive || s.Foreground.Kind == FGDispatching || s.Foreground.Kind == FGCancelling {
+		activeRuns++
+	}
+
+	phaseLabel := s.Phase.Label()
+	phaseReason := ""
+	switch s.Phase {
+	case model.SessionPhaseRunning:
+		if s.Foreground.Kind == FGNone && activeChildren > 0 {
+			phaseLabel = fmt.Sprintf("子代理运行中 (%d)", activeChildren)
+			phaseReason = formatChildrenReason(s.ChildrenBusy)
+		} else {
+			base := firstNonEmpty(s.Foreground.Reason, "正在回复")
+			if activeChildren > 0 {
+				phaseReason = fmt.Sprintf("%s · %d 个子代理工作中", base, activeChildren)
+			} else {
+				phaseReason = base
 			}
 		}
+	case model.SessionPhaseStarting:
+		phaseReason = "正在启动"
+	case model.SessionPhaseCancelling:
+		phaseReason = firstNonEmpty(s.Foreground.Reason, "已发送停止信号")
+	case model.SessionPhaseUnknown:
+		phaseReason = firstNonEmpty(s.Foreground.Reason, "桌面端未连接")
 	}
+
 	modelLabel := ""
 	if s.Record.ActiveConfig.Model != nil {
 		modelLabel = firstNonEmpty(s.Record.ActiveConfig.Model.DisplayLabel, s.Record.ActiveConfig.Model.ModelID)
@@ -980,8 +1278,10 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 		AccountLabel:         s.AccountLabel,
 		Title:                title,
 		Phase:                s.Phase,
-		PhaseLabel:           s.Phase.Label(),
+		PhaseLabel:           phaseLabel,
 		PhaseSinceMs:         s.PhaseSinceMs,
+		PhaseReason:          phaseReason,
+		ActionMask:           ComputeActionMask(s),
 		AttentionFlags:       s.AttentionFlags,
 		AttentionSummary:     s.AttentionSummary,
 		PendingApprovalCount: int32(len(s.PendingApprovals)),

@@ -11,6 +11,7 @@ import '../../../core/conduit_scope.dart';
 import '../../../core/intent/composer_local.dart';
 import '../../../core/mirror/session_mirror.dart';
 import '../../../gen/proto/conduit/v3/account.pb.dart';
+import '../../../gen/proto/conduit/v3/approval.pbenum.dart';
 import '../../../gen/proto/conduit/v3/command.pb.dart';
 import '../../../gen/proto/conduit/v3/control.pb.dart';
 import '../../../gen/proto/conduit/v3/event.pb.dart';
@@ -65,6 +66,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
   bool _queueExpanded = false;
   int _lastQueueCount = 0;
   bool _submitting = false;
+  bool _cancellingRequest = false;
   bool _switchingSuggestedAccount = false;
 
   @override
@@ -394,11 +396,11 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     }
   }
 
-  Future<void> _showExplicitSubmitModeSheet(Capabilities? caps) async {
+  Future<void> _showExplicitSubmitModeSheet({
+    required bool canSteer,
+    required bool canInterrupt,
+  }) async {
     FocusManager.instance.primaryFocus?.unfocus();
-    final supportsSteer = caps?.steer == true;
-    final supportsInterrupt = caps == null ||
-        caps.interrupt != InterruptCapability.INTERRUPT_CAPABILITY_NONE;
 
     final mode = await showModalBottomSheet<SubmitInputMode>(
       context: context,
@@ -438,7 +440,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                 onTap: () => Navigator.of(ctx)
                     .pop(SubmitInputMode.SUBMIT_INPUT_MODE_ENQUEUE),
               ),
-              if (supportsSteer)
+              if (canSteer)
                 ListTile(
                   key: const Key('submit_mode_steer'),
                   leading: const Icon(
@@ -453,7 +455,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                   onTap: () => Navigator.of(ctx)
                       .pop(SubmitInputMode.SUBMIT_INPUT_MODE_STEER),
                 ),
-              if (supportsInterrupt)
+              if (canInterrupt)
                 ListTile(
                   key: const Key('submit_mode_interrupt'),
                   leading: const Icon(
@@ -476,6 +478,21 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     FocusManager.instance.primaryFocus?.unfocus();
     if (!mounted || mode == null) return;
     await _submitWithMode(mode);
+  }
+
+  Future<void> _handleCancelTurn() async {
+    if (_cancellingRequest) return;
+    setState(() => _cancellingRequest = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await widget.scope.commands.cancelTurn(widget.sessionId);
+    } catch (e) {
+      if (mounted) {
+        showConduitSnackBar(messenger, '停止失败: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _cancellingRequest = false);
+    }
   }
 
   Future<void> _oneTapSwitchAccount(AccountSwitchSuggestion suggestion) async {
@@ -504,6 +521,174 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     }
   }
 
+  static bool _isSessionEditableScope(ControlScope scope) {
+    return scope == ControlScope.CONTROL_SCOPE_SESSION_LIVE ||
+        scope == ControlScope.CONTROL_SCOPE_NEXT_TURN;
+  }
+
+  static String _effectiveModelLabel({
+    required ControlCatalog? catalog,
+    required ModelSelection? activeModel,
+    required String fallbackModelName,
+  }) {
+    if (activeModel != null &&
+        (activeModel.displayLabel.isNotEmpty ||
+            activeModel.modelId.isNotEmpty)) {
+      if (activeModel.displayLabel.isNotEmpty) return activeModel.displayLabel;
+      if (activeModel.reasoningEffort.isNotEmpty) {
+        return '${activeModel.modelId} · ${activeModel.reasoningEffort}';
+      }
+      return activeModel.modelId;
+    }
+    if (fallbackModelName.isNotEmpty) return fallbackModelName;
+    if (catalog != null && catalog.models.isNotEmpty) {
+      for (final m in catalog.models) {
+        if (m.isDefault) {
+          return m.displayName.isNotEmpty ? m.displayName : m.modelId;
+        }
+      }
+      final first = catalog.models.first;
+      return first.displayName.isNotEmpty ? first.displayName : first.modelId;
+    }
+    return '';
+  }
+
+  static Color _primaryPermissionColor(
+    List<SettingDescriptor> visibleSettings,
+    List<SettingValue> activeSettings,
+  ) {
+    if (visibleSettings.isEmpty) return ConduitColors.textSecondary;
+    SettingDescriptor primary = visibleSettings.first;
+    for (final s in visibleSettings) {
+      if (s.category == SettingCategory.SETTING_CATEGORY_PERMISSION) {
+        primary = s;
+        break;
+      }
+    }
+    SettingValue? val;
+    for (final v in activeSettings) {
+      if (v.key == primary.key) {
+        val = v;
+        break;
+      }
+    }
+    if (val == null && primary.defaultValue.isNotEmpty) {
+      for (final o in primary.options) {
+        if (o.value == primary.defaultValue) {
+          val = SettingValue(
+            key: primary.key,
+            value: o.value,
+            riskLevel: o.riskLevel,
+          );
+          break;
+        }
+      }
+    }
+    if (val == null) return ConduitColors.textSecondary;
+    switch (val.riskLevel) {
+      case RiskLevel.RISK_LEVEL_CRITICAL:
+      case RiskLevel.RISK_LEVEL_HIGH:
+        return ConduitColors.rose;
+      case RiskLevel.RISK_LEVEL_MEDIUM:
+        return ConduitColors.amber;
+      case RiskLevel.RISK_LEVEL_LOW:
+        return ConduitColors.emerald;
+      default:
+        return ConduitColors.textSecondary;
+    }
+  }
+
+  Future<void> _openModelPicker({
+    required ControlCatalog? cat,
+    required ModelSelection? activeModel,
+    required bool modelEditable,
+    required ControlScope modelScope,
+    required String footerNote,
+    required String agentId,
+    required SessionRow? row,
+    required SessionDetail? detail,
+  }) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final displayQuotas = cat?.quotaWindows
+            .where(
+              (w) =>
+                  (w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
+                      w.hasOfficialQuota) ||
+                  w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY,
+            )
+            .toList() ??
+        const <QuotaWindow>[];
+    final hasTelemetry = cat != null &&
+        (cat.hasContextUsage() || displayQuotas.isNotEmpty);
+    if (!modelEditable && !hasTelemetry && (cat?.models.isEmpty ?? true)) {
+      final reason = (cat?.modelReadOnlyReason ?? '').isNotEmpty
+          ? cat!.modelReadOnlyReason
+          : (modelScope == ControlScope.CONTROL_SCOPE_CREATE_ONLY
+              ? '当前适配器仅支持在新建会话时选择模型'
+              : '当前会话的模型设置仅支持只读查看');
+      showConduitSnackBar(ScaffoldMessenger.of(context), reason);
+      return;
+    }
+    final readOnlyReason = (cat?.modelReadOnlyReason ?? '').isNotEmpty
+        ? cat!.modelReadOnlyReason
+        : (modelScope == ControlScope.CONTROL_SCOPE_CREATE_ONLY
+            ? '当前适配器仅支持在新建会话时选择模型'
+            : '当前会话的模型设置仅支持只读查看');
+    final picked = await showModelPickerSheet(
+      context: context,
+      models: cat?.models ?? const [],
+      current: activeModel,
+      isNextTurn: modelScope == ControlScope.CONTROL_SCOPE_NEXT_TURN,
+      contextUsage: (cat?.hasContextUsage() ?? false) ? cat!.contextUsage : null,
+      quotaWindows: displayQuotas,
+      readOnly: !modelEditable,
+      readOnlyReason: readOnlyReason,
+      footerNote: footerNote,
+      onApply: (sel) async {
+        final messenger = ScaffoldMessenger.of(context);
+        final resp = await widget.scope.commands.setSessionConfig(
+          sessionId: widget.sessionId,
+          model: sel,
+          expectedConfigRev: detail?.config.configRev,
+        );
+        if (mounted) {
+          showConduitSnackBar(
+            messenger,
+            resp.notice.isNotEmpty
+                ? resp.notice
+                : '已更新模型：${sel.displayLabel}',
+          );
+        }
+      },
+      onRefreshCatalog: agentId.isEmpty
+          ? null
+          : () => widget.scope.controls.getControlCatalog(
+                agentId,
+                sessionId: widget.sessionId,
+                accountId: row?.accountId ?? '',
+                workspaceId: row?.workspaceId ?? '',
+                forceRefresh: true,
+              ),
+    );
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (picked != null && mounted) {
+      final messenger = ScaffoldMessenger.of(context);
+      final resp = await widget.scope.commands.setSessionConfig(
+        sessionId: widget.sessionId,
+        model: picked,
+        expectedConfigRev: detail?.config.configRev,
+      );
+      if (mounted) {
+        showConduitSnackBar(
+          messenger,
+          resp.notice.isNotEmpty
+              ? resp.notice
+              : '已更新模型：${picked.displayLabel}',
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -529,12 +714,18 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         final hasContent = widget.promptController.text.trim().isNotEmpty ||
             stagedAtts.isNotEmpty;
 
-        final canInterrupt = caps != null &&
-            caps.interrupt != InterruptCapability.INTERRUPT_CAPABILITY_NONE &&
-            row != null &&
-            (row.phase == SessionPhase.SESSION_PHASE_RUNNING ||
-                row.phase == SessionPhase.SESSION_PHASE_STARTING);
-        final showStopBtn = canInterrupt && !hasContent;
+        // Authoritative server-computed action_mask: zero phase== business branching!
+        final actionMask = row?.actionMask ?? 0;
+        final canInterrupt = (actionMask &
+                SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT.value) !=
+            0;
+        final canSteer = (actionMask &
+                SessionActionFlag.SESSION_ACTION_FLAG_STEER.value) !=
+            0;
+        final isCancelling =
+            row?.phase == SessionPhase.SESSION_PHASE_CANCELLING;
+        final isUnknown = row?.phase == SessionPhase.SESSION_PHASE_UNKNOWN;
+        final showStopBtn = canInterrupt && !hasContent && !isCancelling;
 
         // Quota exhaustion suggestion bar
         final suggestion = detail?.hasAccountSwitchSuggestion() == true
@@ -545,7 +736,47 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         final hasQuotaAttention = row != null &&
             (row.attentionFlags & AttentionFlag.ATTENTION_FLAG_QUOTA.value) != 0;
 
-        // Account pill state
+        // Model & permission controls (zero dead/read-only pills!)
+        final cat = widget.catalog;
+        final activeModel =
+            detail?.config.hasModel() == true ? detail!.config.model : null;
+        final activeSettings = detail?.config.settings ?? const <SettingValue>[];
+        final modelScope =
+            cat?.modelScope ?? ControlScope.CONTROL_SCOPE_UNSPECIFIED;
+        final modelLabel = _effectiveModelLabel(
+          catalog: cat,
+          activeModel: activeModel,
+          fallbackModelName: row?.activeModelLabel ?? '',
+        );
+        final showModel = modelScope != ControlScope.CONTROL_SCOPE_UNSUPPORTED &&
+            ((cat != null && cat.models.isNotEmpty) || modelLabel.isNotEmpty);
+        final modelEditable = cat != null &&
+            cat.models.isNotEmpty &&
+            _isSessionEditableScope(modelScope);
+
+        final visibleSettings = cat == null
+            ? const <SettingDescriptor>[]
+            : cat.settings
+                .where((s) => s.scope != ControlScope.CONTROL_SCOPE_UNSUPPORTED)
+                .toList();
+        final anySettingEditable =
+            visibleSettings.any((s) => _isSessionEditableScope(s.scope));
+        final permIconColor =
+            _primaryPermissionColor(visibleSettings, activeSettings);
+        String readOnlyPermFooterNote = '';
+        if (!anySettingEditable && visibleSettings.isNotEmpty) {
+          for (final s in visibleSettings) {
+            if (s.readOnlyReason.isNotEmpty) {
+              readOnlyPermFooterNote = s.readOnlyReason;
+              break;
+            }
+          }
+          if (readOnlyPermFooterNote.isEmpty) {
+            readOnlyPermFooterNote = '权限与运行策略由桌面端托管（只读）';
+          }
+        }
+
+        // Account chip: ONLY shown when switchable (>=2 accounts & not host-managed)
         final agentId = row?.agentId ?? '';
         final agentAccounts = agentId.isNotEmpty
             ? widget.scope.accounts.accountsForAgent(agentId)
@@ -560,6 +791,8 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
             ? detail!.pendingAccountSwitch
             : null;
         final currentAccountLabel = row?.accountLabel ?? '';
+        final sessionBusyForSwitch =
+            canInterrupt || canSteer || (row?.activeChildren ?? 0) > 0;
 
         final slashCandidates =
             _slashMenuOpen ? _filteredSlashCommands() : const <SlashCommand>[];
@@ -575,11 +808,8 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
             SafeArea(
               top: false,
               child: Container(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                decoration: const BoxDecoration(
-                  color: ConduitColors.surface,
-                  border: Border(top: BorderSide(color: ConduitColors.border)),
-                ),
+                color: ConduitColors.canvas,
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -595,7 +825,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                       ),
                       const SizedBox(height: 8),
                     ],
-                    if (queueItems.isNotEmpty)
+                    if (queueItems.isNotEmpty) ...[
                       MessageQueueBar(
                         items: queueItems,
                         paused: queue?.paused ?? false,
@@ -703,49 +933,54 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                           );
                         },
                       ),
-                    if (stagedAtts.isNotEmpty) ...[
-                      SizedBox(
-                        height: 62,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: stagedAtts.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 8),
-                          itemBuilder: (_, idx) {
-                            final att = stagedAtts[idx];
-                            return _PendingAttachmentChip(
-                              attachment: att,
-                              onTap: () => _previewPendingAttachment(att),
-                              onRemove: () => widget.scope.composer
-                                  .removeAttachment(widget.sessionId, att.id),
-                            );
-                          },
+                      const SizedBox(height: 6),
+                    ],
+                    // Unified Rounded-20 Dark Composer Card
+                    Container(
+                      key: const Key('unified_composer_card'),
+                      decoration: BoxDecoration(
+                        color: ConduitColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: ConduitColors.border,
+                          width: 1,
                         ),
                       ),
-                      const SizedBox(height: 8),
-                    ],
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        SizedBox(
-                          width: 40,
-                          height: 40,
-                          child: IconButton(
-                            key: const Key('composer_attach_button'),
-                            tooltip: '添加图片或文件',
-                            icon: const Icon(
-                              Icons.add_circle_outline_rounded,
-                              size: 23,
-                              color: ConduitColors.textSecondary,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (stagedAtts.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 10, 10, 2),
+                              child: SizedBox(
+                                height: 60,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: stagedAtts.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(width: 8),
+                                  itemBuilder: (_, idx) {
+                                    final att = stagedAtts[idx];
+                                    return _PendingAttachmentChip(
+                                      attachment: att,
+                                      onTap: () =>
+                                          _previewPendingAttachment(att),
+                                      onRemove: () => widget.scope.composer
+                                          .removeAttachment(
+                                        widget.sessionId,
+                                        att.id,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
                             ),
-                            onPressed: _showAttachPickerSheet,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Focus(
+                          Focus(
                             onKeyEvent: (_, event) {
                               if (event is KeyDownEvent &&
-                                  event.logicalKey == LogicalKeyboardKey.enter &&
+                                  event.logicalKey ==
+                                      LogicalKeyboardKey.enter &&
                                   _slashMenuOpen &&
                                   slashCandidates.isNotEmpty) {
                                 unawaited(
@@ -759,140 +994,253 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                               key: const Key('prompt_input_field'),
                               controller: widget.promptController,
                               focusNode: widget.promptFocusNode,
-                              maxLines: 5,
+                              maxLines: 6,
                               minLines: 1,
                               textInputAction: TextInputAction.newline,
-                              decoration: const InputDecoration(
-                                hintText: '输入指令，或输入 / 查看命令...',
-                                contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                color: ConduitColors.textPrimary,
+                                height: 1.4,
+                              ),
+                              decoration: InputDecoration(
+                                hintText: isUnknown
+                                    ? '桌面端未连接，消息将自动排队…'
+                                    : '输入指令，或输入 / 查看命令...',
+                                hintStyle: TextStyle(
+                                  color: isUnknown
+                                      ? ConduitColors.amber
+                                          .withValues(alpha: 0.75)
+                                      : ConduitColors.textMuted,
+                                  fontSize: 14,
+                                ),
+                                filled: false,
+                                isDense: true,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  11,
+                                  14,
+                                  5,
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        SizedBox(
-                          width: 42,
-                          height: 42,
-                          child: showStopBtn
-                              ? FilledButton(
-                                  key: const Key('composer_stop_button'),
-                                  onPressed: () => widget.scope.commands
-                                      .cancelTurn(widget.sessionId),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: ConduitColors.rose,
-                                    foregroundColor: Colors.white,
-                                    padding: EdgeInsets.zero,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 0, 7, 6),
+                            child: SizedBox(
+                              height: 36,
+                              child: Row(
+                                children: [
+                                  SizedBox(
+                                    width: 40,
+                                    height: 36,
+                                    child: IconButton(
+                                      key: const Key('composer_attach_button'),
+                                      padding: EdgeInsets.zero,
+                                      tooltip: '添加图片或文件',
+                                      icon: const Icon(
+                                        Icons.add_circle_outline_rounded,
+                                        size: 22,
+                                        color: ConduitColors.textSecondary,
+                                      ),
+                                      onPressed: _showAttachPickerSheet,
                                     ),
                                   ),
-                                  child: const Icon(
-                                    Icons.stop_rounded,
-                                    size: 22,
-                                  ),
-                                )
-                              : FilledButton(
-                                  key: const Key('prompt_send_button'),
-                                  onPressed: (_submitting || !hasContent)
-                                      ? null
-                                      : () => _submitWithMode(
-                                            SubmitInputMode
-                                                .SUBMIT_INPUT_MODE_AUTO,
-                                          ),
-                                  onLongPress: (!_submitting && hasContent)
-                                      ? () =>
-                                          _showExplicitSubmitModeSheet(caps)
-                                      : null,
-                                  style: FilledButton.styleFrom(
-                                    padding: EdgeInsets.zero,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(10),
+                                  Expanded(
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: showModel
+                                          ? InkWell(
+                                              key: const Key(
+                                                'control_model_pill',
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              onTap: () => _openModelPicker(
+                                                cat: cat,
+                                                activeModel: activeModel,
+                                                modelEditable: modelEditable,
+                                                modelScope: modelScope,
+                                                footerNote:
+                                                    readOnlyPermFooterNote,
+                                                agentId: agentId,
+                                                row: row,
+                                                detail: detail,
+                                              ),
+                                              child: Container(
+                                                height: 28,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons
+                                                          .auto_awesome_outlined,
+                                                      size: 13.5,
+                                                      color: modelEditable
+                                                          ? ConduitColors.accent
+                                                          : ConduitColors
+                                                              .textSecondary,
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Flexible(
+                                                      child: Text(
+                                                        modelLabel.isNotEmpty
+                                                            ? modelLabel
+                                                            : '模型',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: modelEditable
+                                                              ? ConduitColors
+                                                                  .textPrimary
+                                                              : ConduitColors
+                                                                  .textSecondary,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 2),
+                                                    const Icon(
+                                                      Icons
+                                                          .keyboard_arrow_down_rounded,
+                                                      size: 15,
+                                                      color: ConduitColors
+                                                          .textMuted,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            )
+                                          : const SizedBox.shrink(),
                                     ),
                                   ),
-                                  child: _submitting
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        )
-                                      : const Icon(
-                                          Icons.send_rounded,
-                                          size: 19,
+                                  if (canSwitchAccount)
+                                    SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: IconButton(
+                                        key: const Key('control_account_pill'),
+                                        padding: EdgeInsets.zero,
+                                        tooltip: pendingSwitch != null
+                                            ? '下轮切至 ${pendingSwitch.targetAccountLabel}'
+                                            : (currentAccountLabel.isNotEmpty
+                                                ? '切换账号（$currentAccountLabel）'
+                                                : '切换账号'),
+                                        icon: Stack(
+                                          clipBehavior: Clip.none,
+                                          children: [
+                                            Icon(
+                                              Icons.person_outline_rounded,
+                                              size: 19,
+                                              color: pendingSwitch != null
+                                                  ? ConduitColors.cyan
+                                                  : ConduitColors.textSecondary,
+                                            ),
+                                            if (pendingSwitch != null)
+                                              Positioned(
+                                                right: -2,
+                                                top: -2,
+                                                child: Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  decoration:
+                                                      const BoxDecoration(
+                                                    color: ConduitColors.cyan,
+                                                    shape: BoxShape.circle,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
                                         ),
-                                ),
-                        ),
-                      ],
-                    ),
-                    ComposerControlBar(
-                      catalog: widget.catalog,
-                      isCreateMode: false,
-                      activeModel: detail?.config.hasModel() == true
-                          ? detail!.config.model
-                          : null,
-                      fallbackModelName: row?.activeModelLabel ?? '',
-                      activeSettings: detail?.config.settings ?? const [],
-                      accountLabel: currentAccountLabel,
-                      pendingAccountLabel:
-                          pendingSwitch?.targetAccountLabel ?? '',
-                      canSwitchAccount: canSwitchAccount,
-                      onTapAccount: () => showAccountSwitchSheet(
-                        context: context,
-                        scope: widget.scope,
-                        sessionId: widget.sessionId,
-                        agentId: agentId,
-                        currentAccountId: row?.accountId ?? '',
-                        sessionBusy: row != null &&
-                            row.phase != SessionPhase.SESSION_PHASE_IDLE,
-                        pendingSwitch: pendingSwitch,
-                      ),
-                      onModelSelected: (sel) async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        final resp = await widget.scope.commands
-                            .setSessionConfig(
-                          sessionId: widget.sessionId,
-                          model: sel,
-                          expectedConfigRev: detail?.config.configRev,
-                        );
-                        if (mounted) {
-                          showConduitSnackBar(
-                            messenger,
-                            resp.notice.isNotEmpty
-                                ? resp.notice
-                                : '已更新模型：${sel.displayLabel}',
-                          );
-                        }
-                      },
-                      onSettingSelected: (val, {required confirmed}) async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        final resp = await widget.scope.commands
-                            .setSessionConfig(
-                          sessionId: widget.sessionId,
-                          settings: [val],
-                          expectedConfigRev: detail?.config.configRev,
-                          confirmed: confirmed,
-                        );
-                        if (mounted) {
-                          showConduitSnackBar(
-                            messenger,
-                            resp.notice.isNotEmpty ? resp.notice : '已更新策略设置',
-                          );
-                        }
-                      },
-                      onRefreshCatalog: agentId.isEmpty
-                          ? null
-                          : () => widget.scope.controls.getControlCatalog(
-                                agentId,
-                                sessionId: widget.sessionId,
-                                accountId: row?.accountId ?? '',
-                                workspaceId: row?.workspaceId ?? '',
-                                forceRefresh: true,
+                                        onPressed: () => showAccountSwitchSheet(
+                                          context: context,
+                                          scope: widget.scope,
+                                          sessionId: widget.sessionId,
+                                          agentId: agentId,
+                                          currentAccountId:
+                                              row?.accountId ?? '',
+                                          sessionBusy: sessionBusyForSwitch,
+                                          pendingSwitch: pendingSwitch,
+                                        ),
+                                      ),
+                                    ),
+                                  if (anySettingEditable)
+                                    SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: IconButton(
+                                        key: const Key(
+                                          'control_permission_pill',
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        tooltip: '权限与运行策略',
+                                        icon: Icon(
+                                          Icons.shield_outlined,
+                                          size: 18,
+                                          color: permIconColor,
+                                        ),
+                                        onPressed: () async {
+                                          FocusManager.instance.primaryFocus
+                                              ?.unfocus();
+                                          await showPermissionSettingsSheet(
+                                            context: context,
+                                            settings: visibleSettings,
+                                            isCreateMode: false,
+                                            currentValues: activeSettings,
+                                            onSelect: (
+                                              val, {
+                                              required confirmed,
+                                            }) async {
+                                              final messenger =
+                                                  ScaffoldMessenger.of(context);
+                                              final resp = await widget
+                                                  .scope.commands
+                                                  .setSessionConfig(
+                                                sessionId: widget.sessionId,
+                                                settings: [val],
+                                                expectedConfigRev:
+                                                    detail?.config.configRev,
+                                                confirmed: confirmed,
+                                              );
+                                              if (mounted) {
+                                                showConduitSnackBar(
+                                                  messenger,
+                                                  resp.notice.isNotEmpty
+                                                      ? resp.notice
+                                                      : '已更新策略设置',
+                                                );
+                                              }
+                                            },
+                                          );
+                                          FocusManager.instance.primaryFocus
+                                              ?.unfocus();
+                                        },
+                                      ),
+                                    ),
+                                  const SizedBox(width: 4),
+                                  _buildPrimaryActionButton(
+                                    isCancelling: isCancelling,
+                                    showStopBtn: showStopBtn,
+                                    hasContent: hasContent,
+                                    canSteer: canSteer,
+                                    canInterrupt: canInterrupt,
+                                  ),
+                                ],
                               ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -901,6 +1249,127 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildPrimaryActionButton({
+    required bool isCancelling,
+    required bool showStopBtn,
+    required bool hasContent,
+    required bool canSteer,
+    required bool canInterrupt,
+  }) {
+    if (isCancelling) {
+      return SizedBox(
+        width: 36,
+        height: 36,
+        child: Center(
+          child: Container(
+            key: const Key('composer_cancelling_button'),
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: ConduitColors.amber.withValues(alpha: 0.16),
+              shape: BoxShape.circle,
+            ),
+            child: const Center(
+              child: SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: ConduitColors.amber,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (showStopBtn) {
+      return SizedBox(
+        width: 36,
+        height: 36,
+        child: Center(
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Material(
+              color: ConduitColors.rose,
+              shape: const CircleBorder(),
+              child: InkWell(
+                key: const Key('composer_stop_button'),
+                customBorder: const CircleBorder(),
+                onTap: _cancellingRequest ? null : _handleCancelTurn,
+                child: Center(
+                  child: _cancellingRequest
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.stop_rounded,
+                          size: 18,
+                          color: Colors.white,
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final enabled = !_submitting && hasContent;
+    return SizedBox(
+      width: 36,
+      height: 36,
+      child: Center(
+        child: SizedBox(
+          width: 34,
+          height: 34,
+          child: Material(
+            color: enabled
+                ? ConduitColors.accent
+                : ConduitColors.border.withValues(alpha: 0.7),
+            shape: const CircleBorder(),
+            child: InkWell(
+              key: const Key('prompt_send_button'),
+              customBorder: const CircleBorder(),
+              onTap: enabled
+                  ? () => _submitWithMode(SubmitInputMode.SUBMIT_INPUT_MODE_AUTO)
+                  : null,
+              onLongPress: enabled
+                  ? () => _showExplicitSubmitModeSheet(
+                        canSteer: canSteer,
+                        canInterrupt: canInterrupt,
+                      )
+                  : null,
+              child: Center(
+                child: _submitting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Icon(
+                        Icons.arrow_upward_rounded,
+                        size: 19,
+                        color: enabled ? Colors.white : ConduitColors.textMuted,
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

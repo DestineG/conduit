@@ -89,15 +89,8 @@ func New(
 			match := a.state.Record.AccountID == accountID
 			busy := false
 			if match {
-				if a.state.ActiveTurn != nil || len(a.state.PendingApprovals) > 0 || len(a.state.PendingInputs) > 0 {
+				if a.state.Foreground.Kind != FGNone || len(a.state.ChildrenBusy) > 0 || len(a.state.PendingApprovals) > 0 || len(a.state.PendingInputs) > 0 {
 					busy = true
-				} else {
-					for _, r := range a.state.Runs {
-						if r.State == model.RunStateOpen {
-							busy = true
-							break
-						}
-					}
 				}
 			}
 			a.mu.Unlock()
@@ -280,7 +273,7 @@ func (k *Kernel) coldDiscoverAll(ctx context.Context) {
 }
 
 func (k *Kernel) leaseReaperLoop() {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -294,46 +287,50 @@ func (k *Kernel) leaseReaperLoop() {
 				list = append(list, a)
 			}
 			k.mu.RUnlock()
+			var changedBusy []string
 			for _, a := range list {
 				a.mu.Lock()
-				res1 := ReapExpiredRuns(a.state, now)
-				res2 := CheckStartingTimeout(a.state, now)
+				wasExtBusy := a.state.IsExternallyBusy()
+				res1 := CheckStartingTimeout(a.state, now)
+				res2 := CheckCancellingTimeout(a.state, now)
 				res3 := CheckExternalTurnNoEvidenceTimeout(a.state, now)
-				if len(res1.Events) > 0 {
-					a.appendEventsLocked(res1.Events)
-				}
-				if len(res2.Events) > 0 {
-					a.appendEventsLocked(res2.Events)
-				}
-				if len(res3.Events) > 0 {
-					a.appendEventsLocked(res3.Events)
+				for _, r := range []ReduceResult{res1, res2, res3} {
+					if len(r.Events) > 0 {
+						a.appendEventsLocked(r.Events)
+					}
 				}
 				if res1.QueueDirty || res2.QueueDirty || res3.QueueDirty {
 					_ = k.st.SaveQueueState(a.state.Queue)
 				}
 				a.ensureDequeueScheduledLocked(now)
+				nowExtBusy := a.state.IsExternallyBusy()
+				sid := a.state.Record.SessionID
 				row := BuildSessionRow(a.state)
 				canSend := a.state.Record.Capabilities.SendMessage
 				a.mu.Unlock()
+				if wasExtBusy != nowExtBusy {
+					changedBusy = append(changedBusy, sid)
+				}
 				if res1.DirectoryDirty || res2.DirectoryDirty || res3.DirectoryDirty {
 					k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate || res3.DirectoryImmediate)
 				}
-				if res1.Notification != nil {
-					res1.Notification.NotifID = ids.NewPrefixed("ntf")
-					k.proj.PublishNotification(*res1.Notification)
+				for _, r := range []ReduceResult{res1, res2, res3} {
+					if r.Notification != nil {
+						r.Notification.NotifID = ids.NewPrefixed("ntf")
+						k.proj.PublishNotification(*r.Notification)
+					}
 				}
-				if res3.Notification != nil {
-					res3.Notification.NotifID = ids.NewPrefixed("ntf")
-					k.proj.PublishNotification(*res3.Notification)
-				}
+			}
+			for _, sid := range changedBusy {
+				k.propagateChildBusy(sid)
 			}
 			k.syncHotSessions()
 		}
 	}
 }
 
-// syncHotSessions pushes currently hot native session IDs (attached, ActiveTurn, or open Runs)
-// to every active driver Runtime implementing driver.HotSessionHintSetter (#408, #409).
+// syncHotSessions pushes currently hot native session IDs (attached, non-None Foreground, or ChildrenBusy)
+// to every active driver Runtime implementing driver.HotSessionHintSetter (#408, #409, #459).
 func (k *Kernel) syncHotSessions() {
 	activeRTs := k.accounts.Pool().ListActiveRuntimes()
 	if len(activeRTs) == 0 {
@@ -349,15 +346,7 @@ func (k *Kernel) syncHotSessions() {
 	byAccount := make(map[string][]string, len(activeRTs))
 	for _, a := range list {
 		a.mu.Lock()
-		isHot := a.state.ActiveTurn != nil || len(a.subs) > 0
-		if !isHot {
-			for _, r := range a.state.Runs {
-				if r.State == model.RunStateOpen {
-					isHot = true
-					break
-				}
-			}
-		}
+		isHot := a.state.Foreground.Kind != FGNone || len(a.state.ChildrenBusy) > 0 || len(a.subs) > 0
 		accID := a.state.Record.AccountID
 		nativeID := a.state.Record.NativeID
 		a.mu.Unlock()
@@ -521,6 +510,14 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	case model.FactTopLevelSnapshot:
 		go k.reconcileTopLevelSnapshot(f)
 		return
+	case model.FactRuntimeLost:
+		k.handleAccountScopedFact(f.AccountID, f.AgentID, f, now)
+		return
+	case model.FactActivityObserved:
+		if f.SID == "" && (f.AccountID != "" || f.AgentID != "") {
+			k.handleAccountScopedFact(f.AccountID, f.AgentID, f, now)
+			return
+		}
 	}
 
 	// Session-scoped facts
@@ -557,6 +554,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	}
 
 	actor.mu.Lock()
+	wasExtBusy := actor.state.IsExternallyBusy()
 	res := Reduce(actor.state, fact, now)
 	if len(res.Events) > 0 {
 		actor.appendEventsLocked(res.Events)
@@ -564,7 +562,6 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	if res.QueueDirty {
 		_ = k.st.SaveQueueState(actor.state.Queue)
 	}
-	// #373 P0-3: Always check level-triggered dequeue condition after any fact!
 	actor.ensureDequeueScheduledLocked(now)
 	if apReq, ok := fact.(model.FactApprovalRequested); ok {
 		_ = k.st.UpsertApproval(&apReq.Approval)
@@ -572,10 +569,14 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	if apRes, ok := fact.(model.FactApprovalResolved); ok {
 		_ = k.st.UpsertApproval(&apRes.Approval)
 	}
+	nowExtBusy := actor.state.IsExternallyBusy()
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 
+	if wasExtBusy != nowExtBusy {
+		k.propagateChildBusy(sid)
+	}
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, res.DirectoryImmediate)
 	}
@@ -710,6 +711,17 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.state.Record.Kind = f.Kind
 		recordChanged = true
 	}
+	var linToSave *model.SessionLineage
+	if f.ParentNativeID != "" && f.ParentNativeID != "swarm" && actor.state.Lineage.ParentSessionID != f.ParentNativeID {
+		actor.state.Lineage.SessionID = actor.state.Record.SessionID
+		actor.state.Lineage.ParentSessionID = f.ParentNativeID
+		if f.ParentTitle != "" {
+			actor.state.Lineage.ParentTitle = f.ParentTitle
+		}
+		actor.state.Lineage.Kind = actor.state.Record.Kind
+		linCopy := actor.state.Lineage
+		linToSave = &linCopy
+	}
 	if f.Model != nil && actor.state.Record.ActiveConfig.Model == nil {
 		actor.state.Record.ActiveConfig.Model = f.Model
 		recordChanged = true
@@ -731,7 +743,137 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	if recordChanged {
 		_ = k.st.UpsertSession(&recToSave)
 	}
+	if linToSave != nil {
+		_ = k.st.UpsertSessionLineage(linToSave)
+	}
 	k.proj.UpsertSessionRow(row, canSend, false)
+}
+
+// handleAccountScopedFact fans out an account-level fact (FactRuntimeLost or account-level
+// FactActivityObserved with SID=="") to every actor bound to that account/agent (#459).
+func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.Fact, now int64) {
+	k.mu.RLock()
+	list := make([]*SessionActor, 0, len(k.actors))
+	for _, a := range k.actors {
+		list = append(list, a)
+	}
+	k.mu.RUnlock()
+
+	var changedBusy []string
+	for _, a := range list {
+		a.mu.Lock()
+		match := (accountID != "" && a.state.Record.AccountID == accountID) ||
+			(accountID == "" && agentID != "" && a.state.Record.AgentID == agentID)
+		if !match {
+			a.mu.Unlock()
+			continue
+		}
+		wasExtBusy := a.state.IsExternallyBusy()
+		res := Reduce(a.state, fact, now)
+		if len(res.Events) > 0 {
+			a.appendEventsLocked(res.Events)
+		}
+		if res.QueueDirty {
+			_ = k.st.SaveQueueState(a.state.Queue)
+		}
+		a.ensureDequeueScheduledLocked(now)
+		nowExtBusy := a.state.IsExternallyBusy()
+		sid := a.state.Record.SessionID
+		row := BuildSessionRow(a.state)
+		canSend := a.state.Record.Capabilities.SendMessage
+		a.mu.Unlock()
+		if wasExtBusy != nowExtBusy {
+			changedBusy = append(changedBusy, sid)
+		}
+		if res.DirectoryDirty {
+			k.proj.UpsertSessionRow(row, canSend, res.DirectoryImmediate)
+		}
+		if res.Notification != nil {
+			res.Notification.NotifID = ids.NewPrefixed("ntf")
+			k.proj.PublishNotification(*res.Notification)
+		}
+	}
+	for _, sid := range changedBusy {
+		k.propagateChildBusy(sid)
+	}
+}
+
+// propagateChildBusy recursively updates parent.ChildrenBusy along ParentSessionID up to 5 hops
+// with cycle protection so subagents and grandchildren roll up cleanly to their root session (#459).
+func (k *Kernel) propagateChildBusy(childSID string) {
+	now := k.clk.NowMs()
+	visited := map[string]bool{childSID: true}
+	curSID := childSID
+
+	for hop := 0; hop < 5; hop++ {
+		curActor, ok := k.getActor(curSID)
+		if !ok {
+			return
+		}
+		curActor.mu.Lock()
+		curBusy := curActor.state.IsExternallyBusy()
+		curTitle := effectiveTitle(curActor.state)
+		agentID := curActor.state.Record.AgentID
+		parentRef := strings.TrimSpace(curActor.state.Lineage.ParentSessionID)
+		curActor.mu.Unlock()
+
+		if parentRef == "" || parentRef == "swarm" {
+			return
+		}
+		parentActor, ok := k.getActor(parentRef)
+		if !ok {
+			parentActor, ok = k.findActorByNative(agentID, parentRef)
+		}
+		if !ok {
+			return
+		}
+		parentActor.mu.Lock()
+		parentSID := parentActor.state.Record.SessionID
+		if visited[parentSID] {
+			parentActor.mu.Unlock()
+			return
+		}
+		visited[parentSID] = true
+
+		wasParentBusy := parentActor.state.IsExternallyBusy()
+		if parentActor.state.ChildrenBusy == nil {
+			parentActor.state.ChildrenBusy = make(map[string]string)
+		}
+		changed := false
+		if curBusy {
+			if prev, exists := parentActor.state.ChildrenBusy[curSID]; !exists || prev != curTitle {
+				parentActor.state.ChildrenBusy[curSID] = curTitle
+				changed = true
+			}
+		} else {
+			if _, exists := parentActor.state.ChildrenBusy[curSID]; exists {
+				delete(parentActor.state.ChildrenBusy, curSID)
+				changed = true
+			}
+		}
+		var res ReduceResult
+		if changed {
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+			if !curBusy && len(parentActor.state.ChildrenBusy) == 0 && parentActor.state.Foreground.Kind == FGNone {
+				parentActor.state.SettleUntilMs = now + SettleWindowFor(parentActor.state.Record.Capabilities)
+			}
+			updatePhase(parentActor.state, now, &res)
+			parentActor.ensureDequeueScheduledLocked(now)
+		}
+		nowParentBusy := parentActor.state.IsExternallyBusy()
+		row := BuildSessionRow(parentActor.state)
+		canSend := parentActor.state.Record.Capabilities.SendMessage
+		parentActor.mu.Unlock()
+
+		if changed {
+			k.proj.UpsertSessionRow(row, canSend, true)
+		}
+		if wasParentBusy == nowParentBusy {
+			return
+		}
+		curSID = parentSID
+	}
 }
 
 func (k *Kernel) findActorByNative(agentID, nativeID string) (*SessionActor, bool) {
@@ -967,11 +1109,11 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 			actor.mu.Unlock()
 			return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
 		}
-		if actor.state.ActiveTurn == nil {
+		if actor.state.Foreground.Kind != FGActive || actor.state.Foreground.Provenance != ProvenanceOurs {
 			mode = model.SubmitInputModeAuto
 		} else {
-			nativeTurnID := actor.state.ActiveTurn.NativeTurnID
-			turnID := actor.state.ActiveTurn.TurnID
+			nativeTurnID := actor.state.Foreground.NativeTurnID
+			turnID := actor.state.Foreground.TurnID
 			nativeID := actor.state.Record.NativeID
 			accID := actor.state.Record.AccountID
 			sid := actor.state.Record.SessionID
@@ -1080,27 +1222,23 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 
 	// Immediate dispatch (or INTERRUPT_AND_SEND)
 	var cancelNativeID, cancelTurnID, cancelAccID string
-	if mode == model.SubmitInputModeInterruptAndSend && actor.state.ActiveTurn != nil {
+	if mode == model.SubmitInputModeInterruptAndSend && actor.state.Foreground.Kind != FGNone {
 		cancelNativeID = actor.state.Record.NativeID
-		cancelTurnID = actor.state.ActiveTurn.NativeTurnID
+		cancelTurnID = actor.state.Foreground.NativeTurnID
 		cancelAccID = actor.state.Record.AccountID
 	}
 
 	turnID := ids.NewPrefixed("trn")
 	clientToken := ids.NewPrefixed("ctt")
-	// #377 #2: Reset PendingCloseCount on any open EXTERNAL_TURN run when dispatching a new turn.
-	for _, r := range actor.state.Runs {
-		if r.State == model.RunStateOpen && r.Kind == model.RunKindExternalTurn {
-			r.PendingCloseCount = 0
-		}
-	}
-	actor.state.ActiveTurn = &ActiveTurn{
-		TurnID:             turnID,
-		ClientTurnToken:    clientToken,
-		AccountID:          actor.state.Record.AccountID,
-		Starting:           true,
-		StartedAtMs:        now,
-		StartingDeadlineMs: StartingDeadlineFor(caps, now),
+	actor.state.Foreground = ForegroundSlot{
+		Kind:            FGDispatching,
+		Provenance:      ProvenanceOurs,
+		TurnID:          turnID,
+		ClientTurnToken: clientToken,
+		AccountID:       actor.state.Record.AccountID,
+		StartedAtMs:     now,
+		DeadlineMs:      StartingDeadlineFor(caps, now),
+		Reason:          "正在启动",
 	}
 	if actor.state.AttentionFlags&model.AttentionError != 0 {
 		actor.state.AttentionFlags &^= model.AttentionError
@@ -1121,7 +1259,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 			StartedAtMs: now,
 			UpdatedAtMs: now,
 		}
-		actor.state.ActiveTurn.UserItemID = userItem.ItemID
+		actor.state.Foreground.UserItemID = userItem.ItemID
 		actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
 		actor.state.Items = append(actor.state.Items, userItem)
 		actor.appendEventsLocked([]model.SessionEvent{{
@@ -1178,8 +1316,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		// #400 #5: Explicitly mark userItem as FAILED and append a visible SystemNotice error bubble!
 		actor.mu.Lock()
 		var userItemCopy *model.Item
-		if actor.state.ActiveTurn != nil && actor.state.ActiveTurn.UserItemID != "" {
-			if idx, ok := actor.state.ItemIndex[actor.state.ActiveTurn.UserItemID]; ok {
+		if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.UserItemID != "" {
+			if idx, ok := actor.state.ItemIndex[actor.state.Foreground.UserItemID]; ok {
 				cp := actor.state.Items[idx]
 				cp.Status = model.ItemStatusFailed
 				cp.UpdatedAtMs = now
@@ -1239,17 +1377,12 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		return
 	}
 	actor.mu.Lock()
-	var (
-		promoteDir bool
-		row        model.SessionRow
-		canSend    bool
-	)
-	if actor.state.ActiveTurn != nil && actor.state.ActiveTurn.TurnID == req.TurnID {
-		actor.state.ActiveTurn.NativeTurnID = nativeTurnID
-		actor.state.ActiveTurn.Dispatched = true
-		if actor.state.ActiveTurn.QueueItemID != "" {
-			if removeQueueItemByID(&actor.state.Queue, actor.state.ActiveTurn.QueueItemID) {
-				actor.state.ActiveTurn.QueueItemID = ""
+	if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.TurnID == req.TurnID {
+		actor.state.Foreground.NativeTurnID = nativeTurnID
+		actor.state.Foreground.Dispatched = true
+		if actor.state.Foreground.QueueItemID != "" {
+			if removeQueueItemByID(&actor.state.Queue, actor.state.Foreground.QueueItemID) {
+				actor.state.Foreground.QueueItemID = ""
 				_ = k.st.SaveQueueState(actor.state.Queue)
 				qCopy := actor.state.Queue
 				actor.appendEventsLocked([]model.SessionEvent{{
@@ -1259,27 +1392,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 				}})
 			}
 		}
-		// #432 P0-2: For drivers without TurnLifecycleEvents (e.g. Antigravity), once SendTurn succeeds
-		// immediately transition Starting -> Running (keeping ExtObserved=false) and clear stale AttentionError!
-		if !actor.state.Record.Capabilities.TurnLifecycleEvents {
-			now := k.clk.NowMs()
-			actor.state.ActiveTurn.Starting = false
-			actor.state.ActiveTurn.LastEvidenceMs = now
-			if actor.state.AttentionFlags&model.AttentionError != 0 {
-				actor.state.AttentionFlags &^= model.AttentionError
-				actor.state.AttentionSummary = ""
-			}
-			var r ReduceResult
-			updatePhase(actor.state, now, &r)
-			row = BuildSessionRow(actor.state)
-			canSend = actor.state.Record.Capabilities.SendMessage
-			promoteDir = true
-		}
 	}
 	actor.mu.Unlock()
-	if promoteDir {
-		k.proj.UpsertSessionRow(row, canSend, true)
-	}
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {
@@ -1312,14 +1426,16 @@ func (k *Kernel) tryDequeue(sessionID string) {
 		accID = item.PinnedAccountID
 	}
 
-	actor.state.ActiveTurn = &ActiveTurn{
-		TurnID:             turnID,
-		ClientTurnToken:    clientToken,
-		AccountID:          accID,
-		QueueItemID:        item.ItemID,
-		Starting:           true,
-		StartedAtMs:        now,
-		StartingDeadlineMs: StartingDeadlineFor(actor.state.Record.Capabilities, now),
+	actor.state.Foreground = ForegroundSlot{
+		Kind:            FGDispatching,
+		Provenance:      ProvenanceOurs,
+		TurnID:          turnID,
+		ClientTurnToken: clientToken,
+		AccountID:       accID,
+		QueueItemID:     item.ItemID,
+		StartedAtMs:     now,
+		DeadlineMs:      StartingDeadlineFor(actor.state.Record.Capabilities, now),
+		Reason:          "正在启动",
 	}
 	actor.state.Phase = DerivePhase(actor.state)
 	actor.state.PhaseSinceMs = now
@@ -1672,13 +1788,15 @@ func (k *Kernel) FlushQueueItem(sessionID, itemID string) (string, model.QueueSt
 	actor.state.Queue.Version++
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
-	actor.state.ActiveTurn = &ActiveTurn{
-		TurnID:             turnID,
-		AccountID:          actor.state.Record.AccountID,
-		QueueItemID:        it.ItemID,
-		Starting:           true,
-		StartedAtMs:        now,
-		StartingDeadlineMs: StartingDeadlineFor(actor.state.Record.Capabilities, now),
+	actor.state.Foreground = ForegroundSlot{
+		Kind:        FGDispatching,
+		Provenance:  ProvenanceOurs,
+		TurnID:      turnID,
+		AccountID:   actor.state.Record.AccountID,
+		QueueItemID: it.ItemID,
+		StartedAtMs: now,
+		DeadlineMs:  StartingDeadlineFor(actor.state.Record.Capabilities, now),
+		Reason:      "正在启动",
 	}
 	actor.state.Phase = DerivePhase(actor.state)
 	actor.state.PhaseSinceMs = now
@@ -1825,9 +1943,9 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 
 	// If INTERRUPT while busy, cancel active turn first.
 	var cancelNativeID, cancelTurnID, cancelAccID string
-	if phase != model.SessionPhaseIdle && actor.state.ActiveTurn != nil {
+	if phase != model.SessionPhaseIdle && actor.state.Foreground.Kind != FGNone {
 		cancelNativeID = actor.state.Record.NativeID
-		cancelTurnID = actor.state.ActiveTurn.NativeTurnID
+		cancelTurnID = actor.state.Foreground.NativeTurnID
 		cancelAccID = actor.state.Record.AccountID
 	}
 	actor.mu.Unlock()
@@ -2150,21 +2268,48 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 	if !ok {
 		return false, "", model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	now := k.clk.NowMs()
 	actor.mu.Lock()
 	accID := actor.state.Record.AccountID
 	nativeID := actor.state.Record.NativeID
-	if turnID == "" && actor.state.ActiveTurn != nil {
-		turnID = actor.state.ActiveTurn.NativeTurnID
+	if turnID == "" && actor.state.Foreground.Kind != FGNone {
+		turnID = actor.state.Foreground.NativeTurnID
 	}
+	res := BeginCancel(actor.state, now)
+	row := BuildSessionRow(actor.state)
+	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
+	if res.DirectoryDirty {
+		k.proj.UpsertSessionRow(row, canSend, true)
+	}
+	rollbackCancel := func() {
+		actor.mu.Lock()
+		if actor.state.Foreground.Kind == FGCancelling {
+			if actor.state.Foreground.Saved != nil {
+				actor.state.Foreground = *actor.state.Foreground.Saved
+			} else {
+				actor.state.Foreground = ForegroundSlot{Kind: FGNone}
+			}
+			var r ReduceResult
+			updatePhase(actor.state, k.clk.NowMs(), &r)
+			row = BuildSessionRow(actor.state)
+			canSend = actor.state.Record.Capabilities.SendMessage
+			actor.mu.Unlock()
+			k.proj.UpsertSessionRow(row, canSend, true)
+			return
+		}
+		actor.mu.Unlock()
+	}
 	rt, err := k.accounts.AcquireRuntime(ctx, accID)
 	if err != nil {
+		rollbackCancel()
 		return false, err.Error(), err
 	}
 	if err := rt.CancelTurn(ctx, nativeID, turnID); err != nil {
+		rollbackCancel()
 		return false, err.Error(), err
 	}
-	return true, "已发送中断信号", nil
+	return true, "已发送停止信号", nil
 }
 
 func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision, deviceID string) (model.Approval, bool, uint64, error) {

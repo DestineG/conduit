@@ -8,20 +8,30 @@ import "conduit/v3/account.proto";
 import "conduit/v3/control.proto";
 
 // SessionPhase is a pure kernel-derived lifecycle state:
-//   f(active_turn, open_runs, pending_approvals, pending_input_count, account_block).
-// Priority: BLOCKED > WAITING_APPROVAL (pending_approval_count>0) > WAITING_INPUT
-// (pending_input_count>0, e.g. Codex requestUserInput / user question) > STARTING >
-// RUNNING > RUNNING_BACKGROUND > IDLE.
+//   f(foreground_slot, children_busy, pending_approvals, pending_input_count, account_block).
+// Priority: BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
 // Drivers MUST NEVER write SessionPhase directly. ERROR is an orthogonal AttentionFlag, not a phase.
 enum SessionPhase {
   SESSION_PHASE_UNSPECIFIED = 0;
   SESSION_PHASE_IDLE = 1;
   SESSION_PHASE_STARTING = 2;
   SESSION_PHASE_RUNNING = 3;
+  // Deprecated in v3.1 (retained for wire compatibility; gateway emits RUNNING + active_children).
   SESSION_PHASE_RUNNING_BACKGROUND = 4;
   SESSION_PHASE_WAITING_APPROVAL = 5;
   SESSION_PHASE_WAITING_INPUT = 6;
   SESSION_PHASE_BLOCKED = 7;
+  SESSION_PHASE_CANCELLING = 8;
+  SESSION_PHASE_UNKNOWN = 9;
+}
+
+// SessionActionFlag defines bitmask values carried in SessionRow.action_mask,
+// computed authoritatively by the gateway so clients never derive button actions from SessionPhase.
+enum SessionActionFlag {
+  SESSION_ACTION_FLAG_UNSPECIFIED = 0;
+  SESSION_ACTION_FLAG_INTERRUPT = 1;
+  SESSION_ACTION_FLAG_STEER = 2;
+  SESSION_ACTION_FLAG_SEND_NOW = 4;
 }
 
 // AttentionFlag defines bitmask values carried in SessionRow.attention_flags,
@@ -269,6 +279,10 @@ message SessionRow {
   // Updated ONLY on turn boundaries or new user-visible Items (1s coalesced; NEVER per ItemDelta).
   int64 updated_at_ms = 31;
   int32 pending_input_count = 32;
+  // Static human-readable provenance of current phase (no ticking seconds; e.g. "正在回复", "子代理 architect 工作中").
+  string phase_reason = 33;
+  // Bitmask of SessionActionFlag values currently permitted on this session.
+  uint32 action_mask = 34;
 }
 
 // SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,

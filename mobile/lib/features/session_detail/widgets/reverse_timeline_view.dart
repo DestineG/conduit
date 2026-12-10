@@ -113,7 +113,8 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
     final showActivityBar = row != null &&
         (row.phase == SessionPhase.SESSION_PHASE_STARTING ||
             row.phase == SessionPhase.SESSION_PHASE_RUNNING ||
-            row.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND);
+            row.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND ||
+            row.phase == SessionPhase.SESSION_PHASE_CANCELLING);
     final hasSwarmEntry = detail != null &&
         (detail.collaboration.hasSubagentGraph ||
             (row?.activeChildren ?? 0) > 0 ||
@@ -165,18 +166,26 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
       reverse: true,
       shrinkWrap: useTopAlignedShortLayout,
       slivers: [
-        // Visual bottom (offset 0.0): live running activity bar
+        // Visual bottom (offset 0.0): slim 24dp borderless live activity strip
         if (showActivityBar)
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 18),
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
             sliver: SliverToBoxAdapter(
               child: LiveActivityBar(
                 key: const Key('live_activity_bar'),
                 activityLabel: row.phaseLabel,
+                phaseReason: row.phaseReason,
                 startedAtMs: row.phaseSinceMs.toInt(),
                 nowMsProvider: widget.nowMsProvider,
                 onTap: hasSwarmEntry ? widget.onOpenSwarm : null,
                 actionHint: hasSwarmEntry ? '查看协作 ›' : null,
+                accentColor: row.phase == SessionPhase.SESSION_PHASE_CANCELLING
+                    ? ConduitColors.amber
+                    : (row.activeChildren > 0
+                        ? ConduitColors.cyan
+                        : ConduitColors.emerald),
+                isSubagentOnly: row.activeChildren > 0 &&
+                    row.phaseLabel.contains('子代理'),
               ),
             ),
           ),

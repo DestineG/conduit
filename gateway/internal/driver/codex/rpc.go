@@ -46,11 +46,21 @@ type RPCClient struct {
 	pendingMu sync.Mutex
 	pending   map[string]chan rpcEnvelope
 
-	onNotification  NotificationHandler
-	onServerRequest ServerRequestHandler
+	onNotification   NotificationHandler
+	onServerRequest  ServerRequestHandler
+	onUnexpectedExit func(error)
+	exitMu           sync.Mutex
+	closedByCaller   atomic.Bool
+	exitOnce         sync.Once
 
 	done      chan struct{}
 	closeOnce sync.Once
+}
+
+func (c *RPCClient) SetOnUnexpectedExit(fn func(error)) {
+	c.exitMu.Lock()
+	c.onUnexpectedExit = fn
+	c.exitMu.Unlock()
 }
 
 func NewRPCClientFromStreams(stdin io.WriteCloser, stdout io.Reader, onNotif NotificationHandler, onReq ServerRequestHandler) *RPCClient {
@@ -92,8 +102,11 @@ func StartStdioAppServer(ctx context.Context, binary, codexHome string, extraEnv
 	c := NewRPCClientFromStreams(p.Stdin(), p.Stdout(), onNotif, onReq)
 	c.proc = p
 	go func() {
-		_ = p.Wait()
-		c.Close()
+		waitErr := p.Wait()
+		_ = c.closeInternal()
+		if !c.closedByCaller.Load() {
+			c.notifyUnexpectedExit(waitErr)
+		}
 	}()
 	return c, nil
 }
@@ -101,6 +114,11 @@ func StartStdioAppServer(ctx context.Context, binary, codexHome string, extraEnv
 func (c *RPCClient) Done() <-chan struct{} { return c.done }
 
 func (c *RPCClient) Close() error {
+	c.closedByCaller.Store(true)
+	return c.closeInternal()
+}
+
+func (c *RPCClient) closeInternal() error {
 	c.closeOnce.Do(func() {
 		close(c.done)
 		if c.proc != nil {
@@ -198,8 +216,25 @@ func (c *RPCClient) Respond(id json.RawMessage, result any, rpcErr *RPCError) er
 	return c.writeJSON(resp)
 }
 
+func (c *RPCClient) notifyUnexpectedExit(err error) {
+	c.exitOnce.Do(func() {
+		c.exitMu.Lock()
+		fn := c.onUnexpectedExit
+		c.exitMu.Unlock()
+		if fn != nil {
+			fn(err)
+		}
+	})
+}
+
 func (c *RPCClient) readLoop() {
-	defer c.Close()
+	var readErr error
+	defer func() {
+		_ = c.closeInternal()
+		if !c.closedByCaller.Load() {
+			c.notifyUnexpectedExit(readErr)
+		}
+	}()
 	reader := bufio.NewReaderSize(c.stdout, 256*1024)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -213,6 +248,7 @@ func (c *RPCClient) readLoop() {
 			}
 		}
 		if err != nil {
+			readErr = err
 			return
 		}
 	}

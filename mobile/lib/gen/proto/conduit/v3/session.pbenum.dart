@@ -15,10 +15,8 @@ import 'dart:core' as $core;
 import 'package:protobuf/protobuf.dart' as $pb;
 
 /// SessionPhase is a pure kernel-derived lifecycle state:
-///   f(active_turn, open_runs, pending_approvals, pending_input_count, account_block).
-/// Priority: BLOCKED > WAITING_APPROVAL (pending_approval_count>0) > WAITING_INPUT
-/// (pending_input_count>0, e.g. Codex requestUserInput / user question) > STARTING >
-/// RUNNING > RUNNING_BACKGROUND > IDLE.
+///   f(foreground_slot, children_busy, pending_approvals, pending_input_count, account_block).
+/// Priority: BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
 /// Drivers MUST NEVER write SessionPhase directly. ERROR is an orthogonal AttentionFlag, not a phase.
 class SessionPhase extends $pb.ProtobufEnum {
   static const SessionPhase SESSION_PHASE_UNSPECIFIED =
@@ -29,6 +27,8 @@ class SessionPhase extends $pb.ProtobufEnum {
       SessionPhase._(2, _omitEnumNames ? '' : 'SESSION_PHASE_STARTING');
   static const SessionPhase SESSION_PHASE_RUNNING =
       SessionPhase._(3, _omitEnumNames ? '' : 'SESSION_PHASE_RUNNING');
+
+  /// Deprecated in v3.1 (retained for wire compatibility; gateway emits RUNNING + active_children).
   static const SessionPhase SESSION_PHASE_RUNNING_BACKGROUND = SessionPhase._(
       4, _omitEnumNames ? '' : 'SESSION_PHASE_RUNNING_BACKGROUND');
   static const SessionPhase SESSION_PHASE_WAITING_APPROVAL =
@@ -37,6 +37,10 @@ class SessionPhase extends $pb.ProtobufEnum {
       SessionPhase._(6, _omitEnumNames ? '' : 'SESSION_PHASE_WAITING_INPUT');
   static const SessionPhase SESSION_PHASE_BLOCKED =
       SessionPhase._(7, _omitEnumNames ? '' : 'SESSION_PHASE_BLOCKED');
+  static const SessionPhase SESSION_PHASE_CANCELLING =
+      SessionPhase._(8, _omitEnumNames ? '' : 'SESSION_PHASE_CANCELLING');
+  static const SessionPhase SESSION_PHASE_UNKNOWN =
+      SessionPhase._(9, _omitEnumNames ? '' : 'SESSION_PHASE_UNKNOWN');
 
   static const $core.List<SessionPhase> values = <SessionPhase>[
     SESSION_PHASE_UNSPECIFIED,
@@ -47,14 +51,46 @@ class SessionPhase extends $pb.ProtobufEnum {
     SESSION_PHASE_WAITING_APPROVAL,
     SESSION_PHASE_WAITING_INPUT,
     SESSION_PHASE_BLOCKED,
+    SESSION_PHASE_CANCELLING,
+    SESSION_PHASE_UNKNOWN,
   ];
 
   static final $core.List<SessionPhase?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 7);
+      $pb.ProtobufEnum.$_initByValueList(values, 9);
   static SessionPhase? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
   const SessionPhase._(super.value, super.name);
+}
+
+/// SessionActionFlag defines bitmask values carried in SessionRow.action_mask,
+/// computed authoritatively by the gateway so clients never derive button actions from SessionPhase.
+class SessionActionFlag extends $pb.ProtobufEnum {
+  static const SessionActionFlag SESSION_ACTION_FLAG_UNSPECIFIED =
+      SessionActionFlag._(
+          0, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_UNSPECIFIED');
+  static const SessionActionFlag SESSION_ACTION_FLAG_INTERRUPT =
+      SessionActionFlag._(
+          1, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_INTERRUPT');
+  static const SessionActionFlag SESSION_ACTION_FLAG_STEER =
+      SessionActionFlag._(2, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_STEER');
+  static const SessionActionFlag SESSION_ACTION_FLAG_SEND_NOW =
+      SessionActionFlag._(
+          4, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_SEND_NOW');
+
+  static const $core.List<SessionActionFlag> values = <SessionActionFlag>[
+    SESSION_ACTION_FLAG_UNSPECIFIED,
+    SESSION_ACTION_FLAG_INTERRUPT,
+    SESSION_ACTION_FLAG_STEER,
+    SESSION_ACTION_FLAG_SEND_NOW,
+  ];
+
+  static final $core.List<SessionActionFlag?> _byValue =
+      $pb.ProtobufEnum.$_initByValueList(values, 4);
+  static SessionActionFlag? valueOf($core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const SessionActionFlag._(super.value, super.name);
 }
 
 /// AttentionFlag defines bitmask values carried in SessionRow.attention_flags,

@@ -222,10 +222,7 @@ func (a *SessionActor) SnapshotLocked(nowMs int64) model.SessionSnapshot {
 
 func (a *SessionActor) DetailLocked() model.SessionDetail {
 	row := BuildSessionRow(a.state)
-	runs := make([]model.RunInfo, 0, len(a.state.Runs))
-	for _, r := range a.state.Runs {
-		runs = append(runs, *r)
-	}
+	runs := DeriveRunsFromChildrenBusy(a.state)
 	return model.SessionDetail{
 		Row:                     row,
 		NativeID:                a.state.Record.NativeID,

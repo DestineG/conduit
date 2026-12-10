@@ -846,13 +846,10 @@ class _SessionRowCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: meta.color,
-                    shape: BoxShape.circle,
-                  ),
+                SessionPhaseDot(
+                  phase: row.phase,
+                  color: meta.color,
+                  size: 8,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -896,6 +893,16 @@ class _SessionRowCard extends StatelessWidget {
                   label: row.phaseLabel.isNotEmpty ? row.phaseLabel : meta.label,
                   color: meta.color,
                 ),
+                if (row.phaseReason.isNotEmpty)
+                  Text(
+                    row.phaseReason,
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      color: ConduitColors.textSecondary,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 if (row.pendingApprovalCount > 0)
                   _MiniBadge(
                     label: '待审批 ${row.pendingApprovalCount}',
@@ -1131,9 +1138,12 @@ class _ArchivedBanner extends StatelessWidget {
     case SessionPhase.SESSION_PHASE_STARTING:
       return (label: '启动中', color: ConduitColors.cyan);
     case SessionPhase.SESSION_PHASE_RUNNING:
-      return (label: '运行中', color: ConduitColors.cyan);
     case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
-      return (label: '后台运行中', color: ConduitColors.cyan);
+      return (label: '运行中', color: ConduitColors.cyan);
+    case SessionPhase.SESSION_PHASE_CANCELLING:
+      return (label: '正在停止…', color: ConduitColors.amber);
+    case SessionPhase.SESSION_PHASE_UNKNOWN:
+      return (label: '未同步', color: ConduitColors.textMuted);
     case SessionPhase.SESSION_PHASE_IDLE:
     default:
       if ((attentionFlags & AttentionFlag.ATTENTION_FLAG_ERROR.value) != 0) {

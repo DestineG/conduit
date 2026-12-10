@@ -169,3 +169,42 @@ func TestRuntimePoolUsesPoolCtxAndProtectsResidentSlots(t *testing.T) {
 		t.Fatalf("expected poolCtx cancelled on Pool.Close()")
 	}
 }
+
+type poolTestReleaserDriver struct{ poolTestDriver }
+
+func (poolTestReleaserDriver) ID() string { return "releaser" }
+func (poolTestReleaserDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver.Runtime, error) {
+	return &poolTestReleaserRuntime{poolTestRuntime: poolTestRuntime{id: env.AccountID}}, nil
+}
+
+type poolTestReleaserRuntime struct {
+	poolTestRuntime
+	released int
+}
+
+func (r *poolTestReleaserRuntime) ReleaseIdle() error {
+	r.released++
+	return nil
+}
+
+func TestRuntimePoolIdleReleaserKeepsSlotAlive(t *testing.T) {
+	// #466 P1-3: Runtimes implementing driver.IdleReleaser (e.g. Codex) have ReleaseIdle()
+	// called on idle reap without Stop() or slot eviction so background rollout tailing survives!
+	p := NewRuntimePool(2, 10*time.Millisecond, nil)
+	defer p.Close()
+	p.RegisterDriver(poolTestReleaserDriver{})
+
+	rtIface, err := p.Acquire(context.Background(), driver.AccountEnv{AccountID: "cdx/1", AgentID: "releaser"})
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	rt := rtIface.(*poolTestReleaserRuntime)
+
+	time.Sleep(20 * time.Millisecond)
+	p.reapIdle()
+
+	if rt.released != 1 || rt.stopped || !p.IsActive("cdx/1") {
+		t.Fatalf("P1-3 VIOLATION: expected ReleaseIdle()=1, stopped=false, IsActive=true; got released=%d stopped=%v active=%v",
+			rt.released, rt.stopped, p.IsActive("cdx/1"))
+	}
+}

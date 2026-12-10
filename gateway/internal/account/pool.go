@@ -272,14 +272,24 @@ func (p *RuntimePool) reapLoop() {
 func (p *RuntimePool) reapIdle() {
 	cutoff := time.Now().Add(-p.idleTTL)
 	var victims []driver.Runtime
+	var releasers []driver.IdleReleaser
 	p.mu.Lock()
 	for k, sl := range p.slots {
 		if !sl.resident && sl.activeOps == 0 && (p.busyChecker == nil || !p.busyChecker(k)) && sl.lastUsed.Before(cutoff) {
+			if rel, ok := sl.rt.(driver.IdleReleaser); ok {
+				// #466 P1-3: Release subprocess only; keep Runtime & rollout poller alive.
+				releasers = append(releasers, rel)
+				sl.lastUsed = time.Now()
+				continue
+			}
 			victims = append(victims, sl.rt)
 			delete(p.slots, k)
 		}
 	}
 	p.mu.Unlock()
+	for _, rel := range releasers {
+		_ = rel.ReleaseIdle()
+	}
 	for _, rt := range victims {
 		if rt != nil {
 			_ = rt.Stop()

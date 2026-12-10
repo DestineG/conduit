@@ -1301,6 +1301,8 @@ class SessionRow extends $pb.GeneratedMessage {
     $fixnum.Int64? createdAtMs,
     $fixnum.Int64? updatedAtMs,
     $core.int? pendingInputCount,
+    $core.String? phaseReason,
+    $core.int? actionMask,
   }) {
     final result = SessionRow._();
     if (sessionId != null) result.sessionId = sessionId;
@@ -1336,6 +1338,8 @@ class SessionRow extends $pb.GeneratedMessage {
     if (createdAtMs != null) result.createdAtMs = createdAtMs;
     if (updatedAtMs != null) result.updatedAtMs = updatedAtMs;
     if (pendingInputCount != null) result.pendingInputCount = pendingInputCount;
+    if (phaseReason != null) result.phaseReason = phaseReason;
+    if (actionMask != null) result.actionMask = actionMask;
     return result;
   }
 
@@ -1389,6 +1393,9 @@ class SessionRow extends $pb.GeneratedMessage {
     ..aInt64(30, _omitFieldNames ? '' : 'createdAtMs')
     ..aInt64(31, _omitFieldNames ? '' : 'updatedAtMs')
     ..aI(32, _omitFieldNames ? '' : 'pendingInputCount')
+    ..aOS(33, _omitFieldNames ? '' : 'phaseReason')
+    ..aI(34, _omitFieldNames ? '' : 'actionMask',
+        fieldType: $pb.PbFieldType.OU3)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1699,6 +1706,26 @@ class SessionRow extends $pb.GeneratedMessage {
   $core.bool hasPendingInputCount() => $_has(31);
   @$pb.TagNumber(32)
   void clearPendingInputCount() => $_clearField(32);
+
+  /// Static human-readable provenance of current phase (no ticking seconds; e.g. "正在回复", "子代理 architect 工作中").
+  @$pb.TagNumber(33)
+  $core.String get phaseReason => $_getSZ(32);
+  @$pb.TagNumber(33)
+  set phaseReason($core.String value) => $_setString(32, value);
+  @$pb.TagNumber(33)
+  $core.bool hasPhaseReason() => $_has(32);
+  @$pb.TagNumber(33)
+  void clearPhaseReason() => $_clearField(33);
+
+  /// Bitmask of SessionActionFlag values currently permitted on this session.
+  @$pb.TagNumber(34)
+  $core.int get actionMask => $_getIZ(33);
+  @$pb.TagNumber(34)
+  set actionMask($core.int value) => $_setUnsignedInt32(33, value);
+  @$pb.TagNumber(34)
+  $core.bool hasActionMask() => $_has(33);
+  @$pb.TagNumber(34)
+  void clearActionMask() => $_clearField(34);
 }
 
 /// SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,

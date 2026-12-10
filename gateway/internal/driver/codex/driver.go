@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -106,6 +107,10 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		loginSessions:    make(map[string]*codexLoginSession),
 		threadToSession:  make(map[string]string),
 		threadModels:     make(map[string]string),
+		activeRPCTurns:   make(map[string]bool),
+		hotSessions:      make(map[string]bool),
+		rolloutOffsets:   make(map[string]int64),
+		stopCh:           make(chan struct{}),
 	}, nil
 }
 
@@ -214,7 +219,24 @@ type Runtime struct {
 	loginSessions    map[string]*codexLoginSession
 	threadToSession  map[string]string
 	threadModels     map[string]string
+	activeRPCTurns   map[string]bool
+	hotSessions      map[string]bool
+	rolloutOffsets   map[string]int64
+	stopCh           chan struct{}
 	stopped          bool
+}
+
+// SetHotSessions accepts kernel hot-session native thread IDs for desktop rollout tailing (#459 M5).
+func (r *Runtime) SetHotSessions(nativeIDs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := make(map[string]bool, len(nativeIDs))
+	for _, id := range nativeIDs {
+		if id != "" {
+			next[id] = true
+		}
+	}
+	r.hotSessions = next
 }
 
 func (r *Runtime) AccountID() string { return r.env.AccountID }
@@ -225,7 +247,107 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.sink = sink
 	r.stopped = false
 	r.mu.Unlock()
+	// #459 M5: Start lightweight 2s rollout tailer to observe desktop-initiated Codex turns.
+	go r.rolloutPollLoop(ctx)
 	return r.ensureRPC(ctx)
+}
+
+func (r *Runtime) rolloutPollLoop(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+			r.rolloutPollOnce()
+		}
+	}
+}
+
+func (r *Runtime) rolloutPollOnce() {
+	r.mu.Lock()
+	sink := r.sink
+	hot := make(map[string]bool, len(r.hotSessions))
+	for id := range r.hotSessions {
+		hot[id] = true
+	}
+	r.mu.Unlock()
+	if sink == nil || r.homeDir == "" {
+		return
+	}
+	cutoffMs := time.Now().Add(-15 * time.Minute).UnixMilli()
+	metas := ScanRolloutFiles(r.homeDir, 30)
+	for _, m := range metas {
+		if m.ThreadID == "" || m.Path == "" {
+			continue
+		}
+		if !hot[m.ThreadID] && m.UpdatedAtMs < cutoffMs {
+			continue
+		}
+		info, err := os.Stat(m.Path)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		r.mu.Lock()
+		inRPC := r.activeRPCTurns[m.ThreadID]
+		off, init := r.rolloutOffsets[m.ThreadID]
+		if !init {
+			r.rolloutOffsets[m.ThreadID] = info.Size()
+			r.mu.Unlock()
+			// #466 P1-2: On first encounter of a rollout file (e.g. gateway started mid-desktop-turn),
+			// scan the last 256 KiB to derive current level state (Busy if task_started && mtime <= 10m).
+			if !inRPC && ScanRolloutTailActivity(m.Path, time.Now()) == model.ActivityBusy {
+				sink(model.FactActivityObserved{
+					FactMeta:      model.FactMeta{SID: r.resolveSessionID(m.ThreadID), TsMs: time.Now().UnixMilli()},
+					AgentID:       AgentID,
+					AccountID:     r.env.AccountID,
+					SourceQuality: model.ActivityQualityLifecycle,
+					State:         model.ActivityBusy,
+					Reason:        "桌面端运行中",
+				})
+			}
+			continue
+		}
+		if inRPC {
+			// #459 M5: Ignore rollout task events & items while our own RPC turn is active on this thread!
+			r.rolloutOffsets[m.ThreadID] = info.Size()
+			r.mu.Unlock()
+			continue
+		}
+		r.mu.Unlock()
+
+		if info.Size() <= off {
+			// #466 P1-2: If hot thread has not written to rollout for >10m, emit Idle so crashed desktop turns clear!
+			if hot[m.ThreadID] && time.Since(info.ModTime()) > 10*time.Minute {
+				sink(model.FactActivityObserved{
+					FactMeta:      model.FactMeta{SID: r.resolveSessionID(m.ThreadID), TsMs: time.Now().UnixMilli()},
+					AgentID:       AgentID,
+					AccountID:     r.env.AccountID,
+					SourceQuality: model.ActivityQualityLifecycle,
+					State:         model.ActivityIdle,
+				})
+			}
+			continue
+		}
+		sid := r.resolveSessionID(m.ThreadID)
+		act, items, newOff := TailRolloutFromOffset(m.Path, sid, m.ThreadID, off)
+		if newOff != off {
+			r.mu.Lock()
+			r.rolloutOffsets[m.ThreadID] = newOff
+			r.mu.Unlock()
+		}
+		now := time.Now().UnixMilli()
+		for _, it := range items {
+			sink(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+		}
+		if act != nil {
+			act.AccountID = r.env.AccountID
+			sink(*act)
+		}
+	}
 }
 
 func (r *Runtime) ensureRPC(callerCtx context.Context) error {
@@ -277,6 +399,27 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 	}
 	_ = rpc.Notify("initialized", map[string]any{})
 
+	// #459 M4: Register unexpected process exit callback to emit FactRuntimeLost!
+	rpc.SetOnUnexpectedExit(func(exitErr error) {
+		r.mu.Lock()
+		if r.rpc == rpc {
+			r.rpc = nil
+		}
+		for k := range r.activeRPCTurns {
+			delete(r.activeRPCTurns, k)
+		}
+		stopped := r.stopped
+		r.mu.Unlock()
+		if !stopped {
+			r.emitFact(model.FactRuntimeLost{
+				FactMeta:  model.FactMeta{TsMs: time.Now().UnixMilli()},
+				AgentID:   AgentID,
+				AccountID: r.env.AccountID,
+				Reason:    "Codex 进程意外退出",
+			})
+		}
+	})
+
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -300,9 +443,27 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 	return nil
 }
 
+// ReleaseIdle closes only the codex app-server subprocess on pool idle reap while keeping
+// the Runtime and its lightweight rollout poller alive (#466 P1-3).
+func (r *Runtime) ReleaseIdle() error {
+	r.mu.Lock()
+	rpc := r.rpc
+	r.rpc = nil
+	r.mu.Unlock()
+	if rpc != nil {
+		return rpc.Close()
+	}
+	return nil
+}
+
 func (r *Runtime) Stop() error {
 	r.mu.Lock()
-	r.stopped = true
+	if !r.stopped {
+		r.stopped = true
+		if r.stopCh != nil {
+			close(r.stopCh)
+		}
+	}
 	rpc := r.rpc
 	r.rpc = nil
 	r.mu.Unlock()
@@ -484,6 +645,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	}
 	r.mu.Lock()
 	r.threadToSession[req.NativeID] = req.SessionID
+	// #466 P2: Mark activeRPCTurns BEFORE turn/start to prevent rollout tail from duplicating items
+	// between SendTurn and turn/started!
+	r.activeRPCTurns[req.NativeID] = true
 	if req.Config.Model != nil && req.Config.Model.ModelID != "" {
 		r.threadModels[req.NativeID] = req.Config.Model.ModelID
 	}
@@ -521,6 +685,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		TurnID string `json:"turnId"`
 	}
 	if err := r.rpc.Call(ctx, "turn/start", params, &resp); err != nil {
+		r.mu.Lock()
+		delete(r.activeRPCTurns, req.NativeID)
+		r.mu.Unlock()
 		return "", classifyCodexError(err)
 	}
 	nativeTurnID := firstNonEmpty(resp.Turn.ID, resp.TurnID)
@@ -951,6 +1118,9 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			} `json:"turn"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.mu.Lock()
+			r.activeRPCTurns[p.ThreadID] = true
+			r.mu.Unlock()
 			r.emitFact(model.FactTurnStarted{
 				FactMeta:     model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
 				TurnID:       p.Turn.ID,
@@ -970,6 +1140,9 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			} `json:"turn"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.mu.Lock()
+			delete(r.activeRPCTurns, p.ThreadID)
+			r.mu.Unlock()
 			outcome := "completed"
 			errMsg := ""
 			errClass := ""

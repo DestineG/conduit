@@ -26,6 +26,7 @@ Future<ModelSelection?> showModelPickerSheet({
   List<QuotaWindow> quotaWindows = const [],
   bool readOnly = false,
   String readOnlyReason = '',
+  String footerNote = '',
   Future<void> Function(ModelSelection selection)? onApply,
   Future<ControlCatalog?> Function()? onRefreshCatalog,
 }) async {
@@ -91,6 +92,7 @@ Future<ModelSelection?> showModelPickerSheet({
         localTelemetryQuotas: localTelemetryQuotas,
         readOnly: readOnly,
         readOnlyReason: readOnlyReason,
+        footerNote: footerNote,
         onApply: onApply,
         onRefreshCatalog: onRefreshCatalog,
         onClose: (selection) => Navigator.of(sheetCtx).pop(selection),
@@ -131,6 +133,7 @@ class _ModelPickerSheetBody extends StatefulWidget {
     required this.localTelemetryQuotas,
     required this.readOnly,
     required this.readOnlyReason,
+    required this.footerNote,
     required this.onApply,
     required this.onRefreshCatalog,
     required this.onClose,
@@ -145,6 +148,7 @@ class _ModelPickerSheetBody extends StatefulWidget {
   final List<QuotaWindow> localTelemetryQuotas;
   final bool readOnly;
   final String readOnlyReason;
+  final String footerNote;
   final Future<void> Function(ModelSelection selection)? onApply;
   final Future<ControlCatalog?> Function()? onRefreshCatalog;
   final ValueChanged<ModelSelection?> onClose;
@@ -494,6 +498,29 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
                       ],
                     ),
                   ),
+                ),
+              ],
+              if (widget.footerNote.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.info_outline_rounded,
+                      size: 13,
+                      color: ConduitColors.textMuted,
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        widget.footerNote,
+                        key: const Key('model_picker_footer_note'),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: ConduitColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ],

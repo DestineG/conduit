@@ -191,6 +191,57 @@ void main() {
     scope.dispose();
   });
 
+  testWidgets('SessionsPage renders UNKNOWN dashed dot + phaseReason and CANCELLING badge', (WidgetTester tester) async {
+    final scope = _createTestScope();
+    scope.directory.applySnapshot(
+      DirectorySnapshot(
+        hostEpoch: 'e1',
+        rev: Int64(2),
+        sessions: [
+          SessionRow(
+            sessionId: 's_unk',
+            agentId: 'a1',
+            title: 'Disconnected Desktop Task',
+            phase: SessionPhase.SESSION_PHASE_UNKNOWN,
+            phaseLabel: '未同步',
+            phaseReason: '桌面端未连接',
+            section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
+            visibleInMain: true,
+            sortKey: '001',
+          ),
+          SessionRow(
+            sessionId: 's_can',
+            agentId: 'a1',
+            title: 'Stopping Task',
+            phase: SessionPhase.SESSION_PHASE_CANCELLING,
+            phaseLabel: '正在停止…',
+            phaseReason: '已发送停止信号',
+            section: DirectorySection.DIRECTORY_SECTION_ATTENTION,
+            visibleInMain: true,
+            sortKey: '002',
+          ),
+        ],
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: SessionsPage(scope: scope, onOpenPairing: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('phase_dot_unknown')), findsOneWidget);
+    expect(find.text('未同步'), findsOneWidget);
+    expect(find.text('桌面端未连接'), findsOneWidget);
+    expect(find.text('正在停止…'), findsOneWidget);
+    expect(find.text('已发送停止信号'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    scope.dispose();
+  });
+
   testWidgets('AccountsPage & showAccountSwitchSheet render multi-account quota bars and switch timing options', (WidgetTester tester) async {
     final scope = _createTestScope();
     scope.agents.applySnapshot([

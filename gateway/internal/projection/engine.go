@@ -149,9 +149,12 @@ func ComputeSection(row *model.SessionRow, canSend bool) {
 		row.Kind == model.SessionKindSubagent ||
 		row.Kind == model.SessionKindBranch
 	needsDirectHuman := row.PendingApprovalCount > 0 || row.PendingInputCount > 0
-	isAttention := row.Phase.IsBusy() ||
-		row.Phase == model.SessionPhaseRunningBackground ||
-		row.AttentionFlags != model.AttentionNone ||
+	// #459: SESSION_PHASE_UNKNOWN is NEVER promoted to DIRECTORY_SECTION_ATTENTION
+	// so LS disconnect does not flood the top ⚡ Running section!
+	isAttention := (row.Phase != model.SessionPhaseUnknown &&
+		(row.Phase.IsBusy() ||
+			row.Phase == model.SessionPhaseRunningBackground ||
+			row.AttentionFlags != model.AttentionNone)) ||
 		needsDirectHuman
 
 	switch {

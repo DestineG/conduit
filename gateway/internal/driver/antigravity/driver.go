@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,16 +19,12 @@ import (
 )
 
 const (
-	AgentID                = "antigravity"
+	AgentID                 = "antigravity"
 	DefaultApprovalTimeout  = 5 * time.Minute
-	ExternalTurnLeaseMs     = 25_000
-	SubagentLeaseMs         = 35_000
-	BackgroundRunLeaseMs    = 10 * 60 * 1000
-	PollInterval           = 2 * time.Second
+	PollInterval            = 2 * time.Second
 	FullListInterval        = 60 * time.Second
 	HotMtimeWindow          = 15 * time.Minute
 	SwarmHotMtimeWindow     = 2 * time.Hour
-	GenericMaxStaleAge      = 30 * time.Minute
 	ModelHydrateMtimeWindow = 7 * 24 * time.Hour
 )
 
@@ -146,11 +141,7 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		stopCh:            make(chan struct{}),
 		transcriptOffsets: make(map[string]int64),
 		seenArtifacts:     make(map[string]bool),
-		activeGenericRuns: make(map[string]bool),
-		extTurnActive:     make(map[string]bool),
 		hotSessions:       make(map[string]bool),
-		genericCache:      make(map[string]genericCacheEntry),
-		seenSwarmLineage:  make(map[string]bool),
 	}
 	d.hookMu.Lock()
 	d.activeRuntime = rt
@@ -421,10 +412,15 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 		if title == "" {
 			title = c.ID
 		}
+		parentNat := strings.TrimSpace(c.Metadata.ParentConversationID)
+		if strings.EqualFold(parentNat, "swarm") {
+			// #459: Treat LS parent="swarm" as parentless; real parent is bound via members.json T3 topology.
+			parentNat = ""
+		}
 		kind := model.SessionKindUser
 		if c.FallbackKind != model.SessionKindUnspecified {
 			kind = c.FallbackKind
-		} else if c.Metadata.ParentConversationID != "" {
+		} else if parentNat != "" {
 			kind = model.SessionKindSubagent
 		} else if strings.HasPrefix(title, "@[Quote]") {
 			kind = model.SessionKindBranch
@@ -482,7 +478,7 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 			AuthorizedRoots:      authRoots,
 			Origin:               model.SessionOriginAttached,
 			Kind:                 kind,
-			ParentNativeID:       c.Metadata.ParentConversationID,
+			ParentNativeID:       parentNat,
 			Model:                activeModel,
 			Capabilities:         &caps,
 			CreatedAtMs:          createdMs,
@@ -506,13 +502,6 @@ func CanonicalSessionID(convID string) string {
 	return "agy:" + clean
 }
 
-type genericCacheEntry struct {
-	size    int64
-	mtimeNs int64
-	running []int
-	closed  []int
-}
-
 type Runtime struct {
 	driver *Driver
 	env    driver.AccountEnv
@@ -526,12 +515,9 @@ type Runtime struct {
 	stopped           bool
 	transcriptOffsets map[string]int64
 	seenArtifacts     map[string]bool
-	activeGenericRuns map[string]bool
-	extTurnActive     map[string]bool
 	hotSessions       map[string]bool
-	genericCache      map[string]genericCacheEntry
-	seenSwarmLineage  map[string]bool
 	lastFullList      time.Time
+	lsFailStreak      int // #459: consecutive LS failure counter (>=2 -> ActivityUnknown)
 }
 
 // SetHotSessions accepts kernel hot-session hints (attached or open-run native IDs)
@@ -586,10 +572,11 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 	}
 }
 
-// pollOnce implements the 3-source background Run unification (#400 #4):
-// 1. Child conversations (ParentConversationID / RootConversationID) with RunState == RUNNING
-// 2. Swarm members.json working members
-// 3. Tail GENERIC(status="RUNNING") step_index scan across root AND child/Swarm transcripts!
+// pollOnce implements stateless T1 LS RunState polling + T3 Swarm topology discovery (#459):
+// 1. Sole T1 running truth: Language Server Conversation.State.RunState (main + children + swarm workers).
+// 2. members.json is T3 topology ONLY (skipping coordinator & killed); never used as running truth.
+// 3. GENERIC(RUNNING) transcript scraping is completely removed.
+// 4. Consecutive LS failures >= 2 emit account-level ActivityUnknown (freezes dequeue, no false completed).
 func (r *Runtime) pollOnce(ctx context.Context) {
 	if !r.pollMu.TryLock() {
 		return
@@ -604,46 +591,88 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		return
 	}
 
-	listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
-	var convs []Conversation
-	var complete, fromLS bool
-	var err error
-	if r.client.HasLS() {
-		if needFull {
-			convs, complete, fromLS, err = r.client.ListConversationsWithStatus(listCtx)
-			if err == nil && fromLS {
-				r.mu.Lock()
-				r.lastFullList = time.Now()
-				r.mu.Unlock()
-			}
-		} else {
-			// #404 P0-1: Fast 2s poll only fetches page 1 (recent 100 conversations).
-			convs, _, err = r.client.ListConversationsPage(listCtx, 100, "", false)
-			fromLS = err == nil
-		}
-	}
-	listCancel()
-	if err != nil && len(convs) == 0 {
-		convs = r.client.scanBrainDirFallback()
-		fromLS = false
-		complete = false
-	}
-
 	nowTime := time.Now()
 	now := nowTime.UnixMilli()
 	brainDir := r.client.BrainDir()
 
-	// #419 Root Cause B & C: On every full poll (initial + 60s), emit FactSessionDiscovered
-	// so desktop renames/project/archive changes sync live, and emit FactTopLevelSnapshot
-	// when the LS top-level list is complete for stale/side-question/404 reconciliation.
+	if !r.client.HasLS() {
+		// Offline fallback: ONLY cold-discover sessions on initial/full poll; NEVER emit Busy/Idle!
+		if needFull {
+			convs := r.client.scanBrainDirFallback()
+			for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, false) {
+				sink(f)
+			}
+			r.mu.Lock()
+			r.lastFullList = nowTime
+			r.mu.Unlock()
+		}
+		return
+	}
+
+	listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
+	var convs []Conversation
+	var complete, fromLS bool
+	var err error
+	if needFull {
+		convs, complete, fromLS, err = r.client.ListConversationsWithStatus(listCtx)
+	} else {
+		convs, _, err = r.client.ListConversationsPage(listCtx, 100, "", false)
+		fromLS = err == nil
+	}
+	listCancel()
+
+	if err != nil || !fromLS {
+		r.mu.Lock()
+		r.lsFailStreak++
+		streak := r.lsFailStreak
+		r.mu.Unlock()
+		if streak >= 2 {
+			sink(model.FactActivityObserved{
+				FactMeta:      model.FactMeta{TsMs: now},
+				AgentID:       AgentID,
+				AccountID:     r.env.AccountID,
+				SourceQuality: model.ActivityQualitySnapshot,
+				State:         model.ActivityUnknown,
+				Reason:        "桌面端未连接",
+			})
+		}
+		return
+	}
+
+	r.mu.Lock()
+	wasDown := r.lsFailStreak >= 2
+	r.lsFailStreak = 0
+	if needFull {
+		r.lastFullList = nowTime
+	}
+	hotHintCopy := make([]string, 0, len(r.hotSessions))
+	for id := range r.hotSessions {
+		hotHintCopy = append(hotHintCopy, id)
+	}
+	r.mu.Unlock()
+
+	// #466 P0(c): On first successful poll after LS outage, emit account-level ActivityHealthy
+	// to clear DriverUnhealthy for idle off-page sessions without touching FGUnknown slots.
+	if wasDown {
+		sink(model.FactActivityObserved{
+			FactMeta:      model.FactMeta{TsMs: now},
+			AgentID:       AgentID,
+			AccountID:     r.env.AccountID,
+			SourceQuality: model.ActivityQualitySnapshot,
+			State:         model.ActivityHealthy,
+		})
+	}
+
+	// Emit FactSessionDiscovered + FactTopLevelSnapshot on full poll (initial + 60s).
 	if needFull && len(convs) > 0 {
-		for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, fromLS) {
+		for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, true) {
 			sink(f)
 		}
-		if fromLS && complete {
+		if complete {
 			topIDs := make([]string, 0, len(convs))
 			for _, c := range convs {
-				if c.ID != "" && c.Metadata.ParentConversationID == "" {
+				pNat := strings.TrimSpace(c.Metadata.ParentConversationID)
+				if c.ID != "" && (pNat == "" || strings.EqualFold(pNat, "swarm")) {
 					topIDs = append(topIDs, c.ID)
 				}
 			}
@@ -656,188 +685,211 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		}
 	}
 
-	var hotChildQueryIDs []string
+	// Build convID -> RunState map from LS response so workers already in page 1 need ZERO extra RPCs!
+	convStateMap := make(map[string]string, len(convs))
 	for _, c := range convs {
+		if c.ID != "" {
+			convStateMap[c.ID] = strings.ToUpper(strings.TrimSpace(c.State.RunState))
+		}
+	}
+
+	var observedMu sync.Mutex
+	observedIDs := make(map[string]bool, len(convs))
+	emitLSActivity := func(convID, rs string) {
+		observedMu.Lock()
+		observedIDs[convID] = true
+		observedMu.Unlock()
+		st := model.ActivityIdle
+		reason := ""
+		if rs == "RUNNING" || rs == "RUN_STATE_RUNNING" {
+			st = model.ActivityBusy
+			reason = "桌面端运行中"
+		}
+		sink(model.FactActivityObserved{
+			FactMeta:      model.FactMeta{SID: CanonicalSessionID(convID), TsMs: now},
+			AgentID:       AgentID,
+			AccountID:     r.env.AccountID,
+			SourceQuality: model.ActivityQualitySnapshot,
+			State:         st,
+			Reason:        reason,
+		})
+	}
+
+	hotChildQuerySet := make(map[string]bool)
+	var hotChildQueryIDs []string
+	coldFullChildCount := 0
+	missingWorkerIDs := make(map[string]bool)
+
+	for _, c := range convs {
+		if c.ID == "" {
+			continue
+		}
 		sid := CanonicalSessionID(c.ID)
-		rs := strings.ToUpper(strings.TrimSpace(c.State.RunState))
+		rs := convStateMap[c.ID]
 		isRunning := rs == "RUNNING" || rs == "RUN_STATE_RUNNING"
 
-		if isRunning {
-			r.mu.Lock()
-			r.extTurnActive[sid] = true
-			r.mu.Unlock()
-			sink(model.FactRunHeartbeat{
-				FactMeta: model.FactMeta{SID: sid, TsMs: now},
-				RunID:    sid + ":ext-turn",
-				Kind:     model.RunKindExternalTurn,
-				Source:   model.RunSourceSnapshot,
-				Label:    "桌面端运行中",
-				LeaseMs:  ExternalTurnLeaseMs,
-			})
-		} else if rs == "IDLE" || rs == "RUN_STATE_IDLE" {
-			// #404 P0-1, #408 P0: Emit ext-turn RunClosed when previously active OR when kernel marks
-			// this session hot (covers fast replies between polls and post-restart recovery!).
-			r.mu.Lock()
-			wasActive := r.extTurnActive[sid]
-			isHotHint := r.hotSessions[c.ID]
-			r.mu.Unlock()
-			if wasActive || isHotHint {
-				sink(model.FactRunClosed{
-					FactMeta: model.FactMeta{SID: sid, TsMs: now},
-					RunID:    sid + ":ext-turn",
-					Source:   model.RunSourceSnapshot,
-				})
-			}
-		}
+		// Pure stateless T1 level-triggered activity observation for every conversation in list!
+		emitLSActivity(c.ID, rs)
 
-		// Source 1: Child conversation RunState -> report as RunKindSubagent on root/parent session!
-		rootID := firstNonEmptyStr(c.Metadata.RootConversationID, c.Metadata.ParentConversationID)
-		if rootID != "" && rootID != c.ID && rootID != "swarm" {
-			r.processChildConv(sink, brainDir, c, rootID, nowTime)
-		}
+		pNat := strings.TrimSpace(c.Metadata.ParentConversationID)
+		isTopLevel := pNat == "" || strings.EqualFold(pNat, "swarm")
 
-		// #404 P0-1: Only scan Swarm / transcript / GENERIC / children for hot conversations!
 		if !r.isHotConv(brainDir, c.ID, isRunning, nowTime) {
+			// #466 P1-4: On 60s full poll, also check ListChildConversations for up to 20 cold top-level
+			// sessions whose transcript mtime <= 2h so long-running subagents survive restarts!
+			if needFull && isTopLevel && !c.Annotations.Archived && coldFullChildCount < 20 {
+				if tInfo, tErr := os.Stat(TranscriptPath(brainDir, c.ID)); tErr == nil && nowTime.Sub(tInfo.ModTime()) <= SwarmHotMtimeWindow {
+					if !hotChildQuerySet[c.ID] {
+						hotChildQuerySet[c.ID] = true
+						hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
+						coldFullChildCount++
+					}
+				}
+			}
 			continue
 		}
 
-		// #405 P0-4, #432 P0-2: Collect hot non-archived top-level IDs for bounded concurrent child queries (1.5s each).
-		if (rootID == "" || rootID == c.ID) && !c.Annotations.Archived && r.client.HasLS() {
+		if isTopLevel && !c.Annotations.Archived && !hotChildQuerySet[c.ID] {
+			hotChildQuerySet[c.ID] = true
 			hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
 		}
 
+		// T3 topology ONLY from members.json: skip coordinator & killed; bind worker -> parent idempotently;
+		// query LS GetConversation ONLY for workers missing from page 1 convStateMap!
 		if HasSwarmDir(brainDir, c.ID) {
-			if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 20); err == nil {
+			if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 0); err == nil {
 				for _, node := range g.Nodes {
-					runID := sid + ":swarm:" + node.Name
-					if node.Status == model.SubagentStatusWorking {
-						r.mu.Lock()
-						r.extTurnActive[runID] = true
-						r.mu.Unlock()
-						sink(model.FactRunHeartbeat{
-							FactMeta:       model.FactMeta{SID: sid, TsMs: now},
-							RunID:          runID,
-							Kind:           model.RunKindSwarmMember,
-							Source:         model.RunSourceSnapshot,
-							Label:          node.Name,
-							ChildSessionID: node.SessionID,
-							LeaseMs:        BackgroundRunLeaseMs,
-						})
-					} else {
-						r.mu.Lock()
-						wasWorking := r.extTurnActive[runID]
-						r.mu.Unlock()
-						if wasWorking {
-							sink(model.FactRunClosed{
-								FactMeta: model.FactMeta{SID: sid, TsMs: now},
-								RunID:    runID,
-								Source:   model.RunSourceSnapshot,
-							})
-						}
+					if node.IsCoordinator || node.Status == model.SubagentStatusKilled {
+						continue
 					}
 					workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
-					if workerConvID != "" && workerConvID != c.ID {
-						// #432 P1-5: Ensure Swarm worker -> parent lineage is recorded so usage rolls up to root session.
-						r.mu.Lock()
-						lineageSeen := r.seenSwarmLineage[workerConvID]
-						if !lineageSeen {
-							r.seenSwarmLineage[workerConvID] = true
-						}
-						r.mu.Unlock()
-						if !lineageSeen {
-							sink(model.FactSessionDiscovered{
-								FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
-								AgentID:        AgentID,
-								AccountID:      r.env.AccountID,
-								NativeID:       workerConvID,
-								Title:          firstNonEmptyStr(node.Name, workerConvID),
-								Origin:         model.SessionOriginAttached,
-								Kind:           model.SessionKindSubagent,
-								ParentNativeID: c.ID,
-								ParentTitle:    c.Annotations.Title,
-								CreatedAtMs:    now,
-								UpdatedAtMs:    now,
-							})
-						}
-						if r.isHotConv(brainDir, workerConvID, node.Status == model.SubagentStatusWorking, nowTime) {
-							r.scanGenericRunsForTarget(sink, brainDir, workerConvID, sid, nowTime)
-						}
+					if workerConvID == "" || workerConvID == c.ID {
+						continue
+					}
+					sink(model.FactSessionDiscovered{
+						FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
+						AgentID:        AgentID,
+						AccountID:      r.env.AccountID,
+						NativeID:       workerConvID,
+						Title:          firstNonEmptyStr(node.Name, workerConvID),
+						Origin:         model.SessionOriginAttached,
+						Kind:           model.SessionKindSubagent,
+						ParentNativeID: c.ID,
+						ParentTitle:    c.Annotations.Title,
+						CreatedAtMs:    now,
+						UpdatedAtMs:    now,
+					})
+					if wRS, inMap := convStateMap[workerConvID]; inMap {
+						emitLSActivity(workerConvID, wRS)
+					} else {
+						missingWorkerIDs[workerConvID] = true
 					}
 				}
 			}
 		}
 
-		r.scanGenericRunsForTarget(sink, brainDir, c.ID, sid, nowTime)
 		r.tailConvTranscriptAndArtifacts(sink, c.ID, sid, now)
 	}
 
-	// #432 P0-2: Run hot top-level ListChildConversations queries with independent 1500ms timeout
-	// and concurrency cap of 4 so slow child queries never starve top-level heartbeats.
-	if len(hotChildQueryIDs) > 0 {
-		sem := make(chan struct{}, 4)
-		var wg sync.WaitGroup
-		for _, parentID := range hotChildQueryIDs {
+	// Bounded concurrent LS queries (cap 4, 1500ms timeout) for hot top-level children + missing swarm workers.
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, parentID := range hotChildQueryIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(pid string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			cCtx, cCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			children, cErr := r.client.ListChildConversations(cCtx, pid)
+			cCancel()
+			if cErr != nil {
+				return
+			}
+			for _, child := range children {
+				if child.ID == "" || child.ID == pid {
+					continue
+				}
+				sink(model.FactSessionDiscovered{
+					FactMeta:       model.FactMeta{SID: CanonicalSessionID(child.ID), TsMs: now},
+					AgentID:        AgentID,
+					AccountID:      r.env.AccountID,
+					NativeID:       child.ID,
+					Title:          firstNonEmptyStr(child.Annotations.Title, child.State.Summary, child.ID),
+					Origin:         model.SessionOriginAttached,
+					Kind:           model.SessionKindSubagent,
+					ParentNativeID: pid,
+					CreatedAtMs:    now,
+					UpdatedAtMs:    now,
+				})
+				emitLSActivity(child.ID, strings.ToUpper(strings.TrimSpace(child.State.RunState)))
+			}
+		}(parentID)
+	}
+	for wID := range missingWorkerIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(wid string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			wCtx, wCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			conv, wErr := r.client.GetConversation(wCtx, wid)
+			wCancel()
+			if wErr != nil || conv == nil {
+				if errors.Is(wErr, ErrConversationNotFound) {
+					emitLSActivity(wid, "RUN_STATE_IDLE")
+				}
+				return
+			}
+			emitLSActivity(wid, strings.ToUpper(strings.TrimSpace(conv.State.RunState)))
+		}(wID)
+	}
+	wg.Wait()
+
+	// #466 P0(b) Coverage Invariant: Every nativeID in kernel's hotSessions that did NOT receive
+	// an observation via list/children/workers in this poll MUST be queried directly via GetConversation
+	// (cap 4, 1.5s timeout) so no subagent or off-page session can ever stall in FGUnknown or Busy!
+	var uncovered []string
+	observedMu.Lock()
+	for _, id := range hotHintCopy {
+		if !observedIDs[id] {
+			uncovered = append(uncovered, id)
+		}
+	}
+	observedMu.Unlock()
+	if len(uncovered) > 0 {
+		var wg2 sync.WaitGroup
+		for _, uid := range uncovered {
 			if ctx.Err() != nil {
 				break
 			}
-			wg.Add(1)
+			wg2.Add(1)
 			sem <- struct{}{}
-			go func(pid string) {
-				defer wg.Done()
+			go func(id string) {
+				defer wg2.Done()
 				defer func() { <-sem }()
-				cCtx, cCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-				children, cErr := r.client.ListChildConversations(cCtx, pid)
-				cCancel()
-				if cErr != nil {
+				qCtx, qCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				conv, qErr := r.client.GetConversation(qCtx, id)
+				qCancel()
+				if qErr != nil || conv == nil {
+					if errors.Is(qErr, ErrConversationNotFound) {
+						emitLSActivity(id, "RUN_STATE_IDLE")
+						sink(model.FactSessionDeleted{
+							FactMeta: model.FactMeta{SID: CanonicalSessionID(id), TsMs: now},
+						})
+					}
 					return
 				}
-				for _, child := range children {
-					if child.ID == "" || child.ID == pid {
-						continue
-					}
-					r.processChildConv(sink, brainDir, child, pid, nowTime)
-				}
-			}(parentID)
+				emitLSActivity(id, strings.ToUpper(strings.TrimSpace(conv.State.RunState)))
+			}(uid)
 		}
-		wg.Wait()
-	}
-}
-
-func (r *Runtime) processChildConv(sink driver.FactSink, brainDir string, c Conversation, rootID string, nowTime time.Time) {
-	now := nowTime.UnixMilli()
-	sid := CanonicalSessionID(c.ID)
-	rootSID := CanonicalSessionID(rootID)
-	childRunID := rootSID + ":child:" + c.ID
-	rs := strings.ToUpper(strings.TrimSpace(c.State.RunState))
-	isRunning := rs == "RUNNING" || rs == "RUN_STATE_RUNNING"
-
-	if isRunning {
-		r.mu.Lock()
-		r.extTurnActive[childRunID] = true
-		r.mu.Unlock()
-		sink(model.FactRunHeartbeat{
-			FactMeta:       model.FactMeta{SID: rootSID, TsMs: now},
-			RunID:          childRunID,
-			Kind:           model.RunKindSubagent,
-			Source:         model.RunSourceSnapshot,
-			Label:          firstNonEmptyStr(c.Annotations.Title, "子代理运行中"),
-			ChildSessionID: sid,
-			LeaseMs:        SubagentLeaseMs,
-		})
-	} else if rs == "IDLE" || rs == "RUN_STATE_IDLE" {
-		r.mu.Lock()
-		wasChildActive := r.extTurnActive[childRunID]
-		r.mu.Unlock()
-		if wasChildActive {
-			sink(model.FactRunClosed{
-				FactMeta: model.FactMeta{SID: rootSID, TsMs: now},
-				RunID:    childRunID,
-				Source:   model.RunSourceSnapshot,
-			})
-		}
-	}
-	if r.isHotConv(brainDir, c.ID, isRunning, nowTime) {
-		r.scanGenericRunsForTarget(sink, brainDir, c.ID, rootSID, nowTime)
+		wg2.Wait()
 	}
 }
 
@@ -845,31 +897,12 @@ func (r *Runtime) isHotConv(brainDir, convID string, isRunning bool, now time.Ti
 	if isRunning {
 		return true
 	}
-	sidPrefix := CanonicalSessionID(convID) + ":"
 	r.mu.Lock()
 	hot := r.hotSessions[convID]
-	if !hot {
-		for runID := range r.activeGenericRuns {
-			if strings.HasPrefix(runID, sidPrefix) {
-				hot = true
-				break
-			}
-		}
-	}
-	if !hot {
-		for k := range r.extTurnActive {
-			if k == CanonicalSessionID(convID) || strings.HasPrefix(k, sidPrefix) {
-				hot = true
-				break
-			}
-		}
-	}
 	r.mu.Unlock()
 	if hot {
 		return true
 	}
-	// #409 P1: Long-running Swarm sessions whose parent transcript is >15m old still have
-	// active swarm/members.json — check with a single os.Stat (2h window).
 	if sInfo, err := os.Stat(filepath.Join(swarmDirForConv(brainDir, convID), "members.json")); err == nil && !sInfo.IsDir() {
 		if now.Sub(sInfo.ModTime()) <= SwarmHotMtimeWindow {
 			return true
@@ -880,67 +913,6 @@ func (r *Runtime) isHotConv(brainDir, convID string, isRunning bool, now time.Ti
 		return false
 	}
 	return now.Sub(info.ModTime()) <= HotMtimeWindow
-}
-
-func (r *Runtime) scanGenericRunsForTarget(sink driver.FactSink, brainDir, convID, targetSID string, nowTime time.Time) {
-	tPath := TranscriptPath(brainDir, convID)
-	info, err := os.Stat(tPath)
-	if err != nil || info.IsDir() {
-		return
-	}
-	size := info.Size()
-	mtimeNs := info.ModTime().UnixNano()
-	now := nowTime.UnixMilli()
-
-	// #404 P0-1: (size, mtime) cache — skip reading/parsing when file is unchanged!
-	r.mu.Lock()
-	cached, hit := r.genericCache[tPath]
-	r.mu.Unlock()
-
-	var running, closed []int
-	if hit && cached.size == size && cached.mtimeNs == mtimeNs {
-		// Still enforce 30-minute staleness cutoff on cached entries (#404 P0-2)!
-		if nowTime.Sub(info.ModTime()) <= GenericMaxStaleAge {
-			running = cached.running
-		}
-		closed = cached.closed
-	} else {
-		running, closed = ScanRunningGenericStepsAt(tPath, nowTime, GenericMaxStaleAge)
-		r.mu.Lock()
-		r.genericCache[tPath] = genericCacheEntry{size: size, mtimeNs: mtimeNs, running: running, closed: closed}
-		r.mu.Unlock()
-	}
-
-	for _, stepIdx := range running {
-		runID := targetSID + ":gen:" + convID + ":" + strconv.Itoa(stepIdx)
-		r.mu.Lock()
-		r.activeGenericRuns[runID] = true
-		r.mu.Unlock()
-		sink(model.FactRunHeartbeat{
-			FactMeta: model.FactMeta{SID: targetSID, TsMs: now},
-			RunID:    runID,
-			Kind:     model.RunKindBackgroundTask,
-			Source:   model.RunSourceSnapshot,
-			Label:    "后台命令执行中",
-			LeaseMs:  BackgroundRunLeaseMs,
-		})
-	}
-	for _, stepIdx := range closed {
-		runID := targetSID + ":gen:" + convID + ":" + strconv.Itoa(stepIdx)
-		r.mu.Lock()
-		wasActive := r.activeGenericRuns[runID]
-		if wasActive {
-			delete(r.activeGenericRuns, runID)
-		}
-		r.mu.Unlock()
-		if wasActive {
-			sink(model.FactRunClosed{
-				FactMeta: model.FactMeta{SID: targetSID, TsMs: now},
-				RunID:    runID,
-				Source:   model.RunSourcePush,
-			})
-		}
-	}
 }
 
 func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, sid string, now int64) {
@@ -972,9 +944,6 @@ func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, s
 				}
 				if p.ContextFact != nil {
 					sink(*p.ContextFact)
-				}
-				if p.GenericRunHB != nil {
-					sink(*p.GenericRunHB)
 				}
 			}
 		}

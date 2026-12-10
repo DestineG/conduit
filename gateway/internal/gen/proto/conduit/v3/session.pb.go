@@ -23,23 +23,24 @@ const (
 
 // SessionPhase is a pure kernel-derived lifecycle state:
 //
-//	f(active_turn, open_runs, pending_approvals, pending_input_count, account_block).
+//	f(foreground_slot, children_busy, pending_approvals, pending_input_count, account_block).
 //
-// Priority: BLOCKED > WAITING_APPROVAL (pending_approval_count>0) > WAITING_INPUT
-// (pending_input_count>0, e.g. Codex requestUserInput / user question) > STARTING >
-// RUNNING > RUNNING_BACKGROUND > IDLE.
+// Priority: BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
 // Drivers MUST NEVER write SessionPhase directly. ERROR is an orthogonal AttentionFlag, not a phase.
 type SessionPhase int32
 
 const (
-	SessionPhase_SESSION_PHASE_UNSPECIFIED        SessionPhase = 0
-	SessionPhase_SESSION_PHASE_IDLE               SessionPhase = 1
-	SessionPhase_SESSION_PHASE_STARTING           SessionPhase = 2
-	SessionPhase_SESSION_PHASE_RUNNING            SessionPhase = 3
+	SessionPhase_SESSION_PHASE_UNSPECIFIED SessionPhase = 0
+	SessionPhase_SESSION_PHASE_IDLE        SessionPhase = 1
+	SessionPhase_SESSION_PHASE_STARTING    SessionPhase = 2
+	SessionPhase_SESSION_PHASE_RUNNING     SessionPhase = 3
+	// Deprecated in v3.1 (retained for wire compatibility; gateway emits RUNNING + active_children).
 	SessionPhase_SESSION_PHASE_RUNNING_BACKGROUND SessionPhase = 4
 	SessionPhase_SESSION_PHASE_WAITING_APPROVAL   SessionPhase = 5
 	SessionPhase_SESSION_PHASE_WAITING_INPUT      SessionPhase = 6
 	SessionPhase_SESSION_PHASE_BLOCKED            SessionPhase = 7
+	SessionPhase_SESSION_PHASE_CANCELLING         SessionPhase = 8
+	SessionPhase_SESSION_PHASE_UNKNOWN            SessionPhase = 9
 )
 
 // Enum value maps for SessionPhase.
@@ -53,6 +54,8 @@ var (
 		5: "SESSION_PHASE_WAITING_APPROVAL",
 		6: "SESSION_PHASE_WAITING_INPUT",
 		7: "SESSION_PHASE_BLOCKED",
+		8: "SESSION_PHASE_CANCELLING",
+		9: "SESSION_PHASE_UNKNOWN",
 	}
 	SessionPhase_value = map[string]int32{
 		"SESSION_PHASE_UNSPECIFIED":        0,
@@ -63,6 +66,8 @@ var (
 		"SESSION_PHASE_WAITING_APPROVAL":   5,
 		"SESSION_PHASE_WAITING_INPUT":      6,
 		"SESSION_PHASE_BLOCKED":            7,
+		"SESSION_PHASE_CANCELLING":         8,
+		"SESSION_PHASE_UNKNOWN":            9,
 	}
 )
 
@@ -91,6 +96,60 @@ func (x SessionPhase) Number() protoreflect.EnumNumber {
 // Deprecated: Use SessionPhase.Descriptor instead.
 func (SessionPhase) EnumDescriptor() ([]byte, []int) {
 	return file_conduit_v3_session_proto_rawDescGZIP(), []int{0}
+}
+
+// SessionActionFlag defines bitmask values carried in SessionRow.action_mask,
+// computed authoritatively by the gateway so clients never derive button actions from SessionPhase.
+type SessionActionFlag int32
+
+const (
+	SessionActionFlag_SESSION_ACTION_FLAG_UNSPECIFIED SessionActionFlag = 0
+	SessionActionFlag_SESSION_ACTION_FLAG_INTERRUPT   SessionActionFlag = 1
+	SessionActionFlag_SESSION_ACTION_FLAG_STEER       SessionActionFlag = 2
+	SessionActionFlag_SESSION_ACTION_FLAG_SEND_NOW    SessionActionFlag = 4
+)
+
+// Enum value maps for SessionActionFlag.
+var (
+	SessionActionFlag_name = map[int32]string{
+		0: "SESSION_ACTION_FLAG_UNSPECIFIED",
+		1: "SESSION_ACTION_FLAG_INTERRUPT",
+		2: "SESSION_ACTION_FLAG_STEER",
+		4: "SESSION_ACTION_FLAG_SEND_NOW",
+	}
+	SessionActionFlag_value = map[string]int32{
+		"SESSION_ACTION_FLAG_UNSPECIFIED": 0,
+		"SESSION_ACTION_FLAG_INTERRUPT":   1,
+		"SESSION_ACTION_FLAG_STEER":       2,
+		"SESSION_ACTION_FLAG_SEND_NOW":    4,
+	}
+)
+
+func (x SessionActionFlag) Enum() *SessionActionFlag {
+	p := new(SessionActionFlag)
+	*p = x
+	return p
+}
+
+func (x SessionActionFlag) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionActionFlag) Descriptor() protoreflect.EnumDescriptor {
+	return file_conduit_v3_session_proto_enumTypes[1].Descriptor()
+}
+
+func (SessionActionFlag) Type() protoreflect.EnumType {
+	return &file_conduit_v3_session_proto_enumTypes[1]
+}
+
+func (x SessionActionFlag) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionActionFlag.Descriptor instead.
+func (SessionActionFlag) EnumDescriptor() ([]byte, []int) {
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{1}
 }
 
 // AttentionFlag defines bitmask values carried in SessionRow.attention_flags,
@@ -140,11 +199,11 @@ func (x AttentionFlag) String() string {
 }
 
 func (AttentionFlag) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[1].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[2].Descriptor()
 }
 
 func (AttentionFlag) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[1]
+	return &file_conduit_v3_session_proto_enumTypes[2]
 }
 
 func (x AttentionFlag) Number() protoreflect.EnumNumber {
@@ -153,7 +212,7 @@ func (x AttentionFlag) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AttentionFlag.Descriptor instead.
 func (AttentionFlag) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{1}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{2}
 }
 
 // DirectorySection is the authoritative server-computed section bucket for SessionRow.
@@ -203,11 +262,11 @@ func (x DirectorySection) String() string {
 }
 
 func (DirectorySection) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[2].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[3].Descriptor()
 }
 
 func (DirectorySection) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[2]
+	return &file_conduit_v3_session_proto_enumTypes[3]
 }
 
 func (x DirectorySection) Number() protoreflect.EnumNumber {
@@ -216,7 +275,7 @@ func (x DirectorySection) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DirectorySection.Descriptor instead.
 func (DirectorySection) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{2}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{3}
 }
 
 // SessionOrigin distinguishes gateway-managed sessions from attached desktop/IDE sessions.
@@ -253,11 +312,11 @@ func (x SessionOrigin) String() string {
 }
 
 func (SessionOrigin) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[3].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[4].Descriptor()
 }
 
 func (SessionOrigin) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[3]
+	return &file_conduit_v3_session_proto_enumTypes[4]
 }
 
 func (x SessionOrigin) Number() protoreflect.EnumNumber {
@@ -266,7 +325,7 @@ func (x SessionOrigin) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionOrigin.Descriptor instead.
 func (SessionOrigin) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{3}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{4}
 }
 
 // SessionKind classifies the structural role of a session for lineage and navigation.
@@ -309,11 +368,11 @@ func (x SessionKind) String() string {
 }
 
 func (SessionKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[4].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[5].Descriptor()
 }
 
 func (SessionKind) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[4]
+	return &file_conduit_v3_session_proto_enumTypes[5]
 }
 
 func (x SessionKind) Number() protoreflect.EnumNumber {
@@ -322,7 +381,7 @@ func (x SessionKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionKind.Descriptor instead.
 func (SessionKind) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{4}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{5}
 }
 
 // WorkspaceKind classifies a normalized gateway workspace anchor.
@@ -362,11 +421,11 @@ func (x WorkspaceKind) String() string {
 }
 
 func (WorkspaceKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[5].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[6].Descriptor()
 }
 
 func (WorkspaceKind) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[5]
+	return &file_conduit_v3_session_proto_enumTypes[6]
 }
 
 func (x WorkspaceKind) Number() protoreflect.EnumNumber {
@@ -375,7 +434,7 @@ func (x WorkspaceKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use WorkspaceKind.Descriptor instead.
 func (WorkspaceKind) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{5}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{6}
 }
 
 // ApprovalCapability describes how interactive approvals are bridged for a driver or session.
@@ -418,11 +477,11 @@ func (x ApprovalCapability) String() string {
 }
 
 func (ApprovalCapability) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[6].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[7].Descriptor()
 }
 
 func (ApprovalCapability) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[6]
+	return &file_conduit_v3_session_proto_enumTypes[7]
 }
 
 func (x ApprovalCapability) Number() protoreflect.EnumNumber {
@@ -431,7 +490,7 @@ func (x ApprovalCapability) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ApprovalCapability.Descriptor instead.
 func (ApprovalCapability) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{6}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{7}
 }
 
 // StreamingGranularity advertises the finest real-time event cadence a driver emits.
@@ -474,11 +533,11 @@ func (x StreamingGranularity) String() string {
 }
 
 func (StreamingGranularity) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[7].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[8].Descriptor()
 }
 
 func (StreamingGranularity) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[7]
+	return &file_conduit_v3_session_proto_enumTypes[8]
 }
 
 func (x StreamingGranularity) Number() protoreflect.EnumNumber {
@@ -487,7 +546,7 @@ func (x StreamingGranularity) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use StreamingGranularity.Descriptor instead.
 func (StreamingGranularity) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{7}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{8}
 }
 
 // InterruptCapability describes how mid-turn cancellation is supported.
@@ -527,11 +586,11 @@ func (x InterruptCapability) String() string {
 }
 
 func (InterruptCapability) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[8].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[9].Descriptor()
 }
 
 func (InterruptCapability) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[8]
+	return &file_conduit_v3_session_proto_enumTypes[9]
 }
 
 func (x InterruptCapability) Number() protoreflect.EnumNumber {
@@ -540,7 +599,7 @@ func (x InterruptCapability) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use InterruptCapability.Descriptor instead.
 func (InterruptCapability) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{8}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{9}
 }
 
 // RunKind classifies an independently tracked execution run bound to a session.
@@ -587,11 +646,11 @@ func (x RunKind) String() string {
 }
 
 func (RunKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[9].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[10].Descriptor()
 }
 
 func (RunKind) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[9]
+	return &file_conduit_v3_session_proto_enumTypes[10]
 }
 
 func (x RunKind) Number() protoreflect.EnumNumber {
@@ -600,7 +659,7 @@ func (x RunKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RunKind.Descriptor instead.
 func (RunKind) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{9}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{10}
 }
 
 // RunState tracks the lease-managed lifecycle of one RunInfo record.
@@ -643,11 +702,11 @@ func (x RunState) String() string {
 }
 
 func (RunState) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[10].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[11].Descriptor()
 }
 
 func (RunState) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[10]
+	return &file_conduit_v3_session_proto_enumTypes[11]
 }
 
 func (x RunState) Number() protoreflect.EnumNumber {
@@ -656,7 +715,7 @@ func (x RunState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RunState.Descriptor instead.
 func (RunState) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{10}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{11}
 }
 
 // SwitchAccountMode controls whether an in-session account switch waits for the
@@ -694,11 +753,11 @@ func (x SwitchAccountMode) String() string {
 }
 
 func (SwitchAccountMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[11].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[12].Descriptor()
 }
 
 func (SwitchAccountMode) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[11]
+	return &file_conduit_v3_session_proto_enumTypes[12]
 }
 
 func (x SwitchAccountMode) Number() protoreflect.EnumNumber {
@@ -707,7 +766,7 @@ func (x SwitchAccountMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SwitchAccountMode.Descriptor instead.
 func (SwitchAccountMode) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{11}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{12}
 }
 
 // AutomationKind distinguishes scheduled one-shot/recurring automations from long-lived daemons.
@@ -744,11 +803,11 @@ func (x AutomationKind) String() string {
 }
 
 func (AutomationKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[12].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[13].Descriptor()
 }
 
 func (AutomationKind) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[12]
+	return &file_conduit_v3_session_proto_enumTypes[13]
 }
 
 func (x AutomationKind) Number() protoreflect.EnumNumber {
@@ -757,7 +816,7 @@ func (x AutomationKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AutomationKind.Descriptor instead.
 func (AutomationKind) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{12}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{13}
 }
 
 // Capabilities declares what features a driver or specific session genuinely supports.
@@ -1672,8 +1731,12 @@ type SessionRow struct {
 	// Updated ONLY on turn boundaries or new user-visible Items (1s coalesced; NEVER per ItemDelta).
 	UpdatedAtMs       int64 `protobuf:"varint,31,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
 	PendingInputCount int32 `protobuf:"varint,32,opt,name=pending_input_count,json=pendingInputCount,proto3" json:"pending_input_count,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Static human-readable provenance of current phase (no ticking seconds; e.g. "正在回复", "子代理 architect 工作中").
+	PhaseReason string `protobuf:"bytes,33,opt,name=phase_reason,json=phaseReason,proto3" json:"phase_reason,omitempty"`
+	// Bitmask of SessionActionFlag values currently permitted on this session.
+	ActionMask    uint32 `protobuf:"varint,34,opt,name=action_mask,json=actionMask,proto3" json:"action_mask,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SessionRow) Reset() {
@@ -1926,6 +1989,20 @@ func (x *SessionRow) GetUpdatedAtMs() int64 {
 func (x *SessionRow) GetPendingInputCount() int32 {
 	if x != nil {
 		return x.PendingInputCount
+	}
+	return 0
+}
+
+func (x *SessionRow) GetPhaseReason() string {
+	if x != nil {
+		return x.PhaseReason
+	}
+	return ""
+}
+
+func (x *SessionRow) GetActionMask() uint32 {
+	if x != nil {
+		return x.ActionMask
 	}
 	return 0
 }
@@ -2330,7 +2407,7 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\routput_tokens\x18\x02 \x01(\x03R\foutputTokens\x12.\n" +
 	"\x13cached_input_tokens\x18\x03 \x01(\x03R\x11cachedInputTokens\x12)\n" +
 	"\x10reasoning_tokens\x18\x04 \x01(\x03R\x0freasoningTokens\x12,\n" +
-	"\x12estimated_cost_usd\x18\x05 \x01(\x01R\x10estimatedCostUsd\"\xb6\t\n" +
+	"\x12estimated_cost_usd\x18\x05 \x01(\x01R\x10estimatedCostUsd\"\xfa\t\n" +
 	"\n" +
 	"SessionRow\x12\x1d\n" +
 	"\n" +
@@ -2370,7 +2447,10 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\bsort_key\x18\x1d \x01(\tR\asortKey\x12\"\n" +
 	"\rcreated_at_ms\x18\x1e \x01(\x03R\vcreatedAtMs\x12\"\n" +
 	"\rupdated_at_ms\x18\x1f \x01(\x03R\vupdatedAtMs\x12.\n" +
-	"\x13pending_input_count\x18  \x01(\x05R\x11pendingInputCount\"\xf1\x05\n" +
+	"\x13pending_input_count\x18  \x01(\x05R\x11pendingInputCount\x12!\n" +
+	"\fphase_reason\x18! \x01(\tR\vphaseReason\x12\x1f\n" +
+	"\vaction_mask\x18\" \x01(\rR\n" +
+	"actionMask\"\xf1\x05\n" +
 	"\rSessionDetail\x12(\n" +
 	"\x03row\x18\x01 \x01(\v2\x16.conduit.v3.SessionRowR\x03row\x12\x1b\n" +
 	"\tnative_id\x18\x02 \x01(\tR\bnativeId\x12<\n" +
@@ -2404,7 +2484,7 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\tprotected\x18\f \x01(\bR\tprotected\x12-\n" +
 	"\x13last_run_session_id\x18\r \x01(\tR\x10lastRunSessionId\x12>\n" +
 	"\x0elast_run_phase\x18\x0e \x01(\x0e2\x18.conduit.v3.SessionPhaseR\flastRunPhase\x12#\n" +
-	"\x0elast_run_at_ms\x18\x0f \x01(\x03R\vlastRunAtMs*\x82\x02\n" +
+	"\x0elast_run_at_ms\x18\x0f \x01(\x03R\vlastRunAtMs*\xbb\x02\n" +
 	"\fSessionPhase\x12\x1d\n" +
 	"\x19SESSION_PHASE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SESSION_PHASE_IDLE\x10\x01\x12\x1a\n" +
@@ -2413,7 +2493,14 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	" SESSION_PHASE_RUNNING_BACKGROUND\x10\x04\x12\"\n" +
 	"\x1eSESSION_PHASE_WAITING_APPROVAL\x10\x05\x12\x1f\n" +
 	"\x1bSESSION_PHASE_WAITING_INPUT\x10\x06\x12\x19\n" +
-	"\x15SESSION_PHASE_BLOCKED\x10\a*\xe5\x01\n" +
+	"\x15SESSION_PHASE_BLOCKED\x10\a\x12\x1c\n" +
+	"\x18SESSION_PHASE_CANCELLING\x10\b\x12\x19\n" +
+	"\x15SESSION_PHASE_UNKNOWN\x10\t*\x9c\x01\n" +
+	"\x11SessionActionFlag\x12#\n" +
+	"\x1fSESSION_ACTION_FLAG_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dSESSION_ACTION_FLAG_INTERRUPT\x10\x01\x12\x1d\n" +
+	"\x19SESSION_ACTION_FLAG_STEER\x10\x02\x12 \n" +
+	"\x1cSESSION_ACTION_FLAG_SEND_NOW\x10\x04*\xe5\x01\n" +
 	"\rAttentionFlag\x12\x1e\n" +
 	"\x1aATTENTION_FLAG_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17ATTENTION_FLAG_APPROVAL\x10\x01\x12\x18\n" +
@@ -2496,67 +2583,68 @@ func file_conduit_v3_session_proto_rawDescGZIP() []byte {
 	return file_conduit_v3_session_proto_rawDescData
 }
 
-var file_conduit_v3_session_proto_enumTypes = make([]protoimpl.EnumInfo, 13)
+var file_conduit_v3_session_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
 var file_conduit_v3_session_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_conduit_v3_session_proto_goTypes = []any{
 	(SessionPhase)(0),               // 0: conduit.v3.SessionPhase
-	(AttentionFlag)(0),              // 1: conduit.v3.AttentionFlag
-	(DirectorySection)(0),           // 2: conduit.v3.DirectorySection
-	(SessionOrigin)(0),              // 3: conduit.v3.SessionOrigin
-	(SessionKind)(0),                // 4: conduit.v3.SessionKind
-	(WorkspaceKind)(0),              // 5: conduit.v3.WorkspaceKind
-	(ApprovalCapability)(0),         // 6: conduit.v3.ApprovalCapability
-	(StreamingGranularity)(0),       // 7: conduit.v3.StreamingGranularity
-	(InterruptCapability)(0),        // 8: conduit.v3.InterruptCapability
-	(RunKind)(0),                    // 9: conduit.v3.RunKind
-	(RunState)(0),                   // 10: conduit.v3.RunState
-	(SwitchAccountMode)(0),          // 11: conduit.v3.SwitchAccountMode
-	(AutomationKind)(0),             // 12: conduit.v3.AutomationKind
-	(*Capabilities)(nil),            // 13: conduit.v3.Capabilities
-	(*AgentRow)(nil),                // 14: conduit.v3.AgentRow
-	(*WorkspaceRow)(nil),            // 15: conduit.v3.WorkspaceRow
-	(*RunInfo)(nil),                 // 16: conduit.v3.RunInfo
-	(*PendingAccountSwitch)(nil),    // 17: conduit.v3.PendingAccountSwitch
-	(*HistoryWindow)(nil),           // 18: conduit.v3.HistoryWindow
-	(*CollaborationSummary)(nil),    // 19: conduit.v3.CollaborationSummary
-	(*UsageMetrics)(nil),            // 20: conduit.v3.UsageMetrics
-	(*SessionRow)(nil),              // 21: conduit.v3.SessionRow
-	(*SessionDetail)(nil),           // 22: conduit.v3.SessionDetail
-	(*AutomationJob)(nil),           // 23: conduit.v3.AutomationJob
-	(ControlScope)(0),               // 24: conduit.v3.ControlScope
-	(AccountSwitchMode)(0),          // 25: conduit.v3.AccountSwitchMode
-	(*SessionConfig)(nil),           // 26: conduit.v3.SessionConfig
-	(*ContextUsageSnapshot)(nil),    // 27: conduit.v3.ContextUsageSnapshot
-	(*AccountSwitchSuggestion)(nil), // 28: conduit.v3.AccountSwitchSuggestion
+	(SessionActionFlag)(0),          // 1: conduit.v3.SessionActionFlag
+	(AttentionFlag)(0),              // 2: conduit.v3.AttentionFlag
+	(DirectorySection)(0),           // 3: conduit.v3.DirectorySection
+	(SessionOrigin)(0),              // 4: conduit.v3.SessionOrigin
+	(SessionKind)(0),                // 5: conduit.v3.SessionKind
+	(WorkspaceKind)(0),              // 6: conduit.v3.WorkspaceKind
+	(ApprovalCapability)(0),         // 7: conduit.v3.ApprovalCapability
+	(StreamingGranularity)(0),       // 8: conduit.v3.StreamingGranularity
+	(InterruptCapability)(0),        // 9: conduit.v3.InterruptCapability
+	(RunKind)(0),                    // 10: conduit.v3.RunKind
+	(RunState)(0),                   // 11: conduit.v3.RunState
+	(SwitchAccountMode)(0),          // 12: conduit.v3.SwitchAccountMode
+	(AutomationKind)(0),             // 13: conduit.v3.AutomationKind
+	(*Capabilities)(nil),            // 14: conduit.v3.Capabilities
+	(*AgentRow)(nil),                // 15: conduit.v3.AgentRow
+	(*WorkspaceRow)(nil),            // 16: conduit.v3.WorkspaceRow
+	(*RunInfo)(nil),                 // 17: conduit.v3.RunInfo
+	(*PendingAccountSwitch)(nil),    // 18: conduit.v3.PendingAccountSwitch
+	(*HistoryWindow)(nil),           // 19: conduit.v3.HistoryWindow
+	(*CollaborationSummary)(nil),    // 20: conduit.v3.CollaborationSummary
+	(*UsageMetrics)(nil),            // 21: conduit.v3.UsageMetrics
+	(*SessionRow)(nil),              // 22: conduit.v3.SessionRow
+	(*SessionDetail)(nil),           // 23: conduit.v3.SessionDetail
+	(*AutomationJob)(nil),           // 24: conduit.v3.AutomationJob
+	(ControlScope)(0),               // 25: conduit.v3.ControlScope
+	(AccountSwitchMode)(0),          // 26: conduit.v3.AccountSwitchMode
+	(*SessionConfig)(nil),           // 27: conduit.v3.SessionConfig
+	(*ContextUsageSnapshot)(nil),    // 28: conduit.v3.ContextUsageSnapshot
+	(*AccountSwitchSuggestion)(nil), // 29: conduit.v3.AccountSwitchSuggestion
 }
 var file_conduit_v3_session_proto_depIdxs = []int32{
-	6,  // 0: conduit.v3.Capabilities.interactive_approval:type_name -> conduit.v3.ApprovalCapability
-	7,  // 1: conduit.v3.Capabilities.streaming_granularity:type_name -> conduit.v3.StreamingGranularity
-	8,  // 2: conduit.v3.Capabilities.interrupt:type_name -> conduit.v3.InterruptCapability
-	24, // 3: conduit.v3.Capabilities.model_scope:type_name -> conduit.v3.ControlScope
-	24, // 4: conduit.v3.Capabilities.slash_command_scope:type_name -> conduit.v3.ControlScope
-	24, // 5: conduit.v3.Capabilities.permission_scope:type_name -> conduit.v3.ControlScope
-	25, // 6: conduit.v3.Capabilities.account_switch_mode:type_name -> conduit.v3.AccountSwitchMode
-	13, // 7: conduit.v3.AgentRow.default_capabilities:type_name -> conduit.v3.Capabilities
-	5,  // 8: conduit.v3.WorkspaceRow.kind:type_name -> conduit.v3.WorkspaceKind
-	9,  // 9: conduit.v3.RunInfo.kind:type_name -> conduit.v3.RunKind
-	10, // 10: conduit.v3.RunInfo.state:type_name -> conduit.v3.RunState
-	11, // 11: conduit.v3.PendingAccountSwitch.mode:type_name -> conduit.v3.SwitchAccountMode
+	7,  // 0: conduit.v3.Capabilities.interactive_approval:type_name -> conduit.v3.ApprovalCapability
+	8,  // 1: conduit.v3.Capabilities.streaming_granularity:type_name -> conduit.v3.StreamingGranularity
+	9,  // 2: conduit.v3.Capabilities.interrupt:type_name -> conduit.v3.InterruptCapability
+	25, // 3: conduit.v3.Capabilities.model_scope:type_name -> conduit.v3.ControlScope
+	25, // 4: conduit.v3.Capabilities.slash_command_scope:type_name -> conduit.v3.ControlScope
+	25, // 5: conduit.v3.Capabilities.permission_scope:type_name -> conduit.v3.ControlScope
+	26, // 6: conduit.v3.Capabilities.account_switch_mode:type_name -> conduit.v3.AccountSwitchMode
+	14, // 7: conduit.v3.AgentRow.default_capabilities:type_name -> conduit.v3.Capabilities
+	6,  // 8: conduit.v3.WorkspaceRow.kind:type_name -> conduit.v3.WorkspaceKind
+	10, // 9: conduit.v3.RunInfo.kind:type_name -> conduit.v3.RunKind
+	11, // 10: conduit.v3.RunInfo.state:type_name -> conduit.v3.RunState
+	12, // 11: conduit.v3.PendingAccountSwitch.mode:type_name -> conduit.v3.SwitchAccountMode
 	0,  // 12: conduit.v3.SessionRow.phase:type_name -> conduit.v3.SessionPhase
-	4,  // 13: conduit.v3.SessionRow.kind:type_name -> conduit.v3.SessionKind
-	3,  // 14: conduit.v3.SessionRow.origin:type_name -> conduit.v3.SessionOrigin
-	2,  // 15: conduit.v3.SessionRow.section:type_name -> conduit.v3.DirectorySection
-	21, // 16: conduit.v3.SessionDetail.row:type_name -> conduit.v3.SessionRow
-	13, // 17: conduit.v3.SessionDetail.capabilities:type_name -> conduit.v3.Capabilities
-	26, // 18: conduit.v3.SessionDetail.config:type_name -> conduit.v3.SessionConfig
-	17, // 19: conduit.v3.SessionDetail.pending_account_switch:type_name -> conduit.v3.PendingAccountSwitch
-	16, // 20: conduit.v3.SessionDetail.runs:type_name -> conduit.v3.RunInfo
-	18, // 21: conduit.v3.SessionDetail.history:type_name -> conduit.v3.HistoryWindow
-	19, // 22: conduit.v3.SessionDetail.collaboration:type_name -> conduit.v3.CollaborationSummary
-	20, // 23: conduit.v3.SessionDetail.usage:type_name -> conduit.v3.UsageMetrics
-	27, // 24: conduit.v3.SessionDetail.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
-	28, // 25: conduit.v3.SessionDetail.account_switch_suggestion:type_name -> conduit.v3.AccountSwitchSuggestion
-	12, // 26: conduit.v3.AutomationJob.kind:type_name -> conduit.v3.AutomationKind
+	5,  // 13: conduit.v3.SessionRow.kind:type_name -> conduit.v3.SessionKind
+	4,  // 14: conduit.v3.SessionRow.origin:type_name -> conduit.v3.SessionOrigin
+	3,  // 15: conduit.v3.SessionRow.section:type_name -> conduit.v3.DirectorySection
+	22, // 16: conduit.v3.SessionDetail.row:type_name -> conduit.v3.SessionRow
+	14, // 17: conduit.v3.SessionDetail.capabilities:type_name -> conduit.v3.Capabilities
+	27, // 18: conduit.v3.SessionDetail.config:type_name -> conduit.v3.SessionConfig
+	18, // 19: conduit.v3.SessionDetail.pending_account_switch:type_name -> conduit.v3.PendingAccountSwitch
+	17, // 20: conduit.v3.SessionDetail.runs:type_name -> conduit.v3.RunInfo
+	19, // 21: conduit.v3.SessionDetail.history:type_name -> conduit.v3.HistoryWindow
+	20, // 22: conduit.v3.SessionDetail.collaboration:type_name -> conduit.v3.CollaborationSummary
+	21, // 23: conduit.v3.SessionDetail.usage:type_name -> conduit.v3.UsageMetrics
+	28, // 24: conduit.v3.SessionDetail.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
+	29, // 25: conduit.v3.SessionDetail.account_switch_suggestion:type_name -> conduit.v3.AccountSwitchSuggestion
+	13, // 26: conduit.v3.AutomationJob.kind:type_name -> conduit.v3.AutomationKind
 	0,  // 27: conduit.v3.AutomationJob.last_run_phase:type_name -> conduit.v3.SessionPhase
 	28, // [28:28] is the sub-list for method output_type
 	28, // [28:28] is the sub-list for method input_type
@@ -2577,7 +2665,7 @@ func file_conduit_v3_session_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_conduit_v3_session_proto_rawDesc), len(file_conduit_v3_session_proto_rawDesc)),
-			NumEnums:      13,
+			NumEnums:      14,
 			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,

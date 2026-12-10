@@ -45,8 +45,8 @@ func NewRetryableError(code ErrorCode, msg string) *DomainError {
 	return &DomainError{Code: code, Message: msg, Retryable: true}
 }
 
-// SessionPhase is purely kernel-derived:
-// BLOCKED > WAITING_APPROVAL > WAITING_INPUT > STARTING > RUNNING > RUNNING_BACKGROUND > IDLE.
+// SessionPhase is purely kernel-derived (#459 v3.1.0):
+// BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
 type SessionPhase int32
 
 const (
@@ -54,10 +54,12 @@ const (
 	SessionPhaseIdle              SessionPhase = 1
 	SessionPhaseStarting          SessionPhase = 2
 	SessionPhaseRunning           SessionPhase = 3
-	SessionPhaseRunningBackground SessionPhase = 4
+	SessionPhaseRunningBackground SessionPhase = 4 // deprecated in v3.1.0; retained for proto compatibility only
 	SessionPhaseWaitingApproval   SessionPhase = 5
 	SessionPhaseWaitingInput      SessionPhase = 6
 	SessionPhaseBlocked           SessionPhase = 7
+	SessionPhaseCancelling        SessionPhase = 8
+	SessionPhaseUnknown           SessionPhase = 9
 )
 
 func (p SessionPhase) Label() string {
@@ -69,13 +71,17 @@ func (p SessionPhase) Label() string {
 	case SessionPhaseRunning:
 		return "运行中"
 	case SessionPhaseRunningBackground:
-		return "后台运行中"
+		return "运行中"
 	case SessionPhaseWaitingApproval:
 		return "待审批"
 	case SessionPhaseWaitingInput:
 		return "待输入"
 	case SessionPhaseBlocked:
 		return "受阻"
+	case SessionPhaseCancelling:
+		return "正在停止…"
+	case SessionPhaseUnknown:
+		return "未同步"
 	default:
 		return ""
 	}
@@ -84,9 +90,21 @@ func (p SessionPhase) Label() string {
 func (p SessionPhase) IsBusy() bool {
 	return p == SessionPhaseStarting ||
 		p == SessionPhaseRunning ||
+		p == SessionPhaseCancelling ||
 		p == SessionPhaseWaitingApproval ||
 		p == SessionPhaseWaitingInput
 }
+
+// SessionActionFlag is the server-computed bitmask telling clients which primary actions
+// are currently valid (replaces client-side phase == heuristics; #459).
+type SessionActionFlag uint32
+
+const (
+	ActionNone      SessionActionFlag = 0
+	ActionInterrupt SessionActionFlag = 1
+	ActionSteer     SessionActionFlag = 2
+	ActionSendNow   SessionActionFlag = 4
+)
 
 // AttentionFlag is an orthogonal bitmask on SessionRow.
 type AttentionFlag uint32

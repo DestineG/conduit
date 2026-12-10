@@ -4,25 +4,31 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../theme/conduit_theme.dart';
 
-/// Pulsing live activity indicator rendered at the bottom of the timeline
-/// whenever a session is `RUNNING`. Computes elapsed duration from the
-/// gateway's authoritative `startedAtMs` against server-skew-corrected wall
-/// clock (`nowMsProvider`), so re-entering or scrolling never resets to 0s.
+/// Slim 24dp borderless live activity strip rendered flush above the composer
+/// whenever a session is actively running or stopping. Computes elapsed duration
+/// from the gateway's authoritative `startedAtMs` against server-skew-corrected
+/// wall clock (`nowMsProvider`), so re-entering or scrolling never resets to 0s.
 class LiveActivityBar extends StatefulWidget {
   const LiveActivityBar({
     super.key,
     required this.activityLabel,
+    this.phaseReason = '',
     this.startedAtMs = 0,
     this.nowMsProvider,
     this.onTap,
     this.actionHint,
+    this.accentColor = ConduitColors.emerald,
+    this.isSubagentOnly = false,
   });
 
   final String activityLabel;
+  final String phaseReason;
   final int startedAtMs;
   final int Function()? nowMsProvider;
   final VoidCallback? onTap;
   final String? actionHint;
+  final Color accentColor;
+  final bool isSubagentOnly;
 
   static String formatElapsed(int secs) {
     if (secs < 60) return '${secs}s';
@@ -91,42 +97,47 @@ class _LiveActivityBarState extends State<LiveActivityBar>
 
   @override
   Widget build(BuildContext context) {
-    final label = widget.activityLabel.trim().isNotEmpty
+    final baseLabel = widget.activityLabel.trim().isNotEmpty
         ? widget.activityLabel.trim()
-        : 'Agent 正在思考与执行...';
+        : '正在回复';
+    final reason = widget.phaseReason.trim();
+    final displayText =
+        (reason.isNotEmpty && !baseLabel.contains(reason))
+            ? '$baseLabel · $reason'
+            : baseLabel;
 
-    final card = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        color: ConduitColors.emerald.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: ConduitColors.emerald.withValues(alpha: 0.35),
-        ),
-      ),
+    final strip = SizedBox(
+      height: 24,
       child: Row(
         children: [
           FadeTransition(
             opacity: Tween<double>(begin: 0.35, end: 1.0)
                 .animate(_pulseController),
-            child: Container(
-              width: 9,
-              height: 9,
-              decoration: const BoxDecoration(
-                color: ConduitColors.emerald,
-                shape: BoxShape.circle,
-              ),
-            ),
+            child: widget.isSubagentOnly
+                ? Icon(
+                    Icons.contrast_rounded,
+                    size: 13,
+                    color: widget.accentColor,
+                  )
+                : Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: widget.accentColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 7),
           Expanded(
             child: Text(
-              label,
+              displayText,
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 12,
                 fontWeight: FontWeight.w500,
-                color: ConduitColors.textPrimary,
+                color: ConduitColors.textSecondary,
               ),
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -135,7 +146,7 @@ class _LiveActivityBarState extends State<LiveActivityBar>
             Text(
               widget.actionHint!,
               style: const TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: ConduitColors.cyan,
               ),
@@ -145,8 +156,8 @@ class _LiveActivityBarState extends State<LiveActivityBar>
           Text(
             LiveActivityBar.formatElapsed(_elapsedSeconds),
             style: ConduitTheme.monoStyle.copyWith(
-              fontSize: 11.5,
-              color: ConduitColors.emerald,
+              fontSize: 11,
+              color: widget.accentColor,
             ),
           ),
         ],
@@ -159,11 +170,11 @@ class _LiveActivityBarState extends State<LiveActivityBar>
         child: InkWell(
           key: const Key('live_activity_swarm_card'),
           onTap: widget.onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: card,
+          borderRadius: BorderRadius.circular(8),
+          child: strip,
         ),
       );
     }
-    return card;
+    return strip;
   }
 }

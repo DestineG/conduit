@@ -65,6 +65,48 @@ type FactTopLevelSnapshot struct {
 
 func (FactTopLevelSnapshot) factMarker() {}
 
+// ActivityQuality distinguishes push lifecycle events (1-check immediate) from snapshot polls (2-check hysteresis).
+type ActivityQuality int32
+
+const (
+	ActivityQualitySnapshot  ActivityQuality = 1
+	ActivityQualityLifecycle ActivityQuality = 2
+)
+
+// ActivityState is a pure level-triggered activity observation emitted by stateless drivers (#459).
+type ActivityState int32
+
+const (
+	ActivityIdle    ActivityState = 1
+	ActivityBusy    ActivityState = 2
+	ActivityUnknown ActivityState = 3
+	ActivityHealthy ActivityState = 4 // #466 P0(c): account-level recovery signal clearing DriverUnhealthy only
+)
+
+// FactActivityObserved is the single level-triggered activity fact emitted by drivers (#459).
+// When SID == "" and AccountID != "", it is an account-level health/connectivity signal (e.g. LS unreachable).
+type FactActivityObserved struct {
+	FactMeta
+	AgentID       string
+	AccountID     string
+	SourceQuality ActivityQuality
+	State         ActivityState
+	Reason        string
+}
+
+func (FactActivityObserved) factMarker() {}
+
+// FactRuntimeLost notifies the kernel that a stateful driver runtime (e.g. Codex app-server)
+// exited unexpectedly so Dispatching/Active(Ours) turns fail cleanly instead of hanging (#459 M4).
+type FactRuntimeLost struct {
+	FactMeta
+	AgentID   string
+	AccountID string
+	Reason    string
+}
+
+func (FactRuntimeLost) factMarker() {}
+
 type FactTurnStarted struct {
 	FactMeta
 	TurnID          string

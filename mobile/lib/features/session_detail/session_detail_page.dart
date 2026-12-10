@@ -14,6 +14,7 @@ import '../../../widgets/conduit_snackbar.dart';
 import '../swarm/swarm_panel_page.dart';
 import 'widgets/composer_panel.dart';
 import 'widgets/file_preview_page.dart';
+import 'widgets/live_activity_bar.dart';
 import 'widgets/remote_image_gallery_page.dart';
 import 'widgets/reverse_timeline_view.dart';
 
@@ -215,8 +216,19 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               )
             : const <String>{};
         final hasSwarm = detail?.collaboration.hasSubagentGraph == true ||
-            (row?.activeChildren ?? 0) > 0 ||
-            row?.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND;
+            (row?.activeChildren ?? 0) > 0;
+        final isActiveElapsed = row != null &&
+            row.phaseSinceMs > 0 &&
+            (row.phase == SessionPhase.SESSION_PHASE_STARTING ||
+                row.phase == SessionPhase.SESSION_PHASE_RUNNING ||
+                row.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND ||
+                row.phase == SessionPhase.SESSION_PHASE_CANCELLING);
+        final phaseLabelText = row?.phaseLabel.isNotEmpty == true
+            ? row!.phaseLabel
+            : phaseMeta.label;
+        final secondaryText = row?.phaseReason.isNotEmpty == true
+            ? row!.phaseReason
+            : (row?.workspaceName ?? '');
 
         return Scaffold(
           appBar: AppBar(
@@ -235,28 +247,29 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 ),
                 Row(
                   children: [
-                    Container(
-                      width: 6.5,
-                      height: 6.5,
-                      decoration: BoxDecoration(
-                        color: phaseMeta.color,
-                        shape: BoxShape.circle,
-                      ),
+                    SessionPhaseDot(
+                      phase: row?.phase ?? SessionPhase.SESSION_PHASE_IDLE,
+                      color: phaseMeta.color,
+                      size: 7,
                     ),
                     const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        row?.phaseLabel.isNotEmpty == true
-                            ? row!.phaseLabel
-                            : phaseMeta.label,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: phaseMeta.color,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                    Text(
+                      phaseLabelText,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: phaseMeta.color,
                       ),
                     ),
-                    if (row?.workspaceName.isNotEmpty == true) ...[
+                    if (isActiveElapsed) ...[
+                      const SizedBox(width: 4),
+                      _LiveElapsedLabel(
+                        startedAtMs: row.phaseSinceMs.toInt(),
+                        nowMsProvider: widget.scope.link.serverNowMs,
+                        color: phaseMeta.color,
+                      ),
+                    ],
+                    if (secondaryText.isNotEmpty) ...[
                       const Text(
                         ' · ',
                         style: TextStyle(
@@ -266,7 +279,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       ),
                       Flexible(
                         child: Text(
-                          row!.workspaceName,
+                          secondaryText,
                           style: const TextStyle(
                             fontSize: 11,
                             color: ConduitColors.textMuted,
@@ -374,6 +387,67 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           ),
         );
       },
+    );
+  }
+}
+
+class _LiveElapsedLabel extends StatefulWidget {
+  const _LiveElapsedLabel({
+    required this.startedAtMs,
+    required this.nowMsProvider,
+    required this.color,
+  });
+
+  final int startedAtMs;
+  final int Function() nowMsProvider;
+  final Color color;
+
+  @override
+  State<_LiveElapsedLabel> createState() => _LiveElapsedLabelState();
+}
+
+class _LiveElapsedLabelState extends State<_LiveElapsedLabel> {
+  Timer? _timer;
+  int _secs = 0;
+
+  int _compute() {
+    final d = (widget.nowMsProvider() - widget.startedAtMs) ~/ 1000;
+    return d > 0 ? d : 0;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _secs = _compute();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final next = _compute();
+      if (next != _secs) setState(() => _secs = next);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveElapsedLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.startedAtMs != oldWidget.startedAtMs) {
+      _secs = _compute();
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      LiveActivityBar.formatElapsed(_secs),
+      style: ConduitTheme.monoStyle.copyWith(
+        fontSize: 10.5,
+        color: widget.color.withValues(alpha: 0.9),
+      ),
     );
   }
 }

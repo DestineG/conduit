@@ -37,6 +37,12 @@ type TopLevelReconciler interface {
 	ReconcileMissingSession(ctx context.Context, nativeID string) (reconcileKind model.SessionKind, deleted bool, ok bool)
 }
 
+// IdleReleaser is optionally implemented by driver runtimes (e.g. Codex) so RuntimePool
+// idle reaping releases heavy subprocesses (app-server) without stopping lightweight rollout pollers (#466 P1-3).
+type IdleReleaser interface {
+	ReleaseIdle() error
+}
+
 // AccountEnv provides isolated runtime credentials/directories for one account profile.
 type AccountEnv struct {
 	AccountID string

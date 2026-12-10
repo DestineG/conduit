@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -216,11 +215,10 @@ func TranscriptPath(brainDir, convID string) string {
 
 // ParsedTranscriptLine holds items and facts extracted from a single Antigravity transcript.jsonl line.
 type ParsedTranscriptLine struct {
-	Items        []model.Item
-	RetryFact    *model.FactAttemptFailed
-	UsageFact    *model.FactUsageObserved
-	ContextFact  *model.FactContextUsageUpdated
-	GenericRunHB *model.FactRunHeartbeat
+	Items       []model.Item
+	RetryFact   *model.FactAttemptFailed
+	UsageFact   *model.FactUsageObserved
+	ContextFact *model.FactContextUsageUpdated
 }
 
 // ParseTranscriptLine parses real Antigravity transcript.jsonl entries (#400 #3).
@@ -454,17 +452,8 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		}
 
 	case "GENERIC":
-		if strings.EqualFold(strField(raw, "status"), "RUNNING") {
-			stepIdx := int(int64Field(raw, "step_index"))
-			out.GenericRunHB = &model.FactRunHeartbeat{
-				FactMeta: model.FactMeta{SID: sid, TsMs: tsMs},
-				RunID:    sid + ":gen:" + convID + ":" + strconv.Itoa(stepIdx),
-				Kind:     model.RunKindBackgroundTask,
-				Source:   model.RunSourceSnapshot,
-				Label:    firstNonEmptyStr(strField(raw, "label", "name"), "后台命令执行中"),
-				LeaseMs:  BackgroundRunLeaseMs,
-			}
-		}
+		// #459: GENERIC steps (async commands, scheduled timers, swarm_wait) are append-only log records
+		// and NEVER drive session running state (LS RunState is the sole T1 truth source).
 
 	default:
 		role := strings.ToLower(strField(raw, "role"))
@@ -526,99 +515,6 @@ func readTranscriptTailLines(path string, maxTailBytes int64) ([][]byte, error) 
 	return lines, nil
 }
 
-// ScanRunningGenericSteps scans the last 128 KiB of a conversation's transcript.jsonl,
-// aggregating the latest status per step_index (#400 #4, #404 P0-2).
-func ScanRunningGenericSteps(path string) (runningSteps []int, closedSteps []int) {
-	return ScanRunningGenericStepsAt(path, time.Now(), 30*time.Minute)
-}
-
-// ScanRunningGenericStepsAt is the clock-injectable version enforcing maxAge staleness (#404 P0-2):
-// if both transcript mtime and a RUNNING step's created_at are older than maxAge (30m),
-// it stops emitting heartbeats so the run's lease expires cleanly to STALE.
-func ScanRunningGenericStepsAt(path string, now time.Time, maxAge time.Duration) (runningSteps []int, closedSteps []int) {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return nil, nil
-	}
-	fileStale := maxAge > 0 && now.Sub(info.ModTime()) > maxAge
-
-	lines, err := readTranscriptTailLines(path, 128*1024)
-	if err != nil || len(lines) == 0 {
-		return nil, nil
-	}
-	type stepState struct {
-		isGeneric bool
-		status    string
-		tsMs      int64
-	}
-	byStep := make(map[int]stepState)
-	closeEarlierRunning := func() {
-		for idx, ss := range byStep {
-			if ss.isGeneric && ss.status == "RUNNING" {
-				ss.status = "CLOSED"
-				byStep[idx] = ss
-			}
-		}
-	}
-	for _, raw := range lines {
-		var r struct {
-			StepIndex       int    `json:"step_index"`
-			Type            string `json:"type"`
-			Status          string `json:"status"`
-			CreatedAt       string `json:"created_at"`
-			Timestamp       string `json:"timestamp"`
-			Content         string `json:"content"`
-			Text            string `json:"text"`
-			ToolCalls       []any  `json:"tool_calls"`
-			PlannerResponse *struct {
-				ToolCalls []any `json:"toolCalls"`
-			} `json:"plannerResponse"`
-		}
-		if json.Unmarshal(raw, &r) != nil {
-			continue
-		}
-		typ := strings.ToUpper(strings.TrimSpace(r.Type))
-		st := strings.ToUpper(strings.TrimSpace(r.Status))
-		ts := parseRFC3339Ms(firstNonEmptyStr(r.CreatedAt, r.Timestamp))
-		if typ == "GENERIC" {
-			byStep[r.StepIndex] = stepState{isGeneric: true, status: st, tsMs: ts}
-		} else {
-			if prev, ok := byStep[r.StepIndex]; ok && prev.isGeneric {
-				byStep[r.StepIndex] = stepState{isGeneric: true, status: st, tsMs: ts}
-			}
-			// #405 P0-5: A subsequent USER_INPUT or terminal PLANNER_RESPONSE (no tool_calls)
-			// closes any earlier orphaned GENERIC(RUNNING) step immediately instead of waiting 30m!
-			if typ == "USER_INPUT" && !isInternalSystemWakeup(firstNonEmptyStr(r.Content, r.Text)) {
-				closeEarlierRunning()
-			} else if typ == "PLANNER_RESPONSE" {
-				hasTC := len(r.ToolCalls) > 0 || (r.PlannerResponse != nil && len(r.PlannerResponse.ToolCalls) > 0)
-				if !hasTC {
-					closeEarlierRunning()
-				}
-			}
-		}
-	}
-	nowMs := now.UnixMilli()
-	maxAgeMs := maxAge.Milliseconds()
-	for idx, ss := range byStep {
-		if !ss.isGeneric {
-			continue
-		}
-		if ss.status == "RUNNING" {
-			stepStale := maxAgeMs > 0 && (ss.tsMs == 0 || nowMs-ss.tsMs > maxAgeMs)
-			if fileStale && stepStale {
-				continue
-			}
-			runningSteps = append(runningSteps, idx)
-		} else {
-			closedSteps = append(closedSteps, idx)
-		}
-	}
-	sort.Ints(runningSteps)
-	sort.Ints(closedSteps)
-	return runningSteps, closedSteps
-}
-
 // TailTranscriptFromOffset reads newly appended lines starting at byte offset using ReadBytes (unlimited line size).
 func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64) (parsed []ParsedTranscriptLine, newOffset int64) {
 	f, err := os.Open(path)
@@ -644,7 +540,7 @@ func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64)
 			trimmed := strings.TrimSpace(string(line))
 			if trimmed != "" {
 				p := ParseTranscriptLine(sid, accountID, convID, lineNum, trimmed)
-				if len(p.Items) > 0 || p.RetryFact != nil || p.UsageFact != nil || p.ContextFact != nil || p.GenericRunHB != nil {
+				if len(p.Items) > 0 || p.RetryFact != nil || p.UsageFact != nil || p.ContextFact != nil {
 					parsed = append(parsed, p)
 				}
 			}

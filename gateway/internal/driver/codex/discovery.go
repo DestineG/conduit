@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -530,4 +531,200 @@ func convertRateLimitPayload(p *rateLimitPayload, asOfMs int64) []model.QuotaWin
 	addWin("5h", "5 小时限额", p.Primary)
 	addWin("7d", "7 天限额", p.Secondary)
 	return out
+}
+
+// TailRolloutFromOffset reads ONLY complete '\n'-terminated lines appended after offset
+// from a Codex rollout-*.jsonl file (#459 M5). Incomplete trailing lines preserve offset
+// for the next poll. Parses verified real event_msg (task_started/task_complete/turn_aborted)
+// and response_item (message) entries.
+func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *model.FactActivityObserved, items []model.Item, newOffset int64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, offset
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() <= offset {
+		return nil, nil, offset
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, nil, offset
+	}
+	reader := bufio.NewReaderSize(f, 64*1024)
+	curOff := offset
+	nowMs := time.Now().UnixMilli()
+
+	for {
+		rawLine, rErr := reader.ReadBytes('\n')
+		// Only consume complete '\n'-terminated lines; leave partial tail for next poll!
+		if len(rawLine) == 0 || rawLine[len(rawLine)-1] != '\n' {
+			break
+		}
+		curOff += int64(len(rawLine))
+		trimmed := strings.TrimSpace(string(rawLine))
+		if trimmed == "" || trimmed[0] != '{' {
+			if rErr != nil {
+				break
+			}
+			continue
+		}
+
+		var ev struct {
+			Timestamp string          `json:"timestamp"`
+			Ordinal   int64           `json:"ordinal"`
+			Type      string          `json:"type"`
+			Payload   json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal([]byte(trimmed), &ev) != nil {
+			if rErr != nil {
+				break
+			}
+			continue
+		}
+		tsMs := nowMs
+		if t, err := time.Parse(time.RFC3339Nano, ev.Timestamp); err == nil {
+			tsMs = t.UnixMilli()
+		}
+
+		switch ev.Type {
+		case "event_msg":
+			var p struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil {
+				switch p.Type {
+				case "task_started":
+					activity = &model.FactActivityObserved{
+						FactMeta:      model.FactMeta{SID: sid, TsMs: tsMs},
+						AgentID:       AgentID,
+						SourceQuality: model.ActivityQualityLifecycle,
+						State:         model.ActivityBusy,
+						Reason:        "桌面端运行中",
+					}
+				case "task_complete", "turn_aborted":
+					activity = &model.FactActivityObserved{
+						FactMeta:      model.FactMeta{SID: sid, TsMs: tsMs},
+						AgentID:       AgentID,
+						SourceQuality: model.ActivityQualityLifecycle,
+						State:         model.ActivityIdle,
+					}
+				}
+			}
+		case "response_item":
+			var p struct {
+				Type    string `json:"type"`
+				ID      string `json:"id"`
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil && p.Type == "message" && (p.Role == "user" || p.Role == "assistant") {
+				var parts []string
+				for _, c := range p.Content {
+					if c.Type != "input_text" && c.Type != "output_text" && c.Type != "text" {
+						continue
+					}
+					txt := strings.TrimSpace(c.Text)
+					if txt == "" || isCodexSystemInjectedBlock(txt) {
+						continue
+					}
+					parts = append(parts, txt)
+				}
+				fullText := strings.TrimSpace(strings.Join(parts, "\n"))
+				if fullText != "" {
+					itemID := strings.TrimSpace(p.ID)
+					if itemID == "" {
+						if ev.Ordinal > 0 {
+							itemID = fmt.Sprintf("rollout:%s:%d", threadID, ev.Ordinal)
+						} else {
+							itemID = fmt.Sprintf("rollout:%s:%d", threadID, curOff)
+						}
+					}
+					kind := model.ItemKindMarkdown
+					if p.Role == "user" {
+						kind = model.ItemKindUserMessage
+					}
+					items = append(items, model.Item{
+						ItemID:      itemID,
+						Kind:        kind,
+						Status:      model.ItemStatusCompleted,
+						Text:        fullText,
+						StartedAtMs: tsMs,
+						UpdatedAtMs: tsMs,
+					})
+				}
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	return activity, items, curOff
+}
+
+func isCodexSystemInjectedBlock(s string) bool {
+	return strings.HasPrefix(s, "<environment_context>") ||
+		strings.HasPrefix(s, "<permissions instructions>") ||
+		strings.HasPrefix(s, "<tools>") ||
+		strings.HasPrefix(s, "<INSTRUCTIONS>") ||
+		strings.HasPrefix(s, "# AGENTS.md")
+}
+
+// ScanRolloutTailActivity scans up to the last 256 KiB of a Codex rollout file to derive the
+// current level-triggered activity state (#466 P1-2). If the last task event is task_started
+// and the file was modified within 10 minutes, returns ActivityBusy; otherwise ActivityIdle.
+func ScanRolloutTailActivity(path string, now time.Time) model.ActivityState {
+	f, err := os.Open(path)
+	if err != nil {
+		return model.ActivityIdle
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return model.ActivityIdle
+	}
+	if now.Sub(info.ModTime()) > 10*time.Minute {
+		return model.ActivityIdle
+	}
+	const maxTail int64 = 256 * 1024
+	start := int64(0)
+	if info.Size() > maxTail {
+		start = info.Size() - maxTail
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return model.ActivityIdle
+		}
+	}
+	reader := bufio.NewReaderSize(f, 64*1024)
+	if start > 0 {
+		_, _ = reader.ReadBytes('\n') // discard partial first line
+	}
+	state := model.ActivityIdle
+	for {
+		rawLine, rErr := reader.ReadBytes('\n')
+		if len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\n' {
+			trimmed := strings.TrimSpace(string(rawLine))
+			if strings.Contains(trimmed, `"event_msg"`) {
+				var ev struct {
+					Type    string `json:"type"`
+					Payload struct {
+						Type string `json:"type"`
+					} `json:"payload"`
+				}
+				if json.Unmarshal([]byte(trimmed), &ev) == nil && ev.Type == "event_msg" {
+					switch ev.Payload.Type {
+					case "task_started":
+						state = model.ActivityBusy
+					case "task_complete", "turn_aborted":
+						state = model.ActivityIdle
+					}
+				}
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	return state
 }

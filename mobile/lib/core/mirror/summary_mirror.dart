@@ -125,7 +125,10 @@ class SummaryMirror extends ChangeNotifier {
       case SessionPhase.SESSION_PHASE_STARTING:
       case SessionPhase.SESSION_PHASE_RUNNING:
       case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
+      case SessionPhase.SESSION_PHASE_CANCELLING:
         return 'running';
+      case SessionPhase.SESSION_PHASE_UNKNOWN:
+        return 'unknown';
       case SessionPhase.SESSION_PHASE_BLOCKED:
         return 'error';
       default:
@@ -150,6 +153,8 @@ class SummaryMirror extends ChangeNotifier {
         return '运行中';
       case 'error':
         return '异常';
+      case 'unknown':
+        return '未同步';
       default:
         return '空闲';
     }

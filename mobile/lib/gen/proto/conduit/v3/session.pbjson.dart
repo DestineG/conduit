@@ -27,6 +27,8 @@ const SessionPhase$json = {
     {'1': 'SESSION_PHASE_WAITING_APPROVAL', '2': 5},
     {'1': 'SESSION_PHASE_WAITING_INPUT', '2': 6},
     {'1': 'SESSION_PHASE_BLOCKED', '2': 7},
+    {'1': 'SESSION_PHASE_CANCELLING', '2': 8},
+    {'1': 'SESSION_PHASE_UNKNOWN', '2': 9},
   ],
 };
 
@@ -36,7 +38,25 @@ final $typed_data.Uint8List sessionPhaseDescriptor = $convert.base64Decode(
     '5fUEhBU0VfSURMRRABEhoKFlNFU1NJT05fUEhBU0VfU1RBUlRJTkcQAhIZChVTRVNTSU9OX1BI'
     'QVNFX1JVTk5JTkcQAxIkCiBTRVNTSU9OX1BIQVNFX1JVTk5JTkdfQkFDS0dST1VORBAEEiIKHl'
     'NFU1NJT05fUEhBU0VfV0FJVElOR19BUFBST1ZBTBAFEh8KG1NFU1NJT05fUEhBU0VfV0FJVElO'
-    'R19JTlBVVBAGEhkKFVNFU1NJT05fUEhBU0VfQkxPQ0tFRBAH');
+    'R19JTlBVVBAGEhkKFVNFU1NJT05fUEhBU0VfQkxPQ0tFRBAHEhwKGFNFU1NJT05fUEhBU0VfQ0'
+    'FOQ0VMTElORxAIEhkKFVNFU1NJT05fUEhBU0VfVU5LTk9XThAJ');
+
+@$core.Deprecated('Use sessionActionFlagDescriptor instead')
+const SessionActionFlag$json = {
+  '1': 'SessionActionFlag',
+  '2': [
+    {'1': 'SESSION_ACTION_FLAG_UNSPECIFIED', '2': 0},
+    {'1': 'SESSION_ACTION_FLAG_INTERRUPT', '2': 1},
+    {'1': 'SESSION_ACTION_FLAG_STEER', '2': 2},
+    {'1': 'SESSION_ACTION_FLAG_SEND_NOW', '2': 4},
+  ],
+};
+
+/// Descriptor for `SessionActionFlag`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List sessionActionFlagDescriptor = $convert.base64Decode(
+    'ChFTZXNzaW9uQWN0aW9uRmxhZxIjCh9TRVNTSU9OX0FDVElPTl9GTEFHX1VOU1BFQ0lGSUVEEA'
+    'ASIQodU0VTU0lPTl9BQ1RJT05fRkxBR19JTlRFUlJVUFQQARIdChlTRVNTSU9OX0FDVElPTl9G'
+    'TEFHX1NURUVSEAISIAocU0VTU0lPTl9BQ1RJT05fRkxBR19TRU5EX05PVxAE');
 
 @$core.Deprecated('Use attentionFlagDescriptor instead')
 const AttentionFlag$json = {
@@ -743,6 +763,8 @@ const SessionRow$json = {
       '5': 5,
       '10': 'pendingInputCount'
     },
+    {'1': 'phase_reason', '3': 33, '4': 1, '5': 9, '10': 'phaseReason'},
+    {'1': 'action_mask', '3': 34, '4': 1, '5': 13, '10': 'actionMask'},
   ],
 };
 
@@ -769,7 +791,8 @@ final $typed_data.Uint8List sessionRowDescriptor = $convert.base64Decode(
     'dG9yeVNlY3Rpb25SB3NlY3Rpb24SJgoPdmlzaWJsZV9pbl9tYWluGBwgASgIUg12aXNpYmxlSW'
     '5NYWluEhkKCHNvcnRfa2V5GB0gASgJUgdzb3J0S2V5EiIKDWNyZWF0ZWRfYXRfbXMYHiABKANS'
     'C2NyZWF0ZWRBdE1zEiIKDXVwZGF0ZWRfYXRfbXMYHyABKANSC3VwZGF0ZWRBdE1zEi4KE3Blbm'
-    'RpbmdfaW5wdXRfY291bnQYICABKAVSEXBlbmRpbmdJbnB1dENvdW50');
+    'RpbmdfaW5wdXRfY291bnQYICABKAVSEXBlbmRpbmdJbnB1dENvdW50EiEKDHBoYXNlX3JlYXNv'
+    'bhghIAEoCVILcGhhc2VSZWFzb24SHwoLYWN0aW9uX21hc2sYIiABKA1SCmFjdGlvbk1hc2s=');
 
 @$core.Deprecated('Use sessionDetailDescriptor instead')
 const SessionDetail$json = {
