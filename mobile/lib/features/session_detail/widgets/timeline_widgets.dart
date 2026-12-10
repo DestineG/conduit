@@ -1,9 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
-import '../../../gen/proto/conduit/v1/event.pb.dart';
+import '../../../gen/proto/conduit/v2/event.pb.dart';
 import '../../../theme/conduit_theme.dart';
 import '../../../widgets/conduit_snackbar.dart';
 
@@ -13,63 +14,44 @@ typedef FileLinkTapCallback = void Function(String rawHref);
 typedef ImagePreviewCallback = void Function(String filePath);
 typedef ThumbnailFetchCallback = Future<Uint8List?> Function(String filePath);
 
-/// Parsed local attachment reference injected by Gateway into a user message
-/// (`[用户上传的本地附件]\n- name (mime): path`).
-class ParsedUserAttachment {
-  const ParsedUserAttachment({
-    required this.name,
-    required this.mimeType,
-    required this.path,
+/// Fine-grained reactive wrapper that listens ONLY to one item's
+/// `ValueNotifier<Item>` so 20 Hz streaming `ItemDelta` updates repaint only
+/// this single block without rebuilding the timeline list or any other page.
+class LiveTimelineItemView extends StatelessWidget {
+  const LiveTimelineItemView({
+    super.key,
+    required this.itemListenable,
+    this.onOpenSubagent,
+    this.onFetchBlob,
+    this.onOpenFileLink,
+    this.onPreviewImagePath,
+    this.onFetchThumbnail,
+    this.validSlashCommands = const {},
   });
 
-  final String name;
-  final String mimeType;
-  final String path;
+  final ValueListenable<Item> itemListenable;
+  final SubagentTapCallback? onOpenSubagent;
+  final FetchBlobCallback? onFetchBlob;
+  final FileLinkTapCallback? onOpenFileLink;
+  final ImagePreviewCallback? onPreviewImagePath;
+  final ThumbnailFetchCallback? onFetchThumbnail;
+  final Set<String> validSlashCommands;
 
-  bool get isImage {
-    final lowerMime = mimeType.toLowerCase();
-    if (lowerMime.startsWith('image/')) return true;
-    final lowerName = name.toLowerCase();
-    return lowerName.endsWith('.png') ||
-        lowerName.endsWith('.jpg') ||
-        lowerName.endsWith('.jpeg') ||
-        lowerName.endsWith('.webp') ||
-        lowerName.endsWith('.gif') ||
-        lowerName.endsWith('.bmp');
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Item>(
+      valueListenable: itemListenable,
+      builder: (_, item, _) => TimelineItemView(
+        item: item,
+        onOpenSubagent: onOpenSubagent,
+        onFetchBlob: onFetchBlob,
+        onOpenFileLink: onOpenFileLink,
+        onPreviewImagePath: onPreviewImagePath,
+        onFetchThumbnail: onFetchThumbnail,
+        validSlashCommands: validSlashCommands,
+      ),
+    );
   }
-}
-
-/// Splits a user message into clean body text and any trailing gateway-injected
-/// `[用户上传的本地附件]` attachment entries.
-({String bodyText, List<ParsedUserAttachment> attachments})
-    parseUserMessageAttachments(String raw) {
-  const marker = '[用户上传的本地附件]';
-  final idx = raw.indexOf(marker);
-  if (idx < 0) {
-    return (bodyText: raw, attachments: const []);
-  }
-  final body = raw.substring(0, idx).trimRight();
-  final tail = raw.substring(idx + marker.length);
-  final lineRegex = RegExp(r'^-\s+(.+?)\s+\(([^)]+)\):\s+(.+)$');
-  final attachments = <ParsedUserAttachment>[];
-  for (final rawLine in tail.split('\n')) {
-    final line = rawLine.trim();
-    if (line.isEmpty) continue;
-    final m = lineRegex.firstMatch(line);
-    if (m != null) {
-      attachments.add(
-        ParsedUserAttachment(
-          name: m.group(1)!.trim(),
-          mimeType: m.group(2)!.trim(),
-          path: m.group(3)!.trim(),
-        ),
-      );
-    }
-  }
-  if (attachments.isEmpty) {
-    return (bodyText: raw, attachments: const []);
-  }
-  return (bodyText: body, attachments: attachments);
 }
 
 /// Word-boundary regex matching standalone slash command tokens (half-width `/`
@@ -426,11 +408,11 @@ class _UserMessageBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final parsed = parseUserMessageAttachments(item.text);
+    final bodyText = item.text;
     final imageAttachments =
-        parsed.attachments.where((a) => a.isImage).toList();
+        item.attachments.where((a) => a.isImage).toList();
     final fileAttachments =
-        parsed.attachments.where((a) => !a.isImage).toList();
+        item.attachments.where((a) => !a.isImage).toList();
 
     return Align(
       alignment: Alignment.centerRight,
@@ -455,14 +437,14 @@ class _UserMessageBlock extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (parsed.bodyText.isNotEmpty)
+            if (bodyText.isNotEmpty)
               SelectionArea(
                 child: Text.rich(
-                  TextSpan(children: _buildSpans(parsed.bodyText)),
+                  TextSpan(children: _buildSpans(bodyText)),
                 ),
               ),
             if (imageAttachments.isNotEmpty) ...[
-              if (parsed.bodyText.isNotEmpty) const SizedBox(height: 8),
+              if (bodyText.isNotEmpty) const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
@@ -476,9 +458,9 @@ class _UserMessageBlock extends StatelessWidget {
                       onTap: () {
                         final att = imageAttachments[i];
                         if (onPreviewImagePath != null) {
-                          onPreviewImagePath!(att.path);
+                          onPreviewImagePath!(att.filePath);
                         } else if (onOpenFileLink != null) {
-                          onOpenFileLink!(att.path);
+                          onOpenFileLink!(att.filePath);
                         }
                       },
                     ),
@@ -486,7 +468,7 @@ class _UserMessageBlock extends StatelessWidget {
               ),
             ],
             if (fileAttachments.isNotEmpty) ...[
-              if (parsed.bodyText.isNotEmpty || imageAttachments.isNotEmpty)
+              if (bodyText.isNotEmpty || imageAttachments.isNotEmpty)
                 const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
@@ -499,7 +481,7 @@ class _UserMessageBlock extends StatelessWidget {
                       onTap: () {
                         final att = fileAttachments[i];
                         if (onOpenFileLink != null) {
-                          onOpenFileLink!(att.path);
+                          onOpenFileLink!(att.filePath);
                         }
                       },
                     ),
@@ -522,7 +504,7 @@ class _UserImageThumbCard extends StatefulWidget {
     this.onFetchThumbnail,
   });
 
-  final ParsedUserAttachment attachment;
+  final AttachmentRef attachment;
   final bool isSingle;
   final VoidCallback onTap;
   final ThumbnailFetchCallback? onFetchThumbnail;
@@ -545,7 +527,7 @@ class _UserImageThumbCardState extends State<_UserImageThumbCard> {
   @override
   void didUpdateWidget(covariant _UserImageThumbCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.attachment.path != widget.attachment.path ||
+    if (oldWidget.attachment.filePath != widget.attachment.filePath ||
         (oldWidget.onFetchThumbnail == null &&
             widget.onFetchThumbnail != null)) {
       _bytes = null;
@@ -555,13 +537,13 @@ class _UserImageThumbCardState extends State<_UserImageThumbCard> {
 
   void _kickoff() {
     final fetch = widget.onFetchThumbnail;
-    if (fetch == null) {
+    if (fetch == null || widget.attachment.filePath.isEmpty) {
       _loading = false;
       return;
     }
     final gen = ++_loadGen;
     _loading = true;
-    fetch(widget.attachment.path).then((data) {
+    fetch(widget.attachment.filePath).then((data) {
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _bytes = (data != null && data.isNotEmpty) ? data : null;
@@ -660,7 +642,7 @@ class _UserAttachmentChip extends StatelessWidget {
     required this.onTap,
   });
 
-  final ParsedUserAttachment attachment;
+  final AttachmentRef attachment;
   final VoidCallback onTap;
 
   @override
@@ -691,7 +673,7 @@ class _UserAttachmentChip extends StatelessWidget {
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 180),
               child: Text(
-                attachment.name,
+                attachment.filename.isNotEmpty ? attachment.filename : '附件',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(

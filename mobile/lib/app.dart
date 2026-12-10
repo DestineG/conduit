@@ -2,18 +2,21 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'core/state/conduit_controller.dart';
+import 'core/state/conduit_scope.dart';
 import 'features/pairing/pairing_page.dart';
 import 'features/session_detail/session_detail_page.dart';
 import 'features/sessions/sessions_page.dart';
 import 'features/settings/settings_page.dart';
 import 'theme/conduit_theme.dart';
 
-/// Root Conduit Mobile application widget.
+/// Root Conduit Mobile v2 application widget.
+/// Deliberately isolates `NavigationBar` badge updates inside a narrow
+/// `ListenableBuilder` so streaming session events NEVER rebuild the root
+/// `IndexedStack` or inactive tabs.
 class ConduitApp extends StatefulWidget {
-  const ConduitApp({super.key, this.controller});
+  const ConduitApp({super.key, this.scope});
 
-  final ConduitController? controller;
+  final ConduitAppScope? scope;
 
   @override
   State<ConduitApp> createState() => _ConduitAppState();
@@ -21,28 +24,30 @@ class ConduitApp extends StatefulWidget {
 
 class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
-  late final ConduitController _controller;
-  late final bool _ownsController;
+  late final ConduitAppScope _scope;
+  late final bool _ownsScope;
   int _tabIndex = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _ownsController = widget.controller == null;
-    _controller = widget.controller ?? ConduitController();
-    _controller.addListener(_handleControllerChange);
-    if (_ownsController) {
-      unawaited(_controller.initialize());
+    _ownsScope = widget.scope == null;
+    _scope = widget.scope ?? ConduitAppScope();
+    _scope.pendingPairUri.addListener(_onPairDeepLink);
+    _scope.pendingSessionDeepLink.addListener(_onSessionDeepLink);
+    if (_ownsScope) {
+      unawaited(_scope.initialize());
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _controller.removeListener(_handleControllerChange);
-    if (_ownsController) {
-      _controller.dispose();
+    _scope.pendingPairUri.removeListener(_onPairDeepLink);
+    _scope.pendingSessionDeepLink.removeListener(_onSessionDeepLink);
+    if (_ownsScope) {
+      _scope.dispose();
     }
     super.dispose();
   }
@@ -50,41 +55,35 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      unawaited(_controller.onAppResumed());
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.hidden) {
-      _controller.setAppInForeground(false);
+      unawaited(_scope.connection.onAppResumed());
     }
   }
 
-  void _handleControllerChange() {
-    if (_controller.pendingDeepLinkUri != null && _tabIndex != 1 && mounted) {
+  void _onPairDeepLink() {
+    if (_scope.pendingPairUri.value != null && _tabIndex != 1 && mounted) {
       setState(() => _tabIndex = 1);
     }
-    final targetSessionId = _controller.pendingSessionDeepLinkId;
-    if (targetSessionId != null && targetSessionId.isNotEmpty && mounted) {
-      _controller.consumePendingSessionDeepLink();
-      if (_tabIndex != 0) {
-        setState(() => _tabIndex = 0);
-      }
-      if (_controller.foregroundSessionId == targetSessionId) {
-        return;
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final nav = _navigatorKey.currentState;
-        if (nav == null) return;
-        nav.popUntil((route) => route.isFirst);
-        nav.push(
-          MaterialPageRoute<void>(
-            builder: (_) => SessionDetailPage(
-              controller: _controller,
-              sessionId: targetSessionId,
-            ),
+  }
+
+  void _onSessionDeepLink() {
+    final targetId = _scope.pendingSessionDeepLink.value;
+    if (targetId == null || targetId.isEmpty || !mounted) return;
+    _scope.pendingSessionDeepLink.value = null;
+    if (_tabIndex != 0) setState(() => _tabIndex = 0);
+    if (_scope.sessions.foregroundSessionId == targetId) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final nav = _navigatorKey.currentState;
+      if (nav == null) return;
+      nav.popUntil((route) => route.isFirst);
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => SessionDetailPage(
+            scope: _scope,
+            sessionId: targetId,
           ),
-        );
-      });
-    }
+        ),
+      );
+    });
   }
 
   @override
@@ -94,31 +93,30 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
       title: 'Conduit',
       debugShowCheckedModeBanner: false,
       theme: ConduitTheme.dark(),
-      home: ListenableBuilder(
-        listenable: _controller,
-        builder: (context, _) {
-          final pendingApprovals = _controller.totalPendingApprovals;
-          final statusMeta = connectionStatusMeta(_controller.connectionStatus);
-
-          return Scaffold(
-            body: IndexedStack(
-              index: _tabIndex,
-              children: [
-                SessionsPage(
-                  controller: _controller,
-                  onOpenPairing: () => setState(() => _tabIndex = 1),
-                ),
-                PairingPage(
-                  controller: _controller,
-                  onPairedSuccess: () => setState(() => _tabIndex = 0),
-                ),
-                SettingsPage(
-                  controller: _controller,
-                  onOpenPairing: () => setState(() => _tabIndex = 1),
-                ),
-              ],
+      home: Scaffold(
+        body: IndexedStack(
+          index: _tabIndex,
+          children: [
+            SessionsPage(
+              scope: _scope,
+              onOpenPairing: () => setState(() => _tabIndex = 1),
             ),
-            bottomNavigationBar: NavigationBar(
+            PairingPage(
+              scope: _scope,
+              onPairedSuccess: () => setState(() => _tabIndex = 0),
+            ),
+            SettingsPage(
+              scope: _scope,
+              onOpenPairing: () => setState(() => _tabIndex = 1),
+            ),
+          ],
+        ),
+        bottomNavigationBar: ListenableBuilder(
+          listenable: Listenable.merge([_scope.sessions, _scope.connection]),
+          builder: (_, _) {
+            final pendingApprovals = _scope.sessions.totalPendingApprovals;
+            final statusMeta = connectionStatusMeta(_scope.connection.status);
+            return NavigationBar(
               selectedIndex: _tabIndex,
               onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
               destinations: [
@@ -158,9 +156,9 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
                   label: '设置',
                 ),
               ],
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }

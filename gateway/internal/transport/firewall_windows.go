@@ -154,6 +154,16 @@ func CheckFirewallStatus(exePath string) FirewallStatus {
 }
 
 func EnableFirewallRules(exePath string) error {
+	return EnableFirewallRulesForPorts(exePath, DefaultWSPort, DefaultDiscoveryPort)
+}
+
+func EnableFirewallRulesForPorts(exePath string, tcpPort, udpPort int) error {
+	if tcpPort <= 0 {
+		tcpPort = DefaultWSPort
+	}
+	if udpPort <= 0 {
+		udpPort = DefaultDiscoveryPort
+	}
 	if exePath == "" {
 		var err error
 		exePath, err = os.Executable()
@@ -168,7 +178,7 @@ func EnableFirewallRules(exePath string) error {
 		{
 			"advfirewall", "firewall", "add", "rule",
 			"name=" + FirewallRuleTCPName,
-			"dir=in", "action=allow", "protocol=TCP", "localport=18420",
+			"dir=in", "action=allow", "protocol=TCP", fmt.Sprintf("localport=%d", tcpPort),
 			"program=" + exePath,
 			"profile=any",
 			"remoteip=" + FirewallAllowedSubnet,
@@ -176,7 +186,7 @@ func EnableFirewallRules(exePath string) error {
 		{
 			"advfirewall", "firewall", "add", "rule",
 			"name=" + FirewallRuleUDPName,
-			"dir=in", "action=allow", "protocol=UDP", "localport=18421",
+			"dir=in", "action=allow", "protocol=UDP", fmt.Sprintf("localport=%d", udpPort),
 			"program=" + exePath,
 			"profile=any",
 			"remoteip=" + FirewallAllowedSubnet,

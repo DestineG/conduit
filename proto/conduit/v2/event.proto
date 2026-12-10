@@ -1,0 +1,316 @@
+syntax = "proto3";
+
+package conduit.v2;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2;conduitv2";
+
+import "conduit/v2/approval.proto";
+import "conduit/v2/control.proto";
+import "conduit/v2/session.proto";
+
+// AttachmentRef is a first-class, structured attachment reference carried natively by
+// Timeline Items and QueuedTurns (never injected as magic text inside user prompts).
+message AttachmentRef {
+  string blob_id = 1;
+  string filename = 2;
+  string mime_type = 3;
+  int64 size_bytes = 4;
+  string sha256_hex = 5;
+  string file_path = 6;
+  bool is_image = 7;
+}
+
+// QueuedTurnState tracks the lifecycle of a gateway-persisted queued user turn.
+enum QueuedTurnState {
+  QUEUED_TURN_STATE_UNSPECIFIED = 0;
+  QUEUED_TURN_STATE_QUEUED = 1;
+  QUEUED_TURN_STATE_DISPATCHING = 2;
+  QUEUED_TURN_STATE_PAUSED = 3;
+  QUEUED_TURN_STATE_FAILED = 4;
+}
+
+// QueuedTurn represents one persisted message waiting to be dispatched when a session becomes idle.
+message QueuedTurn {
+  string queue_id = 1;
+  string session_id = 2;
+  string prompt = 3;
+  repeated AttachmentRef attachments = 4;
+  ModelSelection model_override = 5;
+  repeated SettingValue setting_overrides = 6;
+  int64 position = 7;
+  int64 created_at_ms = 8;
+  QueuedTurnState state = 9;
+}
+
+// QueueState is the authoritative, monotonically versioned snapshot of a session's message queue.
+message QueueState {
+  string session_id = 1;
+  repeated QueuedTurn items = 2;
+  bool paused = 3;
+  string paused_reason = 4;
+  uint64 queue_version = 5;
+}
+
+// ItemKind classifies logical content blocks inside a session timeline.
+enum ItemKind {
+  ITEM_KIND_UNSPECIFIED = 0;
+  ITEM_KIND_USER_MESSAGE = 1;
+  ITEM_KIND_MARKDOWN = 2;
+  ITEM_KIND_THINKING = 3;
+  ITEM_KIND_TOOL_CALL = 4;
+  ITEM_KIND_FILE_DIFF = 5;
+  ITEM_KIND_TERMINAL_OUTPUT = 6;
+  ITEM_KIND_ARTIFACT = 7;
+  ITEM_KIND_SUBAGENT_SPAWN = 8;
+  ITEM_KIND_SYSTEM_NOTICE = 9;
+}
+
+// ItemStatus tracks whether a logical block is still streaming or finalized.
+enum ItemStatus {
+  ITEM_STATUS_UNSPECIFIED = 0;
+  ITEM_STATUS_IN_PROGRESS = 1;
+  ITEM_STATUS_COMPLETED = 2;
+  ITEM_STATUS_FAILED = 3;
+  ITEM_STATUS_CANCELLED = 4;
+}
+
+// FileChangeType indicates how a workspace file was modified in a FileDiffData block.
+enum FileChangeType {
+  FILE_CHANGE_TYPE_UNSPECIFIED = 0;
+  FILE_CHANGE_TYPE_CREATE = 1;
+  FILE_CHANGE_TYPE_MODIFY = 2;
+  FILE_CHANGE_TYPE_DELETE = 3;
+  FILE_CHANGE_TYPE_RENAME = 4;
+}
+
+// ToolCallData holds structured tool invocation metadata and bounded result previews.
+message ToolCallData {
+  string tool_call_id = 1;
+  string tool_name = 2;
+  string args_json = 3;
+  string result_preview = 4;
+  string result_blob_id = 5;
+  bool truncated = 6;
+  string error_message = 7;
+  int64 duration_ms = 8;
+}
+
+// FileDiffData carries a structured unified diff suitable for native mobile Diff UI.
+message FileDiffData {
+  string file_path = 1;
+  FileChangeType change_type = 2;
+  string old_path = 3;
+  string unified_diff = 4;
+  int32 additions = 5;
+  int32 deletions = 6;
+  bool truncated = 7;
+  string full_blob_id = 8;
+}
+
+// TerminalOutputData captures bounded command output chunks and exit status.
+message TerminalOutputData {
+  string command_line = 1;
+  string cwd = 2;
+  int32 exit_code = 3;
+  bool has_exit_code = 4;
+  string chunk_text = 5;
+  bool is_ansi = 6;
+  bool truncated = 7;
+  string full_blob_id = 8;
+}
+
+// ArtifactData references a rich agent artifact (plan, report, image, pre-rendered Mermaid SVG).
+message ArtifactData {
+  string artifact_id = 1;
+  string title = 2;
+  string mime_type = 3;
+  string relative_path = 4;
+  string preview_text = 5;
+  string blob_id = 6;
+  uint64 size_bytes = 7;
+  string rendered_svg_blob_id = 8;
+}
+
+// SubagentSpawnData links a child session so mobile clients can build a live topology tree.
+message SubagentSpawnData {
+  string child_session_id = 1;
+  string child_agent_id = 2;
+  string role_name = 3;
+  string task_summary = 4;
+  SessionStatus child_status = 5;
+}
+
+// Item is a logical timeline block used both during live updates and in compacted snapshots.
+message Item {
+  string item_id = 1;
+  string turn_id = 2;
+  ItemKind kind = 3;
+  ItemStatus status = 4;
+  string text = 5;
+  ToolCallData tool_call = 6;
+  FileDiffData file_diff = 7;
+  TerminalOutputData terminal = 8;
+  ArtifactData artifact = 9;
+  SubagentSpawnData subagent = 10;
+  int64 started_at_ms = 11;
+  int64 updated_at_ms = 12;
+  uint64 last_seq = 13;
+  repeated AttachmentRef attachments = 14;
+}
+
+// SessionStateChangedEvent signals a lifecycle status or activity change on a session.
+message SessionStateChangedEvent {
+  SessionStatus previous_status = 1;
+  SessionStatus current_status = 2;
+  string reason = 3;
+  Session session = 4;
+}
+
+// TurnStartedEvent marks the start of a new user/agent execution turn.
+message TurnStartedEvent {
+  string turn_id = 1;
+  string prompt_preview = 2;
+}
+
+// TurnCompletedEvent marks the end of a turn along with termination reason and usage.
+message TurnCompletedEvent {
+  string turn_id = 1;
+  string termination_reason = 2;
+  UsageMetrics usage = 3;
+  string error_message = 4;
+}
+
+// ItemStartedEvent announces creation of a new logical content block.
+message ItemStartedEvent {
+  Item item = 1;
+}
+
+// ItemDeltaEvent carries an incremental (often micro-batched) update to an active item.
+message ItemDeltaEvent {
+  string item_id = 1;
+  ItemKind kind = 2;
+  string text_delta = 3;
+  string terminal_chunk = 4;
+  uint32 chunk_index = 5;
+  bool is_batched = 6;
+}
+
+// ItemCompletedEvent finalizes an active item with its authoritative completed state.
+message ItemCompletedEvent {
+  Item item = 1;
+}
+
+// ApprovalRequestedEvent notifies clients that human confirmation is needed.
+message ApprovalRequestedEvent {
+  Approval approval = 1;
+}
+
+// ApprovalResolvedEvent broadcasts the authoritative resolution of an approval to all clients.
+message ApprovalResolvedEvent {
+  Approval approval = 1;
+}
+
+// ExtensionEvent preserves rare single-vendor semantics without breaking generic clients.
+message ExtensionEvent {
+  string namespace = 1;
+  string event_name = 2;
+  string payload_json = 3;
+  string fallback_markdown = 4;
+}
+
+// SessionControlsChangedEvent broadcasts authoritative model, setting, or control-catalog
+// revision changes on a session across connected clients.
+message SessionControlsChangedEvent {
+  Session session = 1;
+  ModelSelection active_model = 2;
+  repeated SettingValue active_settings = 3;
+  string control_revision = 4;
+}
+
+// SessionEvent is an immutable, strictly ordered append-only log record per session.
+message SessionEvent {
+  uint32 schema_version = 1;
+  string session_id = 2;
+  uint64 seq = 3;
+  int64 ts_ms = 4;
+  string turn_id = 5;
+  string item_id = 6;
+  oneof payload {
+    SessionStateChangedEvent session_state_changed = 10;
+    TurnStartedEvent turn_started = 11;
+    TurnCompletedEvent turn_completed = 12;
+    ItemStartedEvent item_started = 13;
+    ItemDeltaEvent item_delta = 14;
+    ItemCompletedEvent item_completed = 15;
+    ApprovalRequestedEvent approval_requested = 16;
+    ApprovalResolvedEvent approval_resolved = 17;
+    ExtensionEvent extension = 18;
+    SessionControlsChangedEvent session_controls_changed = 19;
+  }
+}
+
+// SessionSnapshot folds historical deltas up to snapshot_seq into compacted items,
+// active pending approvals, and the current QueueState for O(1) fast attach/resume.
+message SessionSnapshot {
+  Session session = 1;
+  uint64 snapshot_seq = 2;
+  repeated Item items = 3;
+  repeated Approval pending_approvals = 4;
+  QueueState queue_state = 5;
+  int64 generated_at_ms = 6;
+}
+
+// SessionUpsertedEvent pushes an updated or newly discovered Session summary to all clients.
+message SessionUpsertedEvent {
+  Session session = 1;
+}
+
+// SessionDeletedEvent notifies all connected clients that a session was removed.
+message SessionDeletedEvent {
+  string session_id = 1;
+  bool remote_deleted = 2;
+}
+
+// ApprovalUpdatedEvent pushes cross-session approval creations/resolutions regardless of which
+// session the client currently has open.
+message ApprovalUpdatedEvent {
+  Approval approval = 1;
+  int32 session_pending_count = 2;
+  int32 host_pending_count = 3;
+}
+
+// QueueUpdatedEvent pushes authoritative QueueState mutations in real time.
+message QueueUpdatedEvent {
+  QueueState queue = 1;
+}
+
+// SubagentGraphUpdatedEvent pushes updated multi-agent collaboration graph snapshots.
+message SubagentGraphUpdatedEvent {
+  SubagentGraph graph = 1;
+}
+
+// AutomationUpdatedEvent pushes status updates for host-level automation jobs.
+message AutomationUpdatedEvent {
+  AutomationJob job = 1;
+}
+
+// AgentRuntimeUpdatedEvent pushes availability or capability changes for a backend adapter.
+message AgentRuntimeUpdatedEvent {
+  AgentInfo agent = 1;
+}
+
+// HostEvent is a strictly ordered host-wide push stream eliminating blind client polling
+// and cross-session blind spots while viewing another session.
+message HostEvent {
+  uint64 host_seq = 1;
+  int64 ts_ms = 2;
+  oneof payload {
+    SessionUpsertedEvent session_upserted = 10;
+    SessionDeletedEvent session_deleted = 11;
+    ApprovalUpdatedEvent approval_updated = 12;
+    QueueUpdatedEvent queue_updated = 13;
+    SubagentGraphUpdatedEvent subagent_graph_updated = 14;
+    AutomationUpdatedEvent automation_updated = 15;
+    AgentRuntimeUpdatedEvent agent_runtime_updated = 16;
+  }
+}

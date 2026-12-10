@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
 const localTelemetryNote = "本机统计（官方公开接口未提供剩余配额百分比）"
@@ -155,7 +155,7 @@ func (c *UsageCache) readFileUsage(path string) []usageRecord {
 }
 
 // ComputeSessionContextUsage computes the latest turn's context window breakdown + session cumulative totals.
-func (c *UsageCache) ComputeSessionContextUsage(transcriptPath string) *conduitv1.ContextUsageSnapshot {
+func (c *UsageCache) ComputeSessionContextUsage(transcriptPath string) *conduitv2.ContextUsageSnapshot {
 	if transcriptPath == "" {
 		return nil
 	}
@@ -177,7 +177,7 @@ func (c *UsageCache) ComputeSessionContextUsage(transcriptPath string) *conduitv
 	// If a CHECKPOINT / CONTEXT_SUMMARY appeared after the last PLANNER_RESPONSE (by line order),
 	// avoid showing stale pre-compaction high-water usage until the next turn samples.
 	if compactedAfterLastPlanner {
-		return &conduitv1.ContextUsageSnapshot{
+		return &conduitv2.ContextUsageSnapshot{
 			ContextWindowTokens:         window,
 			UsedTokens:                  0,
 			RemainingTokens:             window,
@@ -212,7 +212,7 @@ func (c *UsageCache) ComputeSessionContextUsage(transcriptPath string) *conduitv
 		remPct = 0
 	}
 
-	return &conduitv1.ContextUsageSnapshot{
+	return &conduitv2.ContextUsageSnapshot{
 		ContextWindowTokens:         window,
 		UsedTokens:                  used,
 		RemainingTokens:             remaining,
@@ -231,7 +231,7 @@ func (c *UsageCache) ComputeSessionContextUsage(transcriptPath string) *conduitv
 }
 
 // ComputeQuotaWindows scans local brain transcripts updated within 7d and aggregates 5h and 7d telemetry windows.
-func (c *UsageCache) ComputeQuotaWindows(brainDir string, now time.Time) []*conduitv1.QuotaWindow {
+func (c *UsageCache) ComputeQuotaWindows(brainDir string, now time.Time) []*conduitv2.QuotaWindow {
 	if brainDir == "" {
 		return nil
 	}
@@ -261,22 +261,22 @@ func (c *UsageCache) ComputeQuotaWindows(brainDir string, now time.Time) []*cond
 		}
 	}
 
-	return []*conduitv1.QuotaWindow{
+	return []*conduitv2.QuotaWindow{
 		buildTelemetryWindow("5h", "5 小时本地统计", all7d, cutoff5hMs),
 		buildTelemetryWindow("7d", "7 天本地统计", all7d, cutoff7dMs),
 	}
 }
 
-func buildTelemetryWindow(windowID, label string, recs []usageRecord, sinceMs int64) *conduitv1.QuotaWindow {
-	w := &conduitv1.QuotaWindow{
+func buildTelemetryWindow(windowID, label string, recs []usageRecord, sinceMs int64) *conduitv2.QuotaWindow {
+	w := &conduitv2.QuotaWindow{
 		WindowId:         windowID,
 		Label:            label,
-		Source:           conduitv1.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY,
+		Source:           conduitv2.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY,
 		HasOfficialQuota: false,
 		Note:             localTelemetryNote,
 	}
 
-	byModel := make(map[string]*conduitv1.ModelUsageBreakdown)
+	byModel := make(map[string]*conduitv2.ModelUsageBreakdown)
 	for _, r := range recs {
 		if r.tsMs < sinceMs {
 			continue
@@ -296,7 +296,7 @@ func buildTelemetryWindow(windowID, label string, recs []usageRecord, sinceMs in
 			if u := UnfoldModelName(mKey); u != nil && u.DisplayLabel != "" {
 				disp = u.DisplayLabel
 			}
-			b = &conduitv1.ModelUsageBreakdown{
+			b = &conduitv2.ModelUsageBreakdown{
 				ModelId:      mKey,
 				DisplayLabel: disp,
 				Group:        classifyModelGroup(mKey),

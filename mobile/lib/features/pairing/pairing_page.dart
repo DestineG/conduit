@@ -3,7 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/crypto/short_code.dart';
-import '../../core/state/conduit_controller.dart';
+import '../../core/state/conduit_scope.dart';
+import '../../core/state/connection_store.dart';
 import '../../core/storage/device_store.dart';
 import '../../core/transport/conduit_connection.dart';
 import '../../core/transport/lan_discovery.dart';
@@ -20,11 +21,11 @@ import 'qr_scanner_page.dart';
 class PairingPage extends StatefulWidget {
   const PairingPage({
     super.key,
-    required this.controller,
+    required this.scope,
     this.onPairedSuccess,
   });
 
-  final ConduitController controller;
+  final ConduitAppScope scope;
   final VoidCallback? onPairedSuccess;
 
   @override
@@ -40,30 +41,30 @@ class _PairingPageState extends State<PairingPage> {
   void initState() {
     super.initState();
     _consumeDeepLinkIfAny();
-    widget.controller.addListener(_onControllerChanged);
+    widget.scope.pendingPairUri.addListener(_onDeepLinkChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        unawaited(widget.controller.discoverLanHosts());
+        unawaited(widget.scope.connection.discoverLanHosts());
       }
     });
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(_onControllerChanged);
+    widget.scope.pendingPairUri.removeListener(_onDeepLinkChanged);
     _inputController.dispose();
     super.dispose();
   }
 
-  void _onControllerChanged() {
+  void _onDeepLinkChanged() {
     _consumeDeepLinkIfAny();
   }
 
   void _consumeDeepLinkIfAny() {
-    final link = widget.controller.pendingDeepLinkUri;
+    final link = widget.scope.pendingPairUri.value;
     if (link != null && link.isNotEmpty) {
       _inputController.text = link;
-      widget.controller.consumePendingDeepLink();
+      widget.scope.pendingPairUri.value = null;
       if (mounted) {
         showConduitSnackBar(
           ScaffoldMessenger.of(context),
@@ -91,7 +92,7 @@ class _PairingPageState extends State<PairingPage> {
     final paired = await showDialog<PairedHost>(
       context: context,
       builder: (_) => _PinPairDialog(
-        controller: widget.controller,
+        connection: widget.scope.connection,
         host: host,
       ),
     );
@@ -147,7 +148,7 @@ class _PairingPageState extends State<PairingPage> {
 
     if (!mounted || action == null) return;
     if (action == 'remove') {
-      await widget.controller.removeHost(host.hostId);
+      await widget.scope.connection.removeHost(host.hostId);
       if (mounted) {
         showConduitSnackBar(
           ScaffoldMessenger.of(context),
@@ -165,8 +166,8 @@ class _PairingPageState extends State<PairingPage> {
         ),
       );
       if (!mounted || newAddr == null || newAddr.trim().isEmpty) return;
-      await widget.controller.updateHostPreferredUrl(host.hostId, newAddr);
-      await widget.controller.connectToHost(
+      await widget.scope.connection.updateHostPreferredUrl(host.hostId, newAddr);
+      await widget.scope.connection.connectToHost(
         host.copyWith(preferredUrl: PairedHost.normalizeWsUrl(newAddr)),
       );
     }
@@ -193,7 +194,7 @@ class _PairingPageState extends State<PairingPage> {
     });
 
     try {
-      final ctrl = widget.controller;
+      final ctrl = widget.scope.connection;
       PairedHost host;
       switch (parsed.kind) {
         case UniversalPairKind.pairingUri:
@@ -220,9 +221,9 @@ class _PairingPageState extends State<PairingPage> {
             host = await ctrl.pairWithPin(target: target, pin: parsed.pin!);
           } else {
             final lastIp = ctrl.activeHost != null
-                ? ConduitController.extractLastPrivateIp(ctrl.activeHost!)
+                ? ConnectionStore.extractLastPrivateIp(ctrl.activeHost!)
                 : (ctrl.pairedHosts.isNotEmpty
-                    ? ConduitController.extractLastPrivateIp(
+                    ? ConnectionStore.extractLastPrivateIp(
                         ctrl.pairedHosts.first,
                       )
                     : null);
@@ -261,9 +262,9 @@ class _PairingPageState extends State<PairingPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: widget.scope.connection,
       builder: (context, _) {
-        final ctrl = widget.controller;
+        final ctrl = widget.scope.connection;
         final pairedHosts = ctrl.pairedHosts;
         final pairedIds = pairedHosts.map((h) => h.hostId).toSet();
         final nearbyUnpaired = ctrl.discoveredHosts
@@ -310,7 +311,7 @@ class _PairingPageState extends State<PairingPage> {
                         host: host,
                         isActive: ctrl.activeHost?.hostId == host.hostId,
                         status: ctrl.activeHost?.hostId == host.hostId
-                            ? ctrl.connectionStatus
+                            ? ctrl.status
                             : ConnectionStatus.disconnected,
                         connectedUrl: ctrl.activeHost?.hostId == host.hostId
                             ? ctrl.connectedUrl
@@ -396,12 +397,12 @@ class _PairingPageState extends State<PairingPage> {
                       fontSize: 12.5,
                     ),
                   ),
-                ] else if (ctrl.connectionError != null &&
+                ] else if (ctrl.error != null &&
                     pairedHosts.isNotEmpty &&
                     !ctrl.isConnected) ...[
                   const SizedBox(height: 8),
                   Text(
-                    ctrl.connectionError!,
+                    ctrl.error!,
                     style: const TextStyle(
                       color: ConduitColors.amber,
                       fontSize: 12,
@@ -634,11 +635,11 @@ class _MinimalPairedHostCard extends StatelessWidget {
 
 class _PinPairDialog extends StatefulWidget {
   const _PinPairDialog({
-    required this.controller,
+    required this.connection,
     required this.host,
   });
 
-  final ConduitController controller;
+  final ConnectionStore connection;
   final DiscoveredHost host;
 
   @override
@@ -667,7 +668,7 @@ class _PinPairDialogState extends State<_PinPairDialog> {
       _error = null;
     });
     try {
-      final paired = await widget.controller.pairWithPin(
+      final paired = await widget.connection.pairWithPin(
         target: widget.host,
         pin: pin,
       );

@@ -2,17 +2,17 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_controller.dart';
-import '../../gen/proto/conduit/v1/control.pb.dart';
+import '../../core/state/conduit_scope.dart';
+import '../../gen/proto/conduit/v2/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_scrollbar.dart';
 import '../session_detail/session_detail_page.dart';
 
 /// Independent cross-adapter Token Usage Analytics screen powered by `GetUsageStats` (tag 24).
 class UsageStatsPage extends StatefulWidget {
-  const UsageStatsPage({super.key, required this.controller});
+  const UsageStatsPage({super.key, required this.scope});
 
-  final ConduitController controller;
+  final ConduitAppScope scope;
 
   @override
   State<UsageStatsPage> createState() => _UsageStatsPageState();
@@ -49,7 +49,7 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
   Future<void> _fetch() async {
     if (mounted) setState(() => _loading = true);
     try {
-      await widget.controller.getUsageStats(
+      await widget.scope.controls.getUsageStats(
         range: _selectedRange,
         agentIdFilter: _selectedAgent,
       );
@@ -79,10 +79,10 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: widget.scope.controls,
       builder: (context, _) {
-        final report = widget.controller.cachedUsageStats(
-          range: _selectedRange,
+        final report = widget.scope.controls.cachedUsageStats(
+          _selectedRange,
           agentIdFilter: _selectedAgent,
         );
         final agents = report?.availableAgents ?? const <String>[];
@@ -211,7 +211,7 @@ class _UsageStatsPageState extends State<UsageStatsPage> {
                           Navigator.of(context).push(
                             MaterialPageRoute<void>(
                               builder: (_) => SessionDetailPage(
-                                controller: widget.controller,
+                                scope: widget.scope,
                                 sessionId: sid,
                               ),
                             ),

@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -44,21 +44,21 @@ func NewClientIdentity(name, platform string) (*ClientIdentity, error) {
 type Client struct {
 	ws       *websocket.Conn
 	cipher   *CipherSession
-	hostInfo *conduitv1.HostInfo
+	hostInfo *conduitv2.HostInfo
 
 	writeMu sync.Mutex
 	closed  atomic.Bool
 
 	pendingMu sync.Mutex
-	pending   map[string][]chan *conduitv1.CommandResult
+	pending   map[string][]chan *conduitv2.CommandResult
 
-	events    chan *conduitv1.WireEnvelope
+	events    chan *conduitv2.WireEnvelope
 	done      chan struct{}
 	closeOnce sync.Once
 }
 
-func (c *Client) HostInfo() *conduitv1.HostInfo { return c.hostInfo }
-func (c *Client) Events() <-chan *conduitv1.WireEnvelope {
+func (c *Client) HostInfo() *conduitv2.HostInfo { return c.hostInfo }
+func (c *Client) Events() <-chan *conduitv2.WireEnvelope {
 	return c.events
 }
 
@@ -72,7 +72,7 @@ func (c *Client) Close() error {
 
 // Pair dials the gateway from a conduit://pair?v=1&data=... URI, completes PairRequest/PairResponse,
 // verifies the host's Ed25519 signature, and returns an active E2EE Client.
-func Pair(ctx context.Context, identity *ClientIdentity, pairingURI string) (*Client, *conduitv1.PairingTicket, error) {
+func Pair(ctx context.Context, identity *ClientIdentity, pairingURI string) (*Client, *conduitv2.PairingTicket, error) {
 	ticket, err := DecodePairingURI(pairingURI)
 	if err != nil {
 		return nil, nil, err
@@ -103,10 +103,10 @@ func Pair(ctx context.Context, identity *ClientIdentity, pairingURI string) (*Cl
 	proofHMAC := ComputePairingProofHMAC(ticket.PairingSecret, clientTranscript)
 	clientSig := ed25519.Sign(identity.Priv, clientTranscript)
 
-	reqEnv := &conduitv1.WireEnvelope{
+	reqEnv := &conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_PairRequest{
-			PairRequest: &conduitv1.PairRequest{
+		Message: &conduitv2.WireEnvelope_PairRequest{
+			PairRequest: &conduitv2.PairRequest{
 				DeviceId:                 identity.DeviceID,
 				DeviceName:               identity.DeviceName,
 				Platform:                 identity.Platform,
@@ -132,7 +132,7 @@ func Pair(ctx context.Context, identity *ClientIdentity, pairingURI string) (*Cl
 		_ = ws.Close()
 		return nil, nil, err
 	}
-	var respEnv conduitv1.WireEnvelope
+	var respEnv conduitv2.WireEnvelope
 	if err := proto.Unmarshal(rawResp, &respEnv); err != nil {
 		_ = ws.Close()
 		return nil, nil, err
@@ -197,7 +197,7 @@ func Reconnect(ctx context.Context, identity *ClientIdentity, wsURL, hostID stri
 		return nil, err
 	}
 	tsMs := time.Now().UnixMilli()
-	suite := conduitv1.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305
+	suite := conduitv2.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305
 
 	clientTranscript := BuildHelloClientTranscript(
 		hostID,
@@ -210,14 +210,14 @@ func Reconnect(ctx context.Context, identity *ClientIdentity, wsURL, hostID stri
 	)
 	clientSig := ed25519.Sign(identity.Priv, clientTranscript)
 
-	helloEnv := &conduitv1.WireEnvelope{
+	helloEnv := &conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_ClientHello{
-			ClientHello: &conduitv1.ClientHello{
+		Message: &conduitv2.WireEnvelope_ClientHello{
+			ClientHello: &conduitv2.ClientHello{
 				ProtocolVersion:          ProtocolVersion,
 				DeviceId:                 identity.DeviceID,
 				ClientVersion:            "mockcli/0.1.0",
-				PreferredEncoding:        conduitv1.WireEncoding_WIRE_ENCODING_PROTO_BINARY,
+				PreferredEncoding:        conduitv2.WireEncoding_WIRE_ENCODING_PROTO_BINARY,
 				CipherSuite:              suite,
 				ClientX25519EphemeralPub: clientX25519Pub,
 				ClientNonce:              clientNonce,
@@ -241,7 +241,7 @@ func Reconnect(ctx context.Context, identity *ClientIdentity, wsURL, hostID stri
 		_ = ws.Close()
 		return nil, err
 	}
-	var respEnv conduitv1.WireEnvelope
+	var respEnv conduitv2.WireEnvelope
 	if err := proto.Unmarshal(rawResp, &respEnv); err != nil {
 		_ = ws.Close()
 		return nil, err
@@ -287,18 +287,18 @@ func Reconnect(ctx context.Context, identity *ClientIdentity, wsURL, hostID stri
 	return cl, nil
 }
 
-func newClient(ws *websocket.Conn, cs *CipherSession, hostInfo *conduitv1.HostInfo) *Client {
+func newClient(ws *websocket.Conn, cs *CipherSession, hostInfo *conduitv2.HostInfo) *Client {
 	return &Client{
 		ws:       ws,
 		cipher:   cs,
 		hostInfo: hostInfo,
-		pending:  make(map[string][]chan *conduitv1.CommandResult),
-		events:   make(chan *conduitv1.WireEnvelope, 1024),
+		pending:  make(map[string][]chan *conduitv2.CommandResult),
+		events:   make(chan *conduitv2.WireEnvelope, 1024),
 		done:     make(chan struct{}),
 	}
 }
 
-func (c *Client) Send(env *conduitv1.WireEnvelope) error {
+func (c *Client) Send(env *conduitv2.WireEnvelope) error {
 	if env.V == 0 {
 		env.V = ProtocolVersion
 	}
@@ -315,9 +315,9 @@ func (c *Client) Send(env *conduitv1.WireEnvelope) error {
 	if err != nil {
 		return err
 	}
-	outer, err := proto.Marshal(&conduitv1.WireEnvelope{
+	outer, err := proto.Marshal(&conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_EncryptedFrame{
+		Message: &conduitv2.WireEnvelope_EncryptedFrame{
 			EncryptedFrame: frame,
 		},
 	})
@@ -327,7 +327,7 @@ func (c *Client) Send(env *conduitv1.WireEnvelope) error {
 	return c.ws.WriteMessage(websocket.BinaryMessage, outer)
 }
 
-func (c *Client) SendCommand(ctx context.Context, cmd *conduitv1.Command) (*conduitv1.CommandResult, error) {
+func (c *Client) SendCommand(ctx context.Context, cmd *conduitv2.Command) (*conduitv2.CommandResult, error) {
 	if cmd.CmdId == "" {
 		cmd.CmdId = uuid.NewString()
 	}
@@ -335,7 +335,7 @@ func (c *Client) SendCommand(ctx context.Context, cmd *conduitv1.Command) (*cond
 		cmd.SentAtMs = time.Now().UnixMilli()
 	}
 
-	ch := make(chan *conduitv1.CommandResult, 1)
+	ch := make(chan *conduitv2.CommandResult, 1)
 	c.pendingMu.Lock()
 	c.pending[cmd.CmdId] = append(c.pending[cmd.CmdId], ch)
 	c.pendingMu.Unlock()
@@ -357,9 +357,9 @@ func (c *Client) SendCommand(ctx context.Context, cmd *conduitv1.Command) (*cond
 		c.pendingMu.Unlock()
 	}()
 
-	err := c.Send(&conduitv1.WireEnvelope{
+	err := c.Send(&conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_Command{
+		Message: &conduitv2.WireEnvelope_Command{
 			Command: cmd,
 		},
 	})
@@ -390,7 +390,7 @@ func (c *Client) readLoop() {
 		if err != nil {
 			return
 		}
-		var outer conduitv1.WireEnvelope
+		var outer conduitv2.WireEnvelope
 		if err := proto.Unmarshal(raw, &outer); err != nil {
 			return
 		}
@@ -402,28 +402,28 @@ func (c *Client) readLoop() {
 		if err != nil {
 			return
 		}
-		var inner conduitv1.WireEnvelope
+		var inner conduitv2.WireEnvelope
 		if err := proto.Unmarshal(plain, &inner); err != nil {
 			return
 		}
 
 		switch m := inner.Message.(type) {
-		case *conduitv1.WireEnvelope_Ping:
-			_ = c.Send(&conduitv1.WireEnvelope{
+		case *conduitv2.WireEnvelope_Ping:
+			_ = c.Send(&conduitv2.WireEnvelope{
 				V: ProtocolVersion,
-				Message: &conduitv1.WireEnvelope_Pong{
-					Pong: &conduitv1.Pong{
+				Message: &conduitv2.WireEnvelope_Pong{
+					Pong: &conduitv2.Pong{
 						Nonce: m.Ping.Nonce,
 						TsMs:  time.Now().UnixMilli(),
 					},
 				},
 			})
-		case *conduitv1.WireEnvelope_Pong:
+		case *conduitv2.WireEnvelope_Pong:
 			// ignore
-		case *conduitv1.WireEnvelope_CommandResult:
+		case *conduitv2.WireEnvelope_CommandResult:
 			c.pendingMu.Lock()
 			waiters := c.pending[m.CommandResult.CmdId]
-			var ch chan *conduitv1.CommandResult
+			var ch chan *conduitv2.CommandResult
 			if len(waiters) > 0 {
 				ch = waiters[0]
 				if len(waiters) == 1 {

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	_ "modernc.org/sqlite"
@@ -23,6 +22,8 @@ import (
 var (
 	ErrNotFound = errors.New("store: not found")
 )
+
+const CurrentSchemaVersion = 2
 
 type HostIdentity struct {
 	HostID      string
@@ -68,6 +69,35 @@ type TranscriptCursor struct {
 	UpdatedAtMs   int64
 }
 
+type BlobFileRecord struct {
+	BlobID      string
+	SessionID   string
+	Filename    string
+	MimeType    string
+	FilePath    string
+	SizeBytes   int64
+	SHA256Hex   string
+	CreatedAtMs int64
+}
+
+type QueuedTurnRecord struct {
+	QueueID               string
+	SessionID             string
+	Prompt                string
+	Attachments           []*conduitv2.AttachmentRef
+	ModelOverride         *conduitv2.ModelSelection
+	SettingOverrides      []*conduitv2.SettingValue
+	Position              int64
+	CreatedAtMs           int64
+	State                 string
+}
+
+type QueueMeta struct {
+	Paused       bool
+	PausedReason string
+	QueueVersion uint64
+}
+
 type Store struct {
 	db      *sql.DB
 	writeMu sync.Mutex
@@ -95,8 +125,7 @@ func Open(dbPath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite works best with a single connection for in-memory DBs and avoids
-	// SQLITE_BUSY contention under concurrent goroutines on Windows.
+	// Single connection avoids SQLITE_BUSY contention under concurrent goroutines on Windows.
 	db.SetMaxOpenConns(1)
 
 	pragmas := []string{
@@ -127,8 +156,23 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+func (s *Store) SchemaVersion() (int, error) {
+	var v int
+	if err := s.db.QueryRow(`PRAGMA user_version;`).Scan(&v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
 func (s *Store) migrate() error {
-	const schema = `
+	var userVersion int
+	if err := s.db.QueryRow(`PRAGMA user_version;`).Scan(&userVersion); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+
+	// 1. Identity, paired devices, pairing tickets, and dismissed sessions are ALWAYS preserved
+	// across v1 -> v2 upgrades so paired phones reconnect with zero re-scanning.
+	const identitySchema = `
 CREATE TABLE IF NOT EXISTS host_identity (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	host_id TEXT NOT NULL,
@@ -157,22 +201,56 @@ CREATE TABLE IF NOT EXISTS pairing_tickets (
 	consumed_by_device_id TEXT NOT NULL DEFAULT ''
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE IF NOT EXISTS dismissed_sessions (
+	session_id TEXT PRIMARY KEY,
+	dismissed_at_ms INTEGER NOT NULL
+);
+`
+	if _, err := s.db.Exec(identitySchema); err != nil {
+		return fmt.Errorf("migrate identity tables: %w", err)
+	}
+
+	// 2. If upgrading from v1 (user_version < 2), drop legacy v1 cache tables whose proto_bytes
+	// are incompatible with conduit.v2. Identity tables above are untouched.
+	if userVersion < CurrentSchemaVersion {
+		legacyTables := []string{
+			"sessions",
+			"events",
+			"approvals",
+			"idempotency_keys",
+			"blobs",
+			"blob_files",
+			"transcript_cursors",
+			"queued_messages",
+			"queue_session_state",
+		}
+		for _, tbl := range legacyTables {
+			if _, err := s.db.Exec("DROP TABLE IF EXISTS " + tbl + ";"); err != nil {
+				return fmt.Errorf("drop legacy table %s: %w", tbl, err)
+			}
+		}
+	}
+
+	// 3. Create normalized v2 tables.
+	const v2Schema = `
+CREATE TABLE IF NOT EXISTS sessions_v2 (
 	session_id TEXT PRIMARY KEY,
 	agent_id TEXT NOT NULL,
 	native_id TEXT NOT NULL,
-	status INTEGER NOT NULL,
+	kind INTEGER NOT NULL DEFAULT 0,
+	activity_status INTEGER NOT NULL DEFAULT 0,
 	head_seq INTEGER NOT NULL DEFAULT 0,
 	pending_approval_count INTEGER NOT NULL DEFAULT 0,
 	archived INTEGER NOT NULL DEFAULT 0,
+	pinned INTEGER NOT NULL DEFAULT 0,
 	created_at_ms INTEGER NOT NULL,
 	updated_at_ms INTEGER NOT NULL,
 	proto_bytes BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_sessions_v2_updated ON sessions_v2(updated_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_v2_agent ON sessions_v2(agent_id, archived);
 
-CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at_ms DESC);
-
-CREATE TABLE IF NOT EXISTS events (
+CREATE TABLE IF NOT EXISTS events_v2 (
 	session_id TEXT NOT NULL,
 	seq INTEGER NOT NULL,
 	ts_ms INTEGER NOT NULL,
@@ -183,7 +261,14 @@ CREATE TABLE IF NOT EXISTS events (
 	PRIMARY KEY (session_id, seq)
 );
 
-CREATE TABLE IF NOT EXISTS approvals (
+CREATE TABLE IF NOT EXISTS session_snapshots_v2 (
+	session_id TEXT PRIMARY KEY,
+	snapshot_seq INTEGER NOT NULL,
+	updated_at_ms INTEGER NOT NULL,
+	proto_bytes BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approvals_v2 (
 	approval_id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL,
 	state INTEGER NOT NULL,
@@ -194,18 +279,18 @@ CREATE TABLE IF NOT EXISTS approvals (
 	resolved_by TEXT NOT NULL DEFAULT '',
 	proto_bytes BLOB NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_approvals_v2_session_state ON approvals_v2(session_id, state);
 
-CREATE INDEX IF NOT EXISTS idx_approvals_session_state ON approvals(session_id, state);
-
-CREATE TABLE IF NOT EXISTS idempotency_keys (
+CREATE TABLE IF NOT EXISTS idempotency_keys_v2 (
 	cmd_id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL,
 	kind TEXT NOT NULL,
 	response_bytes BLOB NOT NULL,
 	created_at_ms INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_idempotency_v2_created ON idempotency_keys_v2(created_at_ms);
 
-CREATE TABLE IF NOT EXISTS blobs (
+CREATE TABLE IF NOT EXISTS blobs_v2 (
 	blob_id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL,
 	mime_type TEXT NOT NULL,
@@ -214,20 +299,7 @@ CREATE TABLE IF NOT EXISTS blobs (
 	created_at_ms INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS transcript_cursors (
-	session_id TEXT PRIMARY KEY,
-	path TEXT NOT NULL,
-	forward_offset INTEGER NOT NULL,
-	oldest_offset INTEGER NOT NULL,
-	updated_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS dismissed_sessions (
-	session_id TEXT PRIMARY KEY,
-	dismissed_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS blob_files (
+CREATE TABLE IF NOT EXISTS blob_files_v2 (
 	blob_id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL,
 	filename TEXT NOT NULL,
@@ -238,30 +310,57 @@ CREATE TABLE IF NOT EXISTS blob_files (
 	created_at_ms INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS queued_messages (
+CREATE TABLE IF NOT EXISTS transcript_cursors_v2 (
+	session_id TEXT PRIMARY KEY,
+	path TEXT NOT NULL,
+	forward_offset INTEGER NOT NULL,
+	oldest_offset INTEGER NOT NULL,
+	updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS queued_turns_v2 (
 	queue_id TEXT PRIMARY KEY,
 	session_id TEXT NOT NULL,
 	prompt TEXT NOT NULL,
-	attachment_blob_ids_json TEXT NOT NULL DEFAULT '[]',
+	attachments_bytes BLOB,
 	model_override_bytes BLOB,
 	setting_overrides_bytes BLOB,
 	position INTEGER NOT NULL,
 	created_at_ms INTEGER NOT NULL,
 	state TEXT NOT NULL DEFAULT 'queued'
 );
-CREATE INDEX IF NOT EXISTS idx_queued_messages_session_pos ON queued_messages(session_id, position);
+CREATE INDEX IF NOT EXISTS idx_queued_turns_v2_session_pos ON queued_turns_v2(session_id, position);
 
-CREATE TABLE IF NOT EXISTS queue_session_state (
+CREATE TABLE IF NOT EXISTS queue_state_v2 (
 	session_id TEXT PRIMARY KEY,
 	paused INTEGER NOT NULL DEFAULT 0,
-	paused_reason TEXT NOT NULL DEFAULT ''
+	paused_reason TEXT NOT NULL DEFAULT '',
+	queue_version INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS device_acks_v2 (
+	device_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	acked_seq INTEGER NOT NULL,
+	updated_at_ms INTEGER NOT NULL,
+	PRIMARY KEY (device_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS idx_device_acks_v2_session ON device_acks_v2(session_id);
 `
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(v2Schema); err != nil {
+		return fmt.Errorf("migrate v2 tables: %w", err)
+	}
+
+	if userVersion < CurrentSchemaVersion {
+		if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d;", CurrentSchemaVersion)); err != nil {
+			return fmt.Errorf("set user_version: %w", err)
+		}
+	}
+	return nil
 }
 
-// GetOrCreateHostIdentity loads the persistent Ed25519 host identity or creates a new one.
+// --- Host Identity ---
+
 func (s *Store) GetOrCreateHostIdentity(defaultDisplayName string) (*HostIdentity, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -448,9 +547,16 @@ func (s *Store) RevokeDevice(deviceID string, nowMs int64) error {
 	return nil
 }
 
-// --- Sessions ---
+// --- Sessions (v2) ---
 
-func (s *Store) UpsertSession(sess *conduitv1.Session) error {
+func sessionActivityStatus(sess *conduitv2.Session) int32 {
+	if sess == nil || sess.Activity == nil {
+		return int32(conduitv2.SessionStatus_SESSION_STATUS_IDLE)
+	}
+	return int32(sess.Activity.Status)
+}
+
+func (s *Store) UpsertSession(sess *conduitv2.Session) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -462,52 +568,68 @@ func (s *Store) UpsertSession(sess *conduitv1.Session) error {
 	if sess.Archived {
 		archived = 1
 	}
+	pinned := 0
+	if sess.Pinned {
+		pinned = 1
+	}
+	actStatus := sessionActivityStatus(sess)
+
 	_, err = s.db.Exec(`
-INSERT INTO sessions (session_id, agent_id, native_id, status, head_seq, pending_approval_count, archived, created_at_ms, updated_at_ms, proto_bytes)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO sessions_v2 (
+	session_id, agent_id, native_id, kind, activity_status, head_seq,
+	pending_approval_count, archived, pinned, created_at_ms, updated_at_ms, proto_bytes
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
 	agent_id = excluded.agent_id,
 	native_id = excluded.native_id,
-	status = excluded.status,
-	head_seq = MAX(sessions.head_seq, excluded.head_seq),
-	pending_approval_count = sessions.pending_approval_count,
+	kind = excluded.kind,
+	activity_status = excluded.activity_status,
+	head_seq = MAX(sessions_v2.head_seq, excluded.head_seq),
+	pending_approval_count = sessions_v2.pending_approval_count,
 	archived = excluded.archived,
-	updated_at_ms = MAX(sessions.updated_at_ms, excluded.updated_at_ms),
+	pinned = excluded.pinned,
+	updated_at_ms = MAX(sessions_v2.updated_at_ms, excluded.updated_at_ms),
 	proto_bytes = excluded.proto_bytes`,
-		sess.SessionId, sess.AgentId, sess.NativeId, int32(sess.Status), sess.HeadSeq, sess.PendingApprovalCount, archived, sess.CreatedAtMs, sess.UpdatedAtMs, raw,
+		sess.SessionId, sess.AgentId, sess.NativeId, int32(sess.Kind), actStatus,
+		sess.HeadSeq, sess.PendingApprovalCount, archived, pinned,
+		sess.CreatedAtMs, sess.UpdatedAtMs, raw,
 	)
 	return err
 }
 
-func (s *Store) GetSession(sessionID string) (*conduitv1.Session, error) {
+func (s *Store) GetSession(sessionID string) (*conduitv2.Session, error) {
 	var raw []byte
 	var headSeq uint64
 	var pendingCount int32
-	var status int32
+	var actStatus int32
 	var updatedAt int64
 	err := s.db.QueryRow(
-		`SELECT proto_bytes, head_seq, pending_approval_count, status, updated_at_ms FROM sessions WHERE session_id = ?`,
+		`SELECT proto_bytes, head_seq, pending_approval_count, activity_status, updated_at_ms FROM sessions_v2 WHERE session_id = ?`,
 		sessionID,
-	).Scan(&raw, &headSeq, &pendingCount, &status, &updatedAt)
+	).Scan(&raw, &headSeq, &pendingCount, &actStatus, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	var sess conduitv1.Session
+	var sess conduitv2.Session
 	if err := proto.Unmarshal(raw, &sess); err != nil {
 		return nil, err
 	}
 	sess.HeadSeq = headSeq
 	sess.PendingApprovalCount = pendingCount
-	sess.Status = conduitv1.SessionStatus(status)
+	if sess.Activity == nil {
+		sess.Activity = &conduitv2.ActivityState{}
+	}
+	sess.Activity.Status = conduitv2.SessionStatus(actStatus)
 	sess.UpdatedAtMs = updatedAt
 	return &sess, nil
 }
 
-func (s *Store) ListSessions(includeArchived bool, agentIDFilter string, pageSize int, offset int) ([]*conduitv1.Session, error) {
-	query := `SELECT proto_bytes, head_seq, pending_approval_count, status, updated_at_ms FROM sessions WHERE 1=1`
+func (s *Store) ListSessions(includeArchived bool, agentIDFilter string, pageSize int, offset int) ([]*conduitv2.Session, error) {
+	query := `SELECT proto_bytes, head_seq, pending_approval_count, activity_status, updated_at_ms FROM sessions_v2 WHERE 1=1`
 	var args []any
 	if !includeArchived {
 		query += ` AND archived = 0`
@@ -516,7 +638,7 @@ func (s *Store) ListSessions(includeArchived bool, agentIDFilter string, pageSiz
 		query += ` AND agent_id = ?`
 		args = append(args, agentIDFilter)
 	}
-	query += ` ORDER BY updated_at_ms DESC`
+	query += ` ORDER BY pinned DESC, updated_at_ms DESC`
 	if pageSize > 0 {
 		query += ` LIMIT ? OFFSET ?`
 		args = append(args, pageSize, offset)
@@ -528,30 +650,33 @@ func (s *Store) ListSessions(includeArchived bool, agentIDFilter string, pageSiz
 	}
 	defer rows.Close()
 
-	var out []*conduitv1.Session
+	var out []*conduitv2.Session
 	for rows.Next() {
 		var raw []byte
 		var headSeq uint64
 		var pendingCount int32
-		var status int32
+		var actStatus int32
 		var updatedAt int64
-		if err := rows.Scan(&raw, &headSeq, &pendingCount, &status, &updatedAt); err != nil {
+		if err := rows.Scan(&raw, &headSeq, &pendingCount, &actStatus, &updatedAt); err != nil {
 			return nil, err
 		}
-		var sess conduitv1.Session
+		var sess conduitv2.Session
 		if err := proto.Unmarshal(raw, &sess); err != nil {
 			return nil, err
 		}
 		sess.HeadSeq = headSeq
 		sess.PendingApprovalCount = pendingCount
-		sess.Status = conduitv1.SessionStatus(status)
+		if sess.Activity == nil {
+			sess.Activity = &conduitv2.ActivityState{}
+		}
+		sess.Activity.Status = conduitv2.SessionStatus(actStatus)
 		sess.UpdatedAtMs = updatedAt
 		out = append(out, &sess)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateSessionStatus(sessionID string, status conduitv1.SessionStatus, updatedAtMs int64) error {
+func (s *Store) UpdateSessionStatus(sessionID string, status conduitv2.SessionStatus, updatedAtMs int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -564,61 +689,68 @@ func (s *Store) UpdateSessionStatus(sessionID string, status conduitv1.SessionSt
 	var raw []byte
 	var headSeq uint64
 	var pendingCount int32
-	if err := tx.QueryRow(`SELECT proto_bytes, head_seq, pending_approval_count FROM sessions WHERE session_id = ?`, sessionID).Scan(&raw, &headSeq, &pendingCount); err != nil {
+	if err := tx.QueryRow(`SELECT proto_bytes, head_seq, pending_approval_count FROM sessions_v2 WHERE session_id = ?`, sessionID).Scan(&raw, &headSeq, &pendingCount); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		return err
 	}
-	var sess conduitv1.Session
+	var sess conduitv2.Session
 	if err := proto.Unmarshal(raw, &sess); err != nil {
 		return err
 	}
-	sess.Status = status
+	if sess.Activity == nil {
+		sess.Activity = &conduitv2.ActivityState{}
+	}
+	sess.Activity.Status = status
 	sess.HeadSeq = headSeq
 	sess.PendingApprovalCount = pendingCount
-	sess.UpdatedAtMs = updatedAtMs
+	if updatedAtMs > sess.UpdatedAtMs {
+		sess.UpdatedAtMs = updatedAtMs
+	}
 	updatedRaw, err := proto.Marshal(&sess)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE sessions SET status = ?, updated_at_ms = ?, proto_bytes = ? WHERE session_id = ?`,
-		int32(status), updatedAtMs, updatedRaw, sessionID); err != nil {
+	if _, err := tx.Exec(`UPDATE sessions_v2 SET activity_status = ?, updated_at_ms = ?, proto_bytes = ? WHERE session_id = ?`,
+		int32(status), sess.UpdatedAtMs, updatedRaw, sessionID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// --- Events ---
+// --- Events (v2) ---
 
-func payloadTypeName(ev *conduitv1.SessionEvent) string {
+func payloadTypeName(ev *conduitv2.SessionEvent) string {
 	switch ev.Payload.(type) {
-	case *conduitv1.SessionEvent_SessionStateChanged:
+	case *conduitv2.SessionEvent_SessionStateChanged:
 		return "session_state_changed"
-	case *conduitv1.SessionEvent_TurnStarted:
+	case *conduitv2.SessionEvent_TurnStarted:
 		return "turn_started"
-	case *conduitv1.SessionEvent_TurnCompleted:
+	case *conduitv2.SessionEvent_TurnCompleted:
 		return "turn_completed"
-	case *conduitv1.SessionEvent_ItemStarted:
+	case *conduitv2.SessionEvent_ItemStarted:
 		return "item_started"
-	case *conduitv1.SessionEvent_ItemDelta:
+	case *conduitv2.SessionEvent_ItemDelta:
 		return "item_delta"
-	case *conduitv1.SessionEvent_ItemCompleted:
+	case *conduitv2.SessionEvent_ItemCompleted:
 		return "item_completed"
-	case *conduitv1.SessionEvent_ApprovalRequested:
+	case *conduitv2.SessionEvent_ApprovalRequested:
 		return "approval_requested"
-	case *conduitv1.SessionEvent_ApprovalResolved:
+	case *conduitv2.SessionEvent_ApprovalResolved:
 		return "approval_resolved"
-	case *conduitv1.SessionEvent_Extension:
+	case *conduitv2.SessionEvent_Extension:
 		return "extension"
+	case *conduitv2.SessionEvent_SessionControlsChanged:
+		return "session_controls_changed"
 	default:
 		return "unknown"
 	}
 }
 
 // AppendEvent atomically allocates the next monotonic seq for ev.SessionId,
-// persists the event, and updates sessions.head_seq.
-func (s *Store) AppendEvent(ev *conduitv1.SessionEvent) (uint64, error) {
+// persists the event, and updates sessions_v2.head_seq.
+func (s *Store) AppendEvent(ev *conduitv2.SessionEvent) (uint64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -629,7 +761,7 @@ func (s *Store) AppendEvent(ev *conduitv1.SessionEvent) (uint64, error) {
 	defer tx.Rollback()
 
 	var headSeq uint64
-	if err := tx.QueryRow(`SELECT head_seq FROM sessions WHERE session_id = ?`, ev.SessionId).Scan(&headSeq); err != nil {
+	if err := tx.QueryRow(`SELECT head_seq FROM sessions_v2 WHERE session_id = ?`, ev.SessionId).Scan(&headSeq); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, ErrNotFound
 		}
@@ -639,23 +771,22 @@ func (s *Store) AppendEvent(ev *conduitv1.SessionEvent) (uint64, error) {
 	nextSeq := headSeq + 1
 	ev.Seq = nextSeq
 	if ev.SchemaVersion == 0 {
-		ev.SchemaVersion = 1
+		ev.SchemaVersion = CurrentSchemaVersion
 	}
 	if ev.TsMs == 0 {
 		ev.TsMs = time.Now().UnixMilli()
 	}
 
-	// If this event carries an item, stamp its last_seq as well.
 	switch p := ev.Payload.(type) {
-	case *conduitv1.SessionEvent_ItemStarted:
+	case *conduitv2.SessionEvent_ItemStarted:
 		if p.ItemStarted != nil && p.ItemStarted.Item != nil {
 			p.ItemStarted.Item.LastSeq = nextSeq
 		}
-	case *conduitv1.SessionEvent_ItemCompleted:
+	case *conduitv2.SessionEvent_ItemCompleted:
 		if p.ItemCompleted != nil && p.ItemCompleted.Item != nil {
 			p.ItemCompleted.Item.LastSeq = nextSeq
 		}
-	case *conduitv1.SessionEvent_ApprovalRequested:
+	case *conduitv2.SessionEvent_ApprovalRequested:
 		if p.ApprovalRequested != nil && p.ApprovalRequested.Approval != nil && p.ApprovalRequested.Approval.RequestSeq == 0 {
 			p.ApprovalRequested.Approval.RequestSeq = nextSeq
 		}
@@ -667,7 +798,7 @@ func (s *Store) AppendEvent(ev *conduitv1.SessionEvent) (uint64, error) {
 	}
 
 	_, err = tx.Exec(
-		`INSERT INTO events (session_id, seq, ts_ms, turn_id, item_id, payload_type, proto_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO events_v2 (session_id, seq, ts_ms, turn_id, item_id, payload_type, proto_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		ev.SessionId, nextSeq, ev.TsMs, ev.TurnId, ev.ItemId, payloadTypeName(ev), raw,
 	)
 	if err != nil {
@@ -675,7 +806,7 @@ func (s *Store) AppendEvent(ev *conduitv1.SessionEvent) (uint64, error) {
 	}
 
 	_, err = tx.Exec(
-		`UPDATE sessions SET head_seq = ?, updated_at_ms = ? WHERE session_id = ?`,
+		`UPDATE sessions_v2 SET head_seq = ?, updated_at_ms = MAX(updated_at_ms, ?) WHERE session_id = ?`,
 		nextSeq, ev.TsMs, ev.SessionId,
 	)
 	if err != nil {
@@ -688,8 +819,8 @@ func (s *Store) AppendEvent(ev *conduitv1.SessionEvent) (uint64, error) {
 	return nextSeq, nil
 }
 
-func (s *Store) ListEventsAfter(sessionID string, afterSeq uint64, limit int) ([]*conduitv1.SessionEvent, error) {
-	query := `SELECT proto_bytes FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC`
+func (s *Store) ListEventsAfter(sessionID string, afterSeq uint64, limit int) ([]*conduitv2.SessionEvent, error) {
+	query := `SELECT proto_bytes FROM events_v2 WHERE session_id = ? AND seq > ? ORDER BY seq ASC`
 	var args []any
 	args = append(args, sessionID, afterSeq)
 	if limit > 0 {
@@ -699,27 +830,27 @@ func (s *Store) ListEventsAfter(sessionID string, afterSeq uint64, limit int) ([
 	return s.queryEvents(query, args...)
 }
 
-func (s *Store) ListEventsRange(sessionID string, fromSeq, toSeq uint64) ([]*conduitv1.SessionEvent, error) {
+func (s *Store) ListEventsRange(sessionID string, fromSeq, toSeq uint64) ([]*conduitv2.SessionEvent, error) {
 	return s.queryEvents(
-		`SELECT proto_bytes FROM events WHERE session_id = ? AND seq >= ? AND seq <= ? ORDER BY seq ASC`,
+		`SELECT proto_bytes FROM events_v2 WHERE session_id = ? AND seq >= ? AND seq <= ? ORDER BY seq ASC`,
 		sessionID, fromSeq, toSeq,
 	)
 }
 
-func (s *Store) queryEvents(query string, args ...any) ([]*conduitv1.SessionEvent, error) {
+func (s *Store) queryEvents(query string, args ...any) ([]*conduitv2.SessionEvent, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []*conduitv1.SessionEvent
+	var out []*conduitv2.SessionEvent
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		var ev conduitv1.SessionEvent
+		var ev conduitv2.SessionEvent
 		if err := proto.Unmarshal(raw, &ev); err != nil {
 			return nil, err
 		}
@@ -728,17 +859,128 @@ func (s *Store) queryEvents(query string, args ...any) ([]*conduitv1.SessionEven
 	return out, rows.Err()
 }
 
+// --- Materialized Session Snapshots (v2) ---
+
+func (s *Store) SaveSessionSnapshot(snap *conduitv2.SessionSnapshot) error {
+	if snap == nil || snap.Session == nil || snap.Session.SessionId == "" {
+		return fmt.Errorf("invalid session snapshot")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	raw, err := proto.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	nowMs := time.Now().UnixMilli()
+	_, err = s.db.Exec(`
+INSERT INTO session_snapshots_v2 (session_id, snapshot_seq, updated_at_ms, proto_bytes)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+	snapshot_seq = excluded.snapshot_seq,
+	updated_at_ms = excluded.updated_at_ms,
+	proto_bytes = excluded.proto_bytes`,
+		snap.Session.SessionId, snap.SnapshotSeq, nowMs, raw,
+	)
+	return err
+}
+
+func (s *Store) GetSessionSnapshot(sessionID string) (*conduitv2.SessionSnapshot, error) {
+	var raw []byte
+	err := s.db.QueryRow(`SELECT proto_bytes FROM session_snapshots_v2 WHERE session_id = ?`, sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var snap conduitv2.SessionSnapshot
+	if err := proto.Unmarshal(raw, &snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+// --- Global Idempotency Keys (v2) ---
+
+func (s *Store) GetIdempotencyResult(cmdID string) ([]byte, bool, error) {
+	if cmdID == "" {
+		return nil, false, nil
+	}
+	var raw []byte
+	err := s.db.QueryRow(`SELECT response_bytes FROM idempotency_keys_v2 WHERE cmd_id = ?`, cmdID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func (s *Store) PutIdempotencyResult(cmdID, sessionID, kind string, responseBytes []byte, nowMs int64) error {
+	if cmdID == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if nowMs == 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	_, err := s.db.Exec(`
+INSERT INTO idempotency_keys_v2 (cmd_id, session_id, kind, response_bytes, created_at_ms)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(cmd_id) DO NOTHING`,
+		cmdID, sessionID, kind, responseBytes, nowMs,
+	)
+	return err
+}
+
+// --- Device Event Acks (v2) ---
+
+func (s *Store) UpsertDeviceAck(deviceID, sessionID string, ackedSeq uint64, nowMs int64) error {
+	if deviceID == "" || sessionID == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if nowMs == 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	_, err := s.db.Exec(`
+INSERT INTO device_acks_v2 (device_id, session_id, acked_seq, updated_at_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(device_id, session_id) DO UPDATE SET
+	acked_seq = MAX(device_acks_v2.acked_seq, excluded.acked_seq),
+	updated_at_ms = excluded.updated_at_ms`,
+		deviceID, sessionID, ackedSeq, nowMs,
+	)
+	return err
+}
+
+func (s *Store) GetDeviceAck(deviceID, sessionID string) (uint64, error) {
+	var acked uint64
+	err := s.db.QueryRow(
+		`SELECT acked_seq FROM device_acks_v2 WHERE device_id = ? AND session_id = ?`,
+		deviceID, sessionID,
+	).Scan(&acked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return acked, err
+}
+
 // --- Approvals (CAS + Idempotency) ---
 
-func (s *Store) CreateApproval(a *conduitv1.Approval) error {
+func (s *Store) CreateApproval(a *conduitv2.Approval) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	if a.Version == 0 {
 		a.Version = 1
 	}
-	if a.State == conduitv1.ApprovalState_APPROVAL_STATE_UNSPECIFIED {
-		a.State = conduitv1.ApprovalState_APPROVAL_STATE_PENDING
+	if a.State == conduitv2.ApprovalState_APPROVAL_STATE_UNSPECIFIED {
+		a.State = conduitv2.ApprovalState_APPROVAL_STATE_PENDING
 	}
 	if a.CreatedAtMs == 0 {
 		a.CreatedAtMs = time.Now().UnixMilli()
@@ -756,7 +998,7 @@ func (s *Store) CreateApproval(a *conduitv1.Approval) error {
 	defer tx.Rollback()
 
 	_, err = tx.Exec(
-		`INSERT INTO approvals (approval_id, session_id, state, version, created_at_ms, expires_at_ms, resolved_at_ms, resolved_by, proto_bytes)
+		`INSERT INTO approvals_v2 (approval_id, session_id, state, version, created_at_ms, expires_at_ms, resolved_at_ms, resolved_by, proto_bytes)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ApprovalId, a.SessionId, int32(a.State), a.Version, a.CreatedAtMs, a.ExpiresAtMs, a.ResolvedAtMs, a.ResolvedBy, raw,
 	)
@@ -770,39 +1012,39 @@ func (s *Store) CreateApproval(a *conduitv1.Approval) error {
 	return tx.Commit()
 }
 
-func (s *Store) GetApproval(approvalID string) (*conduitv1.Approval, error) {
+func (s *Store) GetApproval(approvalID string) (*conduitv2.Approval, error) {
 	var raw []byte
-	err := s.db.QueryRow(`SELECT proto_bytes FROM approvals WHERE approval_id = ?`, approvalID).Scan(&raw)
+	err := s.db.QueryRow(`SELECT proto_bytes FROM approvals_v2 WHERE approval_id = ?`, approvalID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	var a conduitv1.Approval
+	var a conduitv2.Approval
 	if err := proto.Unmarshal(raw, &a); err != nil {
 		return nil, err
 	}
 	return &a, nil
 }
 
-func (s *Store) ListPendingApprovals(sessionID string) ([]*conduitv1.Approval, error) {
+func (s *Store) ListPendingApprovals(sessionID string) ([]*conduitv2.Approval, error) {
 	rows, err := s.db.Query(
-		`SELECT proto_bytes FROM approvals WHERE session_id = ? AND state = ? ORDER BY created_at_ms ASC`,
-		sessionID, int32(conduitv1.ApprovalState_APPROVAL_STATE_PENDING),
+		`SELECT proto_bytes FROM approvals_v2 WHERE session_id = ? AND state = ? ORDER BY created_at_ms ASC`,
+		sessionID, int32(conduitv2.ApprovalState_APPROVAL_STATE_PENDING),
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []*conduitv1.Approval
+	var out []*conduitv2.Approval
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		var a conduitv1.Approval
+		var a conduitv2.Approval
 		if err := proto.Unmarshal(raw, &a); err != nil {
 			return nil, err
 		}
@@ -811,27 +1053,25 @@ func (s *Store) ListPendingApprovals(sessionID string) ([]*conduitv1.Approval, e
 	return out, rows.Err()
 }
 
-func mapActionToState(action conduitv1.ApprovalAction) (conduitv1.ApprovalState, error) {
+func mapActionToState(action conduitv2.ApprovalAction) (conduitv2.ApprovalState, error) {
 	switch action {
-	case conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
-		conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION:
-		return conduitv1.ApprovalState_APPROVAL_STATE_APPROVED, nil
-	case conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT:
-		return conduitv1.ApprovalState_APPROVAL_STATE_REJECTED, nil
-	case conduitv1.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE:
-		return conduitv1.ApprovalState_APPROVAL_STATE_MODIFIED, nil
-	case conduitv1.ApprovalAction_APPROVAL_ACTION_DEFER_TO_DESKTOP:
-		return conduitv1.ApprovalState_APPROVAL_STATE_DEFERRED_TO_DESKTOP, nil
+	case conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+		conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION:
+		return conduitv2.ApprovalState_APPROVAL_STATE_APPROVED, nil
+	case conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT:
+		return conduitv2.ApprovalState_APPROVAL_STATE_REJECTED, nil
+	case conduitv2.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE:
+		return conduitv2.ApprovalState_APPROVAL_STATE_MODIFIED, nil
+	case conduitv2.ApprovalAction_APPROVAL_ACTION_DEFER_TO_DESKTOP:
+		return conduitv2.ApprovalState_APPROVAL_STATE_DEFERRED_TO_DESKTOP, nil
 	default:
-		return conduitv1.ApprovalState_APPROVAL_STATE_UNSPECIFIED, fmt.Errorf("unsupported approval action: %v", action)
+		return conduitv2.ApprovalState_APPROVAL_STATE_UNSPECIFIED, fmt.Errorf("unsupported approval action: %v", action)
 	}
 }
 
 // ResolveApprovalCAS atomically resolves a pending approval with CAS version checking
 // and cmd_id idempotency deduplication.
-// Returns (response, transitioned, err). transitioned is true only when this call
-// performed the actual PENDING -> terminal transition.
-func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDecision, resolvedBy string, nowMs int64) (*conduitv1.DecideApprovalResponse, bool, error) {
+func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv2.ApprovalDecision, resolvedBy string, nowMs int64) (*conduitv2.DecideApprovalResponse, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -845,12 +1085,11 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 	}
 	defer tx.Rollback()
 
-	// 1. Check idempotency_keys for cmd_id.
 	if cmdID != "" {
 		var cached []byte
-		err := tx.QueryRow(`SELECT response_bytes FROM idempotency_keys WHERE cmd_id = ?`, cmdID).Scan(&cached)
+		err := tx.QueryRow(`SELECT response_bytes FROM idempotency_keys_v2 WHERE cmd_id = ?`, cmdID).Scan(&cached)
 		if err == nil {
-			var resp conduitv1.DecideApprovalResponse
+			var resp conduitv2.DecideApprovalResponse
 			if err := proto.Unmarshal(cached, &resp); err != nil {
 				return nil, false, err
 			}
@@ -863,24 +1102,22 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 		}
 	}
 
-	// 2. Load current approval.
 	var raw []byte
-	err = tx.QueryRow(`SELECT proto_bytes FROM approvals WHERE approval_id = ?`, decision.ApprovalId).Scan(&raw)
+	err = tx.QueryRow(`SELECT proto_bytes FROM approvals_v2 WHERE approval_id = ?`, decision.ApprovalId).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, ErrNotFound
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	var current conduitv1.Approval
+	var current conduitv2.Approval
 	if err := proto.Unmarshal(raw, &current); err != nil {
 		return nil, false, err
 	}
 
-	// 3. Single-transition & CAS version check.
-	if current.State != conduitv1.ApprovalState_APPROVAL_STATE_PENDING ||
+	if current.State != conduitv2.ApprovalState_APPROVAL_STATE_PENDING ||
 		(decision.ExpectedVersion != 0 && current.Version != decision.ExpectedVersion) {
-		return &conduitv1.DecideApprovalResponse{
+		return &conduitv2.DecideApprovalResponse{
 			Approval:         &current,
 			IdempotentReplay: false,
 			Conflict:         true,
@@ -898,7 +1135,7 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 	current.ResolvedAtMs = nowMs
 	current.ResolvedBy = resolvedBy
 	current.ResolutionReason = decision.Reason
-	if nextState == conduitv1.ApprovalState_APPROVAL_STATE_MODIFIED {
+	if nextState == conduitv2.ApprovalState_APPROVAL_STATE_MODIFIED {
 		current.OverwriteArgsJson = decision.OverwriteArgsJson
 	}
 
@@ -908,17 +1145,17 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 	}
 
 	res, err := tx.Exec(
-		`UPDATE approvals SET state = ?, version = ?, resolved_at_ms = ?, resolved_by = ?, proto_bytes = ?
+		`UPDATE approvals_v2 SET state = ?, version = ?, resolved_at_ms = ?, resolved_by = ?, proto_bytes = ?
 		 WHERE approval_id = ? AND state = ? AND version = ?`,
 		int32(current.State), current.Version, current.ResolvedAtMs, current.ResolvedBy, updatedRaw,
-		current.ApprovalId, int32(conduitv1.ApprovalState_APPROVAL_STATE_PENDING), prevVersion,
+		current.ApprovalId, int32(conduitv2.ApprovalState_APPROVAL_STATE_PENDING), prevVersion,
 	)
 	if err != nil {
 		return nil, false, err
 	}
 	affected, _ := res.RowsAffected()
 	if affected != 1 {
-		return &conduitv1.DecideApprovalResponse{
+		return &conduitv2.DecideApprovalResponse{
 			Approval: &current,
 			Conflict: true,
 		}, false, nil
@@ -928,7 +1165,7 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 		return nil, false, err
 	}
 
-	resp := &conduitv1.DecideApprovalResponse{
+	resp := &conduitv2.DecideApprovalResponse{
 		Approval:         &current,
 		IdempotentReplay: false,
 		Conflict:         false,
@@ -940,7 +1177,7 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 			return nil, false, err
 		}
 		_, err = tx.Exec(
-			`INSERT INTO idempotency_keys (cmd_id, session_id, kind, response_bytes, created_at_ms) VALUES (?, ?, ?, ?, ?)`,
+			`INSERT INTO idempotency_keys_v2 (cmd_id, session_id, kind, response_bytes, created_at_ms) VALUES (?, ?, ?, ?, ?)`,
 			cmdID, current.SessionId, "decide_approval", respBytes, nowMs,
 		)
 		if err != nil {
@@ -954,8 +1191,7 @@ func (s *Store) ResolveApprovalCAS(cmdID string, decision *conduitv1.ApprovalDec
 	return resp, true, nil
 }
 
-// ExpireApproval transitions a pending approval to TIMED_OUT or DEFERRED_TO_DESKTOP if still pending.
-func (s *Store) ExpireApproval(approvalID string, targetState conduitv1.ApprovalState, reason string, nowMs int64) (*conduitv1.Approval, bool, error) {
+func (s *Store) ExpireApproval(approvalID string, targetState conduitv2.ApprovalState, reason string, nowMs int64) (*conduitv2.Approval, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -966,18 +1202,18 @@ func (s *Store) ExpireApproval(approvalID string, targetState conduitv1.Approval
 	defer tx.Rollback()
 
 	var raw []byte
-	err = tx.QueryRow(`SELECT proto_bytes FROM approvals WHERE approval_id = ?`, approvalID).Scan(&raw)
+	err = tx.QueryRow(`SELECT proto_bytes FROM approvals_v2 WHERE approval_id = ?`, approvalID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, ErrNotFound
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	var current conduitv1.Approval
+	var current conduitv2.Approval
 	if err := proto.Unmarshal(raw, &current); err != nil {
 		return nil, false, err
 	}
-	if current.State != conduitv1.ApprovalState_APPROVAL_STATE_PENDING {
+	if current.State != conduitv2.ApprovalState_APPROVAL_STATE_PENDING {
 		return &current, false, nil
 	}
 
@@ -993,10 +1229,10 @@ func (s *Store) ExpireApproval(approvalID string, targetState conduitv1.Approval
 		return nil, false, err
 	}
 	res, err := tx.Exec(
-		`UPDATE approvals SET state = ?, version = ?, resolved_at_ms = ?, resolved_by = ?, proto_bytes = ?
+		`UPDATE approvals_v2 SET state = ?, version = ?, resolved_at_ms = ?, resolved_by = ?, proto_bytes = ?
 		 WHERE approval_id = ? AND state = ? AND version = ?`,
 		int32(current.State), current.Version, current.ResolvedAtMs, current.ResolvedBy, updatedRaw,
-		current.ApprovalId, int32(conduitv1.ApprovalState_APPROVAL_STATE_PENDING), prevVersion,
+		current.ApprovalId, int32(conduitv2.ApprovalState_APPROVAL_STATE_PENDING), prevVersion,
 	)
 	if err != nil {
 		return nil, false, err
@@ -1016,16 +1252,16 @@ func (s *Store) ExpireApproval(approvalID string, targetState conduitv1.Approval
 func recomputePendingApprovalCountTx(tx *sql.Tx, sessionID string) error {
 	var count int32
 	if err := tx.QueryRow(
-		`SELECT COUNT(*) FROM approvals WHERE session_id = ? AND state = ?`,
-		sessionID, int32(conduitv1.ApprovalState_APPROVAL_STATE_PENDING),
+		`SELECT COUNT(*) FROM approvals_v2 WHERE session_id = ? AND state = ?`,
+		sessionID, int32(conduitv2.ApprovalState_APPROVAL_STATE_PENDING),
 	).Scan(&count); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE sessions SET pending_approval_count = ? WHERE session_id = ?`, count, sessionID)
+	_, err := tx.Exec(`UPDATE sessions_v2 SET pending_approval_count = ? WHERE session_id = ?`, count, sessionID)
 	return err
 }
 
-// --- Blobs ---
+// --- Blobs (v2) ---
 
 func (s *Store) PutBlob(sessionID, mimeType string, data []byte) (string, error) {
 	s.writeMu.Lock()
@@ -1034,7 +1270,7 @@ func (s *Store) PutBlob(sessionID, mimeType string, data []byte) (string, error)
 	blobID := uuid.NewString()
 	nowMs := time.Now().UnixMilli()
 	_, err := s.db.Exec(
-		`INSERT INTO blobs (blob_id, session_id, mime_type, size_bytes, data, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO blobs_v2 (blob_id, session_id, mime_type, size_bytes, data, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)`,
 		blobID, sessionID, mimeType, len(data), data, nowMs,
 	)
 	if err != nil {
@@ -1046,7 +1282,7 @@ func (s *Store) PutBlob(sessionID, mimeType string, data []byte) (string, error)
 func (s *Store) GetBlob(blobID string) (*Blob, error) {
 	var b Blob
 	err := s.db.QueryRow(
-		`SELECT blob_id, session_id, mime_type, size_bytes, data, created_at_ms FROM blobs WHERE blob_id = ?`,
+		`SELECT blob_id, session_id, mime_type, size_bytes, data, created_at_ms FROM blobs_v2 WHERE blob_id = ?`,
 		blobID,
 	).Scan(&b.BlobID, &b.SessionID, &b.MimeType, &b.SizeBytes, &b.Data, &b.CreatedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1058,12 +1294,12 @@ func (s *Store) GetBlob(blobID string) (*Blob, error) {
 	return &b, nil
 }
 
-// --- Transcript Cursors & Reset ---
+// --- Transcript Cursors & Reset (v2) ---
 
 func (s *Store) GetTranscriptCursor(sessionID string) (*TranscriptCursor, error) {
 	var c TranscriptCursor
 	err := s.db.QueryRow(
-		`SELECT session_id, path, forward_offset, oldest_offset, updated_at_ms FROM transcript_cursors WHERE session_id = ?`,
+		`SELECT session_id, path, forward_offset, oldest_offset, updated_at_ms FROM transcript_cursors_v2 WHERE session_id = ?`,
 		sessionID,
 	).Scan(&c.SessionID, &c.Path, &c.ForwardOffset, &c.OldestOffset, &c.UpdatedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1083,7 +1319,7 @@ func (s *Store) UpsertTranscriptCursor(c *TranscriptCursor) error {
 		c.UpdatedAtMs = time.Now().UnixMilli()
 	}
 	_, err := s.db.Exec(`
-INSERT INTO transcript_cursors (session_id, path, forward_offset, oldest_offset, updated_at_ms)
+INSERT INTO transcript_cursors_v2 (session_id, path, forward_offset, oldest_offset, updated_at_ms)
 VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
 	path = excluded.path,
@@ -1095,18 +1331,15 @@ ON CONFLICT(session_id) DO UPDATE SET
 	return err
 }
 
-// CountSessionItemEvents returns how many item-producing events exist for a session.
 func (s *Store) CountSessionItemEvents(sessionID string) (int, error) {
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM events WHERE session_id = ? AND payload_type IN ('item_started', 'item_delta', 'item_completed', 'extension')`,
+		`SELECT COUNT(*) FROM events_v2 WHERE session_id = ? AND payload_type IN ('item_started', 'item_delta', 'item_completed', 'extension')`,
 		sessionID,
 	).Scan(&count)
 	return count, err
 }
 
-// ResetSessionEvents atomically deletes all persisted events and resets head_seq to 0 for a session.
-// Used when rebuilding a session's hot window after file rotation or legacy cursor-less migration.
 func (s *Store) ResetSessionEvents(sessionID string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -1117,19 +1350,20 @@ func (s *Store) ResetSessionEvents(sessionID string) error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`DELETE FROM events WHERE session_id = ?`, sessionID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE sessions SET head_seq = 0 WHERE session_id = ?`, sessionID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM transcript_cursors WHERE session_id = ?`, sessionID); err != nil {
-		return err
+	for _, q := range []string{
+		`DELETE FROM events_v2 WHERE session_id = ?`,
+		`DELETE FROM session_snapshots_v2 WHERE session_id = ?`,
+		`DELETE FROM transcript_cursors_v2 WHERE session_id = ?`,
+		`UPDATE sessions_v2 SET head_seq = 0 WHERE session_id = ?`,
+	} {
+		if _, err := tx.Exec(q, sessionID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
-// DeleteSessionCascade atomically deletes a session and all associated records in one transaction.
+// DeleteSessionCascade atomically deletes a session and all associated v2 records in one transaction.
 func (s *Store) DeleteSessionCascade(sessionID string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -1141,12 +1375,17 @@ func (s *Store) DeleteSessionCascade(sessionID string) error {
 	defer tx.Rollback()
 
 	for _, q := range []string{
-		`DELETE FROM events WHERE session_id = ?`,
-		`DELETE FROM approvals WHERE session_id = ?`,
-		`DELETE FROM blobs WHERE session_id = ?`,
-		`DELETE FROM transcript_cursors WHERE session_id = ?`,
-		`DELETE FROM idempotency_keys WHERE session_id = ?`,
-		`DELETE FROM sessions WHERE session_id = ?`,
+		`DELETE FROM events_v2 WHERE session_id = ?`,
+		`DELETE FROM session_snapshots_v2 WHERE session_id = ?`,
+		`DELETE FROM approvals_v2 WHERE session_id = ?`,
+		`DELETE FROM blobs_v2 WHERE session_id = ?`,
+		`DELETE FROM blob_files_v2 WHERE session_id = ?`,
+		`DELETE FROM transcript_cursors_v2 WHERE session_id = ?`,
+		`DELETE FROM idempotency_keys_v2 WHERE session_id = ?`,
+		`DELETE FROM queued_turns_v2 WHERE session_id = ?`,
+		`DELETE FROM queue_state_v2 WHERE session_id = ?`,
+		`DELETE FROM device_acks_v2 WHERE session_id = ?`,
+		`DELETE FROM sessions_v2 WHERE session_id = ?`,
 	} {
 		if _, err := tx.Exec(q, sessionID); err != nil {
 			return err
@@ -1154,6 +1393,8 @@ func (s *Store) DeleteSessionCascade(sessionID string) error {
 	}
 	return tx.Commit()
 }
+
+// --- Dismissed Sessions (preserved across v1->v2) ---
 
 func (s *Store) MarkSessionDismissed(sessionID string, nowMs int64) error {
 	s.writeMu.Lock()
@@ -1184,18 +1425,7 @@ func (s *Store) ClearSessionDismissed(sessionID string) error {
 	return err
 }
 
-// --- Disk-backed Uploaded Blob File Index ---
-
-type BlobFileRecord struct {
-	BlobID      string
-	SessionID   string
-	Filename    string
-	MimeType    string
-	FilePath    string
-	SizeBytes   int64
-	SHA256Hex   string
-	CreatedAtMs int64
-}
+// --- Disk-backed Uploaded Blob File Index (v2) ---
 
 func (s *Store) PutBlobFile(rec *BlobFileRecord) error {
 	s.writeMu.Lock()
@@ -1204,7 +1434,7 @@ func (s *Store) PutBlobFile(rec *BlobFileRecord) error {
 		rec.CreatedAtMs = time.Now().UnixMilli()
 	}
 	_, err := s.db.Exec(`
-INSERT INTO blob_files (blob_id, session_id, filename, mime_type, file_path, size_bytes, sha256_hex, created_at_ms)
+INSERT INTO blob_files_v2 (blob_id, session_id, filename, mime_type, file_path, size_bytes, sha256_hex, created_at_ms)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(blob_id) DO UPDATE SET
 	file_path = excluded.file_path,
@@ -1219,7 +1449,7 @@ func (s *Store) GetBlobFile(blobID string) (*BlobFileRecord, error) {
 	var rec BlobFileRecord
 	err := s.db.QueryRow(`
 SELECT blob_id, session_id, filename, mime_type, file_path, size_bytes, sha256_hex, created_at_ms
-FROM blob_files WHERE blob_id = ?`, blobID,
+FROM blob_files_v2 WHERE blob_id = ?`, blobID,
 	).Scan(&rec.BlobID, &rec.SessionID, &rec.Filename, &rec.MimeType, &rec.FilePath, &rec.SizeBytes, &rec.SHA256Hex, &rec.CreatedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1230,177 +1460,372 @@ FROM blob_files WHERE blob_id = ?`, blobID,
 	return &rec, nil
 }
 
-// --- Persistent Message Queue (conduit.queue.v1) ---
+// --- Persistent Message Queue (v2 with monotonic queue_version) ---
 
-type QueuedMessage struct {
-	QueueID               string
-	SessionID             string
-	Prompt                string
-	AttachmentBlobIDsJSON string
-	ModelOverrideBytes    []byte
-	SettingOverridesBytes []byte
-	Position              int64
-	CreatedAtMs           int64
-	State                 string
+func marshalAttachments(atts []*conduitv2.AttachmentRef) ([]byte, error) {
+	if len(atts) == 0 {
+		return nil, nil
+	}
+	// Wrap in a QueuedTurn message purely for canonical protobuf encoding of repeated AttachmentRef.
+	return proto.Marshal(&conduitv2.QueuedTurn{Attachments: atts})
 }
 
-func (s *Store) EnqueueMessage(msg *QueuedMessage) error {
+func unmarshalAttachments(raw []byte) []*conduitv2.AttachmentRef {
+	if len(raw) == 0 {
+		return nil
+	}
+	var qt conduitv2.QueuedTurn
+	if err := proto.Unmarshal(raw, &qt); err != nil {
+		return nil
+	}
+	return qt.Attachments
+}
+
+func marshalSettingOverrides(m []*conduitv2.SettingValue) ([]byte, error) {
+	if len(m) == 0 {
+		return nil, nil
+	}
+	return proto.Marshal(&conduitv2.SendTurnRequest{SettingOverrides: m})
+}
+
+func unmarshalSettingOverrides(raw []byte) []*conduitv2.SettingValue {
+	if len(raw) == 0 {
+		return nil
+	}
+	var req conduitv2.SendTurnRequest
+	if err := proto.Unmarshal(raw, &req); err != nil {
+		return nil
+	}
+	return req.SettingOverrides
+}
+
+func bumpQueueVersionTx(tx *sql.Tx, sessionID string) (uint64, error) {
+	_, err := tx.Exec(`
+INSERT INTO queue_state_v2 (session_id, paused, paused_reason, queue_version)
+VALUES (?, 0, '', 1)
+ON CONFLICT(session_id) DO UPDATE SET queue_version = queue_state_v2.queue_version + 1`,
+		sessionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	var ver uint64
+	if err := tx.QueryRow(`SELECT queue_version FROM queue_state_v2 WHERE session_id = ?`, sessionID).Scan(&ver); err != nil {
+		return 0, err
+	}
+	return ver, nil
+}
+
+func (s *Store) EnqueueTurn(rec *QueuedTurnRecord) (uint64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if msg.CreatedAtMs == 0 {
-		msg.CreatedAtMs = time.Now().UnixMilli()
-	}
-	if msg.AttachmentBlobIDsJSON == "" {
-		msg.AttachmentBlobIDsJSON = "[]"
-	}
-	if msg.State == "" {
-		msg.State = "queued"
-	}
-	var maxPos sql.NullInt64
-	_ = s.db.QueryRow(`SELECT MAX(position) FROM queued_messages WHERE session_id = ?`, msg.SessionID).Scan(&maxPos)
-	msg.Position = maxPos.Int64 + 1
 
-	_, err := s.db.Exec(`
-INSERT INTO queued_messages (queue_id, session_id, prompt, attachment_blob_ids_json, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state)
+	if rec.CreatedAtMs == 0 {
+		rec.CreatedAtMs = time.Now().UnixMilli()
+	}
+	if rec.State == "" {
+		rec.State = "queued"
+	}
+	attBytes, err := marshalAttachments(rec.Attachments)
+	if err != nil {
+		return 0, err
+	}
+	var modelBytes []byte
+	if rec.ModelOverride != nil {
+		modelBytes, err = proto.Marshal(rec.ModelOverride)
+		if err != nil {
+			return 0, err
+		}
+	}
+	settingBytes, err := marshalSettingOverrides(rec.SettingOverrides)
+	if err != nil {
+		return 0, err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var maxPos sql.NullInt64
+	_ = tx.QueryRow(`SELECT MAX(position) FROM queued_turns_v2 WHERE session_id = ?`, rec.SessionID).Scan(&maxPos)
+	rec.Position = maxPos.Int64 + 1
+
+	_, err = tx.Exec(`
+INSERT INTO queued_turns_v2 (queue_id, session_id, prompt, attachments_bytes, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		msg.QueueID, msg.SessionID, msg.Prompt, msg.AttachmentBlobIDsJSON, msg.ModelOverrideBytes, msg.SettingOverridesBytes, msg.Position, msg.CreatedAtMs, msg.State,
+		rec.QueueID, rec.SessionID, rec.Prompt, attBytes, modelBytes, settingBytes, rec.Position, rec.CreatedAtMs, rec.State,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	ver, err := bumpQueueVersionTx(tx, rec.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return ver, nil
 }
 
-func (s *Store) ListQueuedMessages(sessionID string) ([]*QueuedMessage, error) {
+func scanQueuedTurn(scan func(dest ...any) error) (*QueuedTurnRecord, error) {
+	var rec QueuedTurnRecord
+	var attBytes, modelBytes, settingBytes []byte
+	if err := scan(&rec.QueueID, &rec.SessionID, &rec.Prompt, &attBytes, &modelBytes, &settingBytes, &rec.Position, &rec.CreatedAtMs, &rec.State); err != nil {
+		return nil, err
+	}
+	rec.Attachments = unmarshalAttachments(attBytes)
+	if len(modelBytes) > 0 {
+		var m conduitv2.ModelSelection
+		if proto.Unmarshal(modelBytes, &m) == nil {
+			rec.ModelOverride = &m
+		}
+	}
+	rec.SettingOverrides = unmarshalSettingOverrides(settingBytes)
+	return &rec, nil
+}
+
+func (s *Store) ListQueuedTurns(sessionID string) ([]*QueuedTurnRecord, error) {
 	rows, err := s.db.Query(`
-SELECT queue_id, session_id, prompt, attachment_blob_ids_json, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
-FROM queued_messages WHERE session_id = ? AND state = 'queued' ORDER BY position ASC, created_at_ms ASC`, sessionID)
+SELECT queue_id, session_id, prompt, attachments_bytes, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
+FROM queued_turns_v2 WHERE session_id = ? AND state = 'queued' ORDER BY position ASC, created_at_ms ASC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*QueuedMessage
+	var out []*QueuedTurnRecord
 	for rows.Next() {
-		var m QueuedMessage
-		if err := rows.Scan(&m.QueueID, &m.SessionID, &m.Prompt, &m.AttachmentBlobIDsJSON, &m.ModelOverrideBytes, &m.SettingOverridesBytes, &m.Position, &m.CreatedAtMs, &m.State); err != nil {
+		rec, err := scanQueuedTurn(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &m)
+		out = append(out, rec)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) GetQueuedMessage(sessionID, queueID string) (*QueuedMessage, error) {
-	var m QueuedMessage
-	err := s.db.QueryRow(`
-SELECT queue_id, session_id, prompt, attachment_blob_ids_json, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
-FROM queued_messages WHERE session_id = ? AND queue_id = ?`, sessionID, queueID,
-	).Scan(&m.QueueID, &m.SessionID, &m.Prompt, &m.AttachmentBlobIDsJSON, &m.ModelOverrideBytes, &m.SettingOverridesBytes, &m.Position, &m.CreatedAtMs, &m.State)
+func (s *Store) GetQueuedTurn(sessionID, queueID string) (*QueuedTurnRecord, error) {
+	row := s.db.QueryRow(`
+SELECT queue_id, session_id, prompt, attachments_bytes, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
+FROM queued_turns_v2 WHERE session_id = ? AND queue_id = ?`, sessionID, queueID)
+	rec, err := scanQueuedTurn(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &m, nil
+	return rec, err
 }
 
-func (s *Store) DeleteQueuedMessage(sessionID, queueID string) (bool, error) {
+func (s *Store) DeleteQueuedTurn(sessionID, queueID string) (bool, uint64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	res, err := s.db.Exec(`DELETE FROM queued_messages WHERE session_id = ? AND queue_id = ?`, sessionID, queueID)
+
+	tx, err := s.db.Begin()
 	if err != nil {
-		return false, err
+		return false, 0, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`DELETE FROM queued_turns_v2 WHERE session_id = ? AND queue_id = ?`, sessionID, queueID)
+	if err != nil {
+		return false, 0, err
 	}
 	n, _ := res.RowsAffected()
-	return n > 0, nil
+	if n == 0 {
+		return false, 0, nil
+	}
+	ver, err := bumpQueueVersionTx(tx, sessionID)
+	if err != nil {
+		return false, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, ver, nil
 }
 
-func (s *Store) PeekNextQueuedMessage(sessionID string) (*QueuedMessage, error) {
-	var m QueuedMessage
-	err := s.db.QueryRow(`
-SELECT queue_id, session_id, prompt, attachment_blob_ids_json, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
-FROM queued_messages WHERE session_id = ? AND state = 'queued' ORDER BY position ASC, created_at_ms ASC LIMIT 1`, sessionID,
-	).Scan(&m.QueueID, &m.SessionID, &m.Prompt, &m.AttachmentBlobIDsJSON, &m.ModelOverrideBytes, &m.SettingOverridesBytes, &m.Position, &m.CreatedAtMs, &m.State)
+func (s *Store) PeekNextQueuedTurn(sessionID string) (*QueuedTurnRecord, error) {
+	row := s.db.QueryRow(`
+SELECT queue_id, session_id, prompt, attachments_bytes, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
+FROM queued_turns_v2 WHERE session_id = ? AND state = 'queued' ORDER BY position ASC, created_at_ms ASC LIMIT 1`, sessionID)
+	rec, err := scanQueuedTurn(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-	return &m, nil
+	return rec, err
 }
 
-func (s *Store) PopNextQueuedMessage(sessionID string) (*QueuedMessage, error) {
+func (s *Store) PopNextQueuedTurn(sessionID string) (*QueuedTurnRecord, uint64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	var m QueuedMessage
-	err := s.db.QueryRow(`
-SELECT queue_id, session_id, prompt, attachment_blob_ids_json, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
-FROM queued_messages WHERE session_id = ? AND state = 'queued' ORDER BY position ASC, created_at_ms ASC LIMIT 1`, sessionID,
-	).Scan(&m.QueueID, &m.SessionID, &m.Prompt, &m.AttachmentBlobIDsJSON, &m.ModelOverrideBytes, &m.SettingOverridesBytes, &m.Position, &m.CreatedAtMs, &m.State)
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback()
+
+	row := tx.QueryRow(`
+SELECT queue_id, session_id, prompt, attachments_bytes, model_override_bytes, setting_overrides_bytes, position, created_at_ms, state
+FROM queued_turns_v2 WHERE session_id = ? AND state = 'queued' ORDER BY position ASC, created_at_ms ASC LIMIT 1`, sessionID)
+	rec, err := scanQueuedTurn(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, 0, ErrNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if _, err := s.db.Exec(`DELETE FROM queued_messages WHERE queue_id = ?`, m.QueueID); err != nil {
-		return nil, err
+	if _, err := tx.Exec(`DELETE FROM queued_turns_v2 WHERE queue_id = ?`, rec.QueueID); err != nil {
+		return nil, 0, err
 	}
-	return &m, nil
+	ver, err := bumpQueueVersionTx(tx, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	return rec, ver, nil
 }
 
-func (s *Store) CountQueuedMessages(sessionID string) (int, error) {
+func (s *Store) CountQueuedTurns(sessionID string) (int, error) {
 	var cnt int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM queued_messages WHERE session_id = ? AND state = 'queued'`, sessionID).Scan(&cnt)
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM queued_turns_v2 WHERE session_id = ? AND state = 'queued'`, sessionID).Scan(&cnt)
 	return cnt, err
 }
 
 func (s *Store) ListAllQueuedAttachmentPaths() map[string]bool {
 	out := make(map[string]bool)
-	rows, err := s.db.Query(`SELECT attachment_blob_ids_json FROM queued_messages WHERE state = 'queued'`)
+	rows, err := s.db.Query(`SELECT attachments_bytes FROM queued_turns_v2 WHERE state = 'queued'`)
 	if err != nil {
 		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var raw string
-		if rows.Scan(&raw) != nil || raw == "" || raw == "[]" {
+		var raw []byte
+		if rows.Scan(&raw) != nil || len(raw) == 0 {
 			continue
 		}
-		var ids []string
-		if json.Unmarshal([]byte(raw), &ids) != nil {
-			continue
-		}
-		for _, id := range ids {
-			if rec, err := s.GetBlobFile(id); err == nil && rec != nil && rec.FilePath != "" {
-				out[filepath.Clean(rec.FilePath)] = true
+		for _, att := range unmarshalAttachments(raw) {
+			if att.GetBlobId() != "" {
+				if rec, err := s.GetBlobFile(att.GetBlobId()); err == nil && rec != nil && rec.FilePath != "" {
+					out[filepath.Clean(rec.FilePath)] = true
+				}
+			}
+			if att.GetFilePath() != "" {
+				out[filepath.Clean(att.GetFilePath())] = true
 			}
 		}
 	}
 	return out
 }
 
-func (s *Store) GetQueuePaused(sessionID string) (bool, string) {
+func (s *Store) GetQueueMeta(sessionID string) QueueMeta {
 	var paused int
 	var reason string
-	err := s.db.QueryRow(`SELECT paused, paused_reason FROM queue_session_state WHERE session_id = ?`, sessionID).Scan(&paused, &reason)
+	var ver uint64
+	err := s.db.QueryRow(
+		`SELECT paused, paused_reason, queue_version FROM queue_state_v2 WHERE session_id = ?`,
+		sessionID,
+	).Scan(&paused, &reason, &ver)
 	if err != nil {
-		return false, ""
+		return QueueMeta{}
 	}
-	return paused != 0, reason
+	return QueueMeta{
+		Paused:       paused != 0,
+		PausedReason: reason,
+		QueueVersion: ver,
+	}
 }
 
-func (s *Store) SetQueuePaused(sessionID string, paused bool, reason string) error {
+func (s *Store) SetQueuePaused(sessionID string, paused bool, reason string) (uint64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	p := 0
 	if paused {
 		p = 1
 	}
-	_, err := s.db.Exec(`
-INSERT INTO queue_session_state (session_id, paused, paused_reason)
-VALUES (?, ?, ?)
-ON CONFLICT(session_id) DO UPDATE SET paused = excluded.paused, paused_reason = excluded.paused_reason`,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(`
+INSERT INTO queue_state_v2 (session_id, paused, paused_reason, queue_version)
+VALUES (?, ?, ?, 1)
+ON CONFLICT(session_id) DO UPDATE SET
+	paused = excluded.paused,
+	paused_reason = excluded.paused_reason,
+	queue_version = queue_state_v2.queue_version + 1`,
 		sessionID, p, reason,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	var ver uint64
+	if err := tx.QueryRow(`SELECT queue_version FROM queue_state_v2 WHERE session_id = ?`, sessionID).Scan(&ver); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return ver, nil
+}
+
+// --- Retention GC ---
+
+// RunRetentionGC prunes expired idempotency keys and old events that are safely covered
+// by materialized snapshots (while retaining at least keepRecentEvents per session).
+func (s *Store) RunRetentionGC(nowMs int64, idempotencyTTLMs int64, keepRecentEvents uint64) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	var deleted int64
+	if idempotencyTTLMs > 0 {
+		cutoff := nowMs - idempotencyTTLMs
+		if res, err := s.db.Exec(`DELETE FROM idempotency_keys_v2 WHERE created_at_ms < ?`, cutoff); err == nil {
+			n, _ := res.RowsAffected()
+			deleted += n
+		}
+	}
+
+	if keepRecentEvents > 0 {
+		// Prune events strictly older than both (head_seq - keepRecentEvents) and snapshot_seq.
+		rows, err := s.db.Query(`
+SELECT s.session_id, s.head_seq, snap.snapshot_seq
+FROM sessions_v2 s
+JOIN session_snapshots_v2 snap ON s.session_id = snap.session_id
+WHERE s.head_seq > ?`, keepRecentEvents)
+		if err == nil {
+			type candidate struct {
+				sessionID string
+				pruneSeq  uint64
+			}
+			var candidates []candidate
+			for rows.Next() {
+				var sid string
+				var headSeq, snapSeq uint64
+				if rows.Scan(&sid, &headSeq, &snapSeq) == nil && headSeq > keepRecentEvents {
+					limit := headSeq - keepRecentEvents
+					if snapSeq < limit {
+						limit = snapSeq
+					}
+					if limit > 0 {
+						candidates = append(candidates, candidate{sessionID: sid, pruneSeq: limit})
+					}
+				}
+			}
+			rows.Close()
+
+			for _, c := range candidates {
+				if res, err := s.db.Exec(`DELETE FROM events_v2 WHERE session_id = ? AND seq < ?`, c.sessionID, c.pruneSeq); err == nil {
+					n, _ := res.RowsAffected()
+					deleted += n
+				}
+			}
+		}
+	}
+	return deleted, nil
 }

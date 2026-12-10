@@ -2,8 +2,8 @@
 export 'model_picker_sheet.dart' show showModelPickerSheet;
 import 'package:material_ui/material_ui.dart';
 
-import '../../gen/proto/conduit/v1/approval.pbenum.dart';
-import '../../gen/proto/conduit/v1/control.pb.dart';
+import '../../gen/proto/conduit/v2/approval.pbenum.dart';
+import '../../gen/proto/conduit/v2/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 

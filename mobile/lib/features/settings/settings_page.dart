@@ -1,30 +1,32 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_controller.dart';
+import '../../core/state/conduit_scope.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../automations/automations_page.dart';
 
-/// Clean, restrained Settings screen housing notification toggles,
-/// session list display options, and host/version summary.
+/// Restrained Settings screen housing Automations entry, notification toggles,
+/// optional Android foreground keep-alive guard (default OFF), list display
+/// options, and host/version summary.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
-    required this.controller,
+    required this.scope,
     required this.onOpenPairing,
   });
 
-  final ConduitController controller;
+  final ConduitAppScope scope;
   final VoidCallback onOpenPairing;
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([scope.preferences, scope.connection]),
       builder: (context, _) {
-        final notif = controller.notificationSettings;
-        final statusMeta = connectionStatusMeta(controller.connectionStatus);
-        final hostLabel = controller.activeHost?.displayName ?? '未配对电脑';
+        final prefs = scope.preferences;
+        final notif = prefs.notificationSettings;
+        final statusMeta = connectionStatusMeta(scope.connection.status);
+        final hostLabel = scope.connection.activeHost?.displayName ?? '未配对电脑';
 
         return Scaffold(
           appBar: AppBar(title: const Text('设置')),
@@ -42,10 +44,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                   title: const Text(
                     '自动化与后台任务',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                   ),
                   subtitle: const Text(
                     '查看定时任务与后台服务状态，单次立即执行',
@@ -61,14 +60,14 @@ class SettingsPage extends StatelessWidget {
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => AutomationsPage(controller: controller),
+                        builder: (_) => AutomationsPage(scope: scope),
                       ),
                     );
                   },
                 ),
               ),
               const SizedBox(height: 18),
-              const _SettingsSectionLabel('通知提醒'),
+              const _SettingsSectionLabel('通知与后台连接'),
               Card(
                 child: Column(
                   children: [
@@ -90,7 +89,7 @@ class SettingsPage extends StatelessWidget {
                       ),
                       value: notif.enabled,
                       onChanged: (val) async {
-                        final ok = await controller.updateNotificationSettings(
+                        final ok = await prefs.updateNotificationSettings(
                           notif.copyWith(enabled: val),
                         );
                         if (!ok && context.mounted) {
@@ -111,7 +110,7 @@ class SettingsPage extends StatelessWidget {
                           style: TextStyle(fontSize: 13.5),
                         ),
                         value: notif.onTaskComplete,
-                        onChanged: (v) => controller.updateNotificationSettings(
+                        onChanged: (v) => prefs.updateNotificationSettings(
                           notif.copyWith(onTaskComplete: v),
                         ),
                       ),
@@ -123,7 +122,7 @@ class SettingsPage extends StatelessWidget {
                           style: TextStyle(fontSize: 13.5),
                         ),
                         value: notif.onApprovalRequired,
-                        onChanged: (v) => controller.updateNotificationSettings(
+                        onChanged: (v) => prefs.updateNotificationSettings(
                           notif.copyWith(onApprovalRequired: v),
                         ),
                       ),
@@ -135,7 +134,7 @@ class SettingsPage extends StatelessWidget {
                           style: TextStyle(fontSize: 13.5),
                         ),
                         value: notif.onError,
-                        onChanged: (v) => controller.updateNotificationSettings(
+                        onChanged: (v) => prefs.updateNotificationSettings(
                           notif.copyWith(onError: v),
                         ),
                       ),
@@ -148,7 +147,7 @@ class SettingsPage extends StatelessWidget {
                           style: TextStyle(fontSize: 13.5),
                         ),
                         value: notif.sound,
-                        onChanged: (v) => controller.updateNotificationSettings(
+                        onChanged: (v) => prefs.updateNotificationSettings(
                           notif.copyWith(sound: v),
                         ),
                       ),
@@ -156,30 +155,49 @@ class SettingsPage extends StatelessWidget {
                         key: const Key('settings_notif_vibrate_switch'),
                         dense: true,
                         title: const Text(
-                          '震动反馈',
+                          '振动',
                           style: TextStyle(fontSize: 13.5),
                         ),
                         value: notif.vibrate,
-                        onChanged: (v) => controller.updateNotificationSettings(
+                        onChanged: (v) => prefs.updateNotificationSettings(
                           notif.copyWith(vibrate: v),
                         ),
                       ),
                     ],
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      key: const Key('settings_keep_alive_switch'),
+                      title: const Text(
+                        '后台实时连接守护',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        '可选：开启后通过常驻通知保活加密连接，锁屏也能秒收审批与完成提醒；关闭则零后台耗电',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ConduitColors.textSecondary,
+                        ),
+                      ),
+                      value: prefs.keepAliveEnabled,
+                      onChanged: (val) async {
+                        final ok = await prefs.setKeepAliveEnabled(val);
+                        if (!ok && context.mounted) {
+                          showConduitSnackBar(
+                            ScaffoldMessenger.of(context),
+                            '需要通知权限以启动后台实时连接守护',
+                          );
+                          return;
+                        }
+                        await scope.connection.syncKeepAlive(val);
+                      },
+                    ),
                   ],
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(4, 8, 4, 18),
-                child: Text(
-                  '局域网直连实时推送；锁屏数分钟后若被系统休眠，通知可能延迟至亮屏恢复。',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: ConduitColors.textMuted,
-                    height: 1.4,
-                  ),
-                ),
-              ),
-
+              const SizedBox(height: 18),
               const _SettingsSectionLabel('列表显示'),
               Card(
                 child: Column(
@@ -188,76 +206,94 @@ class SettingsPage extends StatelessWidget {
                       key: const Key('settings_group_view_switch'),
                       title: const Text(
                         '按项目分组展示',
-                        style: TextStyle(fontSize: 14),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                      value: controller.groupSessionsView,
-                      onChanged: (_) => controller.toggleGroupSessionsView(),
+                      subtitle: const Text(
+                        '将同项目目录的会话自动聚合在一起',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ConduitColors.textSecondary,
+                        ),
+                      ),
+                      value: prefs.groupSessionsView,
+                      onChanged: prefs.setGroupSessionsView,
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     SwitchListTile(
                       key: const Key('settings_show_archived_switch'),
                       title: const Text(
                         '显示已归档会话',
-                        style: TextStyle(fontSize: 14),
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                      value: controller.showArchivedSessions,
-                      onChanged: (_) => controller.toggleShowArchivedSessions(),
+                      subtitle: const Text(
+                        '在会话页查看已归档的历史对话',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: ConduitColors.textSecondary,
+                        ),
+                      ),
+                      value: prefs.showArchivedSessions,
+                      onChanged: (val) {
+                        prefs.setShowArchivedSessions(val);
+                        scope.sessions.refreshSessions(includeArchived: val);
+                      },
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 18),
-
               const _SettingsSectionLabel('关于'),
               Card(
                 child: Column(
                   children: [
                     ListTile(
                       key: const Key('settings_current_host_tile'),
-                      title: const Text(
-                        '当前主机',
-                        style: TextStyle(fontSize: 14),
+                      leading: Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          color: statusMeta.color,
+                          shape: BoxShape.circle,
+                        ),
                       ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: statusMeta.color,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            '$hostLabel · ${statusMeta.label}',
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: ConduitColors.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            size: 18,
-                            color: ConduitColors.textMuted,
-                          ),
-                        ],
+                      title: Text(
+                        hostLabel,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Text(
+                        statusMeta.label,
+                        style: TextStyle(fontSize: 12, color: statusMeta.color),
+                      ),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        color: ConduitColors.textMuted,
                       ),
                       onTap: onOpenPairing,
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
-                    ListTile(
-                      title: const Text(
-                        '版本',
-                        style: TextStyle(fontSize: 14),
+                    const ListTile(
+                      dense: true,
+                      title: Text(
+                        'Conduit v2.0.0',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: ConduitColors.textSecondary,
+                        ),
                       ),
                       trailing: Text(
-                        'Conduit v1.0.0 · E2EE',
-                        style: ConduitTheme.monoStyle.copyWith(
-                          fontSize: 12,
-                          color: ConduitColors.textSecondary,
+                        'E2EE · Proto v2',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: ConduitColors.textMuted,
                         ),
                       ),
                     ),
@@ -273,19 +309,21 @@ class SettingsPage extends StatelessWidget {
 }
 
 class _SettingsSectionLabel extends StatelessWidget {
-  const _SettingsSectionLabel(this.title);
-  final String title;
+  const _SettingsSectionLabel(this.text);
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 8),
+      padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
       child: Text(
-        title,
+        text,
         style: const TextStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
-          color: ConduitColors.textSecondary,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          color: ConduitColors.textMuted,
+          letterSpacing: 0.4,
         ),
       ),
     );

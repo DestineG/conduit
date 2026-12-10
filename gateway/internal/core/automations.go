@@ -2,16 +2,23 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
-func (g *Gateway) handleAutomationsExtension(ctx context.Context, cmdID string, req *conduitv1.InvokeExtensionRequest) *conduitv1.CommandResult {
+func (g *Gateway) handleListAutomations(ctx context.Context, cmdID string, req *conduitv2.ListAutomationsRequest) *conduitv2.CommandResult {
+	agentFilter := ""
+	if req != nil {
+		agentFilter = strings.ToLower(strings.TrimSpace(req.AgentIdFilter))
+		if agentFilter == "all" {
+			agentFilter = ""
+		}
+	}
+
 	g.adaptersMu.RLock()
 	adps := make(map[string]adapter.AgentAdapter, len(g.adapters))
 	for k, v := range g.adapters {
@@ -19,57 +26,58 @@ func (g *Gateway) handleAutomationsExtension(ctx context.Context, cmdID string, 
 	}
 	g.adaptersMu.RUnlock()
 
-	switch strings.ToLower(strings.TrimSpace(req.Method)) {
-	case "list":
-		var all []adapter.AutomationItem
-		for _, a := range adps {
-			prov, ok := a.(adapter.AutomationsProvider)
-			if !ok {
-				continue
-			}
-			items, err := prov.ListAutomations(ctx)
-			if err != nil {
-				continue
-			}
-			all = append(all, items...)
+	var all []*conduitv2.AutomationJob
+	for id, a := range adps {
+		if agentFilter != "" && strings.ToLower(id) != agentFilter {
+			continue
 		}
-		sort.SliceStable(all, func(i, j int) bool {
-			// Schedules first, then daemons; protected items last; alphabetical tie-break.
-			if all[i].Protected != all[j].Protected {
-				return !all[i].Protected
-			}
-			if all[i].Kind != all[j].Kind {
-				return all[i].Kind == "schedule"
-			}
-			return strings.ToLower(all[i].Name) < strings.ToLower(all[j].Name)
-		})
-		if all == nil {
-			all = []adapter.AutomationItem{}
+		prov, ok := a.(adapter.AutomationsProvider)
+		if !ok {
+			continue
 		}
-		raw, _ := json.Marshal(map[string]any{
-			"ok":    true,
-			"items": all,
-		})
-		return &conduitv1.CommandResult{
-			CmdId: cmdID,
-			Ok:    true,
-			Body: &conduitv1.CommandResult_InvokeExtension{
-				InvokeExtension: &conduitv1.InvokeExtensionResponse{
-					PayloadJson: string(raw),
-				},
-			},
+		items, err := prov.ListAutomations(ctx)
+		if err != nil {
+			continue
 		}
+		all = append(all, items...)
+	}
 
-	case "run_now":
-		var body struct {
-			ID      string `json:"id"`
-			AgentID string `json:"agent_id"`
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].Protected != all[j].Protected {
+			return !all[i].Protected
 		}
-		if err := json.Unmarshal([]byte(req.PayloadJson), &body); err != nil || strings.TrimSpace(body.ID) == "" {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing automation id")
+		if all[i].Kind != all[j].Kind {
+			return all[i].Kind == conduitv2.AutomationKind_AUTOMATION_KIND_SCHEDULE
 		}
-		targetID := strings.TrimSpace(body.ID)
-		targetAgent := strings.TrimSpace(body.AgentID)
+		return strings.ToLower(all[i].Name) < strings.ToLower(all[j].Name)
+	})
+
+	return &conduitv2.CommandResult{
+		CmdId: cmdID,
+		Ok:    true,
+		Body: &conduitv2.CommandResult_ListAutomations{
+			ListAutomations: &conduitv2.ListAutomationsResponse{
+				Jobs: all,
+			},
+		},
+	}
+}
+
+func (g *Gateway) handleTriggerAutomation(ctx context.Context, cmd *conduitv2.Command, req *conduitv2.TriggerAutomationRequest) *conduitv2.CommandResult {
+	cmdID := cmd.CmdId
+	if req == nil || strings.TrimSpace(req.AutomationId) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing automation_id")
+	}
+	targetID := strings.TrimSpace(req.AutomationId)
+	targetAgent := strings.TrimSpace(req.AgentId)
+
+	return g.withIdempotency(cmd, "", "trigger_automation", func() *conduitv2.CommandResult {
+		g.adaptersMu.RLock()
+		adps := make(map[string]adapter.AgentAdapter, len(g.adapters))
+		for k, v := range g.adapters {
+			adps[k] = v
+		}
+		g.adaptersMu.RUnlock()
 
 		for id, a := range adps {
 			if targetAgent != "" && !strings.EqualFold(id, targetAgent) {
@@ -84,38 +92,33 @@ func (g *Gateway) handleAutomationsExtension(ctx context.Context, cmdID string, 
 				continue
 			}
 			for _, it := range items {
-				if it.ID != targetID {
+				if it.Id != targetID {
 					continue
 				}
 				if it.Protected {
-					return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN, "protected automation cannot be triggered or modified from mobile")
+					return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN, "protected automation cannot be triggered or modified from mobile")
 				}
-				if it.Kind != "schedule" || !it.CanRunNow {
-					return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN, "only schedule automations with run_now capability can be triggered manually")
+				if it.Kind != conduitv2.AutomationKind_AUTOMATION_KIND_SCHEDULE || !it.CanRunNow {
+					return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN, "only schedule automations with run_now capability can be triggered manually")
 				}
-				sid, err := prov.RunAutomationNow(ctx, it.ID)
+				sid, err := prov.RunAutomationNow(ctx, it.Id)
 				if err != nil {
-					return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+					return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 				}
-				raw, _ := json.Marshal(map[string]any{
-					"ok":         true,
-					"id":         it.ID,
-					"session_id": sid,
-				})
-				return &conduitv1.CommandResult{
+				it.LastRunSessionId = sid
+				g.hostHub.PublishAutomationUpdated(it)
+				return &conduitv2.CommandResult{
 					CmdId: cmdID,
 					Ok:    true,
-					Body: &conduitv1.CommandResult_InvokeExtension{
-						InvokeExtension: &conduitv1.InvokeExtensionResponse{
-							PayloadJson: string(raw),
+					Body: &conduitv2.CommandResult_TriggerAutomation{
+						TriggerAutomation: &conduitv2.TriggerAutomationResponse{
+							AutomationId: it.Id,
+							SessionId:    sid,
 						},
 					},
 				}
 			}
 		}
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_NOT_FOUND, fmt.Sprintf("automation %q not found", targetID))
-
-	default:
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unknown conduit.automations.v1 method %q", req.Method))
-	}
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, fmt.Sprintf("automation %q not found", targetID))
+	})
 }

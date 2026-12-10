@@ -10,7 +10,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter/mock"
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/conduit-dev/conduit/gateway/internal/transport"
 	"github.com/google/uuid"
@@ -52,8 +52,8 @@ func startTestGateway(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatalf("start server: %v", err)
 	}
-	gw.SetEndpoints([]*conduitv1.HostEndpoint{{
-		Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+	gw.SetEndpoints([]*conduitv2.HostEndpoint{{
+		Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
 		Url:      fmt.Sprintf("ws://%s/ws", actualAddr),
 		Priority: 10,
 	}})
@@ -97,9 +97,9 @@ func TestE2EReconnectZeroGapZeroDup(t *testing.T) {
 		t.Fatalf("expected second pair with consumed ticket to fail")
 	}
 
-	createRes, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_CreateSession{
-			CreateSession: &conduitv1.CreateSessionRequest{AgentId: "mock", Title: "reconnect-test"},
+	createRes, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_CreateSession{
+			CreateSession: &conduitv2.CreateSessionRequest{AgentId: "mock", Title: "reconnect-test"},
 		},
 	})
 	if err != nil || !createRes.Ok {
@@ -107,20 +107,20 @@ func TestE2EReconnectZeroGapZeroDup(t *testing.T) {
 	}
 	sid := createRes.GetCreateSession().GetSession().GetSessionId()
 
-	if res, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{AttachSession: &conduitv1.AttachSessionRequest{SessionId: sid}},
+	if res, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{AttachSession: &conduitv2.AttachSessionRequest{SessionId: sid}},
 	}); err != nil || !res.Ok {
 		t.Fatalf("attach: %v %v", err, res.GetError())
 	}
 
-	if res, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_SendTurn{SendTurn: &conduitv1.SendTurnRequest{SessionId: sid, Prompt: "hello normal stream"}},
+	if res, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_SendTurn{SendTurn: &conduitv2.SendTurnRequest{SessionId: sid, Prompt: "hello normal stream"}},
 	}); err != nil || !res.Ok {
 		t.Fatalf("send turn: %v %v", err, res.GetError())
 	}
 
 	// Collect events until TurnCompleted.
-	var received []*conduitv1.SessionEvent
+	var received []*conduitv2.SessionEvent
 	for {
 		select {
 		case <-ctx.Done():
@@ -155,9 +155,9 @@ DONE_LIVE:
 	}
 	defer cl2.Close()
 
-	reAttach, err := cl2.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{
-			AttachSession: &conduitv1.AttachSessionRequest{
+	reAttach, err := cl2.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{
+			AttachSession: &conduitv2.AttachSessionRequest{
 				SessionId:       sid,
 				AfterSeq:        midSeq,
 				MaxReplayEvents: 500,
@@ -210,9 +210,9 @@ func TestBurst500AndSnapshotCompaction(t *testing.T) {
 	}
 	defer cl.Close()
 
-	createRes, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_CreateSession{
-			CreateSession: &conduitv1.CreateSessionRequest{AgentId: "mock", Title: "burst-500"},
+	createRes, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_CreateSession{
+			CreateSession: &conduitv2.CreateSessionRequest{AgentId: "mock", Title: "burst-500"},
 		},
 	})
 	if err != nil || !createRes.Ok {
@@ -220,14 +220,14 @@ func TestBurst500AndSnapshotCompaction(t *testing.T) {
 	}
 	sid := createRes.GetCreateSession().GetSession().GetSessionId()
 
-	if res, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{AttachSession: &conduitv1.AttachSessionRequest{SessionId: sid}},
+	if res, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{AttachSession: &conduitv2.AttachSessionRequest{SessionId: sid}},
 	}); err != nil || !res.Ok {
 		t.Fatalf("attach: %v", err)
 	}
 
-	if res, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_SendTurn{SendTurn: &conduitv1.SendTurnRequest{SessionId: sid, Prompt: "/burst 500"}},
+	if res, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_SendTurn{SendTurn: &conduitv2.SendTurnRequest{SessionId: sid, Prompt: "/burst 500"}},
 	}); err != nil || !res.Ok {
 		t.Fatalf("send burst: %v", err)
 	}
@@ -256,9 +256,9 @@ VERIFY_SNAPSHOT:
 	}
 
 	// Request attach with after_seq=1 and max_replay_events=50 -> MUST trigger SessionSnapshot compaction.
-	snapAttach, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{
-			AttachSession: &conduitv1.AttachSessionRequest{
+	snapAttach, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{
+			AttachSession: &conduitv2.AttachSessionRequest{
 				SessionId:       sid,
 				AfterSeq:        1,
 				MaxReplayEvents: 50,
@@ -272,7 +272,7 @@ VERIFY_SNAPSHOT:
 		t.Fatalf("expected will_send_snapshot=true when head_seq-after_seq > max_replay_events")
 	}
 
-	var gotSnapshot *conduitv1.SessionSnapshot
+	var gotSnapshot *conduitv2.SessionSnapshot
 	for {
 		select {
 		case <-ctx.Done():
@@ -298,33 +298,33 @@ VERIFY_SNAPSHOT:
 }
 
 func TestSnapshotDeltaFolding(t *testing.T) {
-	sess := &conduitv1.Session{SessionId: "s1", HeadSeq: 4}
-	events := []*conduitv1.SessionEvent{
+	sess := &conduitv2.Session{SessionId: "s1", HeadSeq: 4}
+	events := []*conduitv2.SessionEvent{
 		{
 			Seq: 1, TsMs: 1000,
-			Payload: &conduitv1.SessionEvent_ItemStarted{
-				ItemStarted: &conduitv1.ItemStartedEvent{
-					Item: &conduitv1.Item{
-						ItemId: "md-1", Kind: conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
-						Status: conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+			Payload: &conduitv2.SessionEvent_ItemStarted{
+				ItemStarted: &conduitv2.ItemStartedEvent{
+					Item: &conduitv2.Item{
+						ItemId: "md-1", Kind: conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
+						Status: conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 					},
 				},
 			},
 		},
 		{
 			Seq: 2, TsMs: 1040,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{ItemId: "md-1", Kind: conduitv1.ItemKind_ITEM_KIND_MARKDOWN, TextDelta: "Hello, ", IsBatched: true},
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{ItemId: "md-1", Kind: conduitv2.ItemKind_ITEM_KIND_MARKDOWN, TextDelta: "Hello, ", IsBatched: true},
 			},
 		},
 		{
 			Seq: 3, TsMs: 1080,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{ItemId: "md-1", Kind: conduitv1.ItemKind_ITEM_KIND_MARKDOWN, TextDelta: "Conduit!", IsBatched: true},
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{ItemId: "md-1", Kind: conduitv2.ItemKind_ITEM_KIND_MARKDOWN, TextDelta: "Conduit!", IsBatched: true},
 			},
 		},
 	}
-	snap := core.BuildSessionSnapshot(sess, events, nil)
+	snap := core.FoldEventsToSnapshot(nil, sess, events, nil, nil)
 	if snap.SnapshotSeq != 3 || len(snap.Items) != 1 || snap.Items[0].Text != "Hello, Conduit!" {
 		t.Fatalf("unexpected folded snapshot: seq=%d items=%+v", snap.SnapshotSeq, snap.Items)
 	}
@@ -342,9 +342,9 @@ func TestConcurrentApprovalIdempotencyAndConflict(t *testing.T) {
 	}
 	defer cl.Close()
 
-	createRes, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_CreateSession{
-			CreateSession: &conduitv1.CreateSessionRequest{AgentId: "mock", Title: "approval-race"},
+	createRes, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_CreateSession{
+			CreateSession: &conduitv2.CreateSessionRequest{AgentId: "mock", Title: "approval-race"},
 		},
 	})
 	if err != nil || !createRes.Ok {
@@ -352,14 +352,14 @@ func TestConcurrentApprovalIdempotencyAndConflict(t *testing.T) {
 	}
 	sid := createRes.GetCreateSession().GetSession().GetSessionId()
 
-	_, _ = cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{AttachSession: &conduitv1.AttachSessionRequest{SessionId: sid}},
+	_, _ = cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{AttachSession: &conduitv2.AttachSessionRequest{SessionId: sid}},
 	})
-	_, _ = cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_SendTurn{SendTurn: &conduitv1.SendTurnRequest{SessionId: sid, Prompt: "/demo approve"}},
+	_, _ = cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_SendTurn{SendTurn: &conduitv2.SendTurnRequest{SessionId: sid, Prompt: "/demo approve"}},
 	})
 
-	var appr *conduitv1.Approval
+	var appr *conduitv2.Approval
 	for appr == nil {
 		select {
 		case <-ctx.Done():
@@ -374,19 +374,19 @@ func TestConcurrentApprovalIdempotencyAndConflict(t *testing.T) {
 	// First fire 5 concurrent retries with the SAME cmd_id.
 	sameCmdID := "cmd-idempotent-" + uuid.NewString()
 	var wg sync.WaitGroup
-	sameResults := make([]*conduitv1.CommandResult, 5)
+	sameResults := make([]*conduitv2.CommandResult, 5)
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			res, err := cl.SendCommand(ctx, &conduitv1.Command{
+			res, err := cl.SendCommand(ctx, &conduitv2.Command{
 				CmdId: sameCmdID,
-				Body: &conduitv1.Command_DecideApproval{
-					DecideApproval: &conduitv1.DecideApprovalRequest{
-						Decision: &conduitv1.ApprovalDecision{
+				Body: &conduitv2.Command_DecideApproval{
+					DecideApproval: &conduitv2.DecideApprovalRequest{
+						Decision: &conduitv2.ApprovalDecision{
 							ApprovalId:      appr.ApprovalId,
 							SessionId:       sid,
-							Action:          conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+							Action:          conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
 							ExpectedVersion: 1,
 						},
 					},
@@ -411,7 +411,7 @@ func TestConcurrentApprovalIdempotencyAndConflict(t *testing.T) {
 		if da.Conflict {
 			t.Fatalf("same cmd #%d unexpectedly conflicted", i)
 		}
-		if da.Approval.State != conduitv1.ApprovalState_APPROVAL_STATE_APPROVED || da.Approval.Version != 2 {
+		if da.Approval.State != conduitv2.ApprovalState_APPROVAL_STATE_APPROVED || da.Approval.Version != 2 {
 			t.Fatalf("unexpected approval state/version: %+v", da.Approval)
 		}
 		if da.IdempotentReplay {
@@ -425,19 +425,19 @@ func TestConcurrentApprovalIdempotencyAndConflict(t *testing.T) {
 	}
 
 	// Now fire 5 concurrent competing requests with DIFFERENT cmd_ids -> ALL must get 409 Conflict + resolved_by.
-	compResults := make([]*conduitv1.CommandResult, 5)
+	compResults := make([]*conduitv2.CommandResult, 5)
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			res, err := cl.SendCommand(ctx, &conduitv1.Command{
+			res, err := cl.SendCommand(ctx, &conduitv2.Command{
 				CmdId: "cmd-conflict-" + uuid.NewString(),
-				Body: &conduitv1.Command_DecideApproval{
-					DecideApproval: &conduitv1.DecideApprovalRequest{
-						Decision: &conduitv1.ApprovalDecision{
+				Body: &conduitv2.Command_DecideApproval{
+					DecideApproval: &conduitv2.DecideApprovalRequest{
+						Decision: &conduitv2.ApprovalDecision{
 							ApprovalId:      appr.ApprovalId,
 							SessionId:       sid,
-							Action:          conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT,
+							Action:          conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT,
 							ExpectedVersion: 1,
 						},
 					},
@@ -456,7 +456,7 @@ func TestConcurrentApprovalIdempotencyAndConflict(t *testing.T) {
 		if res == nil || res.Ok {
 			t.Fatalf("competing cmd #%d unexpectedly succeeded", i)
 		}
-		if res.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_CONFLICT {
+		if res.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_CONFLICT {
 			t.Fatalf("competing cmd #%d want ERROR_CODE_CONFLICT, got %v", i, res.GetError().GetCode())
 		}
 		da := res.GetDecideApproval()
@@ -487,9 +487,9 @@ func TestBlobPaginatedFetch(t *testing.T) {
 	var reassembled []byte
 	var offset uint64
 	for {
-		res, err := cl.SendCommand(ctx, &conduitv1.Command{
-			Body: &conduitv1.Command_FetchBlob{
-				FetchBlob: &conduitv1.FetchBlobRequest{
+		res, err := cl.SendCommand(ctx, &conduitv2.Command{
+			Body: &conduitv2.Command_FetchBlob{
+				FetchBlob: &conduitv2.FetchBlobRequest{
 					SessionId: "mock-demo-session",
 					BlobId:    blobID,
 					Offset:    offset,
@@ -525,16 +525,16 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 	defer cl.Close()
 
 	sid := "mock-demo-session"
-	if res, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{AttachSession: &conduitv1.AttachSessionRequest{SessionId: sid}},
+	if res, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{AttachSession: &conduitv2.AttachSessionRequest{SessionId: sid}},
 	}); err != nil || !res.Ok {
 		t.Fatalf("attach: %v %v", err, res.GetError())
 	}
 
 	// 1. GetControlCatalog returns models, settings, slash commands + synthesized GATEWAY_BUILTIN /cancel.
-	catRes, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_GetControlCatalog{
-			GetControlCatalog: &conduitv1.GetControlCatalogRequest{AgentId: "mock", SessionId: sid},
+	catRes, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_GetControlCatalog{
+			GetControlCatalog: &conduitv2.GetControlCatalogRequest{AgentId: "mock", SessionId: sid},
 		},
 	})
 	if err != nil || !catRes.Ok {
@@ -546,7 +546,7 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 	}
 	hasCancel := false
 	for _, sc := range cat.SlashCommands {
-		if sc.Name == "cancel" && sc.Source == conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN {
+		if sc.Name == "cancel" && sc.Source == conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN {
 			hasCancel = true
 		}
 	}
@@ -555,9 +555,9 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 	}
 
 	// 2. known_revision match returns not_modified=true.
-	catCached, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_GetControlCatalog{
-			GetControlCatalog: &conduitv1.GetControlCatalogRequest{
+	catCached, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_GetControlCatalog{
+			GetControlCatalog: &conduitv2.GetControlCatalogRequest{
 				AgentId:       "mock",
 				SessionId:     sid,
 				KnownRevision: cat.Revision,
@@ -569,38 +569,38 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 	}
 
 	// 3. Whitelist rejection for unknown model & confirmation rejection for CRITICAL setting.
-	badModel, _ := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_UpdateSessionConfig{
-			UpdateSessionConfig: &conduitv1.UpdateSessionConfigRequest{
+	badModel, _ := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_UpdateSessionConfig{
+			UpdateSessionConfig: &conduitv2.UpdateSessionConfigRequest{
 				SessionId: sid,
-				Model:     &conduitv1.ModelSelection{ModelId: "nonexistent-model"},
+				Model:     &conduitv2.ModelSelection{ModelId: "nonexistent-model"},
 			},
 		},
 	})
-	if badModel.Ok || badModel.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+	if badModel.Ok || badModel.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
 		t.Fatalf("expected invalid argument for unknown model, got %+v", badModel)
 	}
 
-	unconfirmedRisk, _ := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_UpdateSessionConfig{
-			UpdateSessionConfig: &conduitv1.UpdateSessionConfigRequest{
+	unconfirmedRisk, _ := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_UpdateSessionConfig{
+			UpdateSessionConfig: &conduitv2.UpdateSessionConfigRequest{
 				SessionId: sid,
-				Settings:  []*conduitv1.SettingValue{{Key: "approval_mode", Value: "full_auto"}},
+				Settings:  []*conduitv2.SettingValue{{Key: "approval_mode", Value: "full_auto"}},
 				Confirmed: false,
 			},
 		},
 	})
-	if unconfirmedRisk.Ok || unconfirmedRisk.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN {
+	if unconfirmedRisk.Ok || unconfirmedRisk.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN {
 		t.Fatalf("expected FORBIDDEN for unconfirmed high-risk setting, got %+v", unconfirmedRisk)
 	}
 
 	// 4. Confirmed UpdateSessionConfig succeeds (backfilling authoritative DisplayLabel/RiskLevel) and broadcasts SessionControlsChangedEvent!
-	updRes, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_UpdateSessionConfig{
-			UpdateSessionConfig: &conduitv1.UpdateSessionConfigRequest{
+	updRes, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_UpdateSessionConfig{
+			UpdateSessionConfig: &conduitv2.UpdateSessionConfigRequest{
 				SessionId: sid,
-				Model:     &conduitv1.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "xhigh"},
-				Settings:  []*conduitv1.SettingValue{{Key: "approval_mode", Value: "full_auto"}},
+				Model:     &conduitv2.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "xhigh"},
+				Settings:  []*conduitv2.SettingValue{{Key: "approval_mode", Value: "full_auto"}},
 				Confirmed: true,
 			},
 		},
@@ -608,13 +608,13 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 	if err != nil || !updRes.Ok {
 		t.Fatalf("confirmed update config failed: %v %v", err, updRes.GetError())
 	}
-	var gotApprovalSetting *conduitv1.SettingValue
+	var gotApprovalSetting *conduitv2.SettingValue
 	for _, sv := range updRes.GetUpdateSessionConfig().GetActiveSettings() {
 		if sv.Key == "approval_mode" {
 			gotApprovalSetting = sv
 		}
 	}
-	if gotApprovalSetting == nil || gotApprovalSetting.DisplayLabel != "完全自动放行" || gotApprovalSetting.RiskLevel != conduitv1.RiskLevel_RISK_LEVEL_CRITICAL {
+	if gotApprovalSetting == nil || gotApprovalSetting.DisplayLabel != "完全自动放行" || gotApprovalSetting.RiskLevel != conduitv2.RiskLevel_RISK_LEVEL_CRITICAL {
 		t.Fatalf("expected server-hydrated DisplayLabel and RiskLevel, got %+v", gotApprovalSetting)
 	}
 
@@ -635,22 +635,22 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 	}
 
 	// 5. ExecuteSlashCommand: /reset requires confirmation; /status and /cancel succeed.
-	unconfirmedSlash, _ := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_ExecuteSlashCommand{
-			ExecuteSlashCommand: &conduitv1.ExecuteSlashCommandRequest{
+	unconfirmedSlash, _ := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_ExecuteSlashCommand{
+			ExecuteSlashCommand: &conduitv2.ExecuteSlashCommandRequest{
 				SessionId:   sid,
 				CommandName: "reset",
 				Confirmed:   false,
 			},
 		},
 	})
-	if unconfirmedSlash.Ok || unconfirmedSlash.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN {
+	if unconfirmedSlash.Ok || unconfirmedSlash.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN {
 		t.Fatalf("expected FORBIDDEN for unconfirmed /reset, got %+v", unconfirmedSlash)
 	}
 
-	statusSlash, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_ExecuteSlashCommand{
-			ExecuteSlashCommand: &conduitv1.ExecuteSlashCommandRequest{
+	statusSlash, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_ExecuteSlashCommand{
+			ExecuteSlashCommand: &conduitv2.ExecuteSlashCommandRequest{
 				SessionId:   sid,
 				CommandName: "/status",
 			},
@@ -660,9 +660,9 @@ func TestControlPlaneCatalogUpdateConfigAndSlashCommands(t *testing.T) {
 		t.Fatalf("/status slash command failed: %v %+v", err, statusSlash)
 	}
 
-	cancelSlash, err := cl.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_ExecuteSlashCommand{
-			ExecuteSlashCommand: &conduitv1.ExecuteSlashCommandRequest{
+	cancelSlash, err := cl.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_ExecuteSlashCommand{
+			ExecuteSlashCommand: &conduitv2.ExecuteSlashCommandRequest{
 				SessionId:   sid,
 				CommandName: "/cancel",
 			},

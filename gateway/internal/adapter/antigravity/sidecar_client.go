@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
 const (
@@ -508,14 +508,14 @@ func (c *SidecarClient) NewConversationViaAgentAPI(ctx context.Context, title, m
 	return strings.TrimSpace(string(out)), nil
 }
 
-func mapRunState(rs string) conduitv1.SessionStatus {
+func mapRunState(rs string) conduitv2.SessionStatus {
 	switch strings.ToUpper(rs) {
 	case "RUN_STATE_RUNNING":
-		return conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+		return conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 	case "RUN_STATE_CANCELLING":
-		return conduitv1.SessionStatus_SESSION_STATUS_CANCELLED
+		return conduitv2.SessionStatus_SESSION_STATUS_CANCELLED
 	default:
-		return conduitv1.SessionStatus_SESSION_STATUS_IDLE
+		return conduitv2.SessionStatus_SESSION_STATUS_IDLE
 	}
 }
 

@@ -15,14 +15,14 @@ import (
 	"net/url"
 	"sync"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/hkdf"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
-	ProtocolVersion    uint32 = 1
+	ProtocolVersion    uint32 = 2
 	DefaultHeartbeatMs uint32 = 15000
 	MaxClockSkewMs     int64  = 300000 // 5 minutes
 	HKDFInfoC2S               = "conduit-v1-c2s"
@@ -102,7 +102,7 @@ func VerifyPairingProofHMAC(pairingSecret, pairClientTranscript, proof []byte) b
 func BuildHelloClientTranscript(
 	hostID, deviceID string,
 	protocolVersion uint32,
-	cipherSuite conduitv1.CipherSuite,
+	cipherSuite conduitv2.CipherSuite,
 	clientX25519Pub, clientNonce []byte,
 	tsMs int64,
 ) []byte {
@@ -211,7 +211,7 @@ func NewCipherSession(hostID, deviceID string, sendKey, recvKey []byte) (*Cipher
 	}, nil
 }
 
-func (c *CipherSession) Seal(plaintext []byte) (*conduitv1.EncryptedFrame, error) {
+func (c *CipherSession) Seal(plaintext []byte) (*conduitv2.EncryptedFrame, error) {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
 
@@ -220,14 +220,14 @@ func (c *CipherSession) Seal(plaintext []byte) (*conduitv1.EncryptedFrame, error
 	nonce := BuildFrameNonce(c.keyEpoch, counter)
 	aad := BuildFrameAAD(c.hostID, c.deviceID, c.keyEpoch, counter)
 	ciphertext := c.sendAEAD.Seal(nil, nonce, plaintext, aad)
-	return &conduitv1.EncryptedFrame{
+	return &conduitv2.EncryptedFrame{
 		KeyEpoch:   c.keyEpoch,
 		Counter:    counter,
 		Ciphertext: ciphertext,
 	}, nil
 }
 
-func (c *CipherSession) Open(frame *conduitv1.EncryptedFrame) ([]byte, error) {
+func (c *CipherSession) Open(frame *conduitv2.EncryptedFrame) ([]byte, error) {
 	c.recvMu.Lock()
 	defer c.recvMu.Unlock()
 
@@ -251,17 +251,17 @@ func (c *CipherSession) Open(frame *conduitv1.EncryptedFrame) ([]byte, error) {
 }
 
 // EncodePairingURI encodes a PairingTicket into conduit://pair?v=1&data=<base64url_nopad>.
-func EncodePairingURI(ticket *conduitv1.PairingTicket) (string, error) {
+func EncodePairingURI(ticket *conduitv2.PairingTicket) (string, error) {
 	raw, err := proto.Marshal(ticket)
 	if err != nil {
 		return "", err
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(raw)
-	return "conduit://pair?v=1&data=" + encoded, nil
+	return "conduit://pair?v=2&data=" + encoded, nil
 }
 
 // DecodePairingURI parses a conduit://pair?v=1&data=<base64url_nopad> URI into a PairingTicket.
-func DecodePairingURI(uri string) (*conduitv1.PairingTicket, error) {
+func DecodePairingURI(uri string) (*conduitv2.PairingTicket, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidPairingURI, err)
@@ -277,7 +277,7 @@ func DecodePairingURI(uri string) (*conduitv1.PairingTicket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: base64url decode: %v", ErrInvalidPairingURI, err)
 	}
-	var ticket conduitv1.PairingTicket
+	var ticket conduitv2.PairingTicket
 	if err := proto.Unmarshal(raw, &ticket); err != nil {
 		return nil, fmt.Errorf("%w: proto unmarshal: %v", ErrInvalidPairingURI, err)
 	}

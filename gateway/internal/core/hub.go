@@ -2,400 +2,390 @@ package core
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
-	"github.com/conduit-dev/conduit/gateway/internal/store"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/transport"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
-	DefaultDeltaBatchWindow = 40 * time.Millisecond
-	MaxBatchedDeltaBytes    = 32 * 1024
-	DefaultMaxReplayEvents  = 500
+	defaultCoalesceWindow = 40 * time.Millisecond
+	subscriberQueueSize   = 512
 )
 
-type deltaKey struct {
-	sessionID string
-	itemID    string
-}
-
-type pendingDelta struct {
-	ev    *conduitv1.SessionEvent
-	timer *time.Timer
-	count int
-}
-
 type subscriber struct {
-	connID    string
-	sessionID string
-	conn      *transport.Conn
-	liveCh    chan *conduitv1.SessionEvent
-	done      chan struct{}
-	closeOnce sync.Once
+	conn        *transport.Conn
+	sessionID   string
+	sendCh      chan *conduitv2.WireEnvelope
+	done        chan struct{}
+	needsResync atomic.Bool
+	closeOnce   sync.Once
+	startOnce   sync.Once
 }
 
-func (s *subscriber) close() {
-	s.closeOnce.Do(func() {
-		close(s.done)
+func newSubscriber(conn *transport.Conn, sessionID string, paused bool) *subscriber {
+	s := &subscriber{
+		conn:      conn,
+		sessionID: sessionID,
+		sendCh:    make(chan *conduitv2.WireEnvelope, subscriberQueueSize),
+		done:      make(chan struct{}),
+	}
+	if !paused {
+		s.Release(0)
+	}
+	return s
+}
+
+// Release starts the subscriber's ordered writer goroutine, skipping any buffered
+// SessionEvents whose seq <= skipUpToSeq (already covered by Snapshot/Replay).
+func (s *subscriber) Release(skipUpToSeq uint64) {
+	s.startOnce.Do(func() {
+		go s.writeLoop(skipUpToSeq)
 	})
 }
 
-// EventHub handles monotonic event persistence, 30-50ms item.delta micro-batching,
-// and lossless replay-to-live subscription fanout.
-type EventHub struct {
-	store       *store.Store
-	batchWindow time.Duration
-
-	mu     sync.Mutex
-	subs   map[string]map[string]*subscriber // session_id -> conn_id -> sub
-	deltas map[deltaKey]*pendingDelta
-}
-
-func NewEventHub(st *store.Store, batchWindow time.Duration) *EventHub {
-	if batchWindow <= 0 {
-		batchWindow = DefaultDeltaBatchWindow
-	}
-	return &EventHub{
-		store:       st,
-		batchWindow: batchWindow,
-		subs:        make(map[string]map[string]*subscriber),
-		deltas:      make(map[deltaKey]*pendingDelta),
-	}
-}
-
-// Publish persists and fans out a SessionEvent.
-// ItemDeltaEvents are micro-batched over batchWindow (default 40ms) per (session_id, item_id).
-// All non-delta events flush any pending deltas for that session first to preserve strict order.
-func (h *EventHub) Publish(ev *conduitv1.SessionEvent) (uint64, error) {
-	if delta := ev.GetItemDelta(); delta != nil && h.batchWindow > 0 {
-		return h.enqueueDelta(ev, delta)
-	}
-	h.FlushSession(ev.SessionId)
-	return h.persistAndBroadcast(ev)
-}
-
-func (h *EventHub) enqueueDelta(ev *conduitv1.SessionEvent, delta *conduitv1.ItemDeltaEvent) (uint64, error) {
-	key := deltaKey{sessionID: ev.SessionId, itemID: delta.ItemId}
-	var toFlush *conduitv1.SessionEvent
-
-	h.mu.Lock()
-	if existing, ok := h.deltas[key]; ok {
-		ed := existing.ev.GetItemDelta()
-		ed.TextDelta += delta.TextDelta
-		ed.TerminalChunk += delta.TerminalChunk
-		ed.IsBatched = true
-		existing.count++
-		if ev.TsMs > 0 {
-			existing.ev.TsMs = ev.TsMs
-		}
-		if len(ed.TextDelta)+len(ed.TerminalChunk) >= MaxBatchedDeltaBytes {
-			if existing.timer != nil {
-				existing.timer.Stop()
-			}
-			toFlush = existing.ev
-			delete(h.deltas, key)
-		}
-	} else {
-		cloned := proto.Clone(ev).(*conduitv1.SessionEvent)
-		if cloned.TsMs == 0 {
-			cloned.TsMs = time.Now().UnixMilli()
-		}
-		pd := &pendingDelta{
-			ev:    cloned,
-			count: 1,
-		}
-		pd.timer = time.AfterFunc(h.batchWindow, func() {
-			h.flushDeltaKey(key, pd)
-		})
-		h.deltas[key] = pd
-	}
-	h.mu.Unlock()
-
-	if toFlush != nil {
-		return h.persistAndBroadcast(toFlush)
-	}
-	return 0, nil
-}
-
-func (h *EventHub) flushDeltaKey(key deltaKey, expected *pendingDelta) {
-	h.mu.Lock()
-	cur, ok := h.deltas[key]
-	if !ok || cur != expected {
-		h.mu.Unlock()
-		return
-	}
-	delete(h.deltas, key)
-	ev := cur.ev
-	h.mu.Unlock()
-
-	_, _ = h.persistAndBroadcast(ev)
-}
-
-// FlushSession immediately flushes all pending micro-batched deltas for a session.
-func (h *EventHub) FlushSession(sessionID string) {
-	var toFlush []*conduitv1.SessionEvent
-
-	h.mu.Lock()
-	for k, pd := range h.deltas {
-		if k.sessionID == sessionID {
-			if pd.timer != nil {
-				pd.timer.Stop()
-			}
-			toFlush = append(toFlush, pd.ev)
-			delete(h.deltas, k)
-		}
-	}
-	h.mu.Unlock()
-
-	for _, ev := range toFlush {
-		_, _ = h.persistAndBroadcast(ev)
-	}
-}
-
-func (h *EventHub) persistAndBroadcast(ev *conduitv1.SessionEvent) (uint64, error) {
-	seq, err := h.store.AppendEvent(ev)
-	if err != nil {
-		return 0, err
-	}
-
-	cloned := proto.Clone(ev).(*conduitv1.SessionEvent)
-	h.mu.Lock()
-	sessionSubs := h.subs[ev.SessionId]
-	targets := make([]*subscriber, 0, len(sessionSubs))
-	for _, sub := range sessionSubs {
-		targets = append(targets, sub)
-	}
-	h.mu.Unlock()
-
-	for _, sub := range targets {
-		select {
-		case <-sub.done:
-		case sub.liveCh <- cloned:
-		default:
-			// Slow consumer: close so it reconnects cleanly via after_seq / snapshot.
-			sub.close()
-			_ = sub.conn.Close()
-		}
-	}
-	return seq, nil
-}
-
-// Attach registers the connection for live updates, computes the replay/snapshot plan,
-// sends CommandResult(AttachSessionResponse), streams Snapshot/Replay/ReplayComplete,
-// and starts the live forwarding loop with zero gaps and zero duplicates.
-func (h *EventHub) Attach(conn *transport.Conn, cmdID, traceID string, req *conduitv1.AttachSessionRequest) error {
-	sessionID := req.SessionId
-	h.FlushSession(sessionID)
-
-	// 1. Register subscriber BEFORE reading head_seq so no live event is missed.
-	sub := &subscriber{
-		connID:    conn.ID(),
-		sessionID: sessionID,
-		conn:      conn,
-		liveCh:    make(chan *conduitv1.SessionEvent, 2048),
-		done:      make(chan struct{}),
-	}
-
-	h.mu.Lock()
-	if h.subs[sessionID] == nil {
-		h.subs[sessionID] = make(map[string]*subscriber)
-	}
-	if old, ok := h.subs[sessionID][conn.ID()]; ok {
-		old.close()
-	}
-	h.subs[sessionID][conn.ID()] = sub
-	h.mu.Unlock()
-
-	// 2. Load authoritative session state & head_seq from SQLite.
-	sess, err := h.store.GetSession(sessionID)
-	if err != nil {
-		h.Detach(conn.ID(), sessionID)
-		return err
-	}
-
-	headSeq := sess.HeadSeq
-	maxReplay := uint64(req.MaxReplayEvents)
-	if maxReplay == 0 {
-		maxReplay = DefaultMaxReplayEvents
-	}
-
-	useSnapshot := req.PreferSnapshot ||
-		(req.AfterSeq == 0 && headSeq > 0) ||
-		(headSeq > req.AfterSeq && (headSeq-req.AfterSeq) > maxReplay)
-
-	var snapshot *conduitv1.SessionSnapshot
-	var replayEvents []*conduitv1.SessionEvent
-	var replayFromSeq uint64
-
-	if useSnapshot {
-		allEvents, err := h.store.ListEventsRange(sessionID, 1, headSeq)
-		if err != nil {
-			h.Detach(conn.ID(), sessionID)
-			return err
-		}
-		pendingApprovals, err := h.store.ListPendingApprovals(sessionID)
-		if err != nil {
-			h.Detach(conn.ID(), sessionID)
-			return err
-		}
-		snapshot = BuildSessionSnapshot(sess, allEvents, pendingApprovals)
-		replayFromSeq = snapshot.SnapshotSeq + 1
-	} else {
-		replayFromSeq = req.AfterSeq + 1
-		if headSeq >= replayFromSeq {
-			replayEvents, err = h.store.ListEventsRange(sessionID, replayFromSeq, headSeq)
-			if err != nil {
-				h.Detach(conn.ID(), sessionID)
-				return err
-			}
-		}
-	}
-
-	// 3. Send AttachSessionResponse FIRST.
-	attachResp := &conduitv1.AttachSessionResponse{
-		Session:          sess,
-		HeadSeq:          headSeq,
-		WillSendSnapshot: useSnapshot,
-		ReplayFromSeq:    replayFromSeq,
-		ReplayToSeq:      headSeq,
-	}
-	if err := conn.Send(&conduitv1.WireEnvelope{
-		V:       transport.ProtocolVersion,
-		TraceId: traceID,
-		Message: &conduitv1.WireEnvelope_CommandResult{
-			CommandResult: &conduitv1.CommandResult{
-				CmdId: cmdID,
-				Ok:    true,
-				Body: &conduitv1.CommandResult_AttachSession{
-					AttachSession: attachResp,
-				},
-			},
-		},
-	}); err != nil {
-		h.Detach(conn.ID(), sessionID)
-		return err
-	}
-
-	// 4. Send SessionSnapshot if selected.
-	if useSnapshot && snapshot != nil {
-		if err := conn.Send(&conduitv1.WireEnvelope{
-			V: transport.ProtocolVersion,
-			Message: &conduitv1.WireEnvelope_SessionSnapshot{
-				SessionSnapshot: snapshot,
-			},
-		}); err != nil {
-			h.Detach(conn.ID(), sessionID)
-			return err
-		}
-	}
-
-	// 5. Stream historical replay events (replayFromSeq .. headSeq).
-	for _, ev := range replayEvents {
-		if err := conn.Send(&conduitv1.WireEnvelope{
-			V: transport.ProtocolVersion,
-			Message: &conduitv1.WireEnvelope_SessionEvent{
-				SessionEvent: ev,
-			},
-		}); err != nil {
-			h.Detach(conn.ID(), sessionID)
-			return err
-		}
-	}
-
-	// 6. Send ReplayComplete boundary marker.
-	if err := conn.Send(&conduitv1.WireEnvelope{
-		V: transport.ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_ReplayComplete{
-			ReplayComplete: &conduitv1.ReplayComplete{
-				SessionId:   sessionID,
-				ReplayToSeq: headSeq,
-			},
-		},
-	}); err != nil {
-		h.Detach(conn.ID(), sessionID)
-		return err
-	}
-
-	// 7. Hand off seamlessly to live tail, deduplicating anything <= headSeq.
-	go h.pumpLive(sub, headSeq)
-	return nil
-}
-
-func (h *EventHub) pumpLive(sub *subscriber, lastSentSeq uint64) {
-	defer h.Detach(sub.connID, sub.sessionID)
+func (s *subscriber) writeLoop(skipUpToSeq uint64) {
 	for {
 		select {
-		case <-sub.done:
+		case <-s.done:
 			return
-		case ev := <-sub.liveCh:
-			if ev.Seq <= lastSentSeq {
+		case env := <-s.sendCh:
+			if env == nil {
 				continue
 			}
-			lastSentSeq = ev.Seq
-			if err := sub.conn.Send(&conduitv1.WireEnvelope{
-				V: transport.ProtocolVersion,
-				Message: &conduitv1.WireEnvelope_SessionEvent{
-					SessionEvent: ev,
-				},
-			}); err != nil {
+			if skipUpToSeq > 0 {
+				if se := env.GetSessionEvent(); se != nil && se.Seq <= skipUpToSeq {
+					continue
+				}
+			}
+			select {
+			case <-s.done:
+				return
+			default:
+			}
+			if err := s.conn.Send(env); err != nil {
+				s.Close()
 				return
 			}
 		}
 	}
 }
 
-func (h *EventHub) Detach(connID, sessionID string) int {
-	h.mu.Lock()
-	remaining := 0
-	if m, ok := h.subs[sessionID]; ok {
-		if sub, exists := m[connID]; exists {
-			sub.close()
-			delete(m, connID)
-		}
-		remaining = len(m)
-		if remaining == 0 {
-			delete(h.subs, sessionID)
-		}
+// Enqueue safely queues an envelope without ever panicking on concurrent Close.
+func (s *subscriber) Enqueue(env *conduitv2.WireEnvelope) bool {
+	if s.needsResync.Load() {
+		return false
 	}
-	h.mu.Unlock()
-	return remaining
+	select {
+	case <-s.done:
+		return false
+	default:
+	}
+	select {
+	case <-s.done:
+		return false
+	case s.sendCh <- env:
+		return true
+	default:
+		// Slow subscriber: mark resync instead of closing the whole WebSocket connection.
+		if s.needsResync.CompareAndSwap(false, true) {
+			go func() {
+				select {
+				case <-s.done:
+					return
+				default:
+				}
+				_ = s.conn.Send(&conduitv2.WireEnvelope{
+					V: transport.ProtocolVersion,
+					Message: &conduitv2.WireEnvelope_ProtocolError{
+						ProtocolError: &conduitv2.ProtocolError{
+							Code:      conduitv2.ErrorCode_ERROR_CODE_RATE_LIMITED,
+							Message:   "slow consumer on session " + s.sessionID + "; re-attach to resync",
+							Retryable: true,
+						},
+					},
+				})
+			}()
+		}
+		return false
+	}
 }
 
-func (h *EventHub) DetachConn(connID string) []string {
-	var emptied []string
+// Close signals the subscriber goroutine to exit without closing sendCh,
+// eliminating send-on-closed-channel races under concurrent BroadcastEvent.
+func (s *subscriber) Close() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+	})
+}
+
+type pendingDelta struct {
+	sessionID     string
+	turnID        string
+	itemID        string
+	kind          conduitv2.ItemKind
+	text          string
+	terminalChunk string
+	count         uint32
+	timer         *time.Timer
+}
+
+// EventHub fans out SessionEvents to attached subscribers and coalesces
+// high-frequency item.delta chunks over a 40ms window.
+type EventHub struct {
+	mu   sync.RWMutex
+	subs map[string]map[string]*subscriber // sessionID -> connID -> subscriber
+
+	// Serializes persistFn + non-blocking BroadcastEvent enqueue so DB seq order
+	// and wire broadcast order for a session are strictly identical.
+	publishMu sync.Mutex
+
+	deltaMu        sync.Mutex
+	pendingDeltas  map[string]*pendingDelta
+	coalesceWindow time.Duration
+	closed         atomic.Bool
+
+	persistFn func(ev *conduitv2.SessionEvent) (uint64, error)
+}
+
+func NewEventHub(coalesceWindow time.Duration, persistFn func(ev *conduitv2.SessionEvent) (uint64, error)) *EventHub {
+	if coalesceWindow <= 0 {
+		coalesceWindow = defaultCoalesceWindow
+	}
+	return &EventHub{
+		subs:           make(map[string]map[string]*subscriber),
+		pendingDeltas:  make(map[string]*pendingDelta),
+		coalesceWindow: coalesceWindow,
+		persistFn:      persistFn,
+	}
+}
+
+// Close stops all pending delta timers and signals all subscriber goroutines to stop.
+func (h *EventHub) Close() {
+	if h.closed.Swap(true) {
+		return
+	}
+	h.deltaMu.Lock()
+	for k, p := range h.pendingDeltas {
+		if p.timer != nil {
+			p.timer.Stop()
+		}
+		delete(h.pendingDeltas, k)
+	}
+	h.deltaMu.Unlock()
+
 	h.mu.Lock()
 	for sid, m := range h.subs {
+		for cid, s := range m {
+			s.Close()
+			delete(m, cid)
+		}
+		delete(h.subs, sid)
+	}
+	h.mu.Unlock()
+}
+
+func (h *EventHub) Subscribe(sessionID string, conn *transport.Conn) *subscriber {
+	return h.subscribe(sessionID, conn, false)
+}
+
+// SubscribePaused registers a subscriber that buffers live events without starting
+// its writer goroutine until Release(replayToSeq) is called, guaranteeing strict
+// CommandResult -> SessionSnapshot/Replay -> ReplayComplete -> live event ordering.
+func (h *EventHub) SubscribePaused(sessionID string, conn *transport.Conn) *subscriber {
+	return h.subscribe(sessionID, conn, true)
+}
+
+func (h *EventHub) subscribe(sessionID string, conn *transport.Conn, paused bool) *subscriber {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.subs[sessionID] == nil {
+		h.subs[sessionID] = make(map[string]*subscriber)
+	}
+	if old, ok := h.subs[sessionID][conn.ID()]; ok {
+		old.Close()
+	}
+	sub := newSubscriber(conn, sessionID, paused)
+	h.subs[sessionID][conn.ID()] = sub
+	return sub
+}
+
+func (h *EventHub) Unsubscribe(sessionID, connID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m, ok := h.subs[sessionID]; ok {
 		if sub, exists := m[connID]; exists {
-			sub.close()
+			sub.Close()
 			delete(m, connID)
 		}
 		if len(m) == 0 {
-			delete(h.subs, sid)
-			emptied = append(emptied, sid)
+			delete(h.subs, sessionID)
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func (h *EventHub) UnsubscribeConn(connID string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var emptied []string
+	for sid, m := range h.subs {
+		if sub, ok := m[connID]; ok {
+			sub.Close()
+			delete(m, connID)
+			if len(m) == 0 {
+				delete(h.subs, sid)
+				emptied = append(emptied, sid)
+			}
 		}
 	}
-	h.mu.Unlock()
 	return emptied
 }
 
-// DetachSession closes all active subscriptions and drops pending deltas for a deleted session.
-func (h *EventHub) DetachSession(sessionID string) {
-	h.mu.Lock()
-	if m, ok := h.subs[sessionID]; ok {
-		for _, sub := range m {
-			sub.close()
-		}
-		delete(h.subs, sessionID)
+func (h *EventHub) SubscriberCount(sessionID string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.subs[sessionID])
+}
+
+func (h *EventHub) BroadcastEvent(ev *conduitv2.SessionEvent) {
+	if h.closed.Load() {
+		return
 	}
-	for k, pd := range h.deltas {
-		if k.sessionID == sessionID {
-			if pd.timer != nil {
-				pd.timer.Stop()
-			}
-			delete(h.deltas, k)
+	h.mu.RLock()
+	m := h.subs[ev.SessionId]
+	if len(m) == 0 {
+		h.mu.RUnlock()
+		return
+	}
+	targets := make([]*subscriber, 0, len(m))
+	for _, s := range m {
+		targets = append(targets, s)
+	}
+	h.mu.RUnlock()
+
+	env := &conduitv2.WireEnvelope{
+		V: transport.ProtocolVersion,
+		Message: &conduitv2.WireEnvelope_SessionEvent{
+			SessionEvent: ev,
+		},
+	}
+	for _, s := range targets {
+		s.Enqueue(env)
+	}
+}
+
+func (h *EventHub) persistAndBroadcast(ev *conduitv2.SessionEvent) (uint64, error) {
+	h.publishMu.Lock()
+	defer h.publishMu.Unlock()
+	seq, err := h.persistFn(ev)
+	if err != nil {
+		return 0, err
+	}
+	h.BroadcastEvent(ev)
+	return seq, nil
+}
+
+// PublishEvent handles delta micro-batching (for ItemDelta events) or immediate
+// flush + serialized persist + broadcast for all other events to guarantee strict ordering.
+func (h *EventHub) PublishEvent(ev *conduitv2.SessionEvent) (uint64, error) {
+	if ev == nil {
+		return 0, nil
+	}
+	if delta := ev.GetItemDelta(); delta != nil && (delta.TextDelta != "" || delta.TerminalChunk != "") {
+		h.bufferDelta(ev.SessionId, ev.TurnId, ev.ItemId, delta.Kind, delta.TextDelta, delta.TerminalChunk)
+		return 0, nil
+	}
+	h.FlushSessionDeltas(ev.SessionId)
+	return h.persistAndBroadcast(ev)
+}
+
+func deltaKey(sessionID, itemID string, kind conduitv2.ItemKind) string {
+	return sessionID + "\x00" + itemID + "\x00" + kind.String()
+}
+
+func (h *EventHub) bufferDelta(sessionID, turnID, itemID string, kind conduitv2.ItemKind, textChunk, termChunk string) {
+	if h.closed.Load() {
+		return
+	}
+	key := deltaKey(sessionID, itemID, kind)
+	h.deltaMu.Lock()
+	defer h.deltaMu.Unlock()
+
+	if p, ok := h.pendingDeltas[key]; ok {
+		p.text += textChunk
+		p.terminalChunk += termChunk
+		p.count++
+		return
+	}
+
+	p := &pendingDelta{
+		sessionID:     sessionID,
+		turnID:        turnID,
+		itemID:        itemID,
+		kind:          kind,
+		text:          textChunk,
+		terminalChunk: termChunk,
+		count:         1,
+	}
+	p.timer = time.AfterFunc(h.coalesceWindow, func() {
+		h.flushDeltaKey(key)
+	})
+	h.pendingDeltas[key] = p
+}
+
+func (h *EventHub) flushDeltaKey(key string) {
+	if h.closed.Load() {
+		return
+	}
+	h.deltaMu.Lock()
+	p, ok := h.pendingDeltas[key]
+	if !ok {
+		h.deltaMu.Unlock()
+		return
+	}
+	delete(h.pendingDeltas, key)
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	h.deltaMu.Unlock()
+
+	if p.text == "" && p.terminalChunk == "" {
+		return
+	}
+	ev := &conduitv2.SessionEvent{
+		SchemaVersion: 2,
+		SessionId:     p.sessionID,
+		TsMs:          time.Now().UnixMilli(),
+		TurnId:        p.turnID,
+		ItemId:        p.itemID,
+		Payload: &conduitv2.SessionEvent_ItemDelta{
+			ItemDelta: &conduitv2.ItemDeltaEvent{
+				ItemId:        p.itemID,
+				Kind:          p.kind,
+				TextDelta:     p.text,
+				TerminalChunk: p.terminalChunk,
+				IsBatched:     p.count > 1,
+			},
+		},
+	}
+	_, _ = h.persistAndBroadcast(ev)
+}
+
+func (h *EventHub) FlushSessionDeltas(sessionID string) {
+	h.deltaMu.Lock()
+	var keys []string
+	for k, p := range h.pendingDeltas {
+		if p.sessionID == sessionID {
+			keys = append(keys, k)
 		}
 	}
-	h.mu.Unlock()
+	h.deltaMu.Unlock()
+
+	for _, k := range keys {
+		h.flushDeltaKey(k)
+	}
 }

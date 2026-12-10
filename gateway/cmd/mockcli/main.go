@@ -11,7 +11,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter/mock"
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/conduit-dev/conduit/gateway/internal/transport"
 	"github.com/google/uuid"
@@ -49,8 +49,8 @@ func main() {
 		if err != nil {
 			log.Fatalf("start server: %v", err)
 		}
-		gw.SetEndpoints([]*conduitv1.HostEndpoint{{
-			Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+		gw.SetEndpoints([]*conduitv2.HostEndpoint{{
+			Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
 			Url:      fmt.Sprintf("ws://%s/ws", actualAddr),
 			Priority: 10,
 		}})
@@ -82,17 +82,17 @@ func runE2E(ctx context.Context, pairURI string) error {
 	fmt.Printf("[mockcli] Paired OK: host=%s device=%s\n", ticket.HostId, id.DeviceID)
 
 	// 2. List sessions & create a new session.
-	listRes, err := client.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_ListSessions{ListSessions: &conduitv1.ListSessionsRequest{}},
+	listRes, err := client.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_ListSessions{ListSessions: &conduitv2.ListSessionsRequest{}},
 	})
 	if err != nil || !listRes.Ok {
 		return fmt.Errorf("list sessions failed: %v %v", err, listRes.GetError())
 	}
 	fmt.Printf("[mockcli] ListSessions OK: count=%d\n", len(listRes.GetListSessions().GetSessions()))
 
-	createRes, err := client.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_CreateSession{
-			CreateSession: &conduitv1.CreateSessionRequest{
+	createRes, err := client.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_CreateSession{
+			CreateSession: &conduitv2.CreateSessionRequest{
 				AgentId: "mock",
 				Title:   "mockcli E2E session",
 			},
@@ -105,18 +105,18 @@ func runE2E(ctx context.Context, pairURI string) error {
 	fmt.Printf("[mockcli] CreateSession OK: session_id=%s\n", sessionID)
 
 	// 3. Attach session & trigger streaming + approval turn.
-	attachRes, err := client.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{
-			AttachSession: &conduitv1.AttachSessionRequest{SessionId: sessionID},
+	attachRes, err := client.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{
+			AttachSession: &conduitv2.AttachSessionRequest{SessionId: sessionID},
 		},
 	})
 	if err != nil || !attachRes.Ok {
 		return fmt.Errorf("attach session failed: %v %v", err, attachRes.GetError())
 	}
 
-	sendRes, err := client.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_SendTurn{
-			SendTurn: &conduitv1.SendTurnRequest{
+	sendRes, err := client.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_SendTurn{
+			SendTurn: &conduitv2.SendTurnRequest{
 				SessionId: sessionID,
 				Prompt:    "/demo approve please",
 			},
@@ -127,7 +127,7 @@ func runE2E(ctx context.Context, pairURI string) error {
 	}
 
 	// Read events until ApprovalRequested arrives.
-	var approval *conduitv1.Approval
+	var approval *conduitv2.Approval
 	var lastSeq uint64
 	for approval == nil {
 		select {
@@ -153,20 +153,20 @@ func runE2E(ctx context.Context, pairURI string) error {
 	// 4. Concurrent duplicate approval idempotency + competing 409 conflict test.
 	sameCmdID := "cmd-approve-" + uuid.NewString()
 	var wg sync.WaitGroup
-	results := make([]*conduitv1.CommandResult, 2)
+	results := make([]*conduitv2.CommandResult, 2)
 	errs := make([]error, 2)
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = client.SendCommand(ctx, &conduitv1.Command{
+			results[idx], errs[idx] = client.SendCommand(ctx, &conduitv2.Command{
 				CmdId: sameCmdID,
-				Body: &conduitv1.Command_DecideApproval{
-					DecideApproval: &conduitv1.DecideApprovalRequest{
-						Decision: &conduitv1.ApprovalDecision{
+				Body: &conduitv2.Command_DecideApproval{
+					DecideApproval: &conduitv2.DecideApprovalRequest{
+						Decision: &conduitv2.ApprovalDecision{
 							ApprovalId:      approval.ApprovalId,
 							SessionId:       sessionID,
-							Action:          conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+							Action:          conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
 							ExpectedVersion: approval.Version,
 							Reason:          "approved by mockcli",
 						},
@@ -182,14 +182,14 @@ func runE2E(ctx context.Context, pairURI string) error {
 		}
 	}
 	// Competing different cmd_id must get CONFLICT.
-	conflictRes, err := client.SendCommand(ctx, &conduitv1.Command{
+	conflictRes, err := client.SendCommand(ctx, &conduitv2.Command{
 		CmdId: "cmd-competing-" + uuid.NewString(),
-		Body: &conduitv1.Command_DecideApproval{
-			DecideApproval: &conduitv1.DecideApprovalRequest{
-				Decision: &conduitv1.ApprovalDecision{
+		Body: &conduitv2.Command_DecideApproval{
+			DecideApproval: &conduitv2.DecideApprovalRequest{
+				Decision: &conduitv2.ApprovalDecision{
 					ApprovalId:      approval.ApprovalId,
 					SessionId:       sessionID,
-					Action:          conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT,
+					Action:          conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT,
 					ExpectedVersion: approval.Version,
 				},
 			},
@@ -198,7 +198,7 @@ func runE2E(ctx context.Context, pairURI string) error {
 	if err != nil {
 		return fmt.Errorf("competing decide error: %w", err)
 	}
-	if conflictRes.Ok || conflictRes.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_CONFLICT || !conflictRes.GetDecideApproval().GetConflict() {
+	if conflictRes.Ok || conflictRes.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_CONFLICT || !conflictRes.GetDecideApproval().GetConflict() {
 		return fmt.Errorf("expected 409 conflict, got ok=%v code=%v conflict=%v",
 			conflictRes.Ok, conflictRes.GetError().GetCode(), conflictRes.GetDecideApproval().GetConflict())
 	}
@@ -236,9 +236,9 @@ RECONNECT:
 	}
 	defer reconn.Close()
 
-	reAttach, err := reconn.SendCommand(ctx, &conduitv1.Command{
-		Body: &conduitv1.Command_AttachSession{
-			AttachSession: &conduitv1.AttachSessionRequest{
+	reAttach, err := reconn.SendCommand(ctx, &conduitv2.Command{
+		Body: &conduitv2.Command_AttachSession{
+			AttachSession: &conduitv2.AttachSessionRequest{
 				SessionId:       sessionID,
 				AfterSeq:        midSeq,
 				MaxReplayEvents: 500,

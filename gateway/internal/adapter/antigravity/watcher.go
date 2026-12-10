@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -164,7 +164,7 @@ func (a *Adapter) runActiveWatch(w *activeWatch) {
 			stillAttached := w.attached
 			keepAlive := time.Now().Before(w.keepAliveUntil)
 			sess := a.sessions[w.sessionID]
-			running := sess != nil && sess.Status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+			running := sess != nil && sess.GetActivity().GetStatus() == conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 			a.mu.Unlock()
 
 			if running && time.Since(lastReconcile) >= reconcileInterval {
@@ -198,7 +198,7 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 		return
 	}
 	nativeID := sess.NativeId
-	curStatus := sess.Status
+	curStatus := sess.GetActivity().GetStatus()
 	recentSend := meta != nil && !meta.lastSendTurnAt.IsZero() && time.Since(meta.lastSendTurnAt) < 4*time.Second
 	a.mu.Unlock()
 
@@ -211,7 +211,7 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 			runningChildren := 0
 			if children, cErr := a.sidecar.ListChildConversations(ctx, nativeID); cErr == nil {
 				for _, ch := range children {
-					if mapRunState(ch.State.RunState) == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+					if mapRunState(ch.State.RunState) == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 						runningChildren++
 					}
 				}
@@ -219,11 +219,11 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 			if runningChildren > 0 {
 				a.publishActivityState(
 					sessionID,
-					conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
+					conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
 					fmt.Sprintf("等待子代理执行 (%d)", runningChildren),
 					runningChildren,
 				)
-			} else if curStatus == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+			} else if curStatus == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 				stale := forceIdleIfNoChildren
 				if !stale && transcriptPath != "" {
 					if info, sErr := os.Stat(transcriptPath); sErr == nil && time.Since(info.ModTime()) >= 15*time.Second {
@@ -234,7 +234,7 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 					if transcriptPath != "" {
 						a.syncTranscript(sessionID, transcriptPath)
 					}
-					a.publishActivityState(sessionID, conduitv1.SessionStatus_SESSION_STATUS_IDLE, "", 0)
+					a.publishActivityState(sessionID, conduitv2.SessionStatus_SESSION_STATUS_IDLE, "", 0)
 				}
 			}
 			if bInfo, isBranch := a.sideQuestions.LookupBranch(nativeID); isBranch {
@@ -248,11 +248,11 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 		return
 	}
 	nextStatus := mapRunState(conv.State.RunState)
-	if nextStatus == conduitv1.SessionStatus_SESSION_STATUS_IDLE {
+	if nextStatus == conduitv2.SessionStatus_SESSION_STATUS_IDLE {
 		runningChildren := 0
 		if children, err := a.sidecar.ListChildConversations(ctx, nativeID); err == nil {
 			for _, ch := range children {
-				if mapRunState(ch.State.RunState) == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+				if mapRunState(ch.State.RunState) == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 					runningChildren++
 				}
 			}
@@ -260,7 +260,7 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 		if runningChildren > 0 {
 			a.publishActivityState(
 				sessionID,
-				conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
+				conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
 				fmt.Sprintf("等待子代理执行 (%d)", runningChildren),
 				runningChildren,
 			)
@@ -270,13 +270,13 @@ func (a *Adapter) reconcileSessionNow(sessionID, transcriptPath string, forceIdl
 			return
 		}
 		// 4-second grace window after SendTurn: avoid flipping back to IDLE before LS registers RUNNING.
-		if recentSend && curStatus == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+		if recentSend && curStatus == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 			return
 		}
 		if transcriptPath != "" {
 			a.syncTranscript(sessionID, transcriptPath)
 		}
-		a.publishActivityState(sessionID, conduitv1.SessionStatus_SESSION_STATUS_IDLE, "", 0)
+		a.publishActivityState(sessionID, conduitv2.SessionStatus_SESSION_STATUS_IDLE, "", 0)
 		return
 	}
 	if nextStatus == curStatus {
@@ -300,7 +300,7 @@ func (a *Adapter) OnSessionDetached(sessionID string) {
 	if ok {
 		w.attached = false
 		sess := a.sessions[sessionID]
-		running := sess != nil && sess.Status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+		running := sess != nil && sess.GetActivity().GetStatus() == conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 		if !running && time.Now().After(w.keepAliveUntil) {
 			w.stop()
 			delete(a.watches, sessionID)

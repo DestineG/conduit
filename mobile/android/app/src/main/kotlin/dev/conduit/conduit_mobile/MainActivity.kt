@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         private const val WIDGET_CHANNEL = "dev.conduit/home_widget"
         private const val NOTIF_CHANNEL = "dev.conduit/notifications"
         private const val FILE_CHANNEL = "dev.conduit/file_transfer"
+        private const val KEEP_ALIVE_CHANNEL = "dev.conduit/keep_alive"
 
         private const val REQ_POST_NOTIFICATIONS = 4101
         private const val REQ_CREATE_DOCUMENT = 4102
@@ -164,6 +165,37 @@ class MainActivity : FlutterActivity() {
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             startActivity(Intent.createChooser(shareIntent, filename))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, KEEP_ALIVE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        try {
+                            val hostName = call.argument<String>("host_name") ?: "Conduit"
+                            val intent = Intent(this, ConduitKeepAliveService::class.java).apply {
+                                action = ConduitKeepAliveService.ACTION_START
+                                putExtra(ConduitKeepAliveService.EXTRA_HOST_NAME, hostName)
+                            }
+                            ContextCompat.startForegroundService(this, intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "stop" -> {
+                        try {
+                            val intent = Intent(this, ConduitKeepAliveService::class.java).apply {
+                                action = ConduitKeepAliveService.ACTION_STOP
+                            }
+                            stopService(intent)
                             result.success(true)
                         } catch (_: Exception) {
                             result.success(false)

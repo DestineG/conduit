@@ -3,8 +3,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_controller.dart';
-import '../../gen/proto/conduit/v1/control.pb.dart';
+import '../../core/state/conduit_scope.dart';
+import '../../gen/proto/conduit/v2/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_scrollbar.dart';
 import '../session_detail/session_detail_page.dart';
@@ -16,12 +16,12 @@ import '../session_detail/session_detail_page.dart';
 class SwarmPanelPage extends StatefulWidget {
   const SwarmPanelPage({
     super.key,
-    required this.controller,
+    required this.scope,
     required this.parentSessionId,
     this.onOpenSession,
   });
 
-  final ConduitController controller;
+  final ConduitAppScope scope;
   final String parentSessionId;
   final ValueChanged<String>? onOpenSession;
 
@@ -59,7 +59,7 @@ class _SwarmPanelPageState extends State<SwarmPanelPage> {
       setState(() => _loading = true);
     }
     try {
-      await widget.controller.getSubagentGraph(widget.parentSessionId);
+      await widget.scope.controls.getSubagentGraph(widget.parentSessionId);
     } finally {
       if (!silent && mounted) {
         setState(() => _loading = false);
@@ -76,7 +76,7 @@ class _SwarmPanelPageState extends State<SwarmPanelPage> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SessionDetailPage(
-          controller: widget.controller,
+          scope: widget.scope,
           sessionId: sessionId,
         ),
       ),
@@ -86,10 +86,10 @@ class _SwarmPanelPageState extends State<SwarmPanelPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: widget.scope.controls,
       builder: (context, _) {
         final graph =
-            widget.controller.cachedSubagentGraph(widget.parentSessionId);
+            widget.scope.controls.cachedSubagentGraph(widget.parentSessionId);
         final nodes = graph?.nodes ?? const <SubagentNode>[];
         final workingCount =
             nodes.where((n) => _isActiveStatus(n.status)).length;
@@ -232,7 +232,7 @@ class _TopologyTab extends StatelessWidget {
       sessionId: g.parentSessionId,
       name: 'coordinator',
       role: 'coordinator',
-      status: 'working',
+      status: SubagentStatus.SUBAGENT_STATUS_WORKING,
       isCoordinator: true,
     );
 
@@ -390,7 +390,7 @@ class _RadialTopologyPainter extends CustomPainter {
 
   final Offset center;
   final List<Offset> targets;
-  final List<String> statuses;
+  final List<SubagentStatus> statuses;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1049,80 +1049,76 @@ class _LegendDot extends StatelessWidget {
   }
 }
 
-bool _isActiveStatus(String status) {
-  switch (status.toLowerCase()) {
-    case 'working':
-    case 'running':
-    case 'waiting_approval':
+bool _isActiveStatus(SubagentStatus status) {
+  switch (status) {
+    case SubagentStatus.SUBAGENT_STATUS_WORKING:
+    case SubagentStatus.SUBAGENT_STATUS_WAITING_APPROVAL:
       return true;
     default:
       return false;
   }
 }
 
-int _statusOrder(String status) {
-  switch (status.toLowerCase()) {
-    case 'working':
-    case 'running':
+int _statusOrder(SubagentStatus status) {
+  switch (status) {
+    case SubagentStatus.SUBAGENT_STATUS_WORKING:
       return 0;
-    case 'waiting_approval':
+    case SubagentStatus.SUBAGENT_STATUS_WAITING_APPROVAL:
       return 1;
-    case 'waiting':
-    case 'idle':
+    case SubagentStatus.SUBAGENT_STATUS_WAITING:
+    case SubagentStatus.SUBAGENT_STATUS_IDLE:
       return 2;
-    case 'error':
+    case SubagentStatus.SUBAGENT_STATUS_ERROR:
       return 3;
-    case 'completed':
+    case SubagentStatus.SUBAGENT_STATUS_COMPLETED:
       return 4;
-    case 'stopped':
+    case SubagentStatus.SUBAGENT_STATUS_STOPPED:
       return 5;
-    case 'killed':
+    case SubagentStatus.SUBAGENT_STATUS_KILLED:
       return 6;
     default:
       return 7;
   }
 }
 
-Color _swarmStatusColor(String status) {
-  switch (status.toLowerCase()) {
-    case 'working':
-    case 'running':
+Color _swarmStatusColor(SubagentStatus status) {
+  switch (status) {
+    case SubagentStatus.SUBAGENT_STATUS_WORKING:
       return ConduitColors.emerald;
-    case 'waiting_approval':
+    case SubagentStatus.SUBAGENT_STATUS_WAITING_APPROVAL:
       return ConduitColors.amber;
-    case 'waiting':
-    case 'idle':
+    case SubagentStatus.SUBAGENT_STATUS_WAITING:
+    case SubagentStatus.SUBAGENT_STATUS_IDLE:
       return ConduitColors.cyan;
-    case 'error':
+    case SubagentStatus.SUBAGENT_STATUS_ERROR:
       return ConduitColors.rose;
-    case 'completed':
+    case SubagentStatus.SUBAGENT_STATUS_COMPLETED:
       return ConduitColors.accent;
     default:
       return ConduitColors.textMuted;
   }
 }
 
-String _swarmStatusLabel(String status) {
-  switch (status.toLowerCase()) {
-    case 'working':
-    case 'running':
+String _swarmStatusLabel(SubagentStatus status) {
+  switch (status) {
+    case SubagentStatus.SUBAGENT_STATUS_WORKING:
       return '工作中';
-    case 'waiting_approval':
+    case SubagentStatus.SUBAGENT_STATUS_WAITING_APPROVAL:
       return '待审批';
-    case 'waiting':
+    case SubagentStatus.SUBAGENT_STATUS_WAITING:
       return '待命';
-    case 'idle':
+    case SubagentStatus.SUBAGENT_STATUS_IDLE:
       return '空闲';
-    case 'completed':
+    case SubagentStatus.SUBAGENT_STATUS_COMPLETED:
       return '已完成';
-    case 'error':
+    case SubagentStatus.SUBAGENT_STATUS_ERROR:
       return '错误';
-    case 'stopped':
+    case SubagentStatus.SUBAGENT_STATUS_STOPPED:
       return '已停止';
-    case 'killed':
+    case SubagentStatus.SUBAGENT_STATUS_KILLED:
       return '已销毁';
     default:
-      return status.isNotEmpty ? status : '未知';
+      return '未知';
   }
 }
 

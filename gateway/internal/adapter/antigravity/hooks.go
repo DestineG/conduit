@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/transport"
 	"github.com/google/uuid"
 )
@@ -200,7 +200,7 @@ func isPreToolUseEvent(eventName string) bool {
 	}
 }
 
-func (a *Adapter) ensureAttachedSession(p *HookPayload) *conduitv1.Session {
+func (a *Adapter) ensureAttachedSession(p *HookPayload) *conduitv2.Session {
 	convID := p.conversationID()
 	wsRoot := p.workspaceRoot()
 	tp := PreferFullTranscriptPath(p.transcriptPath())
@@ -221,9 +221,9 @@ func (a *Adapter) ensureAttachedSession(p *HookPayload) *conduitv1.Session {
 			Title:           bInfo.Title,
 			TitlePrio:       titlePrioAnnotation,
 			WorkspaceRoot:   wsRoot,
-			Status:          conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
+			Status:          conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
 			StatusPrio:      statusPrioSidecar,
-			Origin:          conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Origin:          conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 			Caps:            BranchCapabilities(canSendBranch),
 			CreatedAtMs:     now,
 			UpdatedAtMs:     now,
@@ -251,9 +251,9 @@ func (a *Adapter) ensureAttachedSession(p *HookPayload) *conduitv1.Session {
 		Title:          title,
 		TitlePrio:      titlePrioHook,
 		WorkspaceRoot:  wsRoot,
-		Status:         conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
+		Status:         conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
 		StatusPrio:     statusPrioSidecar,
-		Origin:         conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+		Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 		Caps:           a.effectiveAttachedCapabilities(),
 		CreatedAtMs:    now,
 		UpdatedAtMs:    now,
@@ -279,7 +279,7 @@ func (a *Adapter) resolveHookParent(ctx context.Context, convID, transcriptPath 
 	// 1. Fast path: already known top-level session in memory.
 	a.mu.Lock()
 	if existing, ok := a.sessions[sid]; ok {
-		parentSID := existing.ParentSessionId
+		parentSID := existing.GetCollaboration().GetParentSessionId()
 		a.mu.Unlock()
 		if parentSID != "" {
 			return strings.TrimPrefix(parentSID, "agy:"), false
@@ -344,11 +344,8 @@ func (a *Adapter) handleSubagentHookEvent(parentConvID, eventName string) {
 	parentSess := a.sessions[parentSID]
 	parentTP := a.transcriptPaths[parentSID]
 	var existingActivity string
-	if parentSess != nil && parentSess.MetadataJson != "" {
-		var m map[string]any
-		if json.Unmarshal([]byte(parentSess.MetadataJson), &m) == nil {
-			existingActivity, _ = m["activity_label"].(string)
-		}
+	if parentSess != nil && parentSess.Activity != nil {
+		existingActivity = parentSess.Activity.Label
 	}
 	a.mu.Unlock()
 
@@ -359,7 +356,7 @@ func (a *Adapter) handleSubagentHookEvent(parentConvID, eventName string) {
 			label = "等待子代理执行..."
 		}
 		if parentSess != nil {
-			a.publishActivityState(parentSID, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, label, -1)
+			a.publishActivityState(parentSID, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, label, -1)
 		}
 		if parentTP != "" {
 			a.ensureActiveWatch(parentSID, parentTP, false, watchKeepAliveWindow)
@@ -403,43 +400,43 @@ func (a *Adapter) handleHookEvent(r *http.Request, eventName string, p *HookPayl
 
 	switch strings.ToLower(eventName) {
 	case "sessionstart", "session_start":
-		a.publishActivityState(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "会话已启动", -1)
+		a.publishActivityState(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "会话已启动", -1)
 		return HookDecisionResponse{}
 
 	case "preinvocation", "pre_invocation":
-		a.publishActivityState(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "正在思考...", -1)
+		a.publishActivityState(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "正在思考...", -1)
 		return HookDecisionResponse{}
 
 	case "pretooluse", "pre_tool_use":
 		return a.handlePreToolUse(r, sess, p)
 
 	case "posttooluse", "post_tool_use":
-		if a.cfg.EnableGitDiff && sess.WorkspaceRoot != "" {
-			a.publishGitDiff(r.Context(), sess.SessionId, sess.WorkspaceRoot)
+		if a.cfg.EnableGitDiff && sess.GetProject().GetWorkspaceRoot() != "" {
+			a.publishGitDiff(r.Context(), sess.SessionId, sess.GetProject().GetWorkspaceRoot())
 		}
 		return HookDecisionResponse{}
 
 	case "stop":
 		if !p.FullyIdle {
-			a.publishActivityState(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "等待后台任务/子代理...", -1)
+			a.publishActivityState(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "等待后台任务/子代理...", -1)
 			return HookDecisionResponse{}
 		}
 		if tp != "" {
 			a.syncTranscript(sess.SessionId, tp)
 		}
 		if a.sink != nil {
-			_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+			_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 				SchemaVersion: 1,
 				SessionId:     sess.SessionId,
 				TsMs:          time.Now().UnixMilli(),
-				Payload: &conduitv1.SessionEvent_TurnCompleted{
-					TurnCompleted: &conduitv1.TurnCompletedEvent{
+				Payload: &conduitv2.SessionEvent_TurnCompleted{
+					TurnCompleted: &conduitv2.TurnCompletedEvent{
 						TerminationReason: p.TerminationReason,
 					},
 				},
 			})
 		}
-		a.publishActivityState(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_IDLE, "", 0)
+		a.publishActivityState(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_IDLE, "", 0)
 		return HookDecisionResponse{}
 
 	default:
@@ -447,7 +444,7 @@ func (a *Adapter) handleHookEvent(r *http.Request, eventName string, p *HookPayl
 	}
 }
 
-func classifyToolApproval(toolName, argsJSON string) (conduitv1.ApprovalKind, conduitv1.RiskLevel, string, string) {
+func classifyToolApproval(toolName, argsJSON string) (conduitv2.ApprovalKind, conduitv2.RiskLevel, string, string) {
 	lowerName := strings.ToLower(toolName)
 	var argsMap map[string]any
 	_ = json.Unmarshal([]byte(argsJSON), &argsMap)
@@ -469,25 +466,25 @@ func classifyToolApproval(toolName, argsJSON string) (conduitv1.ApprovalKind, co
 
 	switch {
 	case strings.Contains(lowerName, "command") || strings.Contains(lowerName, "shell") || strings.Contains(lowerName, "bash") || strings.Contains(lowerName, "exec"):
-		risk := conduitv1.RiskLevel_RISK_LEVEL_HIGH
+		risk := conduitv2.RiskLevel_RISK_LEVEL_HIGH
 		lowerCmd := strings.ToLower(cmdLine)
 		if strings.Contains(lowerCmd, "rm -rf") || strings.Contains(lowerCmd, "sudo") || strings.Contains(lowerCmd, "format") {
-			risk = conduitv1.RiskLevel_RISK_LEVEL_CRITICAL
+			risk = conduitv2.RiskLevel_RISK_LEVEL_CRITICAL
 		}
-		return conduitv1.ApprovalKind_APPROVAL_KIND_SHELL_EXEC, risk, cmdLine, filePath
+		return conduitv2.ApprovalKind_APPROVAL_KIND_SHELL_EXEC, risk, cmdLine, filePath
 
 	case strings.Contains(lowerName, "write") || strings.Contains(lowerName, "edit") || strings.Contains(lowerName, "delete") || strings.Contains(lowerName, "replace"):
-		return conduitv1.ApprovalKind_APPROVAL_KIND_FILE_WRITE, conduitv1.RiskLevel_RISK_LEVEL_MEDIUM, cmdLine, filePath
+		return conduitv2.ApprovalKind_APPROVAL_KIND_FILE_WRITE, conduitv2.RiskLevel_RISK_LEVEL_MEDIUM, cmdLine, filePath
 
 	case strings.Contains(lowerName, "mcp"):
-		return conduitv1.ApprovalKind_APPROVAL_KIND_MCP_TOOL, conduitv1.RiskLevel_RISK_LEVEL_MEDIUM, cmdLine, filePath
+		return conduitv2.ApprovalKind_APPROVAL_KIND_MCP_TOOL, conduitv2.RiskLevel_RISK_LEVEL_MEDIUM, cmdLine, filePath
 
 	default:
-		return conduitv1.ApprovalKind_APPROVAL_KIND_GENERIC_TOOL, conduitv1.RiskLevel_RISK_LEVEL_LOW, cmdLine, filePath
+		return conduitv2.ApprovalKind_APPROVAL_KIND_GENERIC_TOOL, conduitv2.RiskLevel_RISK_LEVEL_LOW, cmdLine, filePath
 	}
 }
 
-func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *HookPayload) HookDecisionResponse {
+func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv2.Session, p *HookPayload) HookDecisionResponse {
 	if a.sink == nil {
 		return HookDecisionResponse{Decision: "ask", Reason: "gateway sink not initialized"}
 	}
@@ -501,7 +498,7 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 	now := time.Now().UnixMilli()
 	expiresAt := now + a.cfg.ApprovalTimeout.Milliseconds()
 
-	waitCh := make(chan *conduitv1.Approval, 1)
+	waitCh := make(chan *conduitv2.Approval, 1)
 	a.mu.Lock()
 	a.pendingApprovals[approvalID] = waitCh
 	a.mu.Unlock()
@@ -511,7 +508,7 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 		a.mu.Unlock()
 	}()
 
-	appr := &conduitv1.Approval{
+	appr := &conduitv2.Approval{
 		ApprovalId:  approvalID,
 		SessionId:   sess.SessionId,
 		ToolCallId:  tc.effectiveID(),
@@ -523,14 +520,14 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 		CommandLine: cmdLine,
 		FilePath:    filePath,
 		DetailJson:  argsJSON,
-		AllowedActions: []conduitv1.ApprovalAction{
-			conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
-			conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION,
-			conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT,
-			conduitv1.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE,
-			conduitv1.ApprovalAction_APPROVAL_ACTION_DEFER_TO_DESKTOP,
+		AllowedActions: []conduitv2.ApprovalAction{
+			conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+			conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION,
+			conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT,
+			conduitv2.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE,
+			conduitv2.ApprovalAction_APPROVAL_ACTION_DEFER_TO_DESKTOP,
 		},
-		State:       conduitv1.ApprovalState_APPROVAL_STATE_PENDING,
+		State:       conduitv2.ApprovalState_APPROVAL_STATE_PENDING,
 		Version:     1,
 		CreatedAtMs: now,
 		ExpiresAtMs: expiresAt,
@@ -543,9 +540,12 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 	if m := a.metas[sess.SessionId]; m != nil {
 		m.statusPriority = statusPrioApproval
 	}
-	sess.Status = conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL
+	if sess.Activity == nil {
+		sess.Activity = &conduitv2.ActivityState{}
+	}
+	sess.Activity.Status = conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL
 	a.mu.Unlock()
-	_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "waiting for PreToolUse approval")
+	_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "waiting for PreToolUse approval")
 
 	timer := time.NewTimer(a.cfg.ApprovalTimeout)
 	defer timer.Stop()
@@ -555,14 +555,17 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 		if m := a.metas[sess.SessionId]; m != nil {
 			m.statusPriority = statusPrioSidecar
 		}
-		sess.Status = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+		if sess.Activity == nil {
+			sess.Activity = &conduitv2.ActivityState{}
+		}
+		sess.Activity.Status = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 		a.mu.Unlock()
 	}
 
 	select {
 	case resolved := <-waitCh:
 		releaseApprovalLock()
-		_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "approval resolved")
+		_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "approval resolved")
 		return mapApprovalToHookResponse(resolved)
 
 	case <-timer.C:
@@ -570,10 +573,10 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 		releaseApprovalLock()
 		_, _ = a.sink.ExpireApproval(
 			approvalID,
-			conduitv1.ApprovalState_APPROVAL_STATE_DEFERRED_TO_DESKTOP,
+			conduitv2.ApprovalState_APPROVAL_STATE_DEFERRED_TO_DESKTOP,
 			"Mobile approval timed out",
 		)
-		_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "approval deferred to desktop on timeout")
+		_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "approval deferred to desktop on timeout")
 		return HookDecisionResponse{
 			Decision: "ask",
 			Reason:   "Mobile approval timed out",
@@ -583,7 +586,7 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 		releaseApprovalLock()
 		_, _ = a.sink.ExpireApproval(
 			approvalID,
-			conduitv1.ApprovalState_APPROVAL_STATE_CANCELLED,
+			conduitv2.ApprovalState_APPROVAL_STATE_CANCELLED,
 			"Hook request cancelled",
 		)
 		return HookDecisionResponse{
@@ -593,26 +596,26 @@ func (a *Adapter) handlePreToolUse(r *http.Request, sess *conduitv1.Session, p *
 	}
 }
 
-func mapApprovalToHookResponse(a *conduitv1.Approval) HookDecisionResponse {
+func mapApprovalToHookResponse(a *conduitv2.Approval) HookDecisionResponse {
 	if a == nil {
 		return HookDecisionResponse{Decision: "ask", Reason: "missing approval state"}
 	}
 	switch a.State {
-	case conduitv1.ApprovalState_APPROVAL_STATE_APPROVED:
+	case conduitv2.ApprovalState_APPROVAL_STATE_APPROVED:
 		reason := a.ResolutionReason
 		if reason == "" {
 			reason = fmt.Sprintf("Approved on mobile by %s", a.ResolvedBy)
 		}
 		return HookDecisionResponse{Decision: "allow", Reason: reason}
 
-	case conduitv1.ApprovalState_APPROVAL_STATE_REJECTED:
+	case conduitv2.ApprovalState_APPROVAL_STATE_REJECTED:
 		reason := a.ResolutionReason
 		if reason == "" {
 			reason = fmt.Sprintf("Rejected on mobile by %s", a.ResolvedBy)
 		}
 		return HookDecisionResponse{Decision: "deny", Reason: reason}
 
-	case conduitv1.ApprovalState_APPROVAL_STATE_MODIFIED:
+	case conduitv2.ApprovalState_APPROVAL_STATE_MODIFIED:
 		reason := a.ResolutionReason
 		if reason == "" {
 			reason = fmt.Sprintf("Modified and approved on mobile by %s", a.ResolvedBy)

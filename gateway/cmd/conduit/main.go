@@ -26,7 +26,7 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/adapter/codex"
 	"github.com/conduit-dev/conduit/gateway/internal/adapter/mock"
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/conduit-dev/conduit/gateway/internal/transport"
 	qrcode "github.com/skip2/go-qrcode"
@@ -124,26 +124,26 @@ func normalizeLoopbackAddr(addr string) string {
 	return addr
 }
 
-func buildEndpoints(actualAddr, extraURL string) []*conduitv1.HostEndpoint {
+func buildEndpoints(actualAddr, extraURL string) []*conduitv2.HostEndpoint {
 	loopbackURL := fmt.Sprintf("ws://%s/ws", normalizeLoopbackAddr(actualAddr))
 	extraURL = strings.TrimSpace(extraURL)
 	if extraURL != "" {
-		return []*conduitv1.HostEndpoint{
+		return []*conduitv2.HostEndpoint{
 			{
-				Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LAN,
+				Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LAN,
 				Url:      extraURL,
 				Priority: 10,
 			},
 			{
-				Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+				Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
 				Url:      loopbackURL,
 				Priority: 20,
 			},
 		}
 	}
-	return []*conduitv1.HostEndpoint{
+	return []*conduitv2.HostEndpoint{
 		{
-			Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+			Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
 			Url:      loopbackURL,
 			Priority: 10,
 		},
@@ -213,6 +213,8 @@ func runServe(args []string) error {
 	defer stop()
 
 	gw := core.NewGateway(st, hostID, core.DefaultDeltaBatchWindow)
+	defer gw.Close()
+	cleanupLeftoverBinaries()
 	enabled := parseAdapterSet(*adaptersFlag)
 
 	var enabledNames []string
@@ -353,7 +355,24 @@ func runServe(args []string) error {
 
 	<-ctx.Done()
 	fmt.Println("\nShutting down Conduit Gateway...")
+	_ = gw.Close()
 	return nil
+}
+
+// cleanupLeftoverBinaries removes any stale conduit.old*.exe files next to the running binary.
+func cleanupLeftoverBinaries() {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return
+	}
+	dir := filepath.Dir(exe)
+	matches, err := filepath.Glob(filepath.Join(dir, "conduit.old*.exe"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
 }
 
 func runPair(args []string) error {
@@ -457,7 +476,7 @@ func runPair(args []string) error {
 		}
 		gw := core.NewGateway(st, hid, core.DefaultDeltaBatchWindow)
 		gw.SetEndpoints(buildEndpoints(*addr, *extraURL))
-		var ticket *conduitv1.PairingTicket
+		var ticket *conduitv2.PairingTicket
 		uri, ticket, err = gw.CreatePairingTicket(*ttl)
 		if err != nil {
 			return err

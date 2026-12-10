@@ -2,8 +2,6 @@ package core
 
 import (
 	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -23,20 +21,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
-	"github.com/conduit-dev/conduit/gateway/internal/store"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 )
 
 var fileURLPattern = regexp.MustCompile(`file://[^\s)\]"'<>]+`)
 
 const (
-	FileExtensionNamespace       = "conduit.file"
-	FileExtensionNamespaceV1     = "conduit.file.v1"
-	MaxInlineTextPreviewBytes    = 512 * 1024 // 512 KiB
-	DefaultStreamingBlobChunk    = 256 * 1024 // 256 KiB
-	MaxStreamingBlobChunk        = 256 * 1024 // 256 KiB
-	FileBlobTTL                  = 30 * time.Minute
+	MaxInlineTextPreviewBytes = 512 * 1024 // 512 KiB
+	DefaultStreamingBlobChunk = 256 * 1024 // 256 KiB
+	MaxStreamingBlobChunk     = 256 * 1024 // 256 KiB
+	FileBlobTTL               = 30 * time.Minute
 )
 
 type fileBlobEntry struct {
@@ -45,29 +40,6 @@ type fileBlobEntry struct {
 	mimeType  string
 	sessionID string
 	expiresAt time.Time
-}
-
-func (g *Gateway) SetBrainRoot(dir string) {
-	g.fileBlobMu.Lock()
-	g.brainRootOverride = dir
-	g.fileBlobMu.Unlock()
-}
-
-func (g *Gateway) antigravityBrainRoot() string {
-	g.fileBlobMu.Lock()
-	override := g.brainRootOverride
-	g.fileBlobMu.Unlock()
-	if override != "" {
-		return override
-	}
-	if env := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DATA_DIR")); env != "" {
-		return filepath.Join(env, "brain")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".gemini", "antigravity", "brain")
 }
 
 func (g *Gateway) registerFileBlob(sessionID, absPath, mimeType string) string {
@@ -106,7 +78,6 @@ func (g *Gateway) lookupDiskBlob(blobID string) (path, mimeType string, ok bool)
 	if ok {
 		return path, mimeType, true
 	}
-	// Also allow streaming download of uploaded inbox files indexed in blob_files.
 	if rec, err := g.store.GetBlobFile(blobID); err == nil && rec != nil && rec.FilePath != "" {
 		return rec.FilePath, rec.MimeType, true
 	}
@@ -128,7 +99,6 @@ func cleanRequestedFilePath(raw string) string {
 			if unesc, err := url.PathUnescape(p); err == nil {
 				p = unesc
 			}
-			// On Windows file:///D:/foo parses u.Path as "/D:/foo" -> strip leading "/".
 			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
 				p = p[1:]
 			}
@@ -195,8 +165,6 @@ func isBlockedDirectory(absPath string) bool {
 			return true
 		}
 	}
-	// Also block any path segment explicitly named .ssh/.aws/.gnupg/.kube/.docker
-	// (e.g. inside test temp dirs or non-default home layouts).
 	norm := strings.ToLower(filepath.ToSlash(p))
 	for _, seg := range []string{"/.ssh/", "/.aws/", "/.gnupg/", "/.kube/", "/.docker/", "/.config/gh/"} {
 		if strings.Contains(norm, seg) {
@@ -307,7 +275,7 @@ func detectFileMimeAndKind(absPath string, sample []byte) (mimeType string, isTe
 	return m, false, false
 }
 
-func (g *Gateway) allowedFileRootsForSession(sess *conduitv1.Session) []string {
+func (g *Gateway) allowedFileRootsForSession(sess *conduitv2.Session) []string {
 	var roots []string
 	seen := make(map[string]bool)
 	addRoot := func(dir string, allowBroad bool) {
@@ -337,28 +305,33 @@ func (g *Gateway) allowedFileRootsForSession(sess *conduitv1.Session) []string {
 		roots = append(roots, cand)
 	}
 
-	// Tier 1: current session workspace, session brain artifacts, and Conduit inbox.
-	if sess != nil {
-		addRoot(sess.WorkspaceRoot, false)
-		convID := strings.TrimSpace(sess.NativeId)
-		if convID == "" && strings.HasPrefix(sess.SessionId, "agy:") {
-			convID = strings.TrimPrefix(sess.SessionId, "agy:")
+	g.adaptersMu.RLock()
+	adps := make([]adapter.AgentAdapter, 0, len(g.adapters))
+	var sessAdapter adapter.AgentAdapter
+	for id, a := range g.adapters {
+		adps = append(adps, a)
+		if sess != nil && id == sess.AgentId {
+			sessAdapter = a
 		}
-		if convID != "" {
-			if brainRoot := g.antigravityBrainRoot(); brainRoot != "" {
-				addRoot(filepath.Join(brainRoot, convID), true)
+	}
+	g.adaptersMu.RUnlock()
+
+	// Tier 1: current session workspace, adapter-declared AuthorizedRoots (e.g. brain/<convID>), and Conduit inbox.
+	if sess != nil {
+		if sess.Project != nil {
+			addRoot(sess.Project.WorkspaceRoot, false)
+		}
+		if sessAdapter != nil {
+			if arp, ok := sessAdapter.(adapter.AuthorizedRootsProvider); ok {
+				for _, r := range arp.AuthorizedRoots(sess.SessionId) {
+					addRoot(r, true)
+				}
 			}
 		}
 	}
 	addRoot(g.inboxDir(), true)
 
 	// Tier 2: all registered project workspace roots from adapters + existing sessions.
-	g.adaptersMu.RLock()
-	adps := make([]adapter.AgentAdapter, 0, len(g.adapters))
-	for _, a := range g.adapters {
-		adps = append(adps, a)
-	}
-	g.adaptersMu.RUnlock()
 	for _, a := range adps {
 		if wrp, ok := a.(adapter.WorkspaceRootsProvider); ok {
 			for _, r := range wrp.ListWorkspaceRoots() {
@@ -368,8 +341,8 @@ func (g *Gateway) allowedFileRootsForSession(sess *conduitv1.Session) []string {
 	}
 	if allSess, err := g.store.ListSessions(true, "", 0, 0); err == nil {
 		for _, s := range allSess {
-			if s != nil && s.WorkspaceRoot != "" {
-				addRoot(s.WorkspaceRoot, false)
+			if s != nil && s.Project != nil && s.Project.WorkspaceRoot != "" {
+				addRoot(s.Project.WorkspaceRoot, false)
 			}
 		}
 	}
@@ -379,7 +352,7 @@ func (g *Gateway) allowedFileRootsForSession(sess *conduitv1.Session) []string {
 // isExplicitlyReferencedInSession checks Tier 3: whether resolvedPath was explicitly
 // referenced by a non-user (assistant/tool/artifact/diff) item in sess.SessionId.
 // Matches ONLY the exact file path, never its parent directory.
-func (g *Gateway) isExplicitlyReferencedInSession(sess *conduitv1.Session, resolvedPath string) bool {
+func (g *Gateway) isExplicitlyReferencedInSession(sess *conduitv2.Session, resolvedPath string) bool {
 	if sess == nil || sess.SessionId == "" || resolvedPath == "" {
 		return false
 	}
@@ -406,8 +379,8 @@ func (g *Gateway) isExplicitlyReferencedInSession(sess *conduitv1.Session, resol
 		}
 		return pathsEqual(candResolved, resolvedPath)
 	}
-	checkItem := func(it *conduitv1.Item) bool {
-		if it == nil || it.Kind == conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE {
+	checkItem := func(it *conduitv2.Item) bool {
+		if it == nil || it.Kind == conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE {
 			return false
 		}
 		if it.Text != "" {
@@ -424,6 +397,11 @@ func (g *Gateway) isExplicitlyReferencedInSession(sess *conduitv1.Session, resol
 		}
 		if it.FileDiff != nil && it.FileDiff.FilePath != "" {
 			if matchCandidate(it.FileDiff.FilePath) {
+				return true
+			}
+		}
+		for _, att := range it.Attachments {
+			if att != nil && att.FilePath != "" && matchCandidate(att.FilePath) {
 				return true
 			}
 		}
@@ -445,34 +423,34 @@ func (g *Gateway) isExplicitlyReferencedInSession(sess *conduitv1.Session, resol
 	return false
 }
 
-func (g *Gateway) resolveAndAuthorizeFile(cmdID string, sess *conduitv1.Session, rawPath string) (string, os.FileInfo, *conduitv1.CommandResult) {
+func (g *Gateway) resolveAndAuthorizeFile(cmdID string, sess *conduitv2.Session, rawPath string) (string, os.FileInfo, *conduitv2.CommandResult) {
 	cleaned := cleanRequestedFilePath(rawPath)
 	if cleaned == "" {
-		return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "empty file path")
+		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "empty file path")
 	}
-	if !filepath.IsAbs(cleaned) && sess != nil && sess.WorkspaceRoot != "" {
-		cleaned = filepath.Join(sess.WorkspaceRoot, cleaned)
+	if !filepath.IsAbs(cleaned) && sess != nil && sess.Project != nil && sess.Project.WorkspaceRoot != "" {
+		cleaned = filepath.Join(sess.Project.WorkspaceRoot, cleaned)
 	}
 
 	resolved, err := resolveRealPath(cleaned)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_NOT_FOUND, "file not found")
+			return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, "file not found")
 		}
-		return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("invalid file path: %v", err))
+		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("invalid file path: %v", err))
 	}
 
 	info, err := os.Stat(resolved)
 	if err != nil {
-		return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_NOT_FOUND, "file not accessible")
+		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, "file not accessible")
 	}
 	if info.IsDir() {
-		return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "path is a directory")
+		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "path is a directory")
 	}
 
 	// Hard-deny layer FIRST (cannot be bypassed by any whitelist tier).
 	if isBlockedDirectory(resolved) || isSensitiveFilename(resolved) {
-		return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN, "access denied: sensitive file or system directory blocked by security policy")
+		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN, "access denied: sensitive file or system directory blocked by security policy")
 	}
 
 	// Tier 1 + Tier 2 root whitelist check.
@@ -488,7 +466,7 @@ func (g *Gateway) resolveAndAuthorizeFile(cmdID string, sess *conduitv1.Session,
 		allowed = g.isExplicitlyReferencedInSession(sess, resolved)
 	}
 	if !allowed {
-		return "", nil, errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN, "access denied: file is outside allowed session workspace/artifacts/inbox roots")
+		return "", nil, errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN, "access denied: file is outside allowed session workspace/artifacts/inbox roots")
 	}
 	return resolved, info, nil
 }
@@ -559,118 +537,22 @@ func downscaleImageBilinear(src image.Image, maxDim int) image.Image {
 	return dst
 }
 
-func (g *Gateway) handleFileThumbnail(cmdID string, sess *conduitv1.Session, req *conduitv1.InvokeExtensionRequest) *conduitv1.CommandResult {
-	var body struct {
-		Path   string `json:"path"`
-		MaxDim int    `json:"max_dim"`
+func (g *Gateway) handlePrepareFileAccess(cmdID string, req *conduitv2.PrepareFileAccessRequest) *conduitv2.CommandResult {
+	if req == nil || strings.TrimSpace(req.Path) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing path")
 	}
-	if err := json.Unmarshal([]byte(req.PayloadJson), &body); err != nil || strings.TrimSpace(body.Path) == "" {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing path in payload_json")
-	}
-	maxDim := body.MaxDim
-	if maxDim <= 0 {
-		maxDim = 360
-	}
-	if maxDim < 64 {
-		maxDim = 64
-	}
-	if maxDim > 720 {
-		maxDim = 720
-	}
-
-	resolved, info, errRes := g.resolveAndAuthorizeFile(cmdID, sess, body.Path)
-	if errRes != nil {
-		return errRes
-	}
-	mimeType, _, isImage := detectFileMimeAndKind(resolved, nil)
-	if !isImage {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "file is not a supported image type")
-	}
-
-	f, err := os.Open(resolved)
-	if err != nil {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
-	}
-	img, _, decErr := image.Decode(f)
-	_ = f.Close()
-
-	if decErr == nil && img != nil {
-		scaled := downscaleImageBilinear(img, maxDim)
-		var outBuf bytes.Buffer
-		if encErr := jpeg.Encode(&outBuf, scaled, &jpeg.Options{Quality: 78}); encErr == nil {
-			sb := scaled.Bounds()
-			respBytes, _ := json.Marshal(map[string]any{
-				"ok":            true,
-				"mime_type":     "image/jpeg",
-				"thumbnail_b64": base64.StdEncoding.EncodeToString(outBuf.Bytes()),
-				"width":         sb.Dx(),
-				"height":        sb.Dy(),
-			})
-			return &conduitv1.CommandResult{
-				CmdId: cmdID,
-				Ok:    true,
-				Body: &conduitv1.CommandResult_InvokeExtension{
-					InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: string(respBytes)},
-				},
-			}
+	var sess *conduitv2.Session
+	if req.SessionId != "" {
+		if s, err := g.store.GetSession(req.SessionId); err == nil {
+			sess = s
 		}
 	}
 
-	// Fallback for formats not decoded by Go stdlib (e.g. WebP):
-	// <= 256 KiB inline base64; larger falls back to streaming blob_id.
-	if info.Size() <= 256*1024 {
-		if raw, err := os.ReadFile(resolved); err == nil {
-			respBytes, _ := json.Marshal(map[string]any{
-				"ok":            true,
-				"mime_type":     mimeType,
-				"thumbnail_b64": base64.StdEncoding.EncodeToString(raw),
-			})
-			return &conduitv1.CommandResult{
-				CmdId: cmdID,
-				Ok:    true,
-				Body: &conduitv1.CommandResult_InvokeExtension{
-					InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: string(respBytes)},
-				},
-			}
-		}
-	}
-	blobID := g.registerFileBlob(sess.GetSessionId(), resolved, mimeType)
-	respBytes, _ := json.Marshal(map[string]any{
-		"ok":        true,
-		"mime_type": mimeType,
-		"blob_id":   blobID,
-	})
-	return &conduitv1.CommandResult{
-		CmdId: cmdID,
-		Ok:    true,
-		Body: &conduitv1.CommandResult_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: string(respBytes)},
-		},
-	}
-}
-
-func (g *Gateway) handleFileExtension(cmdID string, sess *conduitv1.Session, req *conduitv1.InvokeExtensionRequest) *conduitv1.CommandResult {
-	switch strings.ToLower(strings.TrimSpace(req.Method)) {
-	case "thumbnail":
-		return g.handleFileThumbnail(cmdID, sess, req)
-	case "prepare":
-		// handled below
-	default:
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unknown conduit.file method %q", req.Method))
-	}
-	var body struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal([]byte(req.PayloadJson), &body); err != nil || strings.TrimSpace(body.Path) == "" {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing path in payload_json")
-	}
-
-	resolved, info, errRes := g.resolveAndAuthorizeFile(cmdID, sess, body.Path)
+	resolved, info, errRes := g.resolveAndAuthorizeFile(cmdID, sess, req.Path)
 	if errRes != nil {
 		return errRes
 	}
 
-	// Read small probe sample (8 KiB) for text/binary detection without loading large files into RAM.
 	var sample []byte
 	if f, err := os.Open(resolved); err == nil {
 		sample, _ = io.ReadAll(io.LimitReader(f, 8192))
@@ -692,44 +574,126 @@ func (g *Gateway) handleFileExtension(cmdID string, sess *conduitv1.Session, req
 
 	blobID := g.registerFileBlob(sess.GetSessionId(), resolved, mimeType)
 
-	respMap := map[string]any{
-		"ok":            true,
-		"name":          filepath.Base(resolved),
-		"resolved_path": resolved,
-		"size_bytes":    size,
-		"mime_type":     mimeType,
-		"is_text":       isText,
-		"can_preview":   canPreview,
-		"blob_id":       blobID,
-	}
-	if previewText != "" {
-		respMap["preview_text"] = previewText
-	}
-	payloadBytes, _ := json.Marshal(respMap)
-	return &conduitv1.CommandResult{
+	return &conduitv2.CommandResult{
 		CmdId: cmdID,
 		Ok:    true,
-		Body: &conduitv1.CommandResult_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionResponse{
-				PayloadJson: string(payloadBytes),
+		Body: &conduitv2.CommandResult_PrepareFileAccess{
+			PrepareFileAccess: &conduitv2.PrepareFileAccessResponse{
+				Name:         filepath.Base(resolved),
+				ResolvedPath: resolved,
+				SizeBytes:    size,
+				MimeType:     mimeType,
+				IsText:       isText,
+				IsImage:      isImage,
+				CanPreview:   canPreview,
+				BlobId:       blobID,
+				PreviewText:  previewText,
 			},
 		},
 	}
 }
 
-func (g *Gateway) handleFetchDiskBlob(cmdID string, req *conduitv1.FetchBlobRequest, diskPath, mimeType string) *conduitv1.CommandResult {
+func (g *Gateway) handleGetImageThumbnail(cmdID string, req *conduitv2.GetImageThumbnailRequest) *conduitv2.CommandResult {
+	if req == nil || strings.TrimSpace(req.Path) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing path")
+	}
+	var sess *conduitv2.Session
+	if req.SessionId != "" {
+		if s, err := g.store.GetSession(req.SessionId); err == nil {
+			sess = s
+		}
+	}
+
+	maxDim := int(req.MaxDim)
+	if maxDim <= 0 {
+		maxDim = 360
+	}
+	if maxDim < 64 {
+		maxDim = 64
+	}
+	if maxDim > 720 {
+		maxDim = 720
+	}
+
+	resolved, info, errRes := g.resolveAndAuthorizeFile(cmdID, sess, req.Path)
+	if errRes != nil {
+		return errRes
+	}
+	mimeType, _, isImage := detectFileMimeAndKind(resolved, nil)
+	if !isImage {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "file is not a supported image type")
+	}
+
+	f, err := os.Open(resolved)
+	if err != nil {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+	}
+	img, _, decErr := image.Decode(f)
+	_ = f.Close()
+
+	if decErr == nil && img != nil {
+		scaled := downscaleImageBilinear(img, maxDim)
+		var outBuf bytes.Buffer
+		if encErr := jpeg.Encode(&outBuf, scaled, &jpeg.Options{Quality: 78}); encErr == nil {
+			sb := scaled.Bounds()
+			return &conduitv2.CommandResult{
+				CmdId: cmdID,
+				Ok:    true,
+				Body: &conduitv2.CommandResult_GetImageThumbnail{
+					GetImageThumbnail: &conduitv2.GetImageThumbnailResponse{
+						MimeType:      "image/jpeg",
+						ThumbnailData: outBuf.Bytes(),
+						Width:         int32(sb.Dx()),
+						Height:        int32(sb.Dy()),
+					},
+				},
+			}
+		}
+	}
+
+	// Fallback for formats not decoded by Go stdlib (e.g. WebP):
+	// <= 256 KiB returned directly as raw binary bytes; larger falls back to streaming blob_id.
+	if info.Size() <= 256*1024 {
+		if raw, err := os.ReadFile(resolved); err == nil {
+			return &conduitv2.CommandResult{
+				CmdId: cmdID,
+				Ok:    true,
+				Body: &conduitv2.CommandResult_GetImageThumbnail{
+					GetImageThumbnail: &conduitv2.GetImageThumbnailResponse{
+						MimeType:      mimeType,
+						ThumbnailData: raw,
+					},
+				},
+			}
+		}
+	}
+
+	blobID := g.registerFileBlob(sess.GetSessionId(), resolved, mimeType)
+	return &conduitv2.CommandResult{
+		CmdId: cmdID,
+		Ok:    true,
+		Body: &conduitv2.CommandResult_GetImageThumbnail{
+			GetImageThumbnail: &conduitv2.GetImageThumbnailResponse{
+				MimeType:       mimeType,
+				FallbackBlobId: blobID,
+			},
+		},
+	}
+}
+
+func (g *Gateway) handleFetchDiskBlob(cmdID string, req *conduitv2.FetchBlobRequest, diskPath, mimeType string) *conduitv2.CommandResult {
 	f, err := os.Open(diskPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_NOT_FOUND, "blob file not found on disk")
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, "blob file not found on disk")
 		}
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 	}
 	total := uint64(info.Size())
 	offset := req.Offset
@@ -751,20 +715,20 @@ func (g *Gateway) handleFetchDiskBlob(cmdID string, req *conduitv1.FetchBlobRequ
 	buf := make([]byte, toRead)
 	if toRead > 0 {
 		if _, err := f.Seek(int64(offset), io.SeekStart); err != nil {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 		}
 		n, rErr := io.ReadFull(f, buf)
 		if rErr != nil && !errors.Is(rErr, io.EOF) && !errors.Is(rErr, io.ErrUnexpectedEOF) {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, rErr.Error())
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, rErr.Error())
 		}
 		buf = buf[:n]
 	}
 	nextOffset := offset + uint64(len(buf))
-	return &conduitv1.CommandResult{
+	return &conduitv2.CommandResult{
 		CmdId: cmdID,
 		Ok:    true,
-		Body: &conduitv1.CommandResult_FetchBlob{
-			FetchBlob: &conduitv1.FetchBlobResponse{
+		Body: &conduitv2.CommandResult_FetchBlob{
+			FetchBlob: &conduitv2.FetchBlobResponse{
 				BlobId:     req.BlobId,
 				MimeType:   mimeType,
 				Data:       buf,
@@ -775,6 +739,3 @@ func (g *Gateway) handleFetchDiskBlob(cmdID string, req *conduitv1.FetchBlobRequ
 		},
 	}
 }
-
-// Compile-time guard that store.ErrNotFound is imported cleanly if needed.
-var _ = store.ErrNotFound

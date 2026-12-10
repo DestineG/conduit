@@ -2,8 +2,6 @@ package core_test
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,9 +12,8 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
-	"google.golang.org/protobuf/proto"
 )
 
 type stubUsageQueueAdapter struct {
@@ -24,13 +21,13 @@ type stubUsageQueueAdapter struct {
 	records       []adapter.UsageRecord
 	mu            sync.Mutex
 	sentTurns     []string
-	sentSettings  [][]*conduitv1.SettingValue
+	sentSettings  [][]*conduitv2.SettingValue
 	failSend      bool
 	sink          adapter.EventSink
 }
 
-func (a *stubUsageQueueAdapter) Info() *conduitv1.AgentInfo {
-	return &conduitv1.AgentInfo{
+func (a *stubUsageQueueAdapter) Info() *conduitv2.AgentInfo {
+	return &conduitv2.AgentInfo{
 		AgentId:     a.id,
 		DisplayName: a.id,
 		Available:   true,
@@ -40,13 +37,13 @@ func (a *stubUsageQueueAdapter) Init(ctx context.Context, sink adapter.EventSink
 	a.sink = sink
 	return nil
 }
-func (a *stubUsageQueueAdapter) ListSessions(ctx context.Context) ([]*conduitv1.Session, error) {
+func (a *stubUsageQueueAdapter) ListSessions(ctx context.Context) ([]*conduitv2.Session, error) {
 	return nil, nil
 }
-func (a *stubUsageQueueAdapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessionRequest) (*conduitv1.Session, error) {
+func (a *stubUsageQueueAdapter) CreateSession(ctx context.Context, req *conduitv2.CreateSessionRequest) (*conduitv2.Session, error) {
 	return nil, nil
 }
-func (a *stubUsageQueueAdapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1.SendTurnRequest) (string, error) {
+func (a *stubUsageQueueAdapter) SendTurn(ctx context.Context, sessionID string, req *conduitv2.SendTurnRequest) (string, error) {
 	a.mu.Lock()
 	if a.failSend {
 		a.mu.Unlock()
@@ -56,14 +53,14 @@ func (a *stubUsageQueueAdapter) SendTurn(ctx context.Context, sessionID string, 
 	a.sentSettings = append(a.sentSettings, req.SettingOverrides)
 	a.mu.Unlock()
 	if a.sink != nil {
-		_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "stub turn")
+		_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "stub turn")
 	}
 	return "turn-1", nil
 }
 func (a *stubUsageQueueAdapter) CancelTurn(ctx context.Context, sessionID, turnID, reason string) (bool, string, error) {
 	return true, "", nil
 }
-func (a *stubUsageQueueAdapter) OnApprovalResolved(ctx context.Context, approval *conduitv1.Approval) error {
+func (a *stubUsageQueueAdapter) OnApprovalResolved(ctx context.Context, approval *conduitv2.Approval) error {
 	return nil
 }
 func (a *stubUsageQueueAdapter) InvokeExtension(ctx context.Context, sessionID, namespace, method, payloadJSON string) (string, error) {
@@ -102,10 +99,10 @@ func TestGetUsageStatsCrossAdapterAggregation(t *testing.T) {
 	_ = gw.RegisterAdapter(ctx, a1)
 	_ = gw.RegisterAdapter(ctx, a2)
 
-	res := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	res := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "us-1",
-		Body: &conduitv1.Command_GetUsageStats{
-			GetUsageStats: &conduitv1.GetUsageStatsRequest{Range: "today"},
+		Body: &conduitv2.Command_GetUsageStats{
+			GetUsageStats: &conduitv2.GetUsageStatsRequest{Range: "today"},
 		},
 	})
 	if !res.GetOk() {
@@ -121,10 +118,10 @@ func TestGetUsageStatsCrossAdapterAggregation(t *testing.T) {
 	}
 
 	// Filter by agent_id = codex
-	res2 := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	res2 := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "us-2",
-		Body: &conduitv1.Command_GetUsageStats{
-			GetUsageStats: &conduitv1.GetUsageStatsRequest{Range: "7d", AgentIdFilter: "codex"},
+		Body: &conduitv2.Command_GetUsageStats{
+			GetUsageStats: &conduitv2.GetUsageStatsRequest{Range: "7d", AgentIdFilter: "codex"},
 		},
 	})
 	rep2 := res2.GetGetUsageStats().GetReport()
@@ -142,10 +139,10 @@ func TestUploadBlobChunkMultiChunkAndPathSanitization(t *testing.T) {
 	gw.SetInboxDir(inbox)
 
 	ctx := context.Background()
-	r1 := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	r1 := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "up-1",
-		Body: &conduitv1.Command_UploadBlobChunk{
-			UploadBlobChunk: &conduitv1.UploadBlobChunkRequest{
+		Body: &conduitv2.Command_UploadBlobChunk{
+			UploadBlobChunk: &conduitv2.UploadBlobChunkRequest{
 				UploadId:       "u-1",
 				SessionId:      "s-1",
 				Filename:       `..\..\evil:name.png`,
@@ -161,10 +158,10 @@ func TestUploadBlobChunkMultiChunkAndPathSanitization(t *testing.T) {
 		t.Fatalf("chunk 1 unexpected: %+v", r1)
 	}
 
-	r2 := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	r2 := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "up-2",
-		Body: &conduitv1.Command_UploadBlobChunk{
-			UploadBlobChunk: &conduitv1.UploadBlobChunkRequest{
+		Body: &conduitv2.Command_UploadBlobChunk{
+			UploadBlobChunk: &conduitv2.UploadBlobChunkRequest{
 				UploadId:       "u-1",
 				SessionId:      "s-1",
 				Filename:       `..\..\evil:name.png`,
@@ -179,14 +176,17 @@ func TestUploadBlobChunkMultiChunkAndPathSanitization(t *testing.T) {
 	if !r2.GetOk() || !r2.GetUploadBlobChunk().GetCompleted() || r2.GetUploadBlobChunk().GetBlobId() == "" {
 		t.Fatalf("chunk 2 unexpected: %+v", r2)
 	}
-	fp, fname, mime, err := gw.ResolveBlobFile(r2.GetUploadBlobChunk().GetBlobId())
+	att, err := gw.ResolveAttachmentRef(r2.GetUploadBlobChunk().GetBlobId())
 	if err != nil {
-		t.Fatalf("ResolveBlobFile: %v", err)
+		t.Fatalf("ResolveAttachmentRef: %v", err)
 	}
-	if fname != "evil_name.png" || mime != "image/png" || !strings.HasPrefix(fp, inbox) {
-		t.Fatalf("unexpected sanitized file: fp=%q fname=%q mime=%q", fp, fname, mime)
+	if att.Filename != "evil_name.png" || att.MimeType != "image/png" || !strings.HasPrefix(att.FilePath, inbox) {
+		t.Fatalf("unexpected sanitized file: %+v", att)
 	}
-	raw, err := os.ReadFile(fp)
+	if r2.GetUploadBlobChunk().GetAttachment() == nil || r2.GetUploadBlobChunk().GetAttachment().GetBlobId() != r2.GetUploadBlobChunk().GetBlobId() {
+		t.Fatalf("expected AttachmentRef in UploadBlobChunkResponse, got %+v", r2.GetUploadBlobChunk())
+	}
+	raw, err := os.ReadFile(att.FilePath)
 	if err != nil || string(raw) != "1234567890" {
 		t.Fatalf("unexpected disk content: %q err=%v", string(raw), err)
 	}
@@ -197,20 +197,20 @@ func TestMessageQueueEnqueueAutoDequeueAndErrorPause(t *testing.T) {
 	defer st.Close()
 	hostID, _ := st.GetOrCreateHostIdentity("h")
 	gw := core.NewGateway(st, hostID, 10*time.Millisecond)
+	defer gw.Close()
 	gw.SetQueueDebounce(40 * time.Millisecond)
 
 	adp := &stubUsageQueueAdapter{id: "stub"}
 	ctx := context.Background()
 	_ = gw.RegisterAdapter(ctx, adp)
-	_ = gw.UpsertSession(&conduitv1.Session{
+	_ = gw.UpsertSession(&conduitv2.Session{
 		SessionId:    "stub:s1",
 		AgentId:      "stub",
 		Title:        "Queue Test",
-		Status:       conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
-		Capabilities: &conduitv1.Capabilities{SendMessage: true},
+		Activity:     &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_RUNNING},
+		Capabilities: &conduitv2.Capabilities{SendMessage: true, MessageQueue: true},
 	})
 
-	// Enqueue 2 messages while RUNNING (first with attachment + model/setting overrides) and verify DTO symmetry + strictly increasing queue_version.
 	_ = st.PutBlobFile(&store.BlobFileRecord{
 		BlobID:    "blob_q1",
 		SessionID: "stub:s1",
@@ -220,82 +220,60 @@ func TestMessageQueueEnqueueAutoDequeueAndErrorPause(t *testing.T) {
 		SizeBytes: 1234,
 		SHA256Hex: "deadbeef",
 	})
-	msRaw, _ := proto.Marshal(&conduitv1.ModelSelection{ModelId: "gemini-4-neon", ReasoningEffort: "high"})
-	msB64 := base64.StdEncoding.EncodeToString(msRaw)
-	svRaw, _ := proto.Marshal(&conduitv1.SettingValue{Key: "permission.sandbox", Value: "workspace-write"})
-	svB64 := base64.StdEncoding.EncodeToString(svRaw)
 	var prevVer uint64
 	for i, msg := range []string{"first queued", "second queued"} {
-		bodyMap := map[string]any{"prompt": msg}
-		if i == 0 {
-			bodyMap["attachment_blob_ids"] = []string{"blob_q1"}
-			bodyMap["model_override_pb_b64"] = msB64
-			bodyMap["setting_overrides_pb_b64"] = []string{svB64}
+		enqReq := &conduitv2.EnqueueTurnRequest{
+			SessionId: "stub:s1",
+			Prompt:    msg,
 		}
-		payload, _ := json.Marshal(bodyMap)
-		res := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+		if i == 0 {
+			enqReq.AttachmentBlobIds = []string{"blob_q1"}
+			enqReq.ModelOverride = &conduitv2.ModelSelection{ModelId: "gemini-4-neon", ReasoningEffort: "high"}
+			enqReq.SettingOverrides = []*conduitv2.SettingValue{{Key: "permission.sandbox", Value: "workspace-write"}}
+		}
+		res := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 			CmdId: "enq-" + msg,
-			Body: &conduitv1.Command_InvokeExtension{
-				InvokeExtension: &conduitv1.InvokeExtensionRequest{
-					SessionId:   "stub:s1",
-					Namespace:   adapter.QueueExtensionNamespace,
-					Method:      "enqueue",
-					PayloadJson: string(payload),
-				},
-			},
+			Body:  &conduitv2.Command_EnqueueTurn{EnqueueTurn: enqReq},
 		})
 		if !res.GetOk() {
 			t.Fatalf("enqueue %q failed: %+v", msg, res.GetError())
 		}
-		var body struct {
-			QueueVersion uint64 `json:"queue_version"`
-			Items        []struct {
-				Attachments []struct {
-					BlobID   string `json:"blob_id"`
-					Filename string `json:"filename"`
-					MimeType string `json:"mime_type"`
-				} `json:"attachments"`
-				ModelOverridePbB64    string   `json:"model_override_pb_b64"`
-				SettingOverridesPbB64 []string `json:"setting_overrides_pb_b64"`
-			} `json:"items"`
-		}
-		_ = json.Unmarshal([]byte(res.GetInvokeExtension().GetPayloadJson()), &body)
-		if body.QueueVersion <= prevVer {
-			t.Fatalf("expected strictly increasing queue_version, got %d <= %d", body.QueueVersion, prevVer)
+		qs := res.GetEnqueueTurn().GetQueue()
+		if qs.GetQueueVersion() <= prevVer {
+			t.Fatalf("expected strictly increasing queue_version, got %d <= %d", qs.GetQueueVersion(), prevVer)
 		}
 		if i == 0 {
-			if len(body.Items) != 1 || len(body.Items[0].Attachments) != 1 ||
-				body.Items[0].Attachments[0].Filename != "shot.png" ||
-				body.Items[0].ModelOverridePbB64 != msB64 ||
-				len(body.Items[0].SettingOverridesPbB64) != 1 ||
-				body.Items[0].SettingOverridesPbB64[0] != svB64 {
-				t.Fatalf("expected symmetric attachment & override metadata in queue DTO, got %+v", body.Items)
+			if len(qs.Items) != 1 || len(qs.Items[0].Attachments) != 1 ||
+				qs.Items[0].Attachments[0].Filename != "shot.png" ||
+				qs.Items[0].ModelOverride.GetModelId() != "gemini-4-neon" ||
+				len(qs.Items[0].SettingOverrides) != 1 ||
+				qs.Items[0].SettingOverrides[0].Key != "permission.sandbox" {
+				t.Fatalf("expected symmetric attachment & override metadata in QueueState, got %+v", qs.Items)
 			}
 		}
-		prevVer = body.QueueVersion
+		prevVer = qs.GetQueueVersion()
 	}
 
-	// Verify adapter UpsertSession without queue_count does NOT wipe gateway-owned queue metadata!
-	_ = gw.UpsertSession(&conduitv1.Session{
+	// Verify adapter UpsertSession without Queue does NOT wipe gateway-owned QueueSummary!
+	_ = gw.UpsertSession(&conduitv2.Session{
 		SessionId:    "stub:s1",
 		AgentId:      "stub",
 		Title:        "Queue Test",
-		Status:       conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
-		Capabilities: &conduitv1.Capabilities{SendMessage: true},
-		MetadataJson: `{"activity_label":"thinking"}`,
+		Activity:     &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_RUNNING, Label: "thinking"},
+		Capabilities: &conduitv2.Capabilities{SendMessage: true, MessageQueue: true},
 	})
 	freshSess, err := st.GetSession("stub:s1")
-	if err != nil || !strings.Contains(freshSess.MetadataJson, `"queue_count":2`) {
-		t.Fatalf("expected UpsertSession to preserve queue_count=2, got %q err=%v", freshSess.MetadataJson, err)
+	if err != nil || freshSess.GetQueue().GetCount() != 2 {
+		t.Fatalf("expected UpsertSession to preserve queue.count=2, got %+v err=%v", freshSess.GetQueue(), err)
 	}
 
 	// Transition RUNNING -> IDLE -> debounced auto-dequeue should send "first queued".
-	_ = gw.UpdateSessionStatus("stub:s1", conduitv1.SessionStatus_SESSION_STATUS_IDLE, "done")
+	_ = gw.UpdateSessionStatus("stub:s1", conduitv2.SessionStatus_SESSION_STATUS_IDLE, "done")
 	time.Sleep(120 * time.Millisecond)
 
 	adp.mu.Lock()
 	sent := append([]string(nil), adp.sentTurns...)
-	firstSettings := append([][]*conduitv1.SettingValue(nil), adp.sentSettings...)
+	firstSettings := append([][]*conduitv2.SettingValue(nil), adp.sentSettings...)
 	adp.mu.Unlock()
 	if len(sent) != 1 || sent[0] != "first queued" {
 		t.Fatalf("expected auto-dequeue of 'first queued', got %+v", sent)
@@ -305,14 +283,13 @@ func TestMessageQueueEnqueueAutoDequeueAndErrorPause(t *testing.T) {
 	}
 
 	// Transition to ERROR -> queue MUST auto-pause and preserve "second queued".
-	_ = gw.UpdateSessionStatus("stub:s1", conduitv1.SessionStatus_SESSION_STATUS_ERROR, "tool failed")
-	paused, _ := st.GetQueuePaused("stub:s1")
-	if !paused {
+	_ = gw.UpdateSessionStatus("stub:s1", conduitv2.SessionStatus_SESSION_STATUS_ERROR, "tool failed")
+	if !st.GetQueueMeta("stub:s1").Paused {
 		t.Fatalf("expected queue to auto-pause on ERROR")
 	}
 
 	// Even if session returns to IDLE, paused queue MUST NOT auto-dequeue.
-	_ = gw.UpdateSessionStatus("stub:s1", conduitv1.SessionStatus_SESSION_STATUS_IDLE, "recovered")
+	_ = gw.UpdateSessionStatus("stub:s1", conduitv2.SessionStatus_SESSION_STATUS_IDLE, "recovered")
 	time.Sleep(100 * time.Millisecond)
 	adp.mu.Lock()
 	sentAfterPause := len(adp.sentTurns)
@@ -322,15 +299,9 @@ func TestMessageQueueEnqueueAutoDequeueAndErrorPause(t *testing.T) {
 	}
 
 	// Resume -> debounced auto-dequeue sends "second queued"!
-	res := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	res := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "q-resume",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				SessionId: "stub:s1",
-				Namespace: adapter.QueueExtensionNamespace,
-				Method:    "resume",
-			},
-		},
+		Body:  &conduitv2.Command_ResumeQueue{ResumeQueue: &conduitv2.ResumeQueueRequest{SessionId: "stub:s1"}},
 	})
 	if !res.GetOk() {
 		t.Fatalf("resume failed: %+v", res.GetError())
@@ -344,33 +315,29 @@ func TestMessageQueueEnqueueAutoDequeueAndErrorPause(t *testing.T) {
 		t.Fatalf("expected 'second queued' after resume, got %+v", sentFinal)
 	}
 
-	// P1-G1 regression: if SendTurn fails on dequeue/flush, message MUST remain in SQLite and queue MUST pause.
+	// If SendTurn fails on dequeue/flush, message MUST remain in SQLite and queue MUST pause.
 	adp.mu.Lock()
 	adp.failSend = true
 	adp.mu.Unlock()
-	p3, _ := json.Marshal(map[string]any{"prompt": "preserve me on error"})
-	enq3 := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	enq3 := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "enq-3",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				SessionId:   "stub:s1",
-				Namespace:   adapter.QueueExtensionNamespace,
-				Method:      "enqueue",
-				PayloadJson: string(p3),
+		Body: &conduitv2.Command_EnqueueTurn{
+			EnqueueTurn: &conduitv2.EnqueueTurnRequest{
+				SessionId: "stub:s1",
+				Prompt:    "preserve me on error",
 			},
 		},
 	})
 	if !enq3.GetOk() {
 		t.Fatalf("enqueue 3 failed: %+v", enq3.GetError())
 	}
-	_ = gw.UpdateSessionStatus("stub:s1", conduitv1.SessionStatus_SESSION_STATUS_IDLE, "idle before failing send")
+	_ = gw.UpdateSessionStatus("stub:s1", conduitv2.SessionStatus_SESSION_STATUS_IDLE, "idle before failing send")
 	time.Sleep(120 * time.Millisecond)
 
-	pausedAfterErr, _ := st.GetQueuePaused("stub:s1")
-	if !pausedAfterErr {
+	if !st.GetQueueMeta("stub:s1").Paused {
 		t.Fatalf("expected queue paused=true after SendTurn failure")
 	}
-	remaining, err := st.ListQueuedMessages("stub:s1")
+	remaining, err := st.ListQueuedTurns("stub:s1")
 	if err != nil || len(remaining) != 1 || remaining[0].Prompt != "preserve me on error" {
 		t.Fatalf("expected failed message preserved at head of SQLite queue, got %+v err=%v", remaining, err)
 	}
@@ -381,44 +348,44 @@ func TestActivityStartedAtMsPreservationAndClear(t *testing.T) {
 	defer st.Close()
 	hostID, _ := st.GetOrCreateHostIdentity("h")
 	gw := core.NewGateway(st, hostID, 10*time.Millisecond)
+	defer gw.Close()
 
 	startAnchor := time.Now().Add(-2 * time.Minute).UnixMilli()
-	_ = gw.UpsertSession(&conduitv1.Session{
-		SessionId:    "s-act",
-		AgentId:      "antigravity",
-		Status:       conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
-		MetadataJson: `{"activity_started_at_ms":` + jsonNumber(startAnchor) + `}`,
+	_ = gw.UpsertSession(&conduitv2.Session{
+		SessionId: "s-act",
+		AgentId:   "antigravity",
+		Activity: &conduitv2.ActivityState{
+			Status:      conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
+			StartedAtMs: startAnchor,
+		},
 	})
 
-	// UpsertSession while RUNNING without activity_started_at_ms MUST preserve startAnchor!
-	_ = gw.UpsertSession(&conduitv1.Session{
-		SessionId:    "s-act",
-		AgentId:      "antigravity",
-		Status:       conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
-		MetadataJson: `{"activity_label":"thinking"}`,
+	// UpsertSession while RUNNING without StartedAtMs MUST preserve startAnchor!
+	_ = gw.UpsertSession(&conduitv2.Session{
+		SessionId: "s-act",
+		AgentId:   "antigravity",
+		Activity: &conduitv2.ActivityState{
+			Status: conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
+			Label:  "thinking",
+		},
 	})
 	s1, _ := st.GetSession("s-act")
-	if !strings.Contains(s1.MetadataJson, jsonNumber(startAnchor)) {
-		t.Fatalf("expected activity_started_at_ms=%d preserved on RUNNING UpsertSession, got %s", startAnchor, s1.MetadataJson)
+	if s1.GetActivity().GetStartedAtMs() != startAnchor {
+		t.Fatalf("expected started_at_ms=%d preserved on RUNNING UpsertSession, got %d", startAnchor, s1.GetActivity().GetStartedAtMs())
 	}
 
 	// WAITING_APPROVAL -> RUNNING MUST preserve startAnchor!
-	_ = gw.UpdateSessionStatus("s-act", conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "approval")
-	_ = gw.UpdateSessionStatus("s-act", conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "resumed")
+	_ = gw.UpdateSessionStatus("s-act", conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "approval")
+	_ = gw.UpdateSessionStatus("s-act", conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "resumed")
 	s2, _ := st.GetSession("s-act")
-	if !strings.Contains(s2.MetadataJson, jsonNumber(startAnchor)) {
-		t.Fatalf("expected activity_started_at_ms preserved across WAITING_APPROVAL -> RUNNING, got %s", s2.MetadataJson)
+	if s2.GetActivity().GetStartedAtMs() != startAnchor {
+		t.Fatalf("expected started_at_ms preserved across WAITING_APPROVAL -> RUNNING, got %d", s2.GetActivity().GetStartedAtMs())
 	}
 
-	// Transition to IDLE MUST clear activity_started_at_ms!
-	_ = gw.UpdateSessionStatus("s-act", conduitv1.SessionStatus_SESSION_STATUS_IDLE, "done")
+	// Transition to IDLE MUST clear StartedAtMs!
+	_ = gw.UpdateSessionStatus("s-act", conduitv2.SessionStatus_SESSION_STATUS_IDLE, "done")
 	s3, _ := st.GetSession("s-act")
-	if strings.Contains(s3.MetadataJson, "activity_started_at_ms") {
-		t.Fatalf("expected activity_started_at_ms cleared on IDLE, got %s", s3.MetadataJson)
+	if s3.GetActivity().GetStartedAtMs() != 0 {
+		t.Fatalf("expected started_at_ms cleared on IDLE, got %d", s3.GetActivity().GetStartedAtMs())
 	}
-}
-
-func jsonNumber(v int64) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }

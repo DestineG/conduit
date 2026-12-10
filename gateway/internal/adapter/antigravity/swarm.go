@@ -9,8 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
 func swarmDirForConv(brainDir, convID string) string {
@@ -40,28 +39,28 @@ func parseBoardTimestampMs(raw string) int64 {
 	return parseRFC3339Ms(s)
 }
 
-func deriveSwarmMemberStatus(phase, wakeMode string, killed bool) string {
+func deriveSwarmMemberStatus(phase, wakeMode string, killed bool) conduitv2.SubagentStatus {
 	upperPhase := strings.ToUpper(strings.TrimSpace(phase))
 	lowerWake := strings.ToLower(strings.TrimSpace(wakeMode))
 	if killed || upperPhase == "KILLED" {
-		return "killed"
+		return conduitv2.SubagentStatus_SUBAGENT_STATUS_KILLED
 	}
 	if upperPhase == "STOPPED" {
-		return "stopped"
+		return conduitv2.SubagentStatus_SUBAGENT_STATUS_STOPPED
 	}
 	if lowerWake == "working" {
-		return "working"
+		return conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING
 	}
-	return "waiting"
+	return conduitv2.SubagentStatus_SUBAGENT_STATUS_WAITING
 }
 
 // ParseSwarmFromDir parses Antigravity's local swarm files (members.json, plan.json, board.jsonl)
 // into a transport-agnostic L1 SubagentGraph.
-func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*conduitv1.SubagentGraph, error) {
+func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*conduitv2.SubagentGraph, error) {
 	if boardLimit <= 0 {
 		boardLimit = 30
 	}
-	graph := &conduitv1.SubagentGraph{
+	graph := &conduitv2.SubagentGraph{
 		ParentSessionId: parentSessionID,
 		UpdatedAtMs:     time.Now().UnixMilli(),
 	}
@@ -89,7 +88,7 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*con
 				taskSummaries = plan.Tasks
 			}
 			for _, th := range plan.Threads {
-				graph.Threads = append(graph.Threads, &conduitv1.SubagentThread{
+				graph.Threads = append(graph.Threads, &conduitv2.SubagentThread{
 					Id:          th.ID,
 					Title:       th.Title,
 					Goal:        th.Goal,
@@ -137,7 +136,7 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*con
 					sid = CanonicalSessionID(m.ConversationID)
 				}
 				isCoord := strings.EqualFold(m.Role, "coordinator")
-				graph.Nodes = append(graph.Nodes, &conduitv1.SubagentNode{
+				graph.Nodes = append(graph.Nodes, &conduitv2.SubagentNode{
 					SessionId:     sid,
 					Name:          name,
 					Role:          m.Role,
@@ -152,16 +151,16 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*con
 	}
 
 	// Sort coordinator first, then working, then waiting, then stopped/killed.
-	statusRank := func(n *conduitv1.SubagentNode) int {
+	statusRank := func(n *conduitv2.SubagentNode) int {
 		if n.IsCoordinator {
 			return 0
 		}
 		switch n.Status {
-		case "working":
+		case conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING:
 			return 1
-		case "waiting":
+		case conduitv2.SubagentStatus_SUBAGENT_STATUS_WAITING:
 			return 2
-		case "stopped":
+		case conduitv2.SubagentStatus_SUBAGENT_STATUS_STOPPED:
 			return 3
 		default:
 			return 4
@@ -192,7 +191,7 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*con
 				Kind  string `json:"kind"`
 			}
 			if json.Unmarshal(il.raw, &msg) == nil && msg.Seq > 0 {
-				graph.BoardMessages = append(graph.BoardMessages, &conduitv1.SwarmBoardMessage{
+				graph.BoardMessages = append(graph.BoardMessages, &conduitv2.SwarmBoardMessage{
 					Seq:         msg.Seq,
 					Sender:      msg.Agent,
 					Text:        truncateString(msg.Text, 2048),
@@ -207,7 +206,7 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int32) (*con
 }
 
 // GetSubagentGraph implements adapter.SubagentGraphProvider.
-func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardLimit int32) (*conduitv1.SubagentGraph, error) {
+func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardLimit int32) (*conduitv2.SubagentGraph, error) {
 	a.mu.Lock()
 	sess := a.sessions[sessionID]
 	a.mu.Unlock()
@@ -217,7 +216,7 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 		nativeID = sess.NativeId
 	}
 
-	var graph *conduitv1.SubagentGraph
+	var graph *conduitv2.SubagentGraph
 	sd := swarmDirForConv(a.sidecar.BrainDir(), nativeID)
 	if HasSwarmDir(a.sidecar.BrainDir(), nativeID) {
 		g, err := ParseSwarmFromDir(sessionID, sd, boardLimit)
@@ -232,14 +231,14 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 		defer cancel()
 		if children, err := a.sidecar.ListChildConversations(childCtx, nativeID); err == nil && len(children) > 0 {
 			if graph == nil {
-				graph = &conduitv1.SubagentGraph{
+				graph = &conduitv2.SubagentGraph{
 					ParentSessionId: sessionID,
 					UpdatedAtMs:     time.Now().UnixMilli(),
 				}
 				for _, ch := range children {
-					st := "waiting"
-					if mapRunState(ch.State.RunState) == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
-						st = "working"
+					st := conduitv2.SubagentStatus_SUBAGENT_STATUS_WAITING
+					if mapRunState(ch.State.RunState) == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
+						st = conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING
 					}
 					name := strings.TrimSpace(ch.Annotations.Title)
 					if name == "" {
@@ -248,7 +247,7 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 					if name == "" {
 						name = truncateRunes(ch.ID, 8)
 					}
-					graph.Nodes = append(graph.Nodes, &conduitv1.SubagentNode{
+					graph.Nodes = append(graph.Nodes, &conduitv2.SubagentNode{
 						SessionId:   CanonicalSessionID(ch.ID),
 						Name:        name,
 						Role:        "worker",
@@ -258,7 +257,7 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 				}
 			} else {
 				type childOverlay struct {
-					status   conduitv1.SessionStatus
+					status   conduitv2.SessionStatus
 					updateMs int64
 				}
 				bySID := make(map[string]childOverlay, len(children))
@@ -273,8 +272,10 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 						if ov.updateMs > 0 {
 							n.UpdatedAtMs = ov.updateMs
 						}
-						if n.Status != "killed" && n.Status != "stopped" && ov.status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
-							n.Status = "working"
+						if n.Status != conduitv2.SubagentStatus_SUBAGENT_STATUS_KILLED &&
+							n.Status != conduitv2.SubagentStatus_SUBAGENT_STATUS_STOPPED &&
+							ov.status == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
+							n.Status = conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING
 						}
 					}
 				}
@@ -283,7 +284,7 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 	}
 
 	if graph == nil {
-		graph = &conduitv1.SubagentGraph{
+		graph = &conduitv2.SubagentGraph{
 			ParentSessionId: sessionID,
 			UpdatedAtMs:     time.Now().UnixMilli(),
 		}
@@ -297,32 +298,35 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 		workspaceRoot := ""
 		if sess != nil {
 			parentTitle = sess.Title
-			workspaceRoot = sess.WorkspaceRoot
+			if sess.Project != nil {
+				workspaceRoot = sess.Project.WorkspaceRoot
+			}
 		}
 		a.ensureWorkerSessions(sessionID, parentTitle, workspaceRoot, graph.Nodes)
 	}
 	return graph, nil
 }
 
-func subagentReadOnlyCapabilities() *conduitv1.Capabilities {
-	return &conduitv1.Capabilities{
-		InteractiveApproval:          conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_NONE,
-		StreamingGranularity:         conduitv1.StreamingGranularity_STREAMING_GRANULARITY_TURN,
-		Interrupt:                    conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_NONE,
+func subagentReadOnlyCapabilities() *conduitv2.Capabilities {
+	return &conduitv2.Capabilities{
+		InteractiveApproval:          conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_NONE,
+		StreamingGranularity:         conduitv2.StreamingGranularity_STREAMING_GRANULARITY_TURN,
+		Interrupt:                    conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_NONE,
 		SendMessage:                  false,
 		CreateSession:                false,
 		AttachExistingDesktopSession: true,
-		ModelScope:                   conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
-		SlashCommandScope:            conduitv1.ControlScope_CONTROL_SCOPE_UNSUPPORTED,
-		PermissionScope:              conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
-		Extensions:                   []string{adapter.HistoryExtensionNamespace},
+		HistoryPagination:            true,
+		FileAccess:                   true,
+		ModelScope:                   conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
+		SlashCommandScope:            conduitv2.ControlScope_CONTROL_SCOPE_UNSUPPORTED,
+		PermissionScope:              conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
 	}
 }
 
-func (a *Adapter) ensureWorkerSessions(parentSID, parentTitle, workspaceRoot string, nodes []*conduitv1.SubagentNode) {
+func (a *Adapter) ensureWorkerSessions(parentSID, parentTitle, workspaceRoot string, nodes []*conduitv2.SubagentNode) {
 	nowMs := time.Now().UnixMilli()
 	brainDir := a.sidecar.BrainDir()
-	var toUpsert []*conduitv1.Session
+	var toUpsert []*conduitv2.Session
 
 	a.mu.Lock()
 	for _, n := range nodes {
@@ -331,19 +335,23 @@ func (a *Adapter) ensureWorkerSessions(parentSID, parentTitle, workspaceRoot str
 		}
 		if existing, exists := a.sessions[n.SessionId]; exists {
 			changed := false
-			if existing.ParentSessionId == "" {
-				existing.ParentSessionId = parentSID
+			if existing.Kind != conduitv2.SessionKind_SESSION_KIND_SUBAGENT {
+				existing.Kind = conduitv2.SessionKind_SESSION_KIND_SUBAGENT
 				changed = true
 			}
-			if existing.RootSessionId == "" {
-				existing.RootSessionId = parentSID
+			if existing.Collaboration == nil {
+				existing.Collaboration = &conduitv2.CollaborationSummary{}
+			}
+			if existing.Collaboration.ParentSessionId == "" {
+				existing.Collaboration.ParentSessionId = parentSID
 				changed = true
 			}
-			if !isSubagentMetadata(existing.MetadataJson) {
-				existing.MetadataJson = mergeMetadataJSON(existing.MetadataJson, map[string]any{
-					"child_kind":   "subagent",
-					"parent_title": parentTitle,
-				})
+			if existing.Collaboration.RootSessionId == "" {
+				existing.Collaboration.RootSessionId = parentSID
+				changed = true
+			}
+			if existing.Collaboration.ParentTitle == "" && parentTitle != "" {
+				existing.Collaboration.ParentTitle = parentTitle
 				changed = true
 			}
 			if existing.Capabilities == nil || existing.Capabilities.SendMessage {
@@ -360,33 +368,40 @@ func (a *Adapter) ensureWorkerSessions(parentSID, parentTitle, workspaceRoot str
 		if title == "" {
 			title = n.SessionId
 		}
-		status := conduitv1.SessionStatus_SESSION_STATUS_IDLE
-		if n.Status == "working" {
-			status = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+		status := conduitv2.SessionStatus_SESSION_STATUS_IDLE
+		if n.Status == conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING {
+			status = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 		}
 		ts := n.UpdatedAtMs
 		if ts <= 0 {
 			ts = nowMs
 		}
-		metaJSON := mergeMetadataJSON("", map[string]any{
-			"child_kind":       "subagent",
-			"parent_title":     parentTitle,
-			"session_category": "user",
-		})
-		ws := &conduitv1.Session{
-			SessionId:       n.SessionId,
-			AgentId:         AgentID,
-			NativeId:        convID,
-			Title:           title,
-			WorkspaceRoot:   workspaceRoot,
-			Status:          status,
-			ModelName:       n.Model,
-			ParentSessionId: parentSID,
-			RootSessionId:   parentSID,
-			CreatedAtMs:     ts,
-			UpdatedAtMs:     ts,
-			Capabilities:    subagentReadOnlyCapabilities(),
-			MetadataJson:    metaJSON,
+		var proj *conduitv2.ProjectRef
+		if workspaceRoot != "" {
+			proj = &conduitv2.ProjectRef{WorkspaceRoot: workspaceRoot}
+		}
+		var activeModel *conduitv2.ModelSelection
+		if n.Model != "" {
+			activeModel = &conduitv2.ModelSelection{ModelId: n.Model, DisplayLabel: n.Model}
+		}
+		ws := &conduitv2.Session{
+			SessionId:    n.SessionId,
+			AgentId:      AgentID,
+			NativeId:     convID,
+			Origin:       conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Kind:         conduitv2.SessionKind_SESSION_KIND_SUBAGENT,
+			Title:        title,
+			Project:      proj,
+			Activity:     &conduitv2.ActivityState{Status: status},
+			ActiveModel:  activeModel,
+			Collaboration: &conduitv2.CollaborationSummary{
+				ParentSessionId: parentSID,
+				RootSessionId:   parentSID,
+				ParentTitle:     parentTitle,
+			},
+			CreatedAtMs:  ts,
+			UpdatedAtMs:  ts,
+			Capabilities: subagentReadOnlyCapabilities(),
 		}
 		a.sessions[n.SessionId] = ws
 		a.metas[n.SessionId] = &sessionMeta{}

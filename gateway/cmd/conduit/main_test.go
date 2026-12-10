@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
 func TestBuildEndpointsAndNormalizeLoopback(t *testing.T) {
@@ -19,10 +19,10 @@ func TestBuildEndpointsAndNormalizeLoopback(t *testing.T) {
 	if len(eps) != 2 {
 		t.Fatalf("expected 2 endpoints, got %d", len(eps))
 	}
-	if eps[0].Kind != conduitv1.EndpointKind_ENDPOINT_KIND_LAN || eps[0].Url != "ws://172.27.0.80:18420/ws" || eps[0].Priority != 10 {
+	if eps[0].Kind != conduitv2.EndpointKind_ENDPOINT_KIND_LAN || eps[0].Url != "ws://172.27.0.80:18420/ws" || eps[0].Priority != 10 {
 		t.Fatalf("expected advertised LAN endpoint as primary priority 10, got %+v", eps[0])
 	}
-	if eps[1].Kind != conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK || eps[1].Url != "ws://127.0.0.1:18420/ws" {
+	if eps[1].Kind != conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK || eps[1].Url != "ws://127.0.0.1:18420/ws" {
 		t.Fatalf("expected normalized loopback secondary endpoint, got %+v", eps[1])
 	}
 	for _, ep := range eps {

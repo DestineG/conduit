@@ -2,40 +2,17 @@ package core
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/proto"
 )
 
 const DefaultQueueDebounce = 1 * time.Second
-
-type queueAttachmentDTO struct {
-	BlobID    string `json:"blob_id"`
-	Filename  string `json:"filename"`
-	MimeType  string `json:"mime_type"`
-	SizeBytes int64  `json:"size_bytes"`
-	FilePath  string `json:"file_path,omitempty"`
-}
-
-type queueItemDTO struct {
-	QueueID               string               `json:"queue_id"`
-	SessionID             string               `json:"session_id"`
-	Prompt                string               `json:"prompt"`
-	AttachmentBlobIDs     []string             `json:"attachment_blob_ids,omitempty"`
-	Attachments           []queueAttachmentDTO `json:"attachments,omitempty"`
-	ModelOverridePbB64    string               `json:"model_override_pb_b64,omitempty"`
-	SettingOverridesPbB64 []string             `json:"setting_overrides_pb_b64,omitempty"`
-	Position              int64                `json:"position"`
-	CreatedAtMs           int64                `json:"created_at_ms"`
-}
 
 func (g *Gateway) queueDebounce() time.Duration {
 	g.queueMu.Lock()
@@ -54,367 +31,281 @@ func (g *Gateway) SetQueueDebounce(d time.Duration) {
 	g.queueMu.Unlock()
 }
 
-func (g *Gateway) queuedMessageToDTO(m *store.QueuedMessage) queueItemDTO {
-	var blobs []string
-	if m.AttachmentBlobIDsJSON != "" {
-		_ = json.Unmarshal([]byte(m.AttachmentBlobIDsJSON), &blobs)
-	}
-	var atts []queueAttachmentDTO
-	for _, bid := range blobs {
-		if rec, err := g.store.GetBlobFile(bid); err == nil && rec != nil {
-			atts = append(atts, queueAttachmentDTO{
-				BlobID:    rec.BlobID,
-				Filename:  rec.Filename,
-				MimeType:  rec.MimeType,
-				SizeBytes: rec.SizeBytes,
-				FilePath:  rec.FilePath,
-			})
-		} else {
-			atts = append(atts, queueAttachmentDTO{
-				BlobID:   bid,
-				Filename: bid,
-				MimeType: "application/octet-stream",
-			})
-		}
-	}
-	dto := queueItemDTO{
-		QueueID:           m.QueueID,
-		SessionID:         m.SessionID,
-		Prompt:            m.Prompt,
-		AttachmentBlobIDs: blobs,
-		Attachments:       atts,
-		Position:          m.Position,
-		CreatedAtMs:       m.CreatedAtMs,
-	}
-	if len(m.ModelOverrideBytes) > 0 {
-		dto.ModelOverridePbB64 = base64.StdEncoding.EncodeToString(m.ModelOverrideBytes)
-	}
-	if len(m.SettingOverridesBytes) > 0 {
-		var wrapper conduitv1.SendTurnRequest
-		if proto.Unmarshal(m.SettingOverridesBytes, &wrapper) == nil && len(wrapper.SettingOverrides) > 0 {
-			for _, sv := range wrapper.SettingOverrides {
-				if raw, err := proto.Marshal(sv); err == nil {
-					dto.SettingOverridesPbB64 = append(dto.SettingOverridesPbB64, base64.StdEncoding.EncodeToString(raw))
-				}
-			}
-		}
-	}
-	return dto
-}
-
-func queuedMessageToSendTurnReq(m *store.QueuedMessage) *conduitv1.SendTurnRequest {
-	req := &conduitv1.SendTurnRequest{
-		SessionId: m.SessionID,
-		Prompt:    m.Prompt,
-	}
-	if m.AttachmentBlobIDsJSON != "" {
-		var blobs []string
-		if json.Unmarshal([]byte(m.AttachmentBlobIDsJSON), &blobs) == nil {
-			req.AttachmentBlobIds = blobs
-		}
-	}
-	if len(m.ModelOverrideBytes) > 0 {
-		var ms conduitv1.ModelSelection
-		if proto.Unmarshal(m.ModelOverrideBytes, &ms) == nil {
-			req.ModelOverride = &ms
-		}
-	}
-	if len(m.SettingOverridesBytes) > 0 {
-		var wrapper conduitv1.SendTurnRequest
-		if proto.Unmarshal(m.SettingOverridesBytes, &wrapper) == nil {
-			req.SettingOverrides = wrapper.SettingOverrides
-		}
-	}
-	return req
-}
-
-func (g *Gateway) bumpQueueVersion(sessionID string) uint64 {
+func (g *Gateway) stopAllQueueTimers() {
 	g.queueMu.Lock()
-	defer g.queueMu.Unlock()
-	if g.queueVersions == nil {
-		g.queueVersions = make(map[string]uint64)
+	for sid, t := range g.queueTimers {
+		t.Stop()
+		delete(g.queueTimers, sid)
 	}
-	g.queueVersions[sessionID]++
-	return g.queueVersions[sessionID]
+	g.queueMu.Unlock()
 }
 
-func (g *Gateway) currentQueueVersion(sessionID string) uint64 {
-	g.queueMu.Lock()
-	defer g.queueMu.Unlock()
-	if g.queueVersions == nil {
-		return 0
+func queuedRecordToProto(rec *store.QueuedTurnRecord) *conduitv2.QueuedTurn {
+	state := conduitv2.QueuedTurnState_QUEUED_TURN_STATE_QUEUED
+	switch rec.State {
+	case "dispatching":
+		state = conduitv2.QueuedTurnState_QUEUED_TURN_STATE_DISPATCHING
+	case "paused":
+		state = conduitv2.QueuedTurnState_QUEUED_TURN_STATE_PAUSED
+	case "failed":
+		state = conduitv2.QueuedTurnState_QUEUED_TURN_STATE_FAILED
 	}
-	return g.queueVersions[sessionID]
+	return &conduitv2.QueuedTurn{
+		QueueId:          rec.QueueID,
+		SessionId:        rec.SessionID,
+		Prompt:           rec.Prompt,
+		Attachments:      rec.Attachments,
+		ModelOverride:    rec.ModelOverride,
+		SettingOverrides: rec.SettingOverrides,
+		Position:         rec.Position,
+		CreatedAtMs:      rec.CreatedAtMs,
+		State:            state,
+	}
 }
 
-func (g *Gateway) buildQueueStatePayload(sessionID string) (string, error) {
-	items, err := g.store.ListQueuedMessages(sessionID)
-	if err != nil {
-		return "", err
+func queuedRecordToSendTurnReq(rec *store.QueuedTurnRecord) *conduitv2.SendTurnRequest {
+	blobIDs := make([]string, 0, len(rec.Attachments))
+	for _, a := range rec.Attachments {
+		if a != nil && a.BlobId != "" {
+			blobIDs = append(blobIDs, a.BlobId)
+		}
 	}
-	dtos := make([]queueItemDTO, 0, len(items))
-	for _, it := range items {
-		dtos = append(dtos, g.queuedMessageToDTO(it))
+	return &conduitv2.SendTurnRequest{
+		SessionId:         rec.SessionID,
+		Prompt:            rec.Prompt,
+		AttachmentBlobIds: blobIDs,
+		ModelOverride:     rec.ModelOverride,
+		SettingOverrides:  rec.SettingOverrides,
 	}
-	paused, reason := g.store.GetQueuePaused(sessionID)
-	raw, err := json.Marshal(map[string]any{
-		"session_id":    sessionID,
-		"queue_version": g.currentQueueVersion(sessionID),
-		"queue_count":   len(dtos),
-		"paused":        paused,
-		"paused_reason": reason,
-		"items":         dtos,
-	})
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
 }
 
-func (g *Gateway) syncSessionQueueMetadata(sessionID string) {
-	sess, err := g.store.GetSession(sessionID)
-	if err != nil || sess == nil {
-		return
+func (g *Gateway) buildQueueState(sessionID string) *conduitv2.QueueState {
+	recs, _ := g.store.ListQueuedTurns(sessionID)
+	items := make([]*conduitv2.QueuedTurn, 0, len(recs))
+	for _, r := range recs {
+		items = append(items, queuedRecordToProto(r))
 	}
-	cnt, _ := g.store.CountQueuedMessages(sessionID)
-	paused, reason := g.store.GetQueuePaused(sessionID)
-
-	meta := make(map[string]any)
-	if strings.TrimSpace(sess.MetadataJson) != "" {
-		_ = json.Unmarshal([]byte(sess.MetadataJson), &meta)
+	meta := g.store.GetQueueMeta(sessionID)
+	return &conduitv2.QueueState{
+		SessionId:    sessionID,
+		Items:        items,
+		Paused:       meta.Paused,
+		PausedReason: meta.PausedReason,
+		QueueVersion: meta.QueueVersion,
 	}
-	meta["queue_count"] = cnt
-	meta["queue_paused"] = paused
-	if paused && reason != "" {
-		meta["queue_paused_reason"] = reason
-	} else {
-		delete(meta, "queue_paused_reason")
-	}
-	raw, _ := json.Marshal(meta)
-	sess.MetadataJson = string(raw)
-	_ = g.store.UpsertSession(sess)
-
-	_, _ = g.hub.Publish(&conduitv1.SessionEvent{
-		SchemaVersion: 1,
-		SessionId:     sessionID,
-		TsMs:          time.Now().UnixMilli(),
-		Payload: &conduitv1.SessionEvent_SessionStateChanged{
-			SessionStateChanged: &conduitv1.SessionStateChangedEvent{
-				PreviousStatus: sess.Status,
-				CurrentStatus:  sess.Status,
-				Reason:         fmt.Sprintf("queue_updated:%d", cnt),
-				Session:        sess,
-			},
-		},
-	})
 }
 
-func (g *Gateway) handleQueueExtension(ctx context.Context, cmdID string, req *conduitv1.InvokeExtensionRequest) *conduitv1.CommandResult {
-	sessionID := strings.TrimSpace(req.SessionId)
-	if sessionID == "" {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing session_id")
+func (g *Gateway) syncQueueStateAndBroadcast(sessionID string) *conduitv2.QueueState {
+	qs := g.buildQueueState(sessionID)
+	summary := &conduitv2.QueueSummary{
+		Count:        int32(len(qs.Items)),
+		Paused:       qs.Paused,
+		PausedReason: qs.PausedReason,
+		QueueVersion: qs.QueueVersion,
 	}
-	if _, err := g.store.GetSession(sessionID); err != nil {
+	if act, err := g.getOrLoadActor(sessionID); err == nil {
+		updated := act.SetQueueSummary(summary)
+		_ = g.store.UpsertSession(updated)
+		g.hostHub.PublishSessionUpserted(updated)
+	}
+	g.hostHub.PublishQueueUpdated(qs)
+	return qs
+}
+
+func (g *Gateway) handleListQueuedTurns(cmdID string, req *conduitv2.ListQueuedTurnsRequest) *conduitv2.CommandResult {
+	if req == nil || strings.TrimSpace(req.SessionId) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing session_id")
+	}
+	if _, err := g.store.GetSession(req.SessionId); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_NOT_FOUND, "session not found")
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, "session not found")
 		}
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+	}
+	qs := g.buildQueueState(req.SessionId)
+	return &conduitv2.CommandResult{
+		CmdId: cmdID,
+		Ok:    true,
+		Body: &conduitv2.CommandResult_ListQueuedTurns{
+			ListQueuedTurns: &conduitv2.ListQueuedTurnsResponse{Queue: qs},
+		},
+	}
+}
+
+func (g *Gateway) handleEnqueueTurn(cmd *conduitv2.Command, req *conduitv2.EnqueueTurnRequest) *conduitv2.CommandResult {
+	cmdID := cmd.CmdId
+	if req == nil || strings.TrimSpace(req.SessionId) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing session_id")
+	}
+	sessionID := strings.TrimSpace(req.SessionId)
+	if strings.TrimSpace(req.Prompt) == "" && len(req.AttachmentBlobIds) == 0 {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "prompt or attachment_blob_ids required")
+	}
+	if len(req.AttachmentBlobIds) > MaxAttachmentsPerTurn {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("too many attachments (max %d)", MaxAttachmentsPerTurn))
 	}
 
-	switch strings.ToLower(strings.TrimSpace(req.Method)) {
-	case "list":
-		payload, err := g.buildQueueStatePayload(sessionID)
-		if err != nil {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
-		}
-		return &conduitv1.CommandResult{
-			CmdId: cmdID,
-			Ok:    true,
-			Body:  &conduitv1.CommandResult_InvokeExtension{InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: payload}},
+	return g.withIdempotency(cmd, sessionID, "enqueue_turn", func() *conduitv2.CommandResult {
+		if _, err := g.store.GetSession(sessionID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, "session not found")
+			}
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 		}
 
-	case "enqueue":
-		var body struct {
-			Prompt                string          `json:"prompt"`
-			AttachmentBlobIDs     []string        `json:"attachment_blob_ids"`
-			ModelID               string          `json:"model_id"`
-			ReasoningEffort       string          `json:"reasoning_effort"`
-			ModelOverridePbB64    string          `json:"model_override_pb_b64"`
-			SettingOverridesPbB64 json.RawMessage `json:"setting_overrides_pb_b64"`
-		}
-		if err := json.Unmarshal([]byte(req.PayloadJson), &body); err != nil {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid enqueue payload_json")
-		}
-		if strings.TrimSpace(body.Prompt) == "" && len(body.AttachmentBlobIDs) == 0 {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "prompt or attachment_blob_ids required")
-		}
-		if len(body.AttachmentBlobIDs) > MaxAttachmentsPerTurn {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("too many attachments (max %d)", MaxAttachmentsPerTurn))
-		}
-		blobsJSON, _ := json.Marshal(body.AttachmentBlobIDs)
-		var modelBytes []byte
-		if body.ModelOverridePbB64 != "" {
-			if raw, err := base64.StdEncoding.DecodeString(body.ModelOverridePbB64); err == nil {
-				modelBytes = raw
-			}
-		} else if body.ModelID != "" {
-			modelBytes, _ = proto.Marshal(&conduitv1.ModelSelection{
-				ModelId:         body.ModelID,
-				ReasoningEffort: body.ReasoningEffort,
-			})
-		}
-		var settingBytes []byte
-		if len(body.SettingOverridesPbB64) > 0 && string(body.SettingOverridesPbB64) != "null" {
-			var listB64 []string
-			if json.Unmarshal(body.SettingOverridesPbB64, &listB64) == nil && len(listB64) > 0 {
-				var vals []*conduitv1.SettingValue
-				for _, item := range listB64 {
-					raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(item))
-					if err != nil {
-						continue
-					}
-					var sv conduitv1.SettingValue
-					if proto.Unmarshal(raw, &sv) == nil && sv.Key != "" {
-						vals = append(vals, &sv)
-					}
-				}
-				if len(vals) > 0 {
-					settingBytes, _ = proto.Marshal(&conduitv1.SendTurnRequest{SettingOverrides: vals})
-				}
+		atts := make([]*conduitv2.AttachmentRef, 0, len(req.AttachmentBlobIds))
+		for _, bid := range req.AttachmentBlobIds {
+			if ref, err := g.ResolveAttachmentRef(bid); err == nil && ref != nil {
+				atts = append(atts, ref)
 			} else {
-				var singleB64 string
-				if json.Unmarshal(body.SettingOverridesPbB64, &singleB64) == nil && singleB64 != "" {
-					if raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(singleB64)); err == nil {
-						settingBytes = raw
-					}
-				}
+				atts = append(atts, &conduitv2.AttachmentRef{
+					BlobId:   bid,
+					Filename: bid,
+					MimeType: "application/octet-stream",
+				})
 			}
 		}
-		msg := &store.QueuedMessage{
-			QueueID:               "q_" + uuid.NewString()[:8],
-			SessionID:             sessionID,
-			Prompt:                body.Prompt,
-			AttachmentBlobIDsJSON: string(blobsJSON),
-			ModelOverrideBytes:    modelBytes,
-			SettingOverridesBytes: settingBytes,
-			CreatedAtMs:           time.Now().UnixMilli(),
-			State:                 "queued",
+
+		rec := &store.QueuedTurnRecord{
+			QueueID:          "q_" + uuid.NewString()[:8],
+			SessionID:        sessionID,
+			Prompt:           req.Prompt,
+			Attachments:      atts,
+			ModelOverride:    req.ModelOverride,
+			SettingOverrides: req.SettingOverrides,
+			CreatedAtMs:      time.Now().UnixMilli(),
+			State:            "queued",
 		}
-		if err := g.store.EnqueueMessage(msg); err != nil {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+		if _, err := g.store.EnqueueTurn(rec); err != nil {
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 		}
-		g.bumpQueueVersion(sessionID)
-		g.syncSessionQueueMetadata(sessionID)
-		// If session is already IDLE & ready, schedule debounced auto-dequeue.
+
+		qs := g.syncQueueStateAndBroadcast(sessionID)
 		g.maybeScheduleDequeue(sessionID)
 
-		payload, _ := g.buildQueueStatePayload(sessionID)
-		return &conduitv1.CommandResult{
+		return &conduitv2.CommandResult{
 			CmdId: cmdID,
 			Ok:    true,
-			Body:  &conduitv1.CommandResult_InvokeExtension{InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: payload}},
+			Body: &conduitv2.CommandResult_EnqueueTurn{
+				EnqueueTurn: &conduitv2.EnqueueTurnResponse{
+					QueuedTurn: queuedRecordToProto(rec),
+					Queue:      qs,
+				},
+			},
 		}
+	})
+}
 
-	case "remove":
-		var body struct {
-			QueueID string `json:"queue_id"`
+func (g *Gateway) handleRemoveQueuedTurn(cmd *conduitv2.Command, req *conduitv2.RemoveQueuedTurnRequest) *conduitv2.CommandResult {
+	cmdID := cmd.CmdId
+	if req == nil || strings.TrimSpace(req.SessionId) == "" || strings.TrimSpace(req.QueueId) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing session_id or queue_id")
+	}
+	sessionID := strings.TrimSpace(req.SessionId)
+	return g.withIdempotency(cmd, sessionID, "remove_queued_turn", func() *conduitv2.CommandResult {
+		if _, _, err := g.store.DeleteQueuedTurn(sessionID, req.QueueId); err != nil {
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 		}
-		if err := json.Unmarshal([]byte(req.PayloadJson), &body); err != nil || body.QueueID == "" {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing queue_id")
-		}
-		if _, err := g.store.DeleteQueuedMessage(sessionID, body.QueueID); err != nil {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
-		}
-		g.bumpQueueVersion(sessionID)
-		g.syncSessionQueueMetadata(sessionID)
-		payload, _ := g.buildQueueStatePayload(sessionID)
-		return &conduitv1.CommandResult{
+		qs := g.syncQueueStateAndBroadcast(sessionID)
+		return &conduitv2.CommandResult{
 			CmdId: cmdID,
 			Ok:    true,
-			Body:  &conduitv1.CommandResult_InvokeExtension{InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: payload}},
+			Body: &conduitv2.CommandResult_RemoveQueuedTurn{
+				RemoveQueuedTurn: &conduitv2.RemoveQueuedTurnResponse{Queue: qs},
+			},
 		}
+	})
+}
 
-	case "flush_now":
-		var body struct {
-			QueueID string `json:"queue_id"`
-		}
-		_ = json.Unmarshal([]byte(req.PayloadJson), &body)
+func (g *Gateway) handleFlushQueueNow(ctx context.Context, cmd *conduitv2.Command, req *conduitv2.FlushQueueNowRequest) *conduitv2.CommandResult {
+	cmdID := cmd.CmdId
+	if req == nil || strings.TrimSpace(req.SessionId) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing session_id")
+	}
+	sessionID := strings.TrimSpace(req.SessionId)
 
+	return g.withIdempotency(cmd, sessionID, "flush_queue_now", func() *conduitv2.CommandResult {
 		if !g.acquireQueueDispatch(sessionID) {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_CONFLICT, "queue dispatch already in progress")
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_CONFLICT, "queue dispatch already in progress")
 		}
 		defer g.releaseQueueDispatch(sessionID)
 
-		var target *store.QueuedMessage
+		var target *store.QueuedTurnRecord
 		var err error
-		if body.QueueID != "" {
-			target, err = g.store.GetQueuedMessage(sessionID, body.QueueID)
+		if strings.TrimSpace(req.QueueId) != "" {
+			target, err = g.store.GetQueuedTurn(sessionID, req.QueueId)
 		} else {
-			target, err = g.store.PeekNextQueuedMessage(sessionID)
+			target, err = g.store.PeekNextQueuedTurn(sessionID)
 		}
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_NOT_FOUND, "queue is empty")
+				return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_NOT_FOUND, "queue is empty")
 			}
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 		}
-		_ = g.store.SetQueuePaused(sessionID, false, "")
-		sendRes := g.handleSendTurn(ctx, "flush-"+target.QueueID, queuedMessageToSendTurnReq(target))
+
+		_, _ = g.store.SetQueuePaused(sessionID, false, "")
+		sendRes := g.dispatchSendTurn(ctx, "flush-"+target.QueueID, queuedRecordToSendTurnReq(target))
 		if !sendRes.Ok {
-			// Preserve queued message in SQLite on failure and pause queue.
-			_ = g.store.SetQueuePaused(sessionID, true, sendRes.GetError().GetMessage())
-			g.bumpQueueVersion(sessionID)
-			g.syncSessionQueueMetadata(sessionID)
+			_, _ = g.store.SetQueuePaused(sessionID, true, sendRes.GetError().GetMessage())
+			g.syncQueueStateAndBroadcast(sessionID)
 			return sendRes
 		}
-		_, _ = g.store.DeleteQueuedMessage(sessionID, target.QueueID)
-		g.bumpQueueVersion(sessionID)
-		g.syncSessionQueueMetadata(sessionID)
-		payload, _ := g.buildQueueStatePayload(sessionID)
-		return &conduitv1.CommandResult{
+
+		_, _, _ = g.store.DeleteQueuedTurn(sessionID, target.QueueID)
+		qs := g.syncQueueStateAndBroadcast(sessionID)
+		return &conduitv2.CommandResult{
 			CmdId: cmdID,
 			Ok:    true,
-			Body:  &conduitv1.CommandResult_InvokeExtension{InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: payload}},
+			Body: &conduitv2.CommandResult_FlushQueueNow{
+				FlushQueueNow: &conduitv2.FlushQueueNowResponse{
+					TurnId: sendRes.GetSendTurn().GetTurnId(),
+					Queue:  qs,
+				},
+			},
 		}
-
-	case "resume":
-		_ = g.store.SetQueuePaused(sessionID, false, "")
-		g.bumpQueueVersion(sessionID)
-		g.syncSessionQueueMetadata(sessionID)
-		g.maybeScheduleDequeue(sessionID)
-		payload, _ := g.buildQueueStatePayload(sessionID)
-		return &conduitv1.CommandResult{
-			CmdId: cmdID,
-			Ok:    true,
-			Body:  &conduitv1.CommandResult_InvokeExtension{InvokeExtension: &conduitv1.InvokeExtensionResponse{PayloadJson: payload}},
-		}
-
-	default:
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unknown conduit.queue.v1 method %q", req.Method))
-	}
+	})
 }
 
-// onSessionStatusChanged hooks into Gateway.UpdateSessionStatus to pause on ERROR/CANCELLED
+func (g *Gateway) handleResumeQueue(cmd *conduitv2.Command, req *conduitv2.ResumeQueueRequest) *conduitv2.CommandResult {
+	cmdID := cmd.CmdId
+	if req == nil || strings.TrimSpace(req.SessionId) == "" {
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing session_id")
+	}
+	sessionID := strings.TrimSpace(req.SessionId)
+	return g.withIdempotency(cmd, sessionID, "resume_queue", func() *conduitv2.CommandResult {
+		_, _ = g.store.SetQueuePaused(sessionID, false, "")
+		qs := g.syncQueueStateAndBroadcast(sessionID)
+		g.maybeScheduleDequeue(sessionID)
+		return &conduitv2.CommandResult{
+			CmdId: cmdID,
+			Ok:    true,
+			Body: &conduitv2.CommandResult_ResumeQueue{
+				ResumeQueue: &conduitv2.ResumeQueueResponse{Queue: qs},
+			},
+		}
+	})
+}
+
+// onSessionStatusChanged hooks into SessionActor status transitions to pause on ERROR/CANCELLED
 // and trigger 1s debounced auto-dequeue on IDLE.
-func (g *Gateway) onSessionStatusChanged(sessionID string, status conduitv1.SessionStatus, reason string) {
-	cnt, err := g.store.CountQueuedMessages(sessionID)
+func (g *Gateway) onSessionStatusChanged(sessionID string, status conduitv2.SessionStatus, reason string) {
+	cnt, err := g.store.CountQueuedTurns(sessionID)
 	if err != nil || cnt == 0 {
 		return
 	}
 	switch status {
-	case conduitv1.SessionStatus_SESSION_STATUS_ERROR, conduitv1.SessionStatus_SESSION_STATUS_CANCELLED:
+	case conduitv2.SessionStatus_SESSION_STATUS_ERROR, conduitv2.SessionStatus_SESSION_STATUS_CANCELLED:
 		g.cancelQueueTimer(sessionID)
 		pauseReason := reason
 		if pauseReason == "" {
-			pauseReason = "上一轮异常结束，已暂停自动出列"
+			pauseReason = "Previous turn ended abnormally; queue paused"
 		}
-		_ = g.store.SetQueuePaused(sessionID, true, pauseReason)
-		g.bumpQueueVersion(sessionID)
-		g.syncSessionQueueMetadata(sessionID)
-	case conduitv1.SessionStatus_SESSION_STATUS_IDLE:
+		_, _ = g.store.SetQueuePaused(sessionID, true, pauseReason)
+		g.syncQueueStateAndBroadcast(sessionID)
+	case conduitv2.SessionStatus_SESSION_STATUS_IDLE:
 		g.maybeScheduleDequeue(sessionID)
 	default:
-		// RUNNING / WAITING_APPROVAL: cancel any pending debounce timer.
 		g.cancelQueueTimer(sessionID)
 	}
 }
@@ -429,10 +320,10 @@ func (g *Gateway) cancelQueueTimer(sessionID string) {
 }
 
 func (g *Gateway) maybeScheduleDequeue(sessionID string) {
-	if paused, _ := g.store.GetQueuePaused(sessionID); paused {
+	if g.store.GetQueueMeta(sessionID).Paused {
 		return
 	}
-	cnt, err := g.store.CountQueuedMessages(sessionID)
+	cnt, err := g.store.CountQueuedTurns(sessionID)
 	if err != nil || cnt == 0 {
 		return
 	}
@@ -458,26 +349,22 @@ func (g *Gateway) maybeScheduleDequeue(sessionID string) {
 }
 
 func (g *Gateway) isSessionIdleAndClear(sessionID string) bool {
-	sess, err := g.store.GetSession(sessionID)
-	if err != nil || sess == nil {
+	act, err := g.getOrLoadActor(sessionID)
+	if err != nil {
 		return false
 	}
-	if sess.Status != conduitv1.SessionStatus_SESSION_STATUS_IDLE {
+	sess := act.Snapshot()
+	if sess == nil || sess.Activity == nil {
 		return false
 	}
-	if sess.PendingApprovalCount > 0 {
+	if sess.Activity.Status != conduitv2.SessionStatus_SESSION_STATUS_IDLE {
+		return false
+	}
+	if sess.PendingApprovalCount > 0 || sess.Activity.ActiveSubagents > 0 {
 		return false
 	}
 	if hasPending, _ := g.HasPendingApprovals(sessionID); hasPending {
 		return false
-	}
-	if strings.TrimSpace(sess.MetadataJson) != "" {
-		var meta map[string]any
-		if json.Unmarshal([]byte(sess.MetadataJson), &meta) == nil {
-			if v, ok := meta["active_subagents"].(float64); ok && v > 0 {
-				return false
-			}
-		}
 	}
 	return true
 }
@@ -502,28 +389,33 @@ func (g *Gateway) releaseQueueDispatch(sessionID string) {
 }
 
 func (g *Gateway) tryDequeueNext(sessionID string) {
-	if !g.acquireQueueDispatch(sessionID) {
+	if g.ctx.Err() != nil {
 		return
 	}
-	defer g.releaseQueueDispatch(sessionID)
-
-	if paused, _ := g.store.GetQueuePaused(sessionID); paused {
+	if g.store.GetQueueMeta(sessionID).Paused {
 		return
 	}
 	if !g.isSessionIdleAndClear(sessionID) {
 		return
 	}
-	msg, err := g.store.PeekNextQueuedMessage(sessionID)
+	if !g.acquireQueueDispatch(sessionID) {
+		return
+	}
+	defer g.releaseQueueDispatch(sessionID)
+
+	if !g.isSessionIdleAndClear(sessionID) {
+		return
+	}
+	next, err := g.store.PeekNextQueuedTurn(sessionID)
 	if err != nil {
 		return
 	}
-	res := g.handleSendTurn(context.Background(), "queue-"+msg.QueueID, queuedMessageToSendTurnReq(msg))
-	if res.Ok {
-		_, _ = g.store.DeleteQueuedMessage(sessionID, msg.QueueID)
-	} else {
-		// Preserve queued message in SQLite on SendTurn failure and pause queue.
-		_ = g.store.SetQueuePaused(sessionID, true, res.GetError().GetMessage())
+	sendRes := g.dispatchSendTurn(g.ctx, "autoq-"+next.QueueID, queuedRecordToSendTurnReq(next))
+	if !sendRes.Ok {
+		_, _ = g.store.SetQueuePaused(sessionID, true, sendRes.GetError().GetMessage())
+		g.syncQueueStateAndBroadcast(sessionID)
+		return
 	}
-	g.bumpQueueVersion(sessionID)
-	g.syncSessionQueueMetadata(sessionID)
+	_, _, _ = g.store.DeleteQueuedTurn(sessionID, next.QueueID)
+	g.syncQueueStateAndBroadcast(sessionID)
 }

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../gen/proto/conduit/v1/control.pb.dart';
+import '../../gen/proto/conduit/v2/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 

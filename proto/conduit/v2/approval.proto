@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package conduit.v2;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2;conduitv2";
+
+// ApprovalKind categorizes the side effect requiring human confirmation.
+enum ApprovalKind {
+  APPROVAL_KIND_UNSPECIFIED = 0;
+  APPROVAL_KIND_SHELL_EXEC = 1;
+  APPROVAL_KIND_FILE_WRITE = 2;
+  APPROVAL_KIND_NETWORK = 3;
+  APPROVAL_KIND_MCP_TOOL = 4;
+  APPROVAL_KIND_PLAN_REVIEW = 5;
+  APPROVAL_KIND_USER_QUESTION = 6;
+  APPROVAL_KIND_GENERIC_TOOL = 7;
+}
+
+// RiskLevel communicates the gateway's assessed blast radius for quick mobile triage.
+enum RiskLevel {
+  RISK_LEVEL_UNSPECIFIED = 0;
+  RISK_LEVEL_LOW = 1;
+  RISK_LEVEL_MEDIUM = 2;
+  RISK_LEVEL_HIGH = 3;
+  RISK_LEVEL_CRITICAL = 4;
+}
+
+// ApprovalAction enumerates decisions a user may take on a pending approval.
+enum ApprovalAction {
+  APPROVAL_ACTION_UNSPECIFIED = 0;
+  APPROVAL_ACTION_APPROVE_ONCE = 1;
+  APPROVAL_ACTION_APPROVE_SESSION = 2;
+  APPROVAL_ACTION_REJECT = 3;
+  APPROVAL_ACTION_EDIT_AND_APPROVE = 4;
+  APPROVAL_ACTION_DEFER_TO_DESKTOP = 5;
+}
+
+// ApprovalState models the strict finite-state machine for an approval entity.
+// Transitions are valid ONLY from APPROVAL_STATE_PENDING to a terminal state.
+enum ApprovalState {
+  APPROVAL_STATE_UNSPECIFIED = 0;
+  APPROVAL_STATE_PENDING = 1;
+  APPROVAL_STATE_APPROVED = 2;
+  APPROVAL_STATE_REJECTED = 3;
+  APPROVAL_STATE_MODIFIED = 4;
+  APPROVAL_STATE_TIMED_OUT = 5;
+  APPROVAL_STATE_CANCELLED = 6;
+  APPROVAL_STATE_DEFERRED_TO_DESKTOP = 7;
+}
+
+// Approval is an authoritative, CAS-versioned entity guarded by the gateway state machine.
+message Approval {
+  string approval_id = 1;
+  string session_id = 2;
+  uint64 request_seq = 3;
+  string turn_id = 4;
+  string tool_call_id = 5;
+  string tool_name = 6;
+  ApprovalKind kind = 7;
+  RiskLevel risk_level = 8;
+  string title = 9;
+  string summary = 10;
+  string command_line = 11;
+  string file_path = 12;
+  string detail_json = 13;
+  repeated ApprovalAction allowed_actions = 14;
+  ApprovalState state = 15;
+  uint64 version = 16;
+  int64 created_at_ms = 17;
+  int64 expires_at_ms = 18;
+  int64 resolved_at_ms = 19;
+  string resolved_by = 20;
+  string resolution_reason = 21;
+  string overwrite_args_json = 22;
+}
+
+// ApprovalDecision carries a client's idempotent decision attempt for a pending Approval.
+message ApprovalDecision {
+  string approval_id = 1;
+  string session_id = 2;
+  ApprovalAction action = 3;
+  uint64 expected_version = 4;
+  string reason = 5;
+  string overwrite_args_json = 6;
+  repeated string permission_overrides = 7;
+}

@@ -7,7 +7,7 @@ import 'package:fixnum/fixnum.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../gen/proto/conduit/v1/session.pb.dart';
+import '../../gen/proto/conduit/v2/session.pb.dart';
 import '../crypto/conduit_crypto.dart';
 
 /// Persistent Ed25519 identity of this mobile device.

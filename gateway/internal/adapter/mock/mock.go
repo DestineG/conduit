@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
@@ -19,52 +19,50 @@ type Adapter struct {
 	sink adapter.EventSink
 
 	mu               sync.Mutex
-	sessions         map[string]*conduitv1.Session
+	sessions         map[string]*conduitv2.Session
 	activeCancels    map[string]context.CancelFunc // session_id -> cancel
-	pendingApprovals map[string]chan *conduitv1.Approval
+	pendingApprovals map[string]chan *conduitv2.Approval
 	StepDelay        time.Duration // configurable for fast tests
 }
 
 func New() *Adapter {
 	return &Adapter{
-		sessions:         make(map[string]*conduitv1.Session),
+		sessions:         make(map[string]*conduitv2.Session),
 		activeCancels:    make(map[string]context.CancelFunc),
-		pendingApprovals: make(map[string]chan *conduitv1.Approval),
+		pendingApprovals: make(map[string]chan *conduitv2.Approval),
 		StepDelay:        25 * time.Millisecond,
 	}
 }
 
-func defaultCapabilities() *conduitv1.Capabilities {
-	return &conduitv1.Capabilities{
-		InteractiveApproval:          conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_NATIVE_RPC,
+func defaultCapabilities() *conduitv2.Capabilities {
+	return &conduitv2.Capabilities{
+		InteractiveApproval:          conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_NATIVE_RPC,
 		ApprovalArgOverwrite:         true,
-		StreamingGranularity:         conduitv1.StreamingGranularity_STREAMING_GRANULARITY_TOKEN,
+		StreamingGranularity:         conduitv2.StreamingGranularity_STREAMING_GRANULARITY_TOKEN,
 		StructuredDiff:               true,
 		SubagentGraph:                true,
 		Artifacts:                    true,
-		Interrupt:                    conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_GRACEFUL_RPC,
+		Interrupt:                    conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_GRACEFUL_RPC,
 		SendMessage:                  true,
 		CreateSession:                true,
 		AttachExistingDesktopSession: true,
-		ModelSwitchMidSession:        true,
 		RawTerminal:                  false,
-		ModelScope:                   conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		SlashCommandScope:            conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		PermissionScope:              conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		MessageQueue:                 true,
+		FileAccess:                   true,
+		CanRenameSession:             true,
+		CanPinSession:                true,
+		CanArchiveSession:            true,
+		CanDeleteSession:             true,
+		ModelScope:                   conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		SlashCommandScope:            conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		PermissionScope:              conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
 		SupportedAttachments:         []string{"image/*", "*/*"},
-		Extensions: []string{
-			"ext.mock.echo",
-			adapter.SessionExtRename,
-			adapter.SessionExtPin,
-			adapter.SessionExtArchive,
-			adapter.SessionExtDelete,
-			adapter.QueueExtensionNamespace,
-		},
+		VendorExtensions:             []string{"ext.mock.echo"},
 	}
 }
 
-func (a *Adapter) Info() *conduitv1.AgentInfo {
-	return &conduitv1.AgentInfo{
+func (a *Adapter) Info() *conduitv2.AgentInfo {
+	return &conduitv2.AgentInfo{
 		AgentId:             "mock",
 		DisplayName:         "Conduit Mock Agent",
 		Version:             "0.1.0",
@@ -76,27 +74,26 @@ func (a *Adapter) Info() *conduitv1.AgentInfo {
 func (a *Adapter) Init(ctx context.Context, sink adapter.EventSink) error {
 	a.sink = sink
 	now := time.Now().UnixMilli()
-	demo := &conduitv1.Session{
-		SessionId:     "mock-demo-session",
-		AgentId:       "mock",
-		NativeId:      "mock-native-1",
-		Origin:        conduitv1.SessionOrigin_SESSION_ORIGIN_MANAGED,
-		Title:         "Mock Demo Session (Phase 0)",
-		WorkspaceRoot: `D:\Projects\tools\conduit`,
-		Status:        conduitv1.SessionStatus_SESSION_STATUS_IDLE,
-		ModelName:     "mock-pro-medium",
-		ActiveModel:   &conduitv1.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "medium", DisplayLabel: "Mock Pro · Medium"},
-		ActiveSettings: []*conduitv1.SettingValue{
-			{Key: "approval_mode", Value: "ask", DisplayLabel: "逐次审批", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW},
-			{Key: "sandbox_mode", Value: "workspace_write", DisplayLabel: "工作区写入", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW},
+	demo := &conduitv2.Session{
+		SessionId:   "mock-demo-session",
+		AgentId:     "mock",
+		NativeId:    "mock-native-1",
+		Origin:      conduitv2.SessionOrigin_SESSION_ORIGIN_MANAGED,
+		Kind:        conduitv2.SessionKind_SESSION_KIND_USER,
+		Title:       "Mock Demo Session (Phase 0)",
+		Project:     &conduitv2.ProjectRef{ProjectName: "conduit", WorkspaceRoot: `D:\Projects\tools\conduit`, GitBranch: "main"},
+		Activity:    &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_IDLE},
+		ActiveModel: &conduitv2.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "medium", DisplayLabel: "Mock Pro · Medium"},
+		ActiveSettings: []*conduitv2.SettingValue{
+			{Key: "approval_mode", Value: "ask", DisplayLabel: "逐次审批", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW},
+			{Key: "sandbox_mode", Value: "workspace_write", DisplayLabel: "工作区写入", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW},
 		},
 		ControlRevision: "mock-rev-1",
-		GitBranch:       "main",
-		Capabilities:  defaultCapabilities(),
-		CreatedAtMs:   now,
-		UpdatedAtMs:   now,
-		Tags:          []string{"mock", "phase0"},
-		MetadataJson:  `{"has_subagent_graph":true}`,
+		Capabilities:    defaultCapabilities(),
+		Collaboration:   &conduitv2.CollaborationSummary{HasSubagentGraph: true},
+		CreatedAtMs:     now,
+		UpdatedAtMs:     now,
+		Tags:            []string{"mock", "phase0"},
 	}
 	a.mu.Lock()
 	a.sessions[demo.SessionId] = demo
@@ -104,17 +101,17 @@ func (a *Adapter) Init(ctx context.Context, sink adapter.EventSink) error {
 	return nil
 }
 
-func (a *Adapter) ListSessions(ctx context.Context) ([]*conduitv1.Session, error) {
+func (a *Adapter) ListSessions(ctx context.Context) ([]*conduitv2.Session, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]*conduitv1.Session, 0, len(a.sessions))
+	out := make([]*conduitv2.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		out = append(out, s)
 	}
 	return out, nil
 }
 
-func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessionRequest) (*conduitv1.Session, error) {
+func (a *Adapter) CreateSession(ctx context.Context, req *conduitv2.CreateSessionRequest) (*conduitv2.Session, error) {
 	now := time.Now().UnixMilli()
 	title := req.Title
 	if title == "" {
@@ -124,37 +121,29 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 	if wsRoot == "" {
 		wsRoot = `D:\Projects\tools\conduit`
 	}
-	model := req.ModelName
-	activeModel := &conduitv1.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "medium", DisplayLabel: "Mock Pro · Medium"}
+	activeModel := &conduitv2.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "medium", DisplayLabel: "Mock Pro · Medium"}
 	if req.ModelOverride != nil && req.ModelOverride.ModelId != "" {
 		activeModel = mockNormalizeModel(req.ModelOverride)
-		model = activeModel.ModelId
-		if activeModel.ReasoningEffort != "" {
-			model += "-" + activeModel.ReasoningEffort
-		}
-	} else if model == "" {
-		model = "mock-pro-medium"
 	}
-	activeSettings := []*conduitv1.SettingValue{
-		{Key: "approval_mode", Value: "ask", DisplayLabel: "逐次审批", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW},
-		{Key: "sandbox_mode", Value: "workspace_write", DisplayLabel: "工作区写入", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW},
+	activeSettings := []*conduitv2.SettingValue{
+		{Key: "approval_mode", Value: "ask", DisplayLabel: "逐次审批", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW},
+		{Key: "sandbox_mode", Value: "workspace_write", DisplayLabel: "工作区写入", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW},
 	}
 	for _, sv := range req.SettingOverrides {
 		activeSettings = upsertSettingValue(activeSettings, sv)
 	}
-	sess := &conduitv1.Session{
+	sess := &conduitv2.Session{
 		SessionId:       "mock-" + uuid.NewString()[:8],
 		AgentId:         "mock",
 		NativeId:        uuid.NewString(),
-		Origin:          conduitv1.SessionOrigin_SESSION_ORIGIN_MANAGED,
+		Origin:          conduitv2.SessionOrigin_SESSION_ORIGIN_MANAGED,
+		Kind:            conduitv2.SessionKind_SESSION_KIND_USER,
 		Title:           title,
-		WorkspaceRoot:   wsRoot,
-		Status:          conduitv1.SessionStatus_SESSION_STATUS_IDLE,
-		ModelName:       model,
+		Project:         &conduitv2.ProjectRef{ProjectName: "conduit", WorkspaceRoot: wsRoot, GitBranch: "main"},
+		Activity:        &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_IDLE},
 		ActiveModel:     activeModel,
 		ActiveSettings:  activeSettings,
 		ControlRevision: "mock-rev-1",
-		GitBranch:       "main",
 		Capabilities:    defaultCapabilities(),
 		CreatedAtMs:     now,
 		UpdatedAtMs:     now,
@@ -167,7 +156,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 		return nil, err
 	}
 	if req.InitialPrompt != "" {
-		_, _ = a.SendTurn(ctx, sess.SessionId, &conduitv1.SendTurnRequest{
+		_, _ = a.SendTurn(ctx, sess.SessionId, &conduitv2.SendTurnRequest{
 			SessionId: sess.SessionId,
 			Prompt:    req.InitialPrompt,
 		})
@@ -175,7 +164,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 	return sess, nil
 }
 
-func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1.SendTurnRequest) (string, error) {
+func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv2.SendTurnRequest) (string, error) {
 	turnID := "turn-" + uuid.NewString()[:8]
 	turnCtx, cancel := context.WithCancel(context.Background())
 
@@ -187,13 +176,9 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 	if sess, ok := a.sessions[sessionID]; ok {
 		if req.ModelOverride != nil && req.ModelOverride.ModelId != "" {
 			sess.ActiveModel = mockNormalizeModel(req.ModelOverride)
-			sess.ModelName = sess.ActiveModel.ModelId
-			if sess.ActiveModel.ReasoningEffort != "" {
-				sess.ModelName += "-" + sess.ActiveModel.ReasoningEffort
-			}
 		}
 		if len(req.SettingOverrides) > 0 {
-			cat, _ := a.GetControlCatalog(ctx, &conduitv1.GetControlCatalogRequest{AgentId: "mock", SessionId: sessionID})
+			cat, _ := a.GetControlCatalog(ctx, &conduitv2.GetControlCatalogRequest{AgentId: "mock", SessionId: sessionID})
 			for _, sv := range req.SettingOverrides {
 				sess.ActiveSettings = upsertSettingValue(sess.ActiveSettings, hydrateMockSettingValue(cat, sv))
 			}
@@ -203,58 +188,51 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 	a.mu.Unlock()
 
 	effectivePrompt := strings.TrimSpace(req.Prompt)
-	if effectivePrompt == "" && len(req.AttachmentBlobIds) > 0 {
-		effectivePrompt = "请查看我上传的附件"
-	}
+	var attachments []*conduitv2.AttachmentRef
 	if a.sink != nil && len(req.AttachmentBlobIds) > 0 {
-		var refs []string
 		for _, blobID := range req.AttachmentBlobIds {
-			fp, fname, mime, err := a.sink.ResolveBlobFile(blobID)
-			if err != nil || fp == "" {
-				continue
+			if ref, err := a.sink.ResolveAttachmentRef(blobID); err == nil && ref != nil {
+				attachments = append(attachments, ref)
 			}
-			refs = append(refs, fmt.Sprintf("- %s (%s): %s", fname, mime, fp))
-		}
-		if len(refs) > 0 {
-			effectivePrompt = effectivePrompt + "\n\n[用户上传的本地附件]\n" + strings.Join(refs, "\n")
 		}
 	}
 
 	// Persist user message item & TurnStarted synchronously so accepted_seq reflects them.
 	now := time.Now().UnixMilli()
 	userItemID := "item-user-" + uuid.NewString()[:8]
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      now,
 		TurnId:    turnID,
 		ItemId:    userItemID,
-		Payload: &conduitv1.SessionEvent_TurnStarted{
-			TurnStarted: &conduitv1.TurnStartedEvent{
+		Payload: &conduitv2.SessionEvent_TurnStarted{
+			TurnStarted: &conduitv2.TurnStartedEvent{
 				TurnId:        turnID,
 				PromptPreview: effectivePrompt,
 			},
 		},
 	})
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      now,
 		TurnId:    turnID,
 		ItemId:    userItemID,
-		Payload: &conduitv1.SessionEvent_ItemCompleted{
-			ItemCompleted: &conduitv1.ItemCompletedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemCompleted{
+			ItemCompleted: &conduitv2.ItemCompletedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      userItemID,
 					TurnId:      turnID,
-					Kind:        conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+					Kind:        conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 					Text:        effectivePrompt,
+					Attachments: attachments,
 					StartedAtMs: now,
 					UpdatedAtMs: now,
 				},
 			},
 		},
 	})
-	_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "turn started")
+	_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "turn started")
 
 	go a.runTurn(turnCtx, sessionID, turnID, effectivePrompt)
 	return turnID, nil
@@ -272,7 +250,7 @@ func (a *Adapter) CancelTurn(ctx context.Context, sessionID, turnID, reason stri
 	return true, "turn cancellation requested", nil
 }
 
-func (a *Adapter) OnApprovalResolved(ctx context.Context, approval *conduitv1.Approval) error {
+func (a *Adapter) OnApprovalResolved(ctx context.Context, approval *conduitv2.Approval) error {
 	a.mu.Lock()
 	ch, ok := a.pendingApprovals[approval.ApprovalId]
 	delete(a.pendingApprovals, approval.ApprovalId)
@@ -297,7 +275,7 @@ func (a *Adapter) InvokeExtension(ctx context.Context, sessionID, namespace, met
 }
 
 // UpdateSession implements adapter.SessionManager for Mock sessions.
-func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch adapter.SessionUpdatePatch) (*conduitv1.Session, error) {
+func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch adapter.SessionUpdatePatch) (*conduitv2.Session, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	sess, ok := a.sessions[sessionID]
@@ -329,7 +307,7 @@ func (a *Adapter) DeleteSession(ctx context.Context, sessionID string, localOnly
 	return true, nil
 }
 
-func mockNormalizeModel(sel *conduitv1.ModelSelection) *conduitv1.ModelSelection {
+func mockNormalizeModel(sel *conduitv2.ModelSelection) *conduitv2.ModelSelection {
 	id := sel.ModelId
 	eff := sel.ReasoningEffort
 	display := id
@@ -342,18 +320,18 @@ func mockNormalizeModel(sel *conduitv1.ModelSelection) *conduitv1.ModelSelection
 	if eff != "" {
 		display = fmt.Sprintf("%s · %s", display, strings.ToUpper(eff[:1])+eff[1:])
 	}
-	return &conduitv1.ModelSelection{
+	return &conduitv2.ModelSelection{
 		ModelId:         id,
 		ReasoningEffort: eff,
 		DisplayLabel:    display,
 	}
 }
 
-func upsertSettingValue(list []*conduitv1.SettingValue, sv *conduitv1.SettingValue) []*conduitv1.SettingValue {
+func upsertSettingValue(list []*conduitv2.SettingValue, sv *conduitv2.SettingValue) []*conduitv2.SettingValue {
 	if sv == nil || sv.Key == "" {
 		return list
 	}
-	cp := proto.Clone(sv).(*conduitv1.SettingValue)
+	cp := proto.Clone(sv).(*conduitv2.SettingValue)
 	for i, existing := range list {
 		if existing.Key == cp.Key {
 			list[i] = cp
@@ -364,14 +342,14 @@ func upsertSettingValue(list []*conduitv1.SettingValue, sv *conduitv1.SettingVal
 }
 
 // GetControlCatalog implements adapter.ControlCatalogProvider for Mock sessions.
-func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetControlCatalogRequest) (*conduitv1.ControlCatalog, error) {
-	return &conduitv1.ControlCatalog{
+func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv2.GetControlCatalogRequest) (*conduitv2.ControlCatalog, error) {
+	return &conduitv2.ControlCatalog{
 		AgentId:           "mock",
 		SessionId:         req.GetSessionId(),
 		Revision:          "mock-catalog-v1",
-		ModelScope:        conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		SlashCommandScope: conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		Models: []*conduitv1.ModelDescriptor{
+		ModelScope:        conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		SlashCommandScope: conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		Models: []*conduitv2.ModelDescriptor{
 			{
 				ModelId:                "mock-pro",
 				DisplayName:            "Mock Pro",
@@ -379,7 +357,7 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 				IsDefault:              true,
 				Available:              true,
 				DefaultReasoningEffort: "medium",
-				ReasoningEfforts: []*conduitv1.ReasoningEffortOption{
+				ReasoningEfforts: []*conduitv2.ReasoningEffortOption{
 					{Id: "low", Label: "Low", Description: "Fast"},
 					{Id: "medium", Label: "Medium", Description: "Balanced"},
 					{Id: "high", Label: "High", Description: "Deep"},
@@ -392,81 +370,81 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 				Description:            "Ultra-fast mock model",
 				Available:              true,
 				DefaultReasoningEffort: "low",
-				ReasoningEfforts: []*conduitv1.ReasoningEffortOption{
+				ReasoningEfforts: []*conduitv2.ReasoningEffortOption{
 					{Id: "low", Label: "Low", Description: "Fast"},
 					{Id: "medium", Label: "Medium", Description: "Balanced"},
 				},
 			},
 		},
-		SlashCommands: []*conduitv1.SlashCommand{
+		SlashCommands: []*conduitv2.SlashCommand{
 			{
 				Name:          "demo",
 				Description:   "触发完整演示流与交互审批",
 				UsageHint:     "/demo approve",
-				ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
-				Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
-				Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
+				ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
+				Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
+				Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
 				Available:     true,
 			},
 			{
 				Name:          "burst",
 				Description:   "触发 500 条事件压测流",
 				UsageHint:     "/burst 500",
-				ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
-				Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
-				Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
+				ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
+				Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
+				Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
 				Available:     true,
 			},
 			{
 				Name:          "status",
 				Description:   "查看当前 Mock 会话配置状态",
 				UsageHint:     "/status",
-				ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
-				Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
-				Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
+				ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
+				Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
+				Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
 				Available:     true,
 			},
 			{
 				Name:                 "reset",
 				Description:          "重置会话控制配置为默认值",
 				UsageHint:            "/reset",
-				ExecutionMode:        conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
-				Behavior:             conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
-				Source:               conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
+				ExecutionMode:        conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
+				Behavior:             conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
+				Source:               conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
 				RequiresConfirmation: true,
 				Available:            true,
 			},
 		},
-		Settings: []*conduitv1.SettingDescriptor{
+		Settings: []*conduitv2.SettingDescriptor{
 			{
 				Key:          "approval_mode",
 				Label:        "审批策略",
 				Description:  "控制工具调用是否需要手机确认",
-				Category:     conduitv1.SettingCategory_SETTING_CATEGORY_PERMISSION,
-				Scope:        conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+				Category:     conduitv2.SettingCategory_SETTING_CATEGORY_PERMISSION,
+				Scope:        conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
 				DefaultValue: "ask",
-				Icon:         conduitv1.SettingIcon_SETTING_ICON_SHIELD,
-				Options: []*conduitv1.SettingOption{
-					{Value: "ask", Label: "逐次审批", Description: "每次高危工具调用询问确认", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv1.SettingIcon_SETTING_ICON_SHIELD},
-					{Value: "auto_safe", Label: "低危自动放行", Description: "只读工具自动允许", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_MEDIUM, Icon: conduitv1.SettingIcon_SETTING_ICON_BOLT},
-					{Value: "full_auto", Label: "完全自动放行", Description: "跳过全部审批（高危）", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_CRITICAL, RequiresConfirmation: true, Icon: conduitv1.SettingIcon_SETTING_ICON_WARNING},
+				Icon:         conduitv2.SettingIcon_SETTING_ICON_SHIELD,
+				Options: []*conduitv2.SettingOption{
+					{Value: "ask", Label: "逐次审批", Description: "每次高危工具调用询问确认", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv2.SettingIcon_SETTING_ICON_SHIELD},
+					{Value: "auto_safe", Label: "低危自动放行", Description: "只读工具自动允许", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_MEDIUM, Icon: conduitv2.SettingIcon_SETTING_ICON_BOLT},
+					{Value: "full_auto", Label: "完全自动放行", Description: "跳过全部审批（高危）", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_CRITICAL, RequiresConfirmation: true, Icon: conduitv2.SettingIcon_SETTING_ICON_WARNING},
 				},
 			},
 			{
 				Key:          "sandbox_mode",
 				Label:        "沙箱边界",
 				Description:  "限制命令和文件写入范围",
-				Category:     conduitv1.SettingCategory_SETTING_CATEGORY_SANDBOX,
-				Scope:        conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+				Category:     conduitv2.SettingCategory_SETTING_CATEGORY_SANDBOX,
+				Scope:        conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
 				DefaultValue: "workspace_write",
-				Icon:         conduitv1.SettingIcon_SETTING_ICON_LOCK,
-				Options: []*conduitv1.SettingOption{
-					{Value: "workspace_write", Label: "工作区写入", Description: "仅允许修改当前工作区", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv1.SettingIcon_SETTING_ICON_LOCK},
-					{Value: "danger_full_access", Label: "完全访问权限", Description: "无沙箱限制（高危）", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_HIGH, RequiresConfirmation: true, Icon: conduitv1.SettingIcon_SETTING_ICON_WARNING},
+				Icon:         conduitv2.SettingIcon_SETTING_ICON_LOCK,
+				Options: []*conduitv2.SettingOption{
+					{Value: "workspace_write", Label: "工作区写入", Description: "仅允许修改当前工作区", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv2.SettingIcon_SETTING_ICON_LOCK},
+					{Value: "danger_full_access", Label: "完全访问权限", Description: "无沙箱限制（高危）", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_HIGH, RequiresConfirmation: true, Icon: conduitv2.SettingIcon_SETTING_ICON_WARNING},
 				},
 			},
 		},
-		ContextUsage: &conduitv1.ContextUsageSnapshot{
+		ContextUsage: &conduitv2.ContextUsageSnapshot{
 			ContextWindowTokens:         200000,
 			UsedTokens:                  64000,
 			RemainingTokens:             136000,
@@ -483,11 +461,11 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 			IsWindowEstimated:           false,
 			ModelId:                     "mock-pro-medium",
 		},
-		QuotaWindows: []*conduitv1.QuotaWindow{
+		QuotaWindows: []*conduitv2.QuotaWindow{
 			{
 				WindowId:         "5h",
 				Label:            "5 小时窗口",
-				Source:           conduitv1.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA,
+				Source:           conduitv2.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA,
 				HasOfficialQuota: true,
 				UsedPercent:      24.5,
 				RemainingPercent: 75.5,
@@ -497,7 +475,7 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 				CacheReadTokens:  210000,
 				OutputTokens:     26000,
 				CacheHitRate:     0.714,
-				ByModel: []*conduitv1.ModelUsageBreakdown{
+				ByModel: []*conduitv2.ModelUsageBreakdown{
 					{ModelId: "mock-pro", DisplayLabel: "Mock Pro", Group: "official", Calls: 12, InputTokens: 60000, CacheReadTokens: 170000, OutputTokens: 20000, CacheHitRate: 0.739},
 					{ModelId: "mock-flash", DisplayLabel: "Mock Flash", Group: "official", Calls: 6, InputTokens: 24000, CacheReadTokens: 40000, OutputTokens: 6000, CacheHitRate: 0.625},
 				},
@@ -505,7 +483,7 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 			{
 				WindowId:         "7d",
 				Label:            "7 天统计",
-				Source:           conduitv1.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY,
+				Source:           conduitv2.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY,
 				HasOfficialQuota: false,
 				Calls:            142,
 				InputTokens:      620000,
@@ -519,23 +497,23 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 }
 
 // GetSubagentGraph implements adapter.SubagentGraphProvider for Mock sessions.
-func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardLimit int32) (*conduitv1.SubagentGraph, error) {
+func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardLimit int32) (*conduitv2.SubagentGraph, error) {
 	now := time.Now().UnixMilli()
-	return &conduitv1.SubagentGraph{
+	return &conduitv2.SubagentGraph{
 		ParentSessionId: sessionID,
 		Title:           "Mock Collaboration Swarm",
 		GoalTitle:       "Conduit Wave 3 Demo",
 		GoalLine:        "Verify multi-agent topology, context telemetry, and live board streaming",
 		UpdatedAtMs:     now,
-		Nodes: []*conduitv1.SubagentNode{
-			{SessionId: sessionID, Name: "coordinator", Role: "coordinator", Model: "mock-pro-high", Status: "working", TaskSummary: "Orchestrate workers and verify E2E", UpdatedAtMs: now, IsCoordinator: true},
-			{SessionId: "mock-worker-gw", Name: "gateway-dev", Role: "worker", Model: "mock-pro-medium", Status: "working", TaskSummary: "Implement Wave 2/3 Go gateway APIs", UpdatedAtMs: now - 15000},
-			{SessionId: "mock-worker-mob", Name: "mobile-dev", Role: "worker", Model: "mock-flash-low", Status: "waiting", TaskSummary: "Render usage telemetry and Swarm drawer", UpdatedAtMs: now - 45000},
+		Nodes: []*conduitv2.SubagentNode{
+			{SessionId: sessionID, Name: "coordinator", Role: "coordinator", Model: "mock-pro-high", Status: conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING, TaskSummary: "Orchestrate workers and verify E2E", UpdatedAtMs: now, IsCoordinator: true},
+			{SessionId: "mock-worker-gw", Name: "gateway-dev", Role: "worker", Model: "mock-pro-medium", Status: conduitv2.SubagentStatus_SUBAGENT_STATUS_WORKING, TaskSummary: "Implement Wave 2/3 Go gateway APIs", UpdatedAtMs: now - 15000},
+			{SessionId: "mock-worker-mob", Name: "mobile-dev", Role: "worker", Model: "mock-flash-low", Status: conduitv2.SubagentStatus_SUBAGENT_STATUS_WAITING, TaskSummary: "Render usage telemetry and Swarm drawer", UpdatedAtMs: now - 45000},
 		},
-		Threads: []*conduitv1.SubagentThread{
+		Threads: []*conduitv2.SubagentThread{
 			{Id: "t1", Title: "Core Delivery", Goal: "Ship Wave 2 + Wave 3", MemberNames: []string{"gateway-dev", "mobile-dev"}},
 		},
-		BoardMessages: []*conduitv1.SwarmBoardMessage{
+		BoardMessages: []*conduitv2.SwarmBoardMessage{
 			{Seq: 1, Sender: "coordinator", Text: "@gateway-dev start Wave 3 telemetry & swarm graph", TimestampMs: now - 120000, Kind: "brief"},
 			{Seq: 2, Sender: "gateway-dev", Text: "@mobile-dev proto generated for ContextUsageSnapshot & SubagentGraph", TimestampMs: now - 60000},
 			{Seq: 3, Sender: "mobile-dev", Text: "@coordinator [done] UI drawer and telemetry sheet ready", TimestampMs: now - 10000},
@@ -543,11 +521,11 @@ func (a *Adapter) GetSubagentGraph(ctx context.Context, sessionID string, boardL
 	}, nil
 }
 
-func hydrateMockSettingValue(cat *conduitv1.ControlCatalog, sv *conduitv1.SettingValue) *conduitv1.SettingValue {
+func hydrateMockSettingValue(cat *conduitv2.ControlCatalog, sv *conduitv2.SettingValue) *conduitv2.SettingValue {
 	if sv == nil {
 		return nil
 	}
-	cp := proto.Clone(sv).(*conduitv1.SettingValue)
+	cp := proto.Clone(sv).(*conduitv2.SettingValue)
 	if cat != nil {
 		for _, desc := range cat.Settings {
 			if desc.Key == cp.Key {
@@ -565,8 +543,8 @@ func hydrateMockSettingValue(cat *conduitv1.ControlCatalog, sv *conduitv1.Settin
 }
 
 // UpdateSessionConfig implements adapter.SessionConfigUpdater for Mock sessions.
-func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.UpdateSessionConfigRequest) (*conduitv1.UpdateSessionConfigResponse, error) {
-	cat, _ := a.GetControlCatalog(ctx, &conduitv1.GetControlCatalogRequest{AgentId: "mock", SessionId: req.SessionId})
+func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv2.UpdateSessionConfigRequest) (*conduitv2.UpdateSessionConfigResponse, error) {
+	cat, _ := a.GetControlCatalog(ctx, &conduitv2.GetControlCatalogRequest{AgentId: "mock", SessionId: req.SessionId})
 	a.mu.Lock()
 	sess, ok := a.sessions[req.SessionId]
 	if !ok {
@@ -575,10 +553,6 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 	}
 	if req.Model != nil && req.Model.ModelId != "" {
 		sess.ActiveModel = mockNormalizeModel(req.Model)
-		sess.ModelName = sess.ActiveModel.ModelId
-		if sess.ActiveModel.ReasoningEffort != "" {
-			sess.ModelName += "-" + sess.ActiveModel.ReasoningEffort
-		}
 	}
 	for _, sv := range req.Settings {
 		sess.ActiveSettings = upsertSettingValue(sess.ActiveSettings, hydrateMockSettingValue(cat, sv))
@@ -586,10 +560,10 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 	rev := fmt.Sprintf("mock-rev-%d", time.Now().UnixNano())
 	sess.ControlRevision = rev
 	sess.UpdatedAtMs = time.Now().UnixMilli()
-	cloned := proto.Clone(sess).(*conduitv1.Session)
+	cloned := proto.Clone(sess).(*conduitv2.Session)
 	a.mu.Unlock()
 
-	return &conduitv1.UpdateSessionConfigResponse{
+	return &conduitv2.UpdateSessionConfigResponse{
 		Session:         cloned,
 		ActiveModel:     cloned.ActiveModel,
 		ActiveSettings:  cloned.ActiveSettings,
@@ -599,7 +573,7 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 }
 
 // ExecuteSlashCommand implements adapter.SlashCommandExecutor for Mock sessions.
-func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.ExecuteSlashCommandRequest) (*conduitv1.ExecuteSlashCommandResponse, error) {
+func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv2.ExecuteSlashCommandRequest) (*conduitv2.ExecuteSlashCommandResponse, error) {
 	cmdName := strings.TrimPrefix(strings.TrimSpace(req.CommandName), "/")
 	a.mu.Lock()
 	sess, ok := a.sessions[req.SessionId]
@@ -610,11 +584,11 @@ func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.Execut
 
 	switch strings.ToLower(cmdName) {
 	case "status":
-		label := sess.ModelName
+		label := "mock-pro-medium"
 		if sess.ActiveModel != nil && sess.ActiveModel.DisplayLabel != "" {
 			label = sess.ActiveModel.DisplayLabel
 		}
-		return &conduitv1.ExecuteSlashCommandResponse{
+		return &conduitv2.ExecuteSlashCommandResponse{
 			Accepted:       true,
 			Message:        "OK",
 			OutputMarkdown: fmt.Sprintf("**Mock Status**: model=`%s`, settings=%d", label, len(sess.ActiveSettings)),
@@ -622,15 +596,14 @@ func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.Execut
 
 	case "reset":
 		a.mu.Lock()
-		sess.ActiveModel = &conduitv1.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "medium", DisplayLabel: "Mock Pro · Medium"}
-		sess.ModelName = "mock-pro-medium"
-		sess.ActiveSettings = []*conduitv1.SettingValue{
-			{Key: "approval_mode", Value: "ask", DisplayLabel: "逐次审批", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW},
-			{Key: "sandbox_mode", Value: "workspace_write", DisplayLabel: "工作区写入", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW},
+		sess.ActiveModel = &conduitv2.ModelSelection{ModelId: "mock-pro", ReasoningEffort: "medium", DisplayLabel: "Mock Pro · Medium"}
+		sess.ActiveSettings = []*conduitv2.SettingValue{
+			{Key: "approval_mode", Value: "ask", DisplayLabel: "逐次审批", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW},
+			{Key: "sandbox_mode", Value: "workspace_write", DisplayLabel: "工作区写入", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW},
 		}
-		cloned := proto.Clone(sess).(*conduitv1.Session)
+		cloned := proto.Clone(sess).(*conduitv2.Session)
 		a.mu.Unlock()
-		return &conduitv1.ExecuteSlashCommandResponse{
+		return &conduitv2.ExecuteSlashCommandResponse{
 			Accepted:       true,
 			Message:        "已重置为默认配置",
 			UpdatedSession: cloned,
@@ -641,14 +614,14 @@ func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.Execut
 		if strings.TrimSpace(req.Arguments) != "" {
 			prompt += " " + strings.TrimSpace(req.Arguments)
 		}
-		turnID, err := a.SendTurn(ctx, req.SessionId, &conduitv1.SendTurnRequest{
+		turnID, err := a.SendTurn(ctx, req.SessionId, &conduitv2.SendTurnRequest{
 			SessionId: req.SessionId,
 			Prompt:    prompt,
 		})
 		if err != nil {
 			return nil, err
 		}
-		return &conduitv1.ExecuteSlashCommandResponse{
+		return &conduitv2.ExecuteSlashCommandResponse{
 			Accepted: true,
 			Message:  fmt.Sprintf("已执行 /%s", cmdName),
 			TurnId:   turnID,
@@ -699,7 +672,7 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 
 	// 1. Thinking block with streaming deltas.
 	thinkID := "item-think-" + uuid.NewString()[:8]
-	a.streamTextItem(ctx, sessionID, turnID, thinkID, conduitv1.ItemKind_ITEM_KIND_THINKING, []string{
+	a.streamTextItem(ctx, sessionID, turnID, thinkID, conduitv2.ItemKind_ITEM_KIND_THINKING, []string{
 		"Analyzing request: ", fmt.Sprintf("%q. ", prompt),
 		"Inspecting repository structure and planning execution steps...",
 	})
@@ -711,20 +684,20 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 	// 2. ToolCall block.
 	toolID := "item-tool-" + uuid.NewString()[:8]
 	now := time.Now().UnixMilli()
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      now,
 		TurnId:    turnID,
 		ItemId:    toolID,
-		Payload: &conduitv1.SessionEvent_ItemStarted{
-			ItemStarted: &conduitv1.ItemStartedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemStarted{
+			ItemStarted: &conduitv2.ItemStartedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      toolID,
 					TurnId:      turnID,
-					Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+					Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 					StartedAtMs: now,
-					ToolCall: &conduitv1.ToolCallData{
+					ToolCall: &conduitv2.ToolCallData{
 						ToolCallId: "tc-" + uuid.NewString()[:8],
 						ToolName:   "run_command",
 						ArgsJson:   `{"cmd":"go test ./..."}`,
@@ -737,21 +710,21 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 		a.finishCancelled(sessionID, turnID)
 		return
 	}
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      time.Now().UnixMilli(),
 		TurnId:    turnID,
 		ItemId:    toolID,
-		Payload: &conduitv1.SessionEvent_ItemCompleted{
-			ItemCompleted: &conduitv1.ItemCompletedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemCompleted{
+			ItemCompleted: &conduitv2.ItemCompletedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      toolID,
 					TurnId:      turnID,
-					Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+					Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 					StartedAtMs: now,
 					UpdatedAtMs: time.Now().UnixMilli(),
-					ToolCall: &conduitv1.ToolCallData{
+					ToolCall: &conduitv2.ToolCallData{
 						ToolCallId:    "tc-completed",
 						ToolName:      "run_command",
 						ArgsJson:      `{"cmd":"go test ./..."}`,
@@ -766,23 +739,23 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 	// 3. FileDiff block.
 	diffID := "item-diff-" + uuid.NewString()[:8]
 	now = time.Now().UnixMilli()
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      now,
 		TurnId:    turnID,
 		ItemId:    diffID,
-		Payload: &conduitv1.SessionEvent_ItemCompleted{
-			ItemCompleted: &conduitv1.ItemCompletedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemCompleted{
+			ItemCompleted: &conduitv2.ItemCompletedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      diffID,
 					TurnId:      turnID,
-					Kind:        conduitv1.ItemKind_ITEM_KIND_FILE_DIFF,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+					Kind:        conduitv2.ItemKind_ITEM_KIND_FILE_DIFF,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 					StartedAtMs: now,
 					UpdatedAtMs: now,
-					FileDiff: &conduitv1.FileDiffData{
+					FileDiff: &conduitv2.FileDiffData{
 						FilePath:   "gateway/internal/core/hub.go",
-						ChangeType: conduitv1.FileChangeType_FILE_CHANGE_TYPE_MODIFY,
+						ChangeType: conduitv2.FileChangeType_FILE_CHANGE_TYPE_MODIFY,
 						Additions:  3,
 						Deletions:  1,
 						UnifiedDiff: strings.Join([]string{
@@ -801,26 +774,26 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 	// 4. SubagentSpawn block.
 	subID := "item-sub-" + uuid.NewString()[:8]
 	now = time.Now().UnixMilli()
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      now,
 		TurnId:    turnID,
 		ItemId:    subID,
-		Payload: &conduitv1.SessionEvent_ItemCompleted{
-			ItemCompleted: &conduitv1.ItemCompletedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemCompleted{
+			ItemCompleted: &conduitv2.ItemCompletedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      subID,
 					TurnId:      turnID,
-					Kind:        conduitv1.ItemKind_ITEM_KIND_SUBAGENT_SPAWN,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+					Kind:        conduitv2.ItemKind_ITEM_KIND_SUBAGENT_SPAWN,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 					StartedAtMs: now,
 					UpdatedAtMs: now,
-					Subagent: &conduitv1.SubagentSpawnData{
+					Subagent: &conduitv2.SubagentSpawnData{
 						ChildSessionId: "mock-sub-" + uuid.NewString()[:6],
 						ChildAgentId:   "mock",
 						RoleName:       "verifier",
 						TaskSummary:    "Verify AEAD test vectors and snapshot folding",
-						ChildStatus:    conduitv1.SessionStatus_SESSION_STATUS_COMPLETED,
+						ChildStatus:    conduitv2.SessionStatus_SESSION_STATUS_COMPLETED,
 					},
 				},
 			},
@@ -828,41 +801,41 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 	})
 
 	// 5. Optional interactive Approval gate.
-	var resolvedApproval *conduitv1.Approval
+	var resolvedApproval *conduitv2.Approval
 	if needApproval {
 		approvalID := "appr-" + uuid.NewString()[:8]
-		waitCh := make(chan *conduitv1.Approval, 1)
+		waitCh := make(chan *conduitv2.Approval, 1)
 		a.mu.Lock()
 		a.pendingApprovals[approvalID] = waitCh
 		a.mu.Unlock()
 
 		now = time.Now().UnixMilli()
-		appr := &conduitv1.Approval{
+		appr := &conduitv2.Approval{
 			ApprovalId:  approvalID,
 			SessionId:   sessionID,
 			TurnId:      turnID,
 			ToolCallId:  "tc-approve-" + uuid.NewString()[:6],
 			ToolName:    "run_command",
-			Kind:        conduitv1.ApprovalKind_APPROVAL_KIND_SHELL_EXEC,
-			RiskLevel:   conduitv1.RiskLevel_RISK_LEVEL_HIGH,
+			Kind:        conduitv2.ApprovalKind_APPROVAL_KIND_SHELL_EXEC,
+			RiskLevel:   conduitv2.RiskLevel_RISK_LEVEL_HIGH,
 			Title:       "Execute deployment verification command",
 			Summary:     "Mock agent requests approval to run a high-impact shell command.",
 			CommandLine: "go test -race ./... && go build ./cmd/conduit",
 			DetailJson:  `{"cwd":"D:\\Projects\\tools\\conduit\\gateway"}`,
-			AllowedActions: []conduitv1.ApprovalAction{
-				conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
-				conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION,
-				conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT,
-				conduitv1.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE,
-				conduitv1.ApprovalAction_APPROVAL_ACTION_DEFER_TO_DESKTOP,
+			AllowedActions: []conduitv2.ApprovalAction{
+				conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+				conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION,
+				conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT,
+				conduitv2.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE,
+				conduitv2.ApprovalAction_APPROVAL_ACTION_DEFER_TO_DESKTOP,
 			},
-			State:       conduitv1.ApprovalState_APPROVAL_STATE_PENDING,
+			State:       conduitv2.ApprovalState_APPROVAL_STATE_PENDING,
 			Version:     1,
 			CreatedAtMs: now,
 			ExpiresAtMs: now + 5*60*1000,
 		}
 		_, _ = a.sink.RequestApproval(appr)
-		_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "waiting for user approval")
+		_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "waiting for user approval")
 
 		select {
 		case <-ctx.Done():
@@ -872,7 +845,7 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 			a.finishCancelled(sessionID, turnID)
 			return
 		case resolvedApproval = <-waitCh:
-			_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "approval resolved")
+			_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "approval resolved")
 		}
 	}
 
@@ -888,21 +861,21 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 		chunks = append(chunks, fmt.Sprintf("- Approval `%s` resolved as **%s** by `%s`\n",
 			resolvedApproval.ApprovalId, resolvedApproval.State.String(), resolvedApproval.ResolvedBy))
 	}
-	a.streamTextItem(ctx, sessionID, turnID, mdID, conduitv1.ItemKind_ITEM_KIND_MARKDOWN, chunks)
+	a.streamTextItem(ctx, sessionID, turnID, mdID, conduitv2.ItemKind_ITEM_KIND_MARKDOWN, chunks)
 	if ctx.Err() != nil {
 		a.finishCancelled(sessionID, turnID)
 		return
 	}
 
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      time.Now().UnixMilli(),
 		TurnId:    turnID,
-		Payload: &conduitv1.SessionEvent_TurnCompleted{
-			TurnCompleted: &conduitv1.TurnCompletedEvent{
+		Payload: &conduitv2.SessionEvent_TurnCompleted{
+			TurnCompleted: &conduitv2.TurnCompletedEvent{
 				TurnId:            turnID,
 				TerminationReason: "completed",
-				Usage: &conduitv1.UsageMetrics{
+				Usage: &conduitv2.UsageMetrics{
 					InputTokens:      128,
 					OutputTokens:     256,
 					EstimatedCostUsd: 0.0012,
@@ -910,23 +883,23 @@ func (a *Adapter) runTurn(ctx context.Context, sessionID, turnID, prompt string)
 			},
 		},
 	})
-	_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_IDLE, "turn completed")
+	_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_IDLE, "turn completed")
 }
 
-func (a *Adapter) streamTextItem(ctx context.Context, sessionID, turnID, itemID string, kind conduitv1.ItemKind, chunks []string) {
+func (a *Adapter) streamTextItem(ctx context.Context, sessionID, turnID, itemID string, kind conduitv2.ItemKind, chunks []string) {
 	now := time.Now().UnixMilli()
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      now,
 		TurnId:    turnID,
 		ItemId:    itemID,
-		Payload: &conduitv1.SessionEvent_ItemStarted{
-			ItemStarted: &conduitv1.ItemStartedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemStarted{
+			ItemStarted: &conduitv2.ItemStartedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      itemID,
 					TurnId:      turnID,
 					Kind:        kind,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 					StartedAtMs: now,
 				},
 			},
@@ -939,13 +912,13 @@ func (a *Adapter) streamTextItem(ctx context.Context, sessionID, turnID, itemID 
 			return
 		}
 		full.WriteString(ch)
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 			SessionId: sessionID,
 			TsMs:      time.Now().UnixMilli(),
 			TurnId:    turnID,
 			ItemId:    itemID,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{
 					ItemId:     itemID,
 					Kind:       kind,
 					TextDelta:  ch,
@@ -955,18 +928,18 @@ func (a *Adapter) streamTextItem(ctx context.Context, sessionID, turnID, itemID 
 		})
 	}
 
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      time.Now().UnixMilli(),
 		TurnId:    turnID,
 		ItemId:    itemID,
-		Payload: &conduitv1.SessionEvent_ItemCompleted{
-			ItemCompleted: &conduitv1.ItemCompletedEvent{
-				Item: &conduitv1.Item{
+		Payload: &conduitv2.SessionEvent_ItemCompleted{
+			ItemCompleted: &conduitv2.ItemCompletedEvent{
+				Item: &conduitv2.Item{
 					ItemId:      itemID,
 					TurnId:      turnID,
 					Kind:        kind,
-					Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+					Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 					Text:        full.String(),
 					StartedAtMs: now,
 					UpdatedAtMs: time.Now().UnixMilli(),
@@ -984,18 +957,18 @@ func (a *Adapter) runBurstTurn(ctx context.Context, sessionID, turnID string, co
 		}
 		now := time.Now().UnixMilli()
 		itemID := fmt.Sprintf("burst-%s-%04d", turnID, i)
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 			SessionId: sessionID,
 			TsMs:      now,
 			TurnId:    turnID,
 			ItemId:    itemID,
-			Payload: &conduitv1.SessionEvent_ItemCompleted{
-				ItemCompleted: &conduitv1.ItemCompletedEvent{
-					Item: &conduitv1.Item{
+			Payload: &conduitv2.SessionEvent_ItemCompleted{
+				ItemCompleted: &conduitv2.ItemCompletedEvent{
+					Item: &conduitv2.Item{
 						ItemId:      itemID,
 						TurnId:      turnID,
-						Kind:        conduitv1.ItemKind_ITEM_KIND_SYSTEM_NOTICE,
-						Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+						Kind:        conduitv2.ItemKind_ITEM_KIND_SYSTEM_NOTICE,
+						Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 						Text:        fmt.Sprintf("Burst event #%d/%d", i, count),
 						StartedAtMs: now,
 						UpdatedAtMs: now,
@@ -1005,31 +978,31 @@ func (a *Adapter) runBurstTurn(ctx context.Context, sessionID, turnID string, co
 		})
 	}
 
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      time.Now().UnixMilli(),
 		TurnId:    turnID,
-		Payload: &conduitv1.SessionEvent_TurnCompleted{
-			TurnCompleted: &conduitv1.TurnCompletedEvent{
+		Payload: &conduitv2.SessionEvent_TurnCompleted{
+			TurnCompleted: &conduitv2.TurnCompletedEvent{
 				TurnId:            turnID,
 				TerminationReason: "completed",
 			},
 		},
 	})
-	_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_IDLE, "burst completed")
+	_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_IDLE, "burst completed")
 }
 
 func (a *Adapter) finishCancelled(sessionID, turnID string) {
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SessionId: sessionID,
 		TsMs:      time.Now().UnixMilli(),
 		TurnId:    turnID,
-		Payload: &conduitv1.SessionEvent_TurnCompleted{
-			TurnCompleted: &conduitv1.TurnCompletedEvent{
+		Payload: &conduitv2.SessionEvent_TurnCompleted{
+			TurnCompleted: &conduitv2.TurnCompletedEvent{
 				TurnId:            turnID,
 				TerminationReason: "cancelled",
 			},
 		},
 	})
-	_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_CANCELLED, "turn cancelled")
+	_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_CANCELLED, "turn cancelled")
 }

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
 const codexLocalTelemetryNote = "本机统计（当前 Provider 未提供官方配额接口）"
@@ -162,7 +162,7 @@ func splitOpenAIInputTokens(inputTokens, cachedTokens int64) (used, uncached int
 	return used, uncached
 }
 
-func (c *RolloutUsageCache) ComputeContextUsage(rolloutPath string) *conduitv1.ContextUsageSnapshot {
+func (c *RolloutUsageCache) ComputeContextUsage(rolloutPath string) *conduitv2.ContextUsageSnapshot {
 	if rolloutPath == "" {
 		return nil
 	}
@@ -202,7 +202,7 @@ func (c *RolloutUsageCache) ComputeContextUsage(rolloutPath string) *conduitv1.C
 			totalOut += r.outputTokens
 		}
 	}
-	return &conduitv1.ContextUsageSnapshot{
+	return &conduitv2.ContextUsageSnapshot{
 		ContextWindowTokens:         window,
 		UsedTokens:                  used,
 		RemainingTokens:             remaining,
@@ -233,7 +233,7 @@ type OfficialRateWindow struct {
 }
 
 // ComputeQuotaWindows merges official rate limits (when non-empty) with local 5h/7d rollout telemetry.
-func (c *RolloutUsageCache) ComputeQuotaWindows(codexHome string, official *OfficialRateLimits, now time.Time) []*conduitv1.QuotaWindow {
+func (c *RolloutUsageCache) ComputeQuotaWindows(codexHome string, official *OfficialRateLimits, now time.Time) []*conduitv2.QuotaWindow {
 	cutoff7d := now.Add(-7 * 24 * time.Hour)
 	cutoff5hMs := now.Add(-5 * time.Hour).UnixMilli()
 	cutoff7dMs := cutoff7d.UnixMilli()
@@ -268,19 +268,19 @@ func (c *RolloutUsageCache) ComputeQuotaWindows(codexHome string, official *Offi
 			w7d = buildCodexWindow("7d", "7 天配额", all7d, cutoff7dMs, official.Secondary)
 		}
 	}
-	return []*conduitv1.QuotaWindow{w5h, w7d}
+	return []*conduitv2.QuotaWindow{w5h, w7d}
 }
 
-func buildCodexWindow(id, label string, recs []codexTokenRecord, sinceMs int64, official *OfficialRateWindow) *conduitv1.QuotaWindow {
-	w := &conduitv1.QuotaWindow{
+func buildCodexWindow(id, label string, recs []codexTokenRecord, sinceMs int64, official *OfficialRateWindow) *conduitv2.QuotaWindow {
+	w := &conduitv2.QuotaWindow{
 		WindowId:         id,
 		Label:            label,
-		Source:           conduitv1.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY,
+		Source:           conduitv2.QuotaSource_QUOTA_SOURCE_LOCAL_TELEMETRY,
 		HasOfficialQuota: false,
 		Note:             codexLocalTelemetryNote,
 	}
 	if official != nil {
-		w.Source = conduitv1.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA
+		w.Source = conduitv2.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA
 		w.HasOfficialQuota = true
 		w.UsedPercent = official.UsedPercent
 		w.RemainingPercent = 100.0 - official.UsedPercent
@@ -295,7 +295,7 @@ func buildCodexWindow(id, label string, recs []codexTokenRecord, sinceMs int64, 
 		w.Note = ""
 	}
 
-	byModel := make(map[string]*conduitv1.ModelUsageBreakdown)
+	byModel := make(map[string]*conduitv2.ModelUsageBreakdown)
 	for _, r := range recs {
 		if r.tsMs < sinceMs {
 			continue
@@ -312,7 +312,7 @@ func buildCodexWindow(id, label string, recs []codexTokenRecord, sinceMs int64, 
 		}
 		b, ok := byModel[mKey]
 		if !ok {
-			b = &conduitv1.ModelUsageBreakdown{
+			b = &conduitv2.ModelUsageBreakdown{
 				ModelId:      mKey,
 				DisplayLabel: mKey,
 				Group:        "codex",
@@ -406,7 +406,7 @@ func parseTimeMs(raw string, fallback int64) int64 {
 }
 
 // LoadModelsCache reads ~/.codex/models_cache.json as a fallback/supplement to model/list.
-func LoadModelsCache(codexHome string) []*conduitv1.ModelDescriptor {
+func LoadModelsCache(codexHome string) []*conduitv2.ModelDescriptor {
 	if codexHome == "" {
 		return nil
 	}
@@ -429,7 +429,7 @@ func LoadModelsCache(codexHome string) []*conduitv1.ModelDescriptor {
 	if json.Unmarshal(raw, &doc) != nil {
 		return nil
 	}
-	var out []*conduitv1.ModelDescriptor
+	var out []*conduitv2.ModelDescriptor
 	for i, m := range doc.Models {
 		if m.Slug == "" {
 			continue
@@ -438,18 +438,18 @@ func LoadModelsCache(codexHome string) []*conduitv1.ModelDescriptor {
 		if name == "" {
 			name = m.Slug
 		}
-		var efforts []*conduitv1.ReasoningEffortOption
+		var efforts []*conduitv2.ReasoningEffortOption
 		for _, e := range m.SupportedLevels {
 			if e.Effort == "" {
 				continue
 			}
-			efforts = append(efforts, &conduitv1.ReasoningEffortOption{
+			efforts = append(efforts, &conduitv2.ReasoningEffortOption{
 				Id:          e.Effort,
 				Label:       strings.ToUpper(e.Effort[:1]) + e.Effort[1:],
 				Description: e.Description,
 			})
 		}
-		out = append(out, &conduitv1.ModelDescriptor{
+		out = append(out, &conduitv2.ModelDescriptor{
 			ModelId:                m.Slug,
 			DisplayName:            name,
 			Description:            m.Description,

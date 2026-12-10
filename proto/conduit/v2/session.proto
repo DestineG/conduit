@@ -1,0 +1,236 @@
+syntax = "proto3";
+
+package conduit.v2;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2;conduitv2";
+
+import "conduit/v2/control.proto";
+
+// SessionStatus represents the normalized execution lifecycle state of an agent session.
+enum SessionStatus {
+  SESSION_STATUS_UNSPECIFIED = 0;
+  SESSION_STATUS_IDLE = 1;
+  SESSION_STATUS_RUNNING = 2;
+  SESSION_STATUS_WAITING_APPROVAL = 3;
+  SESSION_STATUS_WAITING_INPUT = 4;
+  SESSION_STATUS_PAUSED = 5;
+  SESSION_STATUS_COMPLETED = 6;
+  SESSION_STATUS_ERROR = 7;
+  SESSION_STATUS_CANCELLED = 8;
+}
+
+// SessionOrigin distinguishes gateway-managed sessions from attached desktop/IDE sessions.
+enum SessionOrigin {
+  SESSION_ORIGIN_UNSPECIFIED = 0;
+  SESSION_ORIGIN_MANAGED = 1;
+  SESSION_ORIGIN_ATTACHED = 2;
+}
+
+// SessionKind classifies the structural role of a session for grouping and navigation.
+enum SessionKind {
+  SESSION_KIND_UNSPECIFIED = 0;
+  SESSION_KIND_USER = 1;
+  SESSION_KIND_BACKGROUND = 2;
+  SESSION_KIND_BRANCH = 3;
+  SESSION_KIND_SUBAGENT = 4;
+}
+
+// ApprovalCapability describes how interactive approvals are bridged for an agent or session.
+enum ApprovalCapability {
+  APPROVAL_CAPABILITY_UNSPECIFIED = 0;
+  APPROVAL_CAPABILITY_NONE = 1;
+  APPROVAL_CAPABILITY_NATIVE_RPC = 2;
+  APPROVAL_CAPABILITY_HOOK = 3;
+  APPROVAL_CAPABILITY_PTY_HEURISTIC = 4;
+}
+
+// StreamingGranularity advertises the finest real-time event cadence an adapter emits.
+enum StreamingGranularity {
+  STREAMING_GRANULARITY_UNSPECIFIED = 0;
+  STREAMING_GRANULARITY_TURN = 1;
+  STREAMING_GRANULARITY_STEP = 2;
+  STREAMING_GRANULARITY_BLOCK = 3;
+  STREAMING_GRANULARITY_TOKEN = 4;
+}
+
+// InterruptCapability describes how mid-turn cancellation is supported.
+enum InterruptCapability {
+  INTERRUPT_CAPABILITY_UNSPECIFIED = 0;
+  INTERRUPT_CAPABILITY_NONE = 1;
+  INTERRUPT_CAPABILITY_GRACEFUL_RPC = 2;
+  INTERRUPT_CAPABILITY_SIGINT = 3;
+}
+
+// EndpointKind identifies the network transport class for reaching a paired gateway host.
+enum EndpointKind {
+  ENDPOINT_KIND_UNSPECIFIED = 0;
+  ENDPOINT_KIND_LOOPBACK = 1;
+  ENDPOINT_KIND_LAN = 2;
+  ENDPOINT_KIND_TAILSCALE = 3;
+  ENDPOINT_KIND_RELAY = 4;
+}
+
+// Capabilities declares what features an agent adapter or specific session genuinely supports.
+// Mobile clients MUST render and gate interactive controls purely from Capabilities and
+// ControlScope rather than hardcoding vendor-specific branches.
+message Capabilities {
+  ApprovalCapability interactive_approval = 1;
+  bool approval_arg_overwrite = 2;
+  StreamingGranularity streaming_granularity = 3;
+  bool structured_diff = 4;
+  bool subagent_graph = 5;
+  bool artifacts = 6;
+  InterruptCapability interrupt = 7;
+  bool send_message = 8;
+  bool create_session = 9;
+  bool attach_existing_desktop_session = 10;
+  bool raw_terminal = 11;
+  bool history_pagination = 12;
+  bool message_queue = 13;
+  bool file_access = 14;
+  bool automations = 15;
+  bool can_rename_session = 16;
+  bool can_pin_session = 17;
+  bool can_archive_session = 18;
+  bool can_delete_session = 19;
+  ControlScope model_scope = 20;
+  ControlScope slash_command_scope = 21;
+  ControlScope permission_scope = 22;
+  repeated string supported_attachments = 23;
+  // Strictly reserved for true single-vendor experimental extensions; never for core features.
+  repeated string vendor_extensions = 24;
+}
+
+// AgentInfo describes a backend agent adapter registered with the local gateway.
+message AgentInfo {
+  string agent_id = 1;
+  string display_name = 2;
+  string version = 3;
+  bool available = 4;
+  string unavailable_reason = 5;
+  Capabilities default_capabilities = 6;
+}
+
+// UsageMetrics captures cumulative token and cost accounting when reported by an adapter.
+message UsageMetrics {
+  int64 input_tokens = 1;
+  int64 output_tokens = 2;
+  int64 cached_input_tokens = 3;
+  double estimated_cost_usd = 4;
+}
+
+// ProjectRef identifies the workspace/project and repository context bound to a Session.
+message ProjectRef {
+  string project_id = 1;
+  string project_name = 2;
+  string workspace_root = 3;
+  string git_branch = 4;
+}
+
+// ActivityState holds authoritative live execution status and wall-clock anchor owned by the gateway.
+message ActivityState {
+  SessionStatus status = 1;
+  string label = 2;
+  int64 started_at_ms = 3;
+  int32 active_subagents = 4;
+  int32 active_branches = 5;
+}
+
+// QueueSummary exposes compact, monotonically versioned queue metadata on Session summaries.
+message QueueSummary {
+  int32 count = 1;
+  bool paused = 2;
+  string paused_reason = 3;
+  uint64 queue_version = 4;
+}
+
+// HistoryWindow tracks upward pagination availability for cold historical transcript pages.
+message HistoryWindow {
+  bool has_older = 1;
+  string oldest_cursor = 2;
+}
+
+// CollaborationSummary holds parent/branch/subagent topology pointers without untyped JSON bags.
+message CollaborationSummary {
+  bool has_subagent_graph = 1;
+  int32 branch_count = 2;
+  string parent_session_id = 3;
+  string root_session_id = 4;
+  string parent_title = 5;
+}
+
+// Session is the first-class, strictly typed conversation, branch, background job, or subagent entity.
+message Session {
+  string session_id = 1;
+  string agent_id = 2;
+  string native_id = 3;
+  SessionOrigin origin = 4;
+  SessionKind kind = 5;
+  string title = 6;
+  ProjectRef project = 7;
+  ActivityState activity = 8;
+  uint64 head_seq = 9;
+  int32 pending_approval_count = 10;
+  Capabilities capabilities = 11;
+  UsageMetrics usage = 12;
+  ModelSelection active_model = 13;
+  repeated SettingValue active_settings = 14;
+  string control_revision = 15;
+  QueueSummary queue = 16;
+  HistoryWindow history = 17;
+  CollaborationSummary collaboration = 18;
+  string readonly_hint = 19;
+  bool pinned = 20;
+  bool starred = 21;
+  bool archived = 22;
+  string conversation_group_id = 23;
+  repeated string tags = 24;
+  int64 created_at_ms = 25;
+  int64 updated_at_ms = 26;
+}
+
+// AutomationKind distinguishes scheduled one-shot/recurring automations from long-lived daemons.
+enum AutomationKind {
+  AUTOMATION_KIND_UNSPECIFIED = 0;
+  AUTOMATION_KIND_SCHEDULE = 1;
+  AUTOMATION_KIND_DAEMON = 2;
+}
+
+// AutomationJob describes a read-only or safely triggerable host-level automation/sidecar item.
+message AutomationJob {
+  string id = 1;
+  string agent_id = 2;
+  string name = 3;
+  string description = 4;
+  AutomationKind kind = 5;
+  string schedule_text = 6;
+  string prompt = 7;
+  string model = 8;
+  string restart_policy = 9;
+  bool can_run_now = 10;
+  bool can_toggle = 11;
+  bool protected = 12;
+  string last_run_session_id = 13;
+  SessionStatus last_run_status = 14;
+  int64 last_run_at_ms = 15;
+}
+
+// HostEndpoint describes one reachable address for a paired gateway host.
+message HostEndpoint {
+  EndpointKind kind = 1;
+  string url = 2;
+  int32 priority = 3;
+  string mdns_name = 4;
+}
+
+// HostInfo describes the computer-side Conduit gateway instance.
+message HostInfo {
+  string host_id = 1;
+  string display_name = 2;
+  string os = 3;
+  string arch = 4;
+  string gateway_version = 5;
+  uint32 protocol_version = 6;
+  repeated HostEndpoint endpoints = 7;
+  repeated AgentInfo agents = 8;
+}

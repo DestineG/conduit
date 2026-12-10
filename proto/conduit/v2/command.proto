@@ -1,0 +1,501 @@
+syntax = "proto3";
+
+package conduit.v2;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2;conduitv2";
+
+import "conduit/v2/approval.proto";
+import "conduit/v2/control.proto";
+import "conduit/v2/event.proto";
+import "conduit/v2/session.proto";
+
+// ErrorCode classifies protocol and gateway failures consistently across transports.
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  ERROR_CODE_UNAUTHORIZED = 2;
+  ERROR_CODE_FORBIDDEN = 3;
+  ERROR_CODE_NOT_FOUND = 4;
+  ERROR_CODE_CONFLICT = 5;
+  ERROR_CODE_UNSUPPORTED_CAPABILITY = 6;
+  ERROR_CODE_RATE_LIMITED = 7;
+  ERROR_CODE_INTERNAL = 8;
+  ERROR_CODE_AGENT_UNAVAILABLE = 9;
+  ERROR_CODE_TIMEOUT = 10;
+}
+
+// ProtocolError carries machine-readable and human-readable failure context.
+message ProtocolError {
+  ErrorCode code = 1;
+  string message = 2;
+  bool retryable = 3;
+  string detail_json = 4;
+}
+
+// ListSessionsRequest queries known sessions across all or selected adapters.
+message ListSessionsRequest {
+  bool include_archived = 1;
+  string agent_id_filter = 2;
+  int32 page_size = 3;
+}
+
+// ListSessionsResponse returns matching sessions ordered by updated_at_ms descending
+// alongside the host_seq watermark at the time of the snapshot.
+message ListSessionsResponse {
+  repeated Session sessions = 1;
+  uint64 host_seq = 2;
+}
+
+// CreateSessionRequest asks an adapter to spawn a new managed session.
+message CreateSessionRequest {
+  string agent_id = 1;
+  string workspace_root = 2;
+  string title = 3;
+  string initial_prompt = 4;
+  ModelSelection model_override = 5;
+  repeated SettingValue setting_overrides = 6;
+  string options_json = 7;
+}
+
+// CreateSessionResponse returns the newly created session metadata.
+message CreateSessionResponse {
+  Session session = 1;
+}
+
+// UpdateSessionRequest performs strongly-typed partial updates to session organization metadata.
+message UpdateSessionRequest {
+  string session_id = 1;
+  optional string title = 2;
+  optional bool pinned = 3;
+  optional bool starred = 4;
+  optional bool archived = 5;
+}
+
+// UpdateSessionResponse returns the authoritative updated Session entity.
+message UpdateSessionResponse {
+  Session session = 1;
+}
+
+// DeleteSessionRequest removes a session locally and optionally on the remote backend agent.
+message DeleteSessionRequest {
+  string session_id = 1;
+  bool local_only = 2;
+}
+
+// DeleteSessionResponse confirms deletion and whether the backend agent also deleted it.
+message DeleteSessionResponse {
+  string session_id = 1;
+  bool deleted = 2;
+  bool remote_deleted = 3;
+}
+
+// AttachSessionRequest subscribes the client to a session starting strictly after after_seq.
+message AttachSessionRequest {
+  string session_id = 1;
+  uint64 after_seq = 2;
+  bool prefer_snapshot = 3;
+  uint32 max_replay_events = 4;
+}
+
+// AttachSessionResponse confirms subscription bounds before Snapshot/Replay/ReplayComplete frames stream.
+message AttachSessionResponse {
+  Session session = 1;
+  uint64 head_seq = 2;
+  bool will_send_snapshot = 3;
+  uint64 replay_from_seq = 4;
+  uint64 replay_to_seq = 5;
+}
+
+// DetachSessionRequest unsubscribes the client from live events for a session.
+message DetachSessionRequest {
+  string session_id = 1;
+}
+
+// DetachSessionResponse confirms unsubscription.
+message DetachSessionResponse {
+  string session_id = 1;
+}
+
+// FetchHistoryPageRequest retrieves one upward-paginated page of cold historical Items.
+message FetchHistoryPageRequest {
+  string session_id = 1;
+  string before_cursor = 2;
+  int32 limit = 3;
+}
+
+// FetchHistoryPageResponse returns chronologically ordered older Items and pagination cursor.
+message FetchHistoryPageResponse {
+  repeated Item items = 1;
+  bool has_more = 2;
+  string next_cursor = 3;
+}
+
+// SendTurnRequest submits a new user prompt and optional structured attachment blobs to a session.
+message SendTurnRequest {
+  string session_id = 1;
+  string prompt = 2;
+  repeated string attachment_blob_ids = 3;
+  ModelSelection model_override = 4;
+  repeated SettingValue setting_overrides = 5;
+  string options_json = 6;
+}
+
+// SendTurnResponse acknowledges turn acceptance.
+message SendTurnResponse {
+  string turn_id = 1;
+  uint64 accepted_seq = 2;
+}
+
+// CancelTurnRequest requests interruption of the active turn if supported by Capabilities.
+message CancelTurnRequest {
+  string session_id = 1;
+  string turn_id = 2;
+  string reason = 3;
+}
+
+// CancelTurnResponse confirms whether the cancellation signal was dispatched.
+message CancelTurnResponse {
+  bool accepted = 1;
+  string message = 2;
+}
+
+// ListQueuedTurnsRequest retrieves the authoritative QueueState for a session.
+message ListQueuedTurnsRequest {
+  string session_id = 1;
+}
+
+// ListQueuedTurnsResponse returns the current QueueState.
+message ListQueuedTurnsResponse {
+  QueueState queue = 1;
+}
+
+// EnqueueTurnRequest appends a turn (with optional attachment blobs and control overrides)
+// to a session's persistent gateway message queue.
+message EnqueueTurnRequest {
+  string session_id = 1;
+  string prompt = 2;
+  repeated string attachment_blob_ids = 3;
+  ModelSelection model_override = 4;
+  repeated SettingValue setting_overrides = 5;
+}
+
+// EnqueueTurnResponse returns the newly enqueued turn and updated authoritative QueueState.
+message EnqueueTurnResponse {
+  QueuedTurn queued_turn = 1;
+  QueueState queue = 2;
+}
+
+// RemoveQueuedTurnRequest removes one queued turn by queue_id (e.g. delete or pull-to-edit).
+message RemoveQueuedTurnRequest {
+  string session_id = 1;
+  string queue_id = 2;
+}
+
+// RemoveQueuedTurnResponse returns the updated authoritative QueueState.
+message RemoveQueuedTurnResponse {
+  QueueState queue = 1;
+}
+
+// FlushQueueNowRequest immediately dispatches a specific queued turn (or the queue head if empty).
+message FlushQueueNowRequest {
+  string session_id = 1;
+  string queue_id = 2;
+}
+
+// FlushQueueNowResponse returns the dispatched turn_id and updated QueueState.
+message FlushQueueNowResponse {
+  string turn_id = 1;
+  QueueState queue = 2;
+}
+
+// ResumeQueueRequest unpauses a paused session queue and triggers debounced dispatch if idle.
+message ResumeQueueRequest {
+  string session_id = 1;
+}
+
+// ResumeQueueResponse returns the updated authoritative QueueState.
+message ResumeQueueResponse {
+  QueueState queue = 1;
+}
+
+// DecideApprovalRequest submits a client's idempotent decision for a pending Approval.
+message DecideApprovalRequest {
+  ApprovalDecision decision = 1;
+}
+
+// DecideApprovalResponse returns the authoritative Approval record and conflict/replay flags.
+message DecideApprovalResponse {
+  Approval approval = 1;
+  bool idempotent_replay = 2;
+  bool conflict = 3;
+}
+
+// PrepareFileAccessRequest authorizes and inspects a workspace/artifact/inbox file for
+// zero-trust read-only preview or chunked download.
+message PrepareFileAccessRequest {
+  string session_id = 1;
+  string path = 2;
+}
+
+// PrepareFileAccessResponse returns file metadata, optional inline text preview, and streaming blob_id.
+message PrepareFileAccessResponse {
+  string name = 1;
+  string resolved_path = 2;
+  int64 size_bytes = 3;
+  string mime_type = 4;
+  bool is_text = 5;
+  bool is_image = 6;
+  bool can_preview = 7;
+  string blob_id = 8;
+  string preview_text = 9;
+}
+
+// GetImageThumbnailRequest requests a downscaled compact binary thumbnail for an authorized image.
+message GetImageThumbnailRequest {
+  string session_id = 1;
+  string path = 2;
+  int32 max_dim = 3;
+}
+
+// GetImageThumbnailResponse returns raw thumbnail bytes directly (zero Base64 bloat), or a
+// fallback_blob_id when the image format cannot be downscaled inline and exceeds inline threshold.
+message GetImageThumbnailResponse {
+  string mime_type = 1;
+  bytes thumbnail_data = 2;
+  int32 width = 3;
+  int32 height = 4;
+  string fallback_blob_id = 5;
+}
+
+// FetchBlobRequest retrieves chunked large payloads (logs, full diffs, artifacts, files, images).
+message FetchBlobRequest {
+  string session_id = 1;
+  string blob_id = 2;
+  uint64 offset = 3;
+  uint32 max_bytes = 4;
+}
+
+// FetchBlobResponse returns a slice of blob bytes for paginated mobile retrieval.
+message FetchBlobResponse {
+  string blob_id = 1;
+  string mime_type = 2;
+  bytes data = 3;
+  uint64 total_size = 4;
+  uint64 next_offset = 5;
+  bool eof = 6;
+}
+
+// UploadBlobChunkRequest streams one chunk of a client attachment (image/file) over the
+// authenticated E2EE transport channel without exposing a plaintext HTTP upload endpoint.
+message UploadBlobChunkRequest {
+  string upload_id = 1;
+  string session_id = 2;
+  string filename = 3;
+  string mime_type = 4;
+  int64 total_size_bytes = 5;
+  int64 offset = 6;
+  bytes data = 7;
+  bool is_last = 8;
+}
+
+// UploadBlobChunkResponse acknowledges one uploaded chunk and returns the finalized
+// AttachmentRef once is_last completes.
+message UploadBlobChunkResponse {
+  string upload_id = 1;
+  int64 received_bytes = 2;
+  bool completed = 3;
+  string blob_id = 4;
+  string sha256_hex = 5;
+  string mime_type = 6;
+  int64 size_bytes = 7;
+  AttachmentRef attachment = 8;
+}
+
+// GetControlCatalogRequest fetches available models, slash commands, and schema-driven settings
+// for either an existing session (session_id) or a pre-creation target (agent_id + workspace_root).
+message GetControlCatalogRequest {
+  string agent_id = 1;
+  string session_id = 2;
+  string workspace_root = 3;
+  string known_revision = 4;
+  bool force_refresh = 5;
+}
+
+// GetControlCatalogResponse returns the agent/session ControlCatalog (or a not_modified stub
+// when known_revision matches the current catalog revision).
+message GetControlCatalogResponse {
+  ControlCatalog catalog = 1;
+}
+
+// UpdateSessionConfigRequest updates live or next-turn-staged model and/or settings on a session.
+// Omitting model leaves the active model unchanged; settings acts as a partial update by key.
+message UpdateSessionConfigRequest {
+  string session_id = 1;
+  ModelSelection model = 2;
+  repeated SettingValue settings = 3;
+  string expected_control_revision = 4;
+  bool confirmed = 5;
+}
+
+// UpdateSessionConfigResponse returns the authoritative session control state after mutation.
+message UpdateSessionConfigResponse {
+  Session session = 1;
+  ModelSelection active_model = 2;
+  repeated SettingValue active_settings = 3;
+  string control_revision = 4;
+  bool effective_next_turn = 5;
+  string notice = 6;
+}
+
+// ExecuteSlashCommandRequest invokes a CONTROL_ACTION slash command on the gateway or adapter.
+message ExecuteSlashCommandRequest {
+  string session_id = 1;
+  string command_name = 2;
+  string arguments = 3;
+  bool confirmed = 4;
+  string options_json = 5;
+}
+
+// ExecuteSlashCommandResponse returns the outcome of a CONTROL_ACTION slash command,
+// supporting inline notices, triggered turns, session updates, or newly spawned sessions/branches.
+message ExecuteSlashCommandResponse {
+  bool accepted = 1;
+  string message = 2;
+  string output_markdown = 3;
+  string turn_id = 4;
+  uint64 accepted_seq = 5;
+  Session updated_session = 6;
+  Session created_session = 7;
+  string detail_json = 8;
+}
+
+// GetSubagentGraphRequest retrieves the multi-agent collaboration topology,
+// member roster, workstream threads, and recent board messages for a session.
+message GetSubagentGraphRequest {
+  string session_id = 1;
+  int32 board_limit = 2;
+}
+
+// GetSubagentGraphResponse returns the normalized multi-agent SubagentGraph.
+message GetSubagentGraphResponse {
+  SubagentGraph graph = 1;
+}
+
+// ListAutomationsRequest retrieves host-level automation/sidecar descriptors across adapters.
+message ListAutomationsRequest {
+  string agent_id_filter = 1;
+}
+
+// ListAutomationsResponse returns all discovered AutomationJob entries.
+message ListAutomationsResponse {
+  repeated AutomationJob jobs = 1;
+}
+
+// TriggerAutomationRequest safely triggers a non-protected scheduled automation to run once.
+message TriggerAutomationRequest {
+  string automation_id = 1;
+  string agent_id = 2;
+}
+
+// TriggerAutomationResponse returns the newly spawned run session_id.
+message TriggerAutomationResponse {
+  string automation_id = 1;
+  string session_id = 2;
+}
+
+// GetUsageStatsRequest queries cross-agent local token usage analytics for the standalone
+// Usage Statistics page (range: "today", "7d", "30d", "all").
+message GetUsageStatsRequest {
+  string range = 1;
+  string agent_id_filter = 2;
+}
+
+// GetUsageStatsResponse returns the aggregated UsageStatsReport.
+message GetUsageStatsResponse {
+  UsageStatsReport report = 1;
+}
+
+// InvokeExtensionRequest is strictly reserved as a single-vendor experimental escape hatch.
+// Cross-platform core features MUST NOT be routed through InvokeExtension.
+message InvokeExtensionRequest {
+  string session_id = 1;
+  string namespace = 2;
+  string method = 3;
+  string payload_json = 4;
+}
+
+// InvokeExtensionResponse returns the structured JSON output of a vendor-only extension RPC.
+message InvokeExtensionResponse {
+  string payload_json = 1;
+}
+
+// Command is an idempotent client-to-gateway request keyed by cmd_id.
+message Command {
+  string cmd_id = 1;
+  int64 sent_at_ms = 2;
+  oneof body {
+    ListSessionsRequest list_sessions = 10;
+    CreateSessionRequest create_session = 11;
+    UpdateSessionRequest update_session = 12;
+    DeleteSessionRequest delete_session = 13;
+    AttachSessionRequest attach_session = 14;
+    DetachSessionRequest detach_session = 15;
+    FetchHistoryPageRequest fetch_history_page = 16;
+    SendTurnRequest send_turn = 17;
+    CancelTurnRequest cancel_turn = 18;
+    ListQueuedTurnsRequest list_queued_turns = 19;
+    EnqueueTurnRequest enqueue_turn = 20;
+    RemoveQueuedTurnRequest remove_queued_turn = 21;
+    FlushQueueNowRequest flush_queue_now = 22;
+    ResumeQueueRequest resume_queue = 23;
+    DecideApprovalRequest decide_approval = 24;
+    PrepareFileAccessRequest prepare_file_access = 25;
+    GetImageThumbnailRequest get_image_thumbnail = 26;
+    FetchBlobRequest fetch_blob = 27;
+    UploadBlobChunkRequest upload_blob_chunk = 28;
+    GetControlCatalogRequest get_control_catalog = 29;
+    UpdateSessionConfigRequest update_session_config = 30;
+    ExecuteSlashCommandRequest execute_slash_command = 31;
+    GetSubagentGraphRequest get_subagent_graph = 32;
+    ListAutomationsRequest list_automations = 33;
+    TriggerAutomationRequest trigger_automation = 34;
+    GetUsageStatsRequest get_usage_stats = 35;
+    InvokeExtensionRequest invoke_extension = 36;
+  }
+}
+
+// CommandResult is the gateway's correlated response to a Command.
+message CommandResult {
+  string cmd_id = 1;
+  bool ok = 2;
+  ProtocolError error = 3;
+  oneof body {
+    ListSessionsResponse list_sessions = 10;
+    CreateSessionResponse create_session = 11;
+    UpdateSessionResponse update_session = 12;
+    DeleteSessionResponse delete_session = 13;
+    AttachSessionResponse attach_session = 14;
+    DetachSessionResponse detach_session = 15;
+    FetchHistoryPageResponse fetch_history_page = 16;
+    SendTurnResponse send_turn = 17;
+    CancelTurnResponse cancel_turn = 18;
+    ListQueuedTurnsResponse list_queued_turns = 19;
+    EnqueueTurnResponse enqueue_turn = 20;
+    RemoveQueuedTurnResponse remove_queued_turn = 21;
+    FlushQueueNowResponse flush_queue_now = 22;
+    ResumeQueueResponse resume_queue = 23;
+    DecideApprovalResponse decide_approval = 24;
+    PrepareFileAccessResponse prepare_file_access = 25;
+    GetImageThumbnailResponse get_image_thumbnail = 26;
+    FetchBlobResponse fetch_blob = 27;
+    UploadBlobChunkResponse upload_blob_chunk = 28;
+    GetControlCatalogResponse get_control_catalog = 29;
+    UpdateSessionConfigResponse update_session_config = 30;
+    ExecuteSlashCommandResponse execute_slash_command = 31;
+    GetSubagentGraphResponse get_subagent_graph = 32;
+    ListAutomationsResponse list_automations = 33;
+    TriggerAutomationResponse trigger_automation = 34;
+    GetUsageStatsResponse get_usage_stats = 35;
+    InvokeExtensionResponse invoke_extension = 36;
+  }
+}

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 )
 
@@ -71,10 +71,10 @@ type sessionMergeOpts struct {
 	Title           string
 	TitlePrio       int
 	WorkspaceRoot   string
-	Status          conduitv1.SessionStatus
+	Status          conduitv2.SessionStatus
 	StatusPrio      int
-	Origin          conduitv1.SessionOrigin
-	Caps            *conduitv1.Capabilities
+	Origin          conduitv2.SessionOrigin
+	Caps            *conduitv2.Capabilities
 	CreatedAtMs     int64
 	UpdatedAtMs     int64
 	TranscriptPath  string
@@ -97,7 +97,7 @@ type Adapter struct {
 	sink          adapter.EventSink
 
 	mu               sync.Mutex
-	sessions         map[string]*conduitv1.Session
+	sessions         map[string]*conduitv2.Session
 	metas            map[string]*sessionMeta
 	sessionLocks     map[string]*sync.Mutex
 	transcriptPaths  map[string]string // session_id -> transcript.jsonl path
@@ -105,7 +105,7 @@ type Adapter struct {
 	tailers          map[string]*TranscriptTailer
 	watches          map[string]*activeWatch
 	artifactMtimes   map[string]int64
-	pendingApprovals map[string]chan *conduitv1.Approval
+	pendingApprovals map[string]chan *conduitv2.Approval
 	activeRuns       map[string]*managedRun
 	parentCache      map[string]string // convID -> parentConvID ("" = confirmed top-level)
 	lastRefresh      time.Time
@@ -139,7 +139,7 @@ func New(cfg Config) *Adapter {
 		projects:         newProjectCache(sc.ProjectsDir()),
 		sideQuestions:    NewSideQuestionIndex(sc.AnnotationsDir()),
 		usageCache:       NewUsageCache(),
-		sessions:         make(map[string]*conduitv1.Session),
+		sessions:         make(map[string]*conduitv2.Session),
 		metas:            make(map[string]*sessionMeta),
 		sessionLocks:     make(map[string]*sync.Mutex),
 		transcriptPaths:  make(map[string]string),
@@ -147,7 +147,7 @@ func New(cfg Config) *Adapter {
 		tailers:          make(map[string]*TranscriptTailer),
 		watches:          make(map[string]*activeWatch),
 		artifactMtimes:   make(map[string]int64),
-		pendingApprovals: make(map[string]chan *conduitv1.Approval),
+		pendingApprovals: make(map[string]chan *conduitv2.Approval),
 		activeRuns:       make(map[string]*managedRun),
 		parentCache:      make(map[string]string),
 	}
@@ -222,114 +222,115 @@ func OfflineHookFallback(reason string) []byte {
 
 // AttachedCapabilities declares honest capabilities for desktop sessions observed via
 // official Antigravity Hooks + transcript.jsonl + artifactDirectoryPath.
-func AttachedCapabilities() *conduitv1.Capabilities {
-	return &conduitv1.Capabilities{
-		InteractiveApproval:          conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_HOOK,
+func AttachedCapabilities() *conduitv2.Capabilities {
+	return &conduitv2.Capabilities{
+		InteractiveApproval:          conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_HOOK,
 		ApprovalArgOverwrite:         true,
-		StreamingGranularity:         conduitv1.StreamingGranularity_STREAMING_GRANULARITY_STEP,
+		StreamingGranularity:         conduitv2.StreamingGranularity_STREAMING_GRANULARITY_STEP,
 		StructuredDiff:               true,
 		SubagentGraph:                true,
 		Artifacts:                    true,
-		Interrupt:                    conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_NONE,
+		Interrupt:                    conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_NONE,
 		SendMessage:                  false,
 		CreateSession:                false,
 		AttachExistingDesktopSession: true,
-		ModelSwitchMidSession:        false,
 		RawTerminal:                  false,
-		ModelScope:                   conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
-		SlashCommandScope:            conduitv1.ControlScope_CONTROL_SCOPE_UNSUPPORTED,
-		PermissionScope:              conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
-		Extensions: []string{
-			"ext.antigravity.transcript",
-			adapter.HistoryExtensionNamespace,
-			adapter.SessionExtDelete,
-		},
+		HistoryPagination:            true,
+		FileAccess:                   true,
+		Automations:                  true,
+		CanDeleteSession:             true,
+		ModelScope:                   conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
+		SlashCommandScope:            conduitv2.ControlScope_CONTROL_SCOPE_UNSUPPORTED,
+		PermissionScope:              conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
+		VendorExtensions:             []string{"ext.antigravity.transcript"},
 	}
 }
 
 // SidecarCapabilities declares capabilities when running inside Antigravity Sidecar.
 // Remote rename/pin/archive are advertised only when ConversationService (hasLS) is available.
-func SidecarCapabilities(canSend, hasLS bool) *conduitv1.Capabilities {
+func SidecarCapabilities(canSend, hasLS bool) *conduitv2.Capabilities {
 	caps := AttachedCapabilities()
 	caps.SendMessage = canSend
 	caps.CreateSession = canSend
+	caps.MessageQueue = canSend
 	if canSend {
-		caps.ModelScope = conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN
-		caps.SlashCommandScope = conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN
+		caps.ModelScope = conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN
+		caps.SlashCommandScope = conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN
 		caps.SupportedAttachments = []string{"image/*", "*/*"}
 	}
-	caps.PermissionScope = conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY
+	caps.PermissionScope = conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY
 	if hasLS {
-		caps.Extensions = []string{
-			"ext.antigravity.transcript",
-			adapter.HistoryExtensionNamespace,
-			adapter.SessionExtRename,
-			adapter.SessionExtPin,
-			adapter.SessionExtArchive,
-			adapter.SessionExtDelete,
-		}
-	}
-	if canSend {
-		caps.Extensions = append(caps.Extensions, adapter.QueueExtensionNamespace)
+		caps.CanRenameSession = true
+		caps.CanPinSession = true
+		caps.CanArchiveSession = true
+		caps.CanDeleteSession = true
 	}
 	return caps
 }
 
 // BranchCapabilities declares honest capabilities for a branch (/btw side question) conversation:
 // supports upward history and send_message (when agentapi available), without remote rename/pin/archive/delete.
-func BranchCapabilities(canSend bool) *conduitv1.Capabilities {
+func BranchCapabilities(canSend bool) *conduitv2.Capabilities {
 	caps := AttachedCapabilities()
 	caps.SendMessage = canSend
 	caps.CreateSession = false
+	caps.MessageQueue = canSend
+	caps.CanDeleteSession = false
 	if canSend {
-		caps.ModelScope = conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN
-		caps.SlashCommandScope = conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN
+		caps.ModelScope = conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN
+		caps.SlashCommandScope = conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN
 		caps.SupportedAttachments = []string{"image/*", "*/*"}
 	}
-	caps.PermissionScope = conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY
-	caps.Extensions = []string{
-		"ext.antigravity.transcript",
-		adapter.HistoryExtensionNamespace,
-	}
-	if canSend {
-		caps.Extensions = append(caps.Extensions, adapter.QueueExtensionNamespace)
-	}
+	caps.PermissionScope = conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY
 	return caps
 }
 
 // ManagedCapabilities declares honest capabilities for gateway-managed headless sessions
 // spawned via official `agy -p "<prompt>" --output-format stream-json`.
-func ManagedCapabilities() *conduitv1.Capabilities {
-	return &conduitv1.Capabilities{
-		InteractiveApproval:          conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_HOOK,
+func ManagedCapabilities() *conduitv2.Capabilities {
+	return &conduitv2.Capabilities{
+		InteractiveApproval:          conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_HOOK,
 		ApprovalArgOverwrite:         true,
-		StreamingGranularity:         conduitv1.StreamingGranularity_STREAMING_GRANULARITY_TOKEN,
+		StreamingGranularity:         conduitv2.StreamingGranularity_STREAMING_GRANULARITY_TOKEN,
 		StructuredDiff:               true,
 		SubagentGraph:                true,
 		Artifacts:                    true,
-		Interrupt:                    conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_SIGINT,
+		Interrupt:                    conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_SIGINT,
 		SendMessage:                  true,
 		CreateSession:                true,
 		AttachExistingDesktopSession: true,
-		ModelSwitchMidSession:        false,
 		RawTerminal:                  false,
-		ModelScope:                   conduitv1.ControlScope_CONTROL_SCOPE_CREATE_ONLY,
-		SlashCommandScope:            conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN,
-		PermissionScope:              conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
+		HistoryPagination:            true,
+		MessageQueue:                 true,
+		FileAccess:                   true,
+		Automations:                  true,
+		CanRenameSession:             true,
+		CanPinSession:                true,
+		CanArchiveSession:            true,
+		CanDeleteSession:             true,
+		ModelScope:                   conduitv2.ControlScope_CONTROL_SCOPE_CREATE_ONLY,
+		SlashCommandScope:            conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN,
+		PermissionScope:              conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
 		SupportedAttachments:         []string{"image/*", "*/*"},
-		Extensions: []string{
-			"ext.antigravity.stream_json",
-			adapter.HistoryExtensionNamespace,
-			adapter.SessionExtRename,
-			adapter.SessionExtPin,
-			adapter.SessionExtArchive,
-			adapter.SessionExtDelete,
-			adapter.QueueExtensionNamespace,
-		},
+		VendorExtensions:             []string{"ext.antigravity.stream_json"},
 	}
 }
 
-func (a *Adapter) effectiveAttachedCapabilities() *conduitv1.Capabilities {
+// AuthorizedRoots implements adapter.AuthorizedRootsProvider so FileGuard allows
+// read-only access to this session's Antigravity brain/<convID> artifacts without
+// hardcoding vendor directories inside internal/core.
+func (a *Adapter) AuthorizedRoots(sessionID string) []string {
+	if a.sidecar == nil || a.sidecar.BrainDir() == "" {
+		return nil
+	}
+	convID := strings.TrimPrefix(strings.TrimSpace(sessionID), "agy:")
+	if convID == "" {
+		return nil
+	}
+	return []string{filepath.Join(a.sidecar.BrainDir(), convID)}
+}
+
+func (a *Adapter) effectiveAttachedCapabilities() *conduitv2.Capabilities {
 	mode := a.sidecar.Mode()
 	if mode == ModeSidecarFull || mode == ModeSidecarAgentAPI {
 		return SidecarCapabilities(a.sidecar.agentAPIBin != "", a.sidecar.HasLS())
@@ -337,7 +338,7 @@ func (a *Adapter) effectiveAttachedCapabilities() *conduitv1.Capabilities {
 	return AttachedCapabilities()
 }
 
-func (a *Adapter) defaultAgentCapabilities() *conduitv1.Capabilities {
+func (a *Adapter) defaultAgentCapabilities() *conduitv2.Capabilities {
 	switch a.sidecar.Mode() {
 	case ModeSidecarFull, ModeSidecarAgentAPI:
 		return SidecarCapabilities(true, a.sidecar.HasLS())
@@ -348,13 +349,13 @@ func (a *Adapter) defaultAgentCapabilities() *conduitv1.Capabilities {
 	}
 }
 
-func (a *Adapter) Info() *conduitv1.AgentInfo {
+func (a *Adapter) Info() *conduitv2.AgentInfo {
 	probe := a.sidecar.Probe()
 	reason := ""
 	if probe.Mode == ModeStandaloneReadOnly {
 		reason = ReadOnlyHintText
 	}
-	return &conduitv1.AgentInfo{
+	return &conduitv2.AgentInfo{
 		AgentId:             AgentID,
 		DisplayName:         "Google Antigravity",
 		Version:             "1.2.0-sidecar",
@@ -442,7 +443,7 @@ func (a *Adapter) pruneStaleSessions(ctx context.Context) {
 		}
 		if conv.Metadata.ParentConversationID != "" {
 			a.cacheParent(convID, conv.Metadata.ParentConversationID)
-			if isSubagentMetadata(s.MetadataJson) {
+			if s.Kind == conduitv2.SessionKind_SESSION_KIND_SUBAGENT {
 				// Lazily registered Swarm worker session: keep intact so mobile drill-down works.
 				continue
 			}
@@ -453,14 +454,24 @@ func (a *Adapter) pruneStaleSessions(ctx context.Context) {
 			} else {
 				// Has history or pending approval: backfill parent_session_id so mobile hides it from top-level list.
 				parentSID := CanonicalSessionID(conv.Metadata.ParentConversationID)
-				s.ParentSessionId = parentSID
+				rootSID := parentSID
 				if conv.Metadata.RootConversationID != "" {
-					s.RootSessionId = CanonicalSessionID(conv.Metadata.RootConversationID)
+					rootSID = CanonicalSessionID(conv.Metadata.RootConversationID)
 				}
+				if s.Collaboration == nil {
+					s.Collaboration = &conduitv2.CollaborationSummary{}
+				}
+				s.Collaboration.ParentSessionId = parentSID
+				s.Collaboration.RootSessionId = rootSID
+				s.Kind = conduitv2.SessionKind_SESSION_KIND_SUBAGENT
 				a.mu.Lock()
 				if mem, ok := a.sessions[s.SessionId]; ok {
-					mem.ParentSessionId = parentSID
-					mem.RootSessionId = s.RootSessionId
+					if mem.Collaboration == nil {
+						mem.Collaboration = &conduitv2.CollaborationSummary{}
+					}
+					mem.Collaboration.ParentSessionId = parentSID
+					mem.Collaboration.RootSessionId = rootSID
+					mem.Kind = conduitv2.SessionKind_SESSION_KIND_SUBAGENT
 				}
 				a.mu.Unlock()
 				_ = a.sink.UpsertSession(s)
@@ -553,7 +564,7 @@ func (a *Adapter) discoverSessions(ctx context.Context, includeArchived bool) er
 				if HasSwarmDir(brainDir, conv.ID) {
 					metaPatch["has_subagent_graph"] = true
 				}
-				if status == conduitv1.SessionStatus_SESSION_STATUS_IDLE &&
+				if status == conduitv2.SessionStatus_SESSION_STATUS_IDLE &&
 					conv.Metadata.ParentConversationID == "" &&
 					subChecksDone < 5 &&
 					updatedMs > 0 && (nowMs-updatedMs) <= recentWindowMs &&
@@ -565,12 +576,12 @@ func (a *Adapter) discoverSessions(ctx context.Context, includeArchived bool) er
 						}
 						runningChildren := 0
 						for _, ch := range children {
-							if mapRunState(ch.State.RunState) == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+							if mapRunState(ch.State.RunState) == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 								runningChildren++
 							}
 						}
 						if runningChildren > 0 {
-							status = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+							status = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 							metaPatch["activity_label"] = fmt.Sprintf("等待子代理执行 (%d)", runningChildren)
 							metaPatch["active_subagents"] = runningChildren
 						} else {
@@ -578,7 +589,7 @@ func (a *Adapter) discoverSessions(ctx context.Context, includeArchived bool) er
 							metaPatch["active_subagents"] = nil
 						}
 					}
-				} else if status == conduitv1.SessionStatus_SESSION_STATUS_IDLE {
+				} else if status == conduitv2.SessionStatus_SESSION_STATUS_IDLE {
 					metaPatch["activity_label"] = nil
 					metaPatch["active_subagents"] = nil
 				}
@@ -626,7 +637,7 @@ func (a *Adapter) discoverSessions(ctx context.Context, includeArchived bool) er
 					WorkspaceRoot:   wsRoot,
 					Status:          status,
 					StatusPrio:      statusPrioSidecar,
-					Origin:          conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+					Origin:          conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 					Caps:            a.effectiveAttachedCapabilities(),
 					CreatedAtMs:     createdMs,
 					UpdatedAtMs:     updatedMs,
@@ -670,9 +681,9 @@ func (a *Adapter) discoverSessions(ctx context.Context, includeArchived bool) er
 			ConvID:         d.ConvID,
 			Title:          d.Title,
 			TitlePrio:      prio,
-			Status:         conduitv1.SessionStatus_SESSION_STATUS_IDLE,
+			Status:         conduitv2.SessionStatus_SESSION_STATUS_IDLE,
 			StatusPrio:     statusPrioDefault,
-			Origin:         conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 			Caps:           a.effectiveAttachedCapabilities(),
 			CreatedAtMs:    d.UpdatedAtMs,
 			UpdatedAtMs:    d.UpdatedAtMs,
@@ -708,7 +719,7 @@ func (a *Adapter) attachBranchesForParent(
 			}
 		}
 
-		bStatus := conduitv1.SessionStatus_SESSION_STATUS_IDLE
+		bStatus := conduitv2.SessionStatus_SESSION_STATUS_IDLE
 		bMeta := map[string]any{
 			"child_kind":       "branch",
 			"parent_title":     parentTitle,
@@ -719,9 +730,9 @@ func (a *Adapter) attachBranchesForParent(
 		branchSID := CanonicalSessionID(b.BranchID)
 		var hadActiveSubagents bool
 		a.mu.Lock()
-		if existing, ok := a.sessions[branchSID]; ok && existing.Status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
-			bStatus = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
-			if strings.Contains(existing.MetadataJson, `"active_subagents"`) {
+		if existing, ok := a.sessions[branchSID]; ok && existing.GetActivity().GetStatus() == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
+			bStatus = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
+			if existing.GetActivity().GetActiveSubagents() > 0 {
 				hadActiveSubagents = true
 			}
 		}
@@ -731,19 +742,19 @@ func (a *Adapter) attachBranchesForParent(
 			if grandchildren, err := a.sidecar.ListChildConversations(ctx, b.BranchID); err == nil {
 				runningGrand := 0
 				for _, gc := range grandchildren {
-					if mapRunState(gc.State.RunState) == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+					if mapRunState(gc.State.RunState) == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 						runningGrand++
 					}
 				}
 				if runningGrand > 0 {
-					bStatus = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+					bStatus = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
 					bMeta["activity_label"] = fmt.Sprintf("等待子代理执行 (%d)", runningGrand)
 					bMeta["active_subagents"] = runningGrand
 				} else {
 					if hadActiveSubagents || (tp != "" && (nowMs-bUpdated) >= 15*1000) {
-						bStatus = conduitv1.SessionStatus_SESSION_STATUS_IDLE
+						bStatus = conduitv2.SessionStatus_SESSION_STATUS_IDLE
 					}
-					if bStatus == conduitv1.SessionStatus_SESSION_STATUS_IDLE {
+					if bStatus == conduitv2.SessionStatus_SESSION_STATUS_IDLE {
 						bMeta["activity_label"] = nil
 						bMeta["active_subagents"] = nil
 					}
@@ -751,7 +762,7 @@ func (a *Adapter) attachBranchesForParent(
 			}
 		}
 
-		if bStatus == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+		if bStatus == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 			activeCount++
 		}
 
@@ -762,7 +773,7 @@ func (a *Adapter) attachBranchesForParent(
 			WorkspaceRoot:   workspaceRoot,
 			Status:          bStatus,
 			StatusPrio:      statusPrioSidecar,
-			Origin:          conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Origin:          conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 			Caps:            BranchCapabilities(canSendBranch),
 			CreatedAtMs:     bUpdated,
 			UpdatedAtMs:     bUpdated,
@@ -793,9 +804,11 @@ func (a *Adapter) refreshParentActiveBranchCount(parentConvID string) {
 	activeCount := 0
 	a.mu.Lock()
 	for _, b := range branches {
-		if s, ok := a.sessions[CanonicalSessionID(b.BranchID)]; ok &&
-			(s.Status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING || s.Status == conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL) {
-			activeCount++
+		if s, ok := a.sessions[CanonicalSessionID(b.BranchID)]; ok {
+			st := s.GetActivity().GetStatus()
+			if st == conduitv2.SessionStatus_SESSION_STATUS_RUNNING || st == conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL {
+				activeCount++
+			}
 		}
 	}
 	a.mu.Unlock()
@@ -821,33 +834,162 @@ func mergeStringSlice(a, b []string) []string {
 	return out
 }
 
-func mergeMetadataJSON(existingJSON string, patch map[string]any) string {
-	merged := make(map[string]any)
-	if strings.TrimSpace(existingJSON) != "" {
-		_ = json.Unmarshal([]byte(existingJSON), &merged)
+func applyMetadataPatchToSession(sess *conduitv2.Session, patch map[string]any) {
+	if sess == nil || len(patch) == 0 {
+		return
 	}
 	for k, v := range patch {
-		if v == nil {
-			delete(merged, k)
-		} else {
-			merged[k] = v
+		switch k {
+		case "session_category":
+			if s, ok := v.(string); ok {
+				if s == "background" {
+					sess.Kind = conduitv2.SessionKind_SESSION_KIND_BACKGROUND
+				} else if sess.Kind == conduitv2.SessionKind_SESSION_KIND_UNSPECIFIED {
+					sess.Kind = conduitv2.SessionKind_SESSION_KIND_USER
+				}
+			}
+		case "child_kind":
+			if s, ok := v.(string); ok {
+				switch s {
+				case "branch":
+					sess.Kind = conduitv2.SessionKind_SESSION_KIND_BRANCH
+				case "subagent":
+					sess.Kind = conduitv2.SessionKind_SESSION_KIND_SUBAGENT
+				}
+			}
+		case "project_id":
+			if v == nil {
+				if sess.Project != nil {
+					sess.Project.ProjectId = ""
+				}
+			} else if s, ok := v.(string); ok {
+				if sess.Project == nil {
+					sess.Project = &conduitv2.ProjectRef{}
+				}
+				sess.Project.ProjectId = s
+			}
+		case "project_name":
+			if v == nil {
+				if sess.Project != nil {
+					sess.Project.ProjectName = ""
+				}
+			} else if s, ok := v.(string); ok {
+				if sess.Project == nil {
+					sess.Project = &conduitv2.ProjectRef{}
+				}
+				sess.Project.ProjectName = s
+			}
+		case "activity_label":
+			if sess.Activity == nil {
+				sess.Activity = &conduitv2.ActivityState{}
+			}
+			if v == nil {
+				sess.Activity.Label = ""
+			} else if s, ok := v.(string); ok {
+				sess.Activity.Label = s
+			}
+		case "activity_started_at_ms":
+			if sess.Activity == nil {
+				sess.Activity = &conduitv2.ActivityState{}
+			}
+			if v == nil {
+				sess.Activity.StartedAtMs = 0
+			} else if n, ok := toInt64(v); ok {
+				sess.Activity.StartedAtMs = n
+			}
+		case "active_subagents":
+			if sess.Activity == nil {
+				sess.Activity = &conduitv2.ActivityState{}
+			}
+			if v == nil {
+				sess.Activity.ActiveSubagents = 0
+			} else if n, ok := toInt64(v); ok {
+				sess.Activity.ActiveSubagents = int32(n)
+			}
+		case "active_branch_count":
+			if sess.Activity == nil {
+				sess.Activity = &conduitv2.ActivityState{}
+			}
+			if v == nil {
+				sess.Activity.ActiveBranches = 0
+			} else if n, ok := toInt64(v); ok {
+				sess.Activity.ActiveBranches = int32(n)
+			}
+		case "has_subagent_graph":
+			if b, ok := v.(bool); ok {
+				if sess.Collaboration == nil {
+					sess.Collaboration = &conduitv2.CollaborationSummary{}
+				}
+				sess.Collaboration.HasSubagentGraph = b
+			}
+		case "branch_count":
+			if n, ok := toInt64(v); ok {
+				if sess.Collaboration == nil {
+					sess.Collaboration = &conduitv2.CollaborationSummary{}
+				}
+				sess.Collaboration.BranchCount = int32(n)
+			}
+		case "parent_title":
+			if s, ok := v.(string); ok {
+				if sess.Collaboration == nil {
+					sess.Collaboration = &conduitv2.CollaborationSummary{}
+				}
+				sess.Collaboration.ParentTitle = s
+			}
+		case "has_older_history":
+			if b, ok := v.(bool); ok {
+				if sess.History == nil {
+					sess.History = &conduitv2.HistoryWindow{}
+				}
+				sess.History.HasOlder = b
+			}
+		case "oldest_cursor", "oldest_history_cursor":
+			if s, ok := v.(string); ok {
+				if sess.History == nil {
+					sess.History = &conduitv2.HistoryWindow{}
+				}
+				sess.History.OldestCursor = s
+			}
+		case "readonly_hint":
+			if v == nil {
+				sess.ReadonlyHint = ""
+			} else if s, ok := v.(string); ok {
+				sess.ReadonlyHint = s
+			}
+		case "starred":
+			if v == nil {
+				sess.Starred = false
+			} else if b, ok := v.(bool); ok {
+				sess.Starred = b
+			}
+		case "conversation_group_id":
+			if s, ok := v.(string); ok {
+				sess.ConversationGroupId = s
+			}
 		}
 	}
-	if len(merged) == 0 {
-		return ""
+}
+
+func toInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	default:
+		return 0, false
 	}
-	raw, err := json.Marshal(merged)
-	if err != nil {
-		return existingJSON
-	}
-	return string(raw)
 }
 
 func (a *Adapter) patchSessionMetadata(sessionID string, patch map[string]any) {
 	a.mu.Lock()
 	sess, ok := a.sessions[sessionID]
 	if ok {
-		sess.MetadataJson = mergeMetadataJSON(sess.MetadataJson, patch)
+		applyMetadataPatchToSession(sess, patch)
 	}
 	a.mu.Unlock()
 	if ok && a.sink != nil {
@@ -855,30 +997,12 @@ func (a *Adapter) patchSessionMetadata(sessionID string, patch map[string]any) {
 	}
 }
 
-func extractMetaInt64(metaJSON, key string) int64 {
-	if strings.TrimSpace(metaJSON) == "" {
-		return 0
-	}
-	var m map[string]any
-	if json.Unmarshal([]byte(metaJSON), &m) != nil {
-		return 0
-	}
-	if f, ok := m[key].(float64); ok {
-		return int64(f)
-	}
-	return 0
-}
-
-// publishActivityState persists activity_label / active_subagents / activity_started_at_ms into metadata_json FIRST,
-// then emits UpdateSessionStatus so SessionStateChangedEvent.Session carries the fresh metadata
-// to attached mobile detail views in real time.
-// Pass activeSubagents < 0 to leave existing active_subagents untouched.
-func (a *Adapter) publishActivityState(sessionID string, status conduitv1.SessionStatus, activityLabel string, activeSubagents int) {
+func (a *Adapter) publishActivityState(sessionID string, status conduitv2.SessionStatus, activityLabel string, activeSubagents int) {
 	if a.sink == nil {
 		return
 	}
 	patch := map[string]any{}
-	if status == conduitv1.SessionStatus_SESSION_STATUS_IDLE {
+	if status == conduitv2.SessionStatus_SESSION_STATUS_IDLE {
 		patch["activity_label"] = nil
 		patch["active_subagents"] = nil
 		patch["activity_started_at_ms"] = nil
@@ -902,22 +1026,23 @@ func (a *Adapter) publishActivityState(sessionID string, status conduitv1.Sessio
 		return
 	}
 	tp := a.transcriptPaths[sessionID]
-	prevMeta := sess.MetadataJson
-	prevStatus := sess.Status
-	isChild := sess.ParentSessionId != "" && isSubagentMetadata(prevMeta)
-	if status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING && extractMetaInt64(prevMeta, "activity_started_at_ms") <= 0 {
+	if sess.Activity == nil {
+		sess.Activity = &conduitv2.ActivityState{}
+	}
+	prevStatus := sess.Activity.Status
+	prevLabel := sess.Activity.Label
+	prevSubs := sess.Activity.ActiveSubagents
+	isChild := sess.Kind == conduitv2.SessionKind_SESSION_KIND_SUBAGENT
+	if status == conduitv2.SessionStatus_SESSION_STATUS_RUNNING && sess.Activity.StartedAtMs <= 0 {
 		startedAt := InferActiveRunStartedAtMs(tp, isChild)
 		if startedAt <= 0 {
 			startedAt = time.Now().UnixMilli()
 		}
 		patch["activity_started_at_ms"] = startedAt
 	}
-	newMeta := mergeMetadataJSON(prevMeta, patch)
-	changed := newMeta != prevMeta || status != prevStatus
-	if changed {
-		sess.MetadataJson = newMeta
-		sess.Status = status
-	}
+	applyMetadataPatchToSession(sess, patch)
+	sess.Activity.Status = status
+	changed := sess.Activity.Status != prevStatus || sess.Activity.Label != prevLabel || sess.Activity.ActiveSubagents != prevSubs
 	a.mu.Unlock()
 
 	if !changed {
@@ -927,7 +1052,7 @@ func (a *Adapter) publishActivityState(sessionID string, status conduitv1.Sessio
 	_ = a.sink.UpdateSessionStatus(sessionID, status, activityLabel)
 }
 
-func (a *Adapter) upsertMergedSession(opts sessionMergeOpts) *conduitv1.Session {
+func (a *Adapter) upsertMergedSession(opts sessionMergeOpts) *conduitv2.Session {
 	sessionID := CanonicalSessionID(opts.ConvID)
 	now := time.Now().UnixMilli()
 	createdAtMs := opts.CreatedAtMs
@@ -950,14 +1075,14 @@ func (a *Adapter) upsertMergedSession(opts sessionMergeOpts) *conduitv1.Session 
 			patch["readonly_hint"] = nil
 		}
 	}
-	if opts.Status == conduitv1.SessionStatus_SESSION_STATUS_IDLE {
+	if opts.Status == conduitv2.SessionStatus_SESSION_STATUS_IDLE {
 		patch["activity_started_at_ms"] = nil
-	} else if opts.Status == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+	} else if opts.Status == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 		if _, explicit := patch["activity_started_at_ms"]; !explicit {
 			a.mu.Lock()
 			existingStart := int64(0)
-			if cur, ok := a.sessions[sessionID]; ok {
-				existingStart = extractMetaInt64(cur.MetadataJson, "activity_started_at_ms")
+			if cur, ok := a.sessions[sessionID]; ok && cur.Activity != nil {
+				existingStart = cur.Activity.StartedAtMs
 			}
 			tp := opts.TranscriptPath
 			if tp == "" {
@@ -984,24 +1109,35 @@ func (a *Adapter) upsertMergedSession(opts sessionMergeOpts) *conduitv1.Session 
 			title = "Antigravity " + truncateRunes(opts.ConvID, 8)
 		}
 		tags := mergeStringSlice([]string{"antigravity"}, opts.Tags)
-		sess = &conduitv1.Session{
-			SessionId:       sessionID,
-			AgentId:         AgentID,
-			NativeId:        opts.ConvID,
-			Origin:          opts.Origin,
-			Title:           title,
-			WorkspaceRoot:   opts.WorkspaceRoot,
-			ParentSessionId: opts.ParentSessionID,
-			RootSessionId:   opts.RootSessionID,
-			Status:          opts.Status,
-			Capabilities:    opts.Caps,
-			CreatedAtMs:     createdAtMs,
-			UpdatedAtMs:     updatedAtMs,
-			Pinned:          opts.Pinned,
-			Archived:        opts.Archived,
-			Tags:            tags,
-			MetadataJson:    mergeMetadataJSON("", patch),
+		var proj *conduitv2.ProjectRef
+		if opts.WorkspaceRoot != "" {
+			proj = &conduitv2.ProjectRef{WorkspaceRoot: opts.WorkspaceRoot}
 		}
+		var collab *conduitv2.CollaborationSummary
+		if opts.ParentSessionID != "" || opts.RootSessionID != "" {
+			collab = &conduitv2.CollaborationSummary{
+				ParentSessionId: opts.ParentSessionID,
+				RootSessionId:   opts.RootSessionID,
+			}
+		}
+		sess = &conduitv2.Session{
+			SessionId:     sessionID,
+			AgentId:       AgentID,
+			NativeId:      opts.ConvID,
+			Origin:        opts.Origin,
+			Kind:          conduitv2.SessionKind_SESSION_KIND_USER,
+			Title:         title,
+			Project:       proj,
+			Activity:      &conduitv2.ActivityState{Status: opts.Status},
+			Collaboration: collab,
+			Capabilities:  opts.Caps,
+			CreatedAtMs:   createdAtMs,
+			UpdatedAtMs:   updatedAtMs,
+			Pinned:        opts.Pinned,
+			Archived:      opts.Archived,
+			Tags:          tags,
+		}
+		applyMetadataPatchToSession(sess, patch)
 		meta = &sessionMeta{
 			titlePriority:  opts.TitlePrio,
 			statusPriority: opts.StatusPrio,
@@ -1014,18 +1150,29 @@ func (a *Adapter) upsertMergedSession(opts sessionMergeOpts) *conduitv1.Session 
 			meta.titlePriority = opts.TitlePrio
 		}
 		if opts.WorkspaceRoot != "" {
-			sess.WorkspaceRoot = opts.WorkspaceRoot
+			if sess.Project == nil {
+				sess.Project = &conduitv2.ProjectRef{}
+			}
+			sess.Project.WorkspaceRoot = opts.WorkspaceRoot
 		}
 		if opts.ParentSessionID != "" {
-			sess.ParentSessionId = opts.ParentSessionID
+			if sess.Collaboration == nil {
+				sess.Collaboration = &conduitv2.CollaborationSummary{}
+			}
+			sess.Collaboration.ParentSessionId = opts.ParentSessionID
 		}
 		if opts.RootSessionID != "" {
-			sess.RootSessionId = opts.RootSessionID
+			if sess.Collaboration == nil {
+				sess.Collaboration = &conduitv2.CollaborationSummary{}
+			}
+			sess.Collaboration.RootSessionId = opts.RootSessionID
 		}
-		if opts.Status != conduitv1.SessionStatus_SESSION_STATUS_UNSPECIFIED && opts.StatusPrio >= meta.statusPriority {
-			sess.Status = opts.Status
-			// Only keep high priority locked while WAITING_APPROVAL is active.
-			if opts.Status == conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL {
+		if opts.Status != conduitv2.SessionStatus_SESSION_STATUS_UNSPECIFIED && opts.StatusPrio >= meta.statusPriority {
+			if sess.Activity == nil {
+				sess.Activity = &conduitv2.ActivityState{}
+			}
+			sess.Activity.Status = opts.Status
+			if opts.Status == conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL {
 				meta.statusPriority = statusPrioApproval
 			} else {
 				meta.statusPriority = opts.StatusPrio
@@ -1046,9 +1193,7 @@ func (a *Adapter) upsertMergedSession(opts sessionMergeOpts) *conduitv1.Session 
 		if updatedAtMs > sess.UpdatedAtMs {
 			sess.UpdatedAtMs = updatedAtMs
 		}
-		if len(patch) > 0 {
-			sess.MetadataJson = mergeMetadataJSON(sess.MetadataJson, patch)
-		}
+		applyMetadataPatchToSession(sess, patch)
 	}
 	if opts.TranscriptPath != "" {
 		a.transcriptPaths[sessionID] = PreferFullTranscriptPath(opts.TranscriptPath)
@@ -1217,19 +1362,19 @@ func (a *Adapter) FetchOlderHistory(ctx context.Context, sessionID, beforeCursor
 	}, nil
 }
 
-func (a *Adapter) ListSessions(ctx context.Context) ([]*conduitv1.Session, error) {
+func (a *Adapter) ListSessions(ctx context.Context) ([]*conduitv2.Session, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]*conduitv1.Session, 0, len(a.sessions))
+	out := make([]*conduitv2.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		out = append(out, s)
 	}
 	return out, nil
 }
 
-func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessionRequest) (*conduitv1.Session, error) {
+func (a *Adapter) CreateSession(ctx context.Context, req *conduitv2.CreateSessionRequest) (*conduitv2.Session, error) {
 	mode := a.sidecar.Mode()
-	modelArg := req.ModelName
+	modelArg := ""
 	if req.ModelOverride != nil {
 		if folded := FoldModelSelection(req.ModelOverride); folded != "" {
 			modelArg = folded
@@ -1257,7 +1402,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 			WorkspaceRoot:  req.WorkspaceRoot,
 			Status:         mapRunState(conv.State.RunState),
 			StatusPrio:     statusPrioSidecar,
-			Origin:         conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 			Caps:           a.effectiveAttachedCapabilities(),
 			CreatedAtMs:    parseRFC3339Ms(conv.Metadata.CreateTime),
 			UpdatedAtMs:    time.Now().UnixMilli(),
@@ -1269,7 +1414,6 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 		}
 		if modelArg != "" {
 			a.mu.Lock()
-			sess.ModelName = modelArg
 			sess.ActiveModel = UnfoldModelName(modelArg)
 			a.mu.Unlock()
 			if a.sink != nil {
@@ -1295,9 +1439,9 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 			Title:          req.Title,
 			TitlePrio:      titlePrioSidecar,
 			WorkspaceRoot:  req.WorkspaceRoot,
-			Status:         conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
+			Status:         conduitv2.SessionStatus_SESSION_STATUS_RUNNING,
 			StatusPrio:     statusPrioSidecar,
-			Origin:         conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
 			Caps:           a.effectiveAttachedCapabilities(),
 			CreatedAtMs:    time.Now().UnixMilli(),
 			UpdatedAtMs:    time.Now().UnixMilli(),
@@ -1309,7 +1453,6 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 		}
 		if modelArg != "" {
 			a.mu.Lock()
-			sess.ModelName = modelArg
 			sess.ActiveModel = UnfoldModelName(modelArg)
 			a.mu.Unlock()
 			if a.sink != nil {
@@ -1330,9 +1473,9 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 			Title:         title,
 			TitlePrio:     titlePrioSidecar,
 			WorkspaceRoot: req.WorkspaceRoot,
-			Status:        conduitv1.SessionStatus_SESSION_STATUS_IDLE,
+			Status:        conduitv2.SessionStatus_SESSION_STATUS_IDLE,
 			StatusPrio:    statusPrioDefault,
-			Origin:        conduitv1.SessionOrigin_SESSION_ORIGIN_MANAGED,
+			Origin:        conduitv2.SessionOrigin_SESSION_ORIGIN_MANAGED,
 			Caps:          ManagedCapabilities(),
 			CreatedAtMs:   now,
 			UpdatedAtMs:   now,
@@ -1340,7 +1483,6 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 		})
 		if modelArg != "" {
 			a.mu.Lock()
-			sess.ModelName = modelArg
 			sess.ActiveModel = UnfoldModelName(modelArg)
 			a.mu.Unlock()
 			if a.sink != nil {
@@ -1348,7 +1490,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 			}
 		}
 		if req.InitialPrompt != "" {
-			if _, err := a.SendTurn(ctx, sess.SessionId, &conduitv1.SendTurnRequest{
+			if _, err := a.SendTurn(ctx, sess.SessionId, &conduitv2.SendTurnRequest{
 				SessionId: sess.SessionId,
 				Prompt:    req.InitialPrompt,
 			}); err != nil {
@@ -1362,7 +1504,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 	}
 }
 
-func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1.SendTurnRequest) (string, error) {
+func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv2.SendTurnRequest) (string, error) {
 	a.mu.Lock()
 	sess, ok := a.sessions[sessionID]
 	tp := a.transcriptPaths[sessionID]
@@ -1373,35 +1515,34 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 
 	effectivePrompt := strings.TrimSpace(req.Prompt)
 	if effectivePrompt == "" && len(req.AttachmentBlobIds) > 0 {
-		effectivePrompt = "请查看我上传的附件"
+		effectivePrompt = "Please inspect the attached files."
 	}
 	if a.sink != nil && len(req.AttachmentBlobIds) > 0 {
 		var refs []string
 		for _, blobID := range req.AttachmentBlobIds {
-			fp, fname, mime, err := a.sink.ResolveBlobFile(blobID)
-			if err != nil || fp == "" {
+			ref, err := a.sink.ResolveAttachmentRef(blobID)
+			if err != nil || ref == nil || ref.FilePath == "" {
 				continue
 			}
-			refs = append(refs, fmt.Sprintf("- %s (%s): %s", fname, mime, fp))
+			refs = append(refs, fmt.Sprintf("- %s (%s): %s", ref.Filename, ref.MimeType, ref.FilePath))
 		}
 		if len(refs) > 0 {
-			effectivePrompt = effectivePrompt + "\n\n[用户上传的本地附件]\n" + strings.Join(refs, "\n")
+			effectivePrompt = effectivePrompt + "\n\nAttached local files:\n" + strings.Join(refs, "\n")
 		}
 	}
 
 	mode := a.sidecar.Mode()
-	if sess.Origin == conduitv1.SessionOrigin_SESSION_ORIGIN_MANAGED && a.sidecar.HasAgy() {
+	if sess.Origin == conduitv2.SessionOrigin_SESSION_ORIGIN_MANAGED && a.sidecar.HasAgy() {
 		return a.startAgyTurn(sess, effectivePrompt)
 	}
 
 	if (mode == ModeSidecarFull || mode == ModeSidecarAgentAPI) && a.sidecar.agentAPIBin != "" {
 		turnID := "agy-turn-" + uuid.NewString()[:8]
-		modelArg := sess.ModelName
+		modelArg := ""
 		if req.ModelOverride != nil {
 			if folded := FoldModelSelection(req.ModelOverride); folded != "" {
 				modelArg = folded
 				a.mu.Lock()
-				sess.ModelName = folded
 				sess.ActiveModel = UnfoldModelName(folded)
 				a.mu.Unlock()
 			}
@@ -1413,13 +1554,13 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 		if err := a.sidecar.SendMessageAsUser(ctx, sess.NativeId, effectivePrompt, modelArg); err != nil {
 			return "", err
 		}
-		// Synchronously update in-memory status so watcher reconciliation sees RUNNING immediately.
 		nowMs := time.Now().UnixMilli()
 		a.mu.Lock()
-		sess.Status = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
-		sess.MetadataJson = mergeMetadataJSON(sess.MetadataJson, map[string]any{
-			"activity_started_at_ms": nowMs,
-		})
+		if sess.Activity == nil {
+			sess.Activity = &conduitv2.ActivityState{}
+		}
+		sess.Activity.Status = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
+		sess.Activity.StartedAtMs = nowMs
 		if m := a.metas[sessionID]; m != nil {
 			if m.statusPriority < statusPrioApproval {
 				m.statusPriority = statusPrioSidecar
@@ -1430,7 +1571,7 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 
 		if a.sink != nil {
 			_ = a.sink.UpsertSession(sess)
-			_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "sent message via agentapi")
+			_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "sent message via agentapi")
 		}
 		if tp != "" {
 			a.ensureActiveWatch(sess.SessionId, tp, false, watchKeepAliveWindow)
@@ -1448,7 +1589,7 @@ func (a *Adapter) CancelTurn(ctx context.Context, sessionID, turnID, reason stri
 	delete(a.activeRuns, sessionID)
 	a.mu.Unlock()
 
-	if sess != nil && sess.Origin == conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED {
+	if sess != nil && sess.Origin == conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED {
 		return false, "attached desktop session does not expose a public cancel API", nil
 	}
 	if !ok || run == nil {
@@ -1458,7 +1599,7 @@ func (a *Adapter) CancelTurn(ctx context.Context, sessionID, turnID, reason stri
 	return true, "terminated agy process tree", nil
 }
 
-func (a *Adapter) OnApprovalResolved(ctx context.Context, approval *conduitv1.Approval) error {
+func (a *Adapter) OnApprovalResolved(ctx context.Context, approval *conduitv2.Approval) error {
 	a.mu.Lock()
 	ch, ok := a.pendingApprovals[approval.ApprovalId]
 	delete(a.pendingApprovals, approval.ApprovalId)
@@ -1480,7 +1621,7 @@ func (a *Adapter) InvokeExtension(ctx context.Context, sessionID, namespace, met
 }
 
 // UpdateSession implements adapter.SessionManager for conduit.session.v1 / update.
-func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch adapter.SessionUpdatePatch) (*conduitv1.Session, error) {
+func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch adapter.SessionUpdatePatch) (*conduitv2.Session, error) {
 	a.mu.Lock()
 	sess, ok := a.sessions[sessionID]
 	meta := a.metas[sessionID]
@@ -1489,7 +1630,7 @@ func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch ada
 		return nil, fmt.Errorf("antigravity session %q not found", sessionID)
 	}
 
-	isRemote := a.sidecar.HasLS() && sess.Origin == conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED && !strings.HasPrefix(sessionID, "agy-managed-")
+	isRemote := a.sidecar.HasLS() && sess.Origin == conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED && !strings.HasPrefix(sessionID, "agy-managed-")
 	if isRemote {
 		annotations := map[string]any{}
 		if patch.Title != nil {
@@ -1537,7 +1678,7 @@ func (a *Adapter) DeleteSession(ctx context.Context, sessionID string, localOnly
 		return false, nil
 	}
 
-	isRemote := !localOnly && a.sidecar.HasLS() && sess.Origin == conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED && !strings.HasPrefix(sessionID, "agy-managed-")
+	isRemote := !localOnly && a.sidecar.HasLS() && sess.Origin == conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED && !strings.HasPrefix(sessionID, "agy-managed-")
 	if isRemote {
 		// Perform remote delete BEFORE mutating in-memory state so a transient failure
 		// leaves the session intact for retry or continued use.

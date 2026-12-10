@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -141,7 +141,7 @@ func TestCryptoVectorsAndAEAD(t *testing.T) {
 	clientNonce := repeatByte(0xC0, 24)
 	serverNonce := repeatByte(0xE0, 24)
 	tsMs := int64(1760000000000)
-	suite := conduitv1.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305
+	suite := conduitv2.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305
 
 	helloClientTr := BuildHelloClientTranscript(hostID, devID, ProtocolVersion, suite, clientXPub, clientNonce, tsMs)
 	helloClientSig := ed25519.Sign(devPriv, helloClientTr)
@@ -182,7 +182,7 @@ func TestCryptoVectorsAndAEAD(t *testing.T) {
 	}
 
 	// Tampered ciphertext MUST fail.
-	tampered := &conduitv1.EncryptedFrame{
+	tampered := &conduitv2.EncryptedFrame{
 		KeyEpoch:   1,
 		Counter:    2,
 		Ciphertext: append([]byte(nil), c2sFrame.Ciphertext...),
@@ -263,16 +263,16 @@ func TestCryptoVectorsAndAEAD(t *testing.T) {
 }
 
 func TestPairingURIRoundTrip(t *testing.T) {
-	ticket := &conduitv1.PairingTicket{
+	ticket := &conduitv2.PairingTicket{
 		Version:         1,
 		HostId:          "0123456789abcdef0123456789abcdef",
 		HostDisplayName: "dev-workstation",
 		HostEd25519Pub:  repeatByte(0x22, 32),
 		PairingSecret:   repeatByte(0x33, 32),
 		ExpiresAtMs:     1760000120000,
-		Endpoints: []*conduitv1.HostEndpoint{
+		Endpoints: []*conduitv2.HostEndpoint{
 			{
-				Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+				Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
 				Url:      "ws://127.0.0.1:18420/ws",
 				Priority: 10,
 			},

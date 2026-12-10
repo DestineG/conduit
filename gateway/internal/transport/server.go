@@ -14,19 +14,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
+const maxConcurrentCommandsPerConn = 32
+
 // Handler receives authenticated post-handshake protocol messages from transport connections.
 type Handler interface {
-	HostInfo() *conduitv1.HostInfo
-	HandleCommand(ctx context.Context, conn *Conn, cmd *conduitv1.Command) *conduitv1.CommandResult
-	HandleEventAck(conn *Conn, ack *conduitv1.EventAck)
+	HostInfo() *conduitv2.HostInfo
+	CurrentHostSeq() uint64
+	OnAuthenticated(conn *Conn, afterHostSeq uint64)
+	HandleCommand(ctx context.Context, conn *Conn, cmd *conduitv2.Command) *conduitv2.CommandResult
+	HandleEventAck(conn *Conn, ack *conduitv2.EventAck)
 	OnDisconnect(conn *Conn)
 }
 
@@ -160,7 +163,7 @@ type Conn struct {
 	deviceID   string
 	deviceName string
 	ws         *websocket.Conn
-	encoding   conduitv1.WireEncoding
+	encoding   conduitv2.WireEncoding
 	cipher     *CipherSession // nil only in explicit loopback dev mode
 
 	writeMu sync.Mutex
@@ -181,33 +184,23 @@ func (c *Conn) Close() error {
 	return c.ws.Close()
 }
 
-func (c *Conn) marshalEnvelope(env *conduitv1.WireEnvelope) (int, []byte, error) {
+func (c *Conn) marshalEnvelope(env *conduitv2.WireEnvelope) (int, []byte, error) {
 	if env.V == 0 {
 		env.V = ProtocolVersion
-	}
-	if c.encoding == conduitv1.WireEncoding_WIRE_ENCODING_PROTO_JSON {
-		b, err := protojson.Marshal(env)
-		return websocket.TextMessage, b, err
 	}
 	b, err := proto.Marshal(env)
 	return websocket.BinaryMessage, b, err
 }
 
-func (c *Conn) unmarshalEnvelope(msgType int, data []byte) (*conduitv1.WireEnvelope, error) {
-	var env conduitv1.WireEnvelope
-	if msgType == websocket.TextMessage || c.encoding == conduitv1.WireEncoding_WIRE_ENCODING_PROTO_JSON {
-		if err := protojson.Unmarshal(data, &env); err != nil {
-			return nil, err
-		}
-		return &env, nil
-	}
+func (c *Conn) unmarshalEnvelope(msgType int, data []byte) (*conduitv2.WireEnvelope, error) {
+	var env conduitv2.WireEnvelope
 	if err := proto.Unmarshal(data, &env); err != nil {
 		return nil, err
 	}
 	return &env, nil
 }
 
-func (c *Conn) sendPlain(env *conduitv1.WireEnvelope) error {
+func (c *Conn) sendPlain(env *conduitv2.WireEnvelope) error {
 	msgType, raw, err := c.marshalEnvelope(env)
 	if err != nil {
 		return err
@@ -224,7 +217,7 @@ func (c *Conn) sendPlain(env *conduitv1.WireEnvelope) error {
 // Send writes a post-handshake WireEnvelope (encrypted unless loopback dev mode).
 // writeMu serializes both AEAD counter allocation (Seal) and WebSocket write so
 // frames are always transmitted in strictly monotonic counter order.
-func (c *Conn) Send(env *conduitv1.WireEnvelope) error {
+func (c *Conn) Send(env *conduitv2.WireEnvelope) error {
 	if env.V == 0 {
 		env.V = ProtocolVersion
 	}
@@ -244,9 +237,9 @@ func (c *Conn) Send(env *conduitv1.WireEnvelope) error {
 	if err != nil {
 		return err
 	}
-	outer := &conduitv1.WireEnvelope{
+	outer := &conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_EncryptedFrame{
+		Message: &conduitv2.WireEnvelope_EncryptedFrame{
 			EncryptedFrame: frame,
 		},
 	}
@@ -268,7 +261,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn := &Conn{
 		id:       uuid.NewString(),
 		ws:       ws,
-		encoding: conduitv1.WireEncoding_WIRE_ENCODING_PROTO_BINARY,
+		encoding: conduitv2.WireEncoding_WIRE_ENCODING_PROTO_BINARY,
 	}
 	conn.lastActivity.Store(time.Now().UnixMilli())
 	defer func() {
@@ -287,38 +280,36 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	if msgType == websocket.TextMessage {
-		conn.encoding = conduitv1.WireEncoding_WIRE_ENCODING_PROTO_JSON
-	}
 	env, err := conn.unmarshalEnvelope(msgType, data)
 	if err != nil {
-		_ = conn.sendPlain(&conduitv1.WireEnvelope{
+		_ = conn.sendPlain(&conduitv2.WireEnvelope{
 			V: ProtocolVersion,
-			Message: &conduitv1.WireEnvelope_ProtocolError{
-				ProtocolError: &conduitv1.ProtocolError{
-					Code:    conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			Message: &conduitv2.WireEnvelope_ProtocolError{
+				ProtocolError: &conduitv2.ProtocolError{
+					Code:    conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 					Message: "invalid handshake envelope",
 				},
 			},
 		})
 		return
 	}
-
+	var afterHostSeq uint64
 	switch m := env.Message.(type) {
-	case *conduitv1.WireEnvelope_PairRequest:
+	case *conduitv2.WireEnvelope_PairRequest:
 		if !s.handlePairHandshake(conn, m.PairRequest) {
 			return
 		}
-	case *conduitv1.WireEnvelope_ClientHello:
+	case *conduitv2.WireEnvelope_ClientHello:
+		afterHostSeq = m.ClientHello.GetAfterHostSeq()
 		if !s.handleHelloHandshake(conn, m.ClientHello, r.RemoteAddr) {
 			return
 		}
 	default:
-		_ = conn.sendPlain(&conduitv1.WireEnvelope{
+		_ = conn.sendPlain(&conduitv2.WireEnvelope{
 			V: ProtocolVersion,
-			Message: &conduitv1.WireEnvelope_ProtocolError{
-				ProtocolError: &conduitv1.ProtocolError{
-					Code:    conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED,
+			Message: &conduitv2.WireEnvelope_ProtocolError{
+				ProtocolError: &conduitv2.ProtocolError{
+					Code:    conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED,
 					Message: "expected PairRequest or ClientHello",
 				},
 			},
@@ -334,8 +325,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	s.handler.OnAuthenticated(conn, afterHostSeq)
+
 	// Start heartbeat goroutine.
 	go s.heartbeatLoop(ctx, conn)
+
+	// Bounded per-connection command worker semaphore to prevent unbounded goroutine bursts.
+	cmdSem := make(chan struct{}, maxConcurrentCommandsPerConn)
 
 	// Clear handshake deadline; read loop uses 2x heartbeat + buffer.
 	readTimeout := s.cfg.HeartbeatInterval*2 + 2*time.Second
@@ -353,15 +349,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		var inner *conduitv1.WireEnvelope
+		var inner *conduitv2.WireEnvelope
 		if conn.cipher != nil {
 			ef := outer.GetEncryptedFrame()
 			if ef == nil {
-				_ = conn.Send(&conduitv1.WireEnvelope{
+				_ = conn.Send(&conduitv2.WireEnvelope{
 					V: ProtocolVersion,
-					Message: &conduitv1.WireEnvelope_ProtocolError{
-						ProtocolError: &conduitv1.ProtocolError{
-							Code:    conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED,
+					Message: &conduitv2.WireEnvelope_ProtocolError{
+						ProtocolError: &conduitv2.ProtocolError{
+							Code:    conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED,
 							Message: "unencrypted frame rejected after handshake",
 						},
 					},
@@ -383,40 +379,49 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch msg := inner.Message.(type) {
-		case *conduitv1.WireEnvelope_Ping:
-			_ = conn.Send(&conduitv1.WireEnvelope{
+		case *conduitv2.WireEnvelope_Ping:
+			nowMs := time.Now().UnixMilli()
+			_ = conn.Send(&conduitv2.WireEnvelope{
 				V: ProtocolVersion,
-				Message: &conduitv1.WireEnvelope_Pong{
-					Pong: &conduitv1.Pong{
-						Nonce: msg.Ping.Nonce,
-						TsMs:  time.Now().UnixMilli(),
+				Message: &conduitv2.WireEnvelope_Pong{
+					Pong: &conduitv2.Pong{
+						Nonce:       msg.Ping.Nonce,
+						TsMs:        nowMs,
+						ServerNowMs: nowMs,
 					},
 				},
 			})
-		case *conduitv1.WireEnvelope_Pong:
+		case *conduitv2.WireEnvelope_Pong:
 			// Activity timestamp already updated.
-		case *conduitv1.WireEnvelope_EventAck:
+		case *conduitv2.WireEnvelope_EventAck:
 			s.handler.HandleEventAck(conn, msg.EventAck)
-		case *conduitv1.WireEnvelope_Command:
+		case *conduitv2.WireEnvelope_Command:
 			cmd := msg.Command
-			go func() {
-				res := s.handler.HandleCommand(ctx, conn, cmd)
-				if res != nil {
-					_ = conn.Send(&conduitv1.WireEnvelope{
-						V:       ProtocolVersion,
-						TraceId: inner.TraceId,
-						Message: &conduitv1.WireEnvelope_CommandResult{
-							CommandResult: res,
-						},
-					})
-				}
-			}()
+			traceID := inner.TraceId
+			select {
+			case cmdSem <- struct{}{}:
+				go func() {
+					defer func() { <-cmdSem }()
+					res := s.handler.HandleCommand(ctx, conn, cmd)
+					if res != nil {
+						_ = conn.Send(&conduitv2.WireEnvelope{
+							V:       ProtocolVersion,
+							TraceId: traceID,
+							Message: &conduitv2.WireEnvelope_CommandResult{
+								CommandResult: res,
+							},
+						})
+					}
+				}()
+			case <-ctx.Done():
+				return
+			}
 		default:
-			_ = conn.Send(&conduitv1.WireEnvelope{
+			_ = conn.Send(&conduitv2.WireEnvelope{
 				V: ProtocolVersion,
-				Message: &conduitv1.WireEnvelope_ProtocolError{
-					ProtocolError: &conduitv1.ProtocolError{
-						Code:    conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+				Message: &conduitv2.WireEnvelope_ProtocolError{
+					ProtocolError: &conduitv2.ProtocolError{
+						Code:    conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 						Message: "unsupported post-handshake message type",
 					},
 				},
@@ -444,10 +449,10 @@ func (s *Server) heartbeatLoop(ctx context.Context, conn *Conn) {
 				return
 			}
 			nonce := conn.pingNonce.Add(1)
-			if err := conn.Send(&conduitv1.WireEnvelope{
+			if err := conn.Send(&conduitv2.WireEnvelope{
 				V: ProtocolVersion,
-				Message: &conduitv1.WireEnvelope_Ping{
-					Ping: &conduitv1.Ping{
+				Message: &conduitv2.WireEnvelope_Ping{
+					Ping: &conduitv2.Ping{
 						Nonce: nonce,
 						TsMs:  nowMs,
 					},
@@ -460,14 +465,14 @@ func (s *Server) heartbeatLoop(ctx context.Context, conn *Conn) {
 	}
 }
 
-func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) bool {
-	reject := func(code conduitv1.ErrorCode, msg string) bool {
-		_ = conn.sendPlain(&conduitv1.WireEnvelope{
+func (s *Server) handlePairHandshake(conn *Conn, req *conduitv2.PairRequest) bool {
+	reject := func(code conduitv2.ErrorCode, msg string) bool {
+		_ = conn.sendPlain(&conduitv2.WireEnvelope{
 			V: ProtocolVersion,
-			Message: &conduitv1.WireEnvelope_PairResponse{
-				PairResponse: &conduitv1.PairResponse{
+			Message: &conduitv2.WireEnvelope_PairResponse{
+				PairResponse: &conduitv2.PairResponse{
 					Accepted: false,
-					Error: &conduitv1.ProtocolError{
+					Error: &conduitv2.ProtocolError{
 						Code:    code,
 						Message: msg,
 					},
@@ -478,11 +483,11 @@ func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) boo
 	}
 
 	if req == nil || len(req.DeviceEd25519Pub) != ed25519.PublicKeySize || len(req.ClientX25519EphemeralPub) != 32 {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid public key lengths")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid public key lengths")
 	}
 	expectedDeviceID := store.DeriveID(req.DeviceEd25519Pub)
 	if req.DeviceId != expectedDeviceID {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "device_id does not match ed25519 public key")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED, "device_id does not match ed25519 public key")
 	}
 
 	clientTranscript := BuildPairClientTranscript(
@@ -493,13 +498,13 @@ func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) boo
 	)
 
 	if !VerifyEd25519(req.DeviceEd25519Pub, clientTranscript, req.ClientSignature) {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "invalid client ed25519 signature")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED, "invalid client ed25519 signature")
 	}
 
 	nowMs := time.Now().UnixMilli()
 	tickets, err := s.store.FindActivePairingTickets(nowMs)
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "failed to load pairing tickets")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "failed to load pairing tickets")
 	}
 
 	var matchedTicket *store.PairingTicketRecord
@@ -510,21 +515,21 @@ func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) boo
 		}
 	}
 	if matchedTicket == nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "invalid or expired pairing ticket")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED, "invalid or expired pairing ticket")
 	}
 
 	consumed, err := s.store.ConsumePairingTicket(matchedTicket.TicketID, req.DeviceId, nowMs)
 	if err != nil || !consumed {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_CONFLICT, "pairing ticket already consumed or expired")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_CONFLICT, "pairing ticket already consumed or expired")
 	}
 
 	serverX25519, err := GenerateX25519Key()
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "keygen failed")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "keygen failed")
 	}
 	shared, err := ComputeX25519Shared(serverX25519, req.ClientX25519EphemeralPub)
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid x25519 ephemeral key")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid x25519 ephemeral key")
 	}
 
 	serverPubBytes := serverX25519.PublicKey().Bytes()
@@ -533,12 +538,12 @@ func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) boo
 
 	c2sKey, s2cKey, err := DeriveSessionKeys(shared, serverTranscript)
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "key derivation failed")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "key derivation failed")
 	}
 
 	cs, err := NewCipherSession(s.hostID.HostID, req.DeviceId, s2cKey, c2sKey)
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "cipher init failed")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "cipher init failed")
 	}
 
 	devName := req.DeviceName
@@ -553,18 +558,20 @@ func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) boo
 		PairedAtMs:   nowMs,
 		LastSeenAtMs: nowMs,
 	}); err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "failed to persist paired device")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "failed to persist paired device")
 	}
 
-	if err := conn.sendPlain(&conduitv1.WireEnvelope{
+	if err := conn.sendPlain(&conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_PairResponse{
-			PairResponse: &conduitv1.PairResponse{
+		Message: &conduitv2.WireEnvelope_PairResponse{
+			PairResponse: &conduitv2.PairResponse{
 				Accepted:                 true,
 				HostInfo:                 s.handler.HostInfo(),
 				ServerX25519EphemeralPub: serverPubBytes,
 				ServerSignature:          serverSig,
 				SessionKeyId:             uuid.NewString(),
+				ServerNowMs:              time.Now().UnixMilli(),
+				CurrentHostSeq:           s.handler.CurrentHostSeq(),
 			},
 		},
 	}); err != nil {
@@ -577,14 +584,14 @@ func (s *Server) handlePairHandshake(conn *Conn, req *conduitv1.PairRequest) boo
 	return true
 }
 
-func (s *Server) handleHelloHandshake(conn *Conn, req *conduitv1.ClientHello, remoteAddr string) bool {
-	reject := func(code conduitv1.ErrorCode, msg string) bool {
-		_ = conn.sendPlain(&conduitv1.WireEnvelope{
+func (s *Server) handleHelloHandshake(conn *Conn, req *conduitv2.ClientHello, remoteAddr string) bool {
+	reject := func(code conduitv2.ErrorCode, msg string) bool {
+		_ = conn.sendPlain(&conduitv2.WireEnvelope{
 			V: ProtocolVersion,
-			Message: &conduitv1.WireEnvelope_ServerHello{
-				ServerHello: &conduitv1.ServerHello{
+			Message: &conduitv2.WireEnvelope_ServerHello{
+				ServerHello: &conduitv2.ServerHello{
 					Accepted: false,
-					Error: &conduitv1.ProtocolError{
+					Error: &conduitv2.ProtocolError{
 						Code:    code,
 						Message: msg,
 					},
@@ -596,42 +603,42 @@ func (s *Server) handleHelloHandshake(conn *Conn, req *conduitv1.ClientHello, re
 	}
 
 	if req == nil || req.DeviceId == "" {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing device_id")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing device_id")
 	}
 	if req.ProtocolVersion != ProtocolVersion {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unsupported protocol version %d", req.ProtocolVersion))
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unsupported protocol version %d", req.ProtocolVersion))
 	}
 
 	dev, err := s.store.GetDevice(req.DeviceId)
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "device not paired")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED, "device not paired")
 	}
 	if dev.RevokedAtMs != 0 {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN, "device revoked")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN, "device revoked")
 	}
 
 	nowMs := time.Now().UnixMilli()
 	if math.Abs(float64(nowMs-req.TsMs)) > float64(MaxClockSkewMs) {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "timestamp outside allowed clock skew")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED, "timestamp outside allowed clock skew")
 	}
 
 	selectedSuite := req.CipherSuite
-	if selectedSuite == conduitv1.CipherSuite_CIPHER_SUITE_UNSPECIFIED {
-		selectedSuite = conduitv1.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305
+	if selectedSuite == conduitv2.CipherSuite_CIPHER_SUITE_UNSPECIFIED {
+		selectedSuite = conduitv2.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305
 	}
-	if selectedSuite == conduitv1.CipherSuite_CIPHER_SUITE_NONE_LOOPBACK_DEV {
+	if selectedSuite == conduitv2.CipherSuite_CIPHER_SUITE_NONE_LOOPBACK_DEV {
 		if !s.cfg.AllowInsecureLoopback || !isLoopbackRemote(remoteAddr) {
-			return reject(conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN, "unencrypted mode forbidden")
+			return reject(conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN, "unencrypted mode forbidden")
 		}
-	} else if selectedSuite != conduitv1.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305 {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unsupported cipher suite")
+	} else if selectedSuite != conduitv2.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305 {
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unsupported cipher suite")
 	}
 
 	if len(req.ClientNonce) != 24 {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "client_nonce must be 24 bytes")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "client_nonce must be 24 bytes")
 	}
-	if selectedSuite == conduitv1.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305 && len(req.ClientX25519EphemeralPub) != 32 {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "client_x25519_ephemeral_pub must be 32 bytes")
+	if selectedSuite == conduitv2.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305 && len(req.ClientX25519EphemeralPub) != 32 {
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "client_x25519_ephemeral_pub must be 32 bytes")
 	}
 
 	clientTranscript := BuildHelloClientTranscript(
@@ -644,36 +651,36 @@ func (s *Server) handleHelloHandshake(conn *Conn, req *conduitv1.ClientHello, re
 		req.TsMs,
 	)
 	if !VerifyEd25519(dev.Ed25519Pub, clientTranscript, req.ClientSignature) {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "invalid client signature")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_UNAUTHORIZED, "invalid client signature")
 	}
 
 	serverNonce, err := RandomBytes(24)
 	if err != nil {
-		return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "nonce generation failed")
+		return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "nonce generation failed")
 	}
 
 	var serverPubBytes []byte
 	var cs *CipherSession
 	var serverTranscript []byte
 
-	if selectedSuite == conduitv1.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305 {
+	if selectedSuite == conduitv2.CipherSuite_CIPHER_SUITE_X25519_CHACHA20_POLY1305 {
 		serverX25519, err := GenerateX25519Key()
 		if err != nil {
-			return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "keygen failed")
+			return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "keygen failed")
 		}
 		shared, err := ComputeX25519Shared(serverX25519, req.ClientX25519EphemeralPub)
 		if err != nil {
-			return reject(conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid x25519 key")
+			return reject(conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "invalid x25519 key")
 		}
 		serverPubBytes = serverX25519.PublicKey().Bytes()
 		serverTranscript = BuildHelloServerTranscript(clientTranscript, serverPubBytes, serverNonce)
 		c2sKey, s2cKey, err := DeriveSessionKeys(shared, serverTranscript)
 		if err != nil {
-			return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "key derivation failed")
+			return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "key derivation failed")
 		}
 		cs, err = NewCipherSession(s.hostID.HostID, req.DeviceId, s2cKey, c2sKey)
 		if err != nil {
-			return reject(conduitv1.ErrorCode_ERROR_CODE_INTERNAL, "cipher init failed")
+			return reject(conduitv2.ErrorCode_ERROR_CODE_INTERNAL, "cipher init failed")
 		}
 	} else {
 		serverPubBytes = make([]byte, 32)
@@ -683,14 +690,14 @@ func (s *Server) handleHelloHandshake(conn *Conn, req *conduitv1.ClientHello, re
 	serverSig := ed25519.Sign(s.hostID.Ed25519Priv, serverTranscript)
 
 	selectedEncoding := req.PreferredEncoding
-	if selectedEncoding == conduitv1.WireEncoding_WIRE_ENCODING_UNSPECIFIED {
-		selectedEncoding = conduitv1.WireEncoding_WIRE_ENCODING_PROTO_BINARY
+	if selectedEncoding == conduitv2.WireEncoding_WIRE_ENCODING_UNSPECIFIED {
+		selectedEncoding = conduitv2.WireEncoding_WIRE_ENCODING_PROTO_BINARY
 	}
 
-	if err := conn.sendPlain(&conduitv1.WireEnvelope{
+	if err := conn.sendPlain(&conduitv2.WireEnvelope{
 		V: ProtocolVersion,
-		Message: &conduitv1.WireEnvelope_ServerHello{
-			ServerHello: &conduitv1.ServerHello{
+		Message: &conduitv2.WireEnvelope_ServerHello{
+			ServerHello: &conduitv2.ServerHello{
 				Accepted:                 true,
 				ProtocolVersion:          ProtocolVersion,
 				SelectedEncoding:         selectedEncoding,
@@ -700,6 +707,8 @@ func (s *Server) handleHelloHandshake(conn *Conn, req *conduitv1.ClientHello, re
 				ServerSignature:          serverSig,
 				HostInfo:                 s.handler.HostInfo(),
 				HeartbeatIntervalMs:      uint32(s.cfg.HeartbeatInterval.Milliseconds()),
+				ServerNowMs:              time.Now().UnixMilli(),
+				CurrentHostSeq:           s.handler.CurrentHostSeq(),
 			},
 		},
 	}); err != nil {

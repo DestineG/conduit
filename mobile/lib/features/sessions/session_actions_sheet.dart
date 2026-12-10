@@ -1,31 +1,26 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_controller.dart';
-import '../../gen/proto/conduit/v1/session.pb.dart';
+import '../../core/state/session_list_store.dart';
+import '../../gen/proto/conduit/v2/session.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 
-/// Standard `conduit.session.v1` capability extension identifiers.
+/// First-class capability checks on v2 `Session.capabilities`.
 class SessionManageCaps {
   SessionManageCaps._();
 
-  static const String rename = 'conduit.session.v1:rename';
-  static const String pin = 'conduit.session.v1:pin';
-  static const String archive = 'conduit.session.v1:archive';
-  static const String delete = 'conduit.session.v1:delete';
-
   static bool canRename(Session s) =>
-      s.hasCapabilities() && s.capabilities.extensions.contains(rename);
+      s.hasCapabilities() && s.capabilities.canRenameSession;
 
   static bool canPin(Session s) =>
-      s.hasCapabilities() && s.capabilities.extensions.contains(pin);
+      s.hasCapabilities() && s.capabilities.canPinSession;
 
   static bool canArchive(Session s) =>
-      s.hasCapabilities() && s.capabilities.extensions.contains(archive);
+      s.hasCapabilities() && s.capabilities.canArchiveSession;
 
   static bool canDelete(Session s) =>
-      (s.hasCapabilities() && s.capabilities.extensions.contains(delete)) ||
-      s.status == SessionStatus.SESSION_STATUS_ERROR;
+      (s.hasCapabilities() && s.capabilities.canDeleteSession) ||
+      s.activity.status == SessionStatus.SESSION_STATUS_ERROR;
 
   static bool hasAnyAction(Session s) =>
       canRename(s) || canPin(s) || canArchive(s) || canDelete(s);
@@ -34,11 +29,9 @@ class SessionManageCaps {
 enum _SessionMenuAction { pin, rename, archive, delete }
 
 /// Opens the unified capability-driven session management bottom sheet.
-/// Returns the selected action from the sheet before opening any follow-up
-/// dialog so route transitions never overlap.
 Future<void> showSessionActionsSheet({
   required BuildContext context,
-  required ConduitController controller,
+  required SessionListStore sessions,
   required Session session,
   VoidCallback? onDeleted,
 }) async {
@@ -47,9 +40,8 @@ Future<void> showSessionActionsSheet({
   final canArchive = SessionManageCaps.canArchive(session);
   final canDelete = SessionManageCaps.canDelete(session);
   final isErrorOrphanOnly =
-      !(session.hasCapabilities() &&
-          session.capabilities.extensions.contains(SessionManageCaps.delete)) &&
-      session.status == SessionStatus.SESSION_STATUS_ERROR;
+      !(session.hasCapabilities() && session.capabilities.canDeleteSession) &&
+      session.activity.status == SessionStatus.SESSION_STATUS_ERROR;
 
   final messenger = ScaffoldMessenger.of(context);
   messenger.clearSnackBars();
@@ -153,7 +145,7 @@ Future<void> showSessionActionsSheet({
   switch (selected) {
     case _SessionMenuAction.pin:
       try {
-        await controller.updateSession(
+        await sessions.updateSession(
           session.sessionId,
           pinned: !session.pinned,
         );
@@ -177,7 +169,7 @@ Future<void> showSessionActionsSheet({
       );
       if (nextTitle == null || nextTitle.trim().isEmpty) return;
       try {
-        await controller.updateSession(
+        await sessions.updateSession(
           session.sessionId,
           title: nextTitle.trim(),
         );
@@ -193,7 +185,7 @@ Future<void> showSessionActionsSheet({
     case _SessionMenuAction.archive:
       final nextArchived = !session.archived;
       try {
-        await controller.updateSession(
+        await sessions.updateSession(
           session.sessionId,
           archived: nextArchived,
         );
@@ -205,7 +197,7 @@ Future<void> showSessionActionsSheet({
                   label: '撤销',
                   onPressed: () async {
                     try {
-                      await controller.updateSession(
+                      await sessions.updateSession(
                         session.sessionId,
                         archived: false,
                       );
@@ -272,7 +264,7 @@ Future<void> showSessionActionsSheet({
       );
       if (confirmed != true) return;
       try {
-        await controller.deleteSession(
+        await sessions.deleteSession(
           session.sessionId,
           localOnly: isErrorOrphanOnly,
         );

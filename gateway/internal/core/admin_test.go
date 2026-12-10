@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -26,8 +26,8 @@ func TestAdminAuthAndOneTimeWebPairUI(t *testing.T) {
 	defer st.Close()
 	hostID, _ := st.GetOrCreateHostIdentity("admin-test-host")
 	gw := core.NewGateway(st, hostID, 10*time.Millisecond)
-	gw.SetEndpoints([]*conduitv1.HostEndpoint{{
-		Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
+	gw.SetEndpoints([]*conduitv2.HostEndpoint{{
+		Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LOOPBACK,
 		Url:      "ws://127.0.0.1:18420/ws",
 		Priority: 10,
 	}})
@@ -109,8 +109,8 @@ func TestPairPINBurnAfterThreeFailuresAndSuccess(t *testing.T) {
 	defer st.Close()
 	hostID, _ := st.GetOrCreateHostIdentity("pin-host")
 	gw := core.NewGateway(st, hostID, 10*time.Millisecond)
-	gw.SetEndpoints([]*conduitv1.HostEndpoint{{
-		Kind:     conduitv1.EndpointKind_ENDPOINT_KIND_LAN,
+	gw.SetEndpoints([]*conduitv2.HostEndpoint{{
+		Kind:     conduitv2.EndpointKind_ENDPOINT_KIND_LAN,
 		Url:      "ws://172.27.0.80:18420/ws",
 		Priority: 10,
 	}})

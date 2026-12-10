@@ -3,7 +3,6 @@ package antigravity_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,34 +14,32 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/conduit-dev/conduit/gateway/internal/adapter"
 	"github.com/conduit-dev/conduit/gateway/internal/adapter/antigravity"
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestCapabilitiesMatrix(t *testing.T) {
 	att := antigravity.AttachedCapabilities()
-	if att.InteractiveApproval != conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_HOOK ||
+	if att.InteractiveApproval != conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_HOOK ||
 		!att.ApprovalArgOverwrite ||
-		att.StreamingGranularity != conduitv1.StreamingGranularity_STREAMING_GRANULARITY_STEP ||
-		att.Interrupt != conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_NONE ||
+		att.StreamingGranularity != conduitv2.StreamingGranularity_STREAMING_GRANULARITY_STEP ||
+		att.Interrupt != conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_NONE ||
 		att.SendMessage ||
 		!att.Artifacts ||
-		att.ModelSwitchMidSession {
+		att.ModelScope != conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY {
 		t.Fatalf("unexpected attached capabilities: %+v", att)
 	}
 
 	mgd := antigravity.ManagedCapabilities()
-	if mgd.InteractiveApproval != conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_HOOK ||
+	if mgd.InteractiveApproval != conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_HOOK ||
 		!mgd.ApprovalArgOverwrite ||
-		mgd.StreamingGranularity != conduitv1.StreamingGranularity_STREAMING_GRANULARITY_TOKEN ||
-		mgd.Interrupt != conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_SIGINT ||
+		mgd.StreamingGranularity != conduitv2.StreamingGranularity_STREAMING_GRANULARITY_TOKEN ||
+		mgd.Interrupt != conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_SIGINT ||
 		!mgd.SendMessage ||
 		!mgd.CreateSession ||
-		mgd.ModelSwitchMidSession {
+		mgd.ModelScope != conduitv2.ControlScope_CONTROL_SCOPE_CREATE_ONLY {
 		t.Fatalf("unexpected managed capabilities: %+v", mgd)
 	}
 }
@@ -95,7 +92,7 @@ func TestTranscriptIncrementalTailAndParse(t *testing.T) {
 	}
 
 	allLines := append(lines1, lines2...)
-	var allEvents []*conduitv1.SessionEvent
+	var allEvents []*conduitv2.SessionEvent
 	for _, l := range allLines {
 		evs, err := antigravity.ParseTranscriptLine("agy-conv-1", l)
 		if err != nil {
@@ -107,19 +104,19 @@ func TestTranscriptIncrementalTailAndParse(t *testing.T) {
 	if len(allEvents) != 6 {
 		t.Fatalf("expected 6 L1 events, got %d", len(allEvents))
 	}
-	if allEvents[0].GetItemCompleted().GetItem().GetKind() != conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE {
+	if allEvents[0].GetItemCompleted().GetItem().GetKind() != conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE {
 		t.Fatalf("event 0 expected USER_MESSAGE")
 	}
-	if allEvents[1].GetItemCompleted().GetItem().GetKind() != conduitv1.ItemKind_ITEM_KIND_THINKING {
+	if allEvents[1].GetItemCompleted().GetItem().GetKind() != conduitv2.ItemKind_ITEM_KIND_THINKING {
 		t.Fatalf("event 1 expected THINKING")
 	}
-	if allEvents[2].GetItemStarted().GetItem().GetKind() != conduitv1.ItemKind_ITEM_KIND_TOOL_CALL {
+	if allEvents[2].GetItemStarted().GetItem().GetKind() != conduitv2.ItemKind_ITEM_KIND_TOOL_CALL {
 		t.Fatalf("event 2 expected TOOL_CALL started")
 	}
-	if allEvents[3].GetItemCompleted().GetItem().GetKind() != conduitv1.ItemKind_ITEM_KIND_TOOL_CALL {
+	if allEvents[3].GetItemCompleted().GetItem().GetKind() != conduitv2.ItemKind_ITEM_KIND_TOOL_CALL {
 		t.Fatalf("event 3 expected TOOL_CALL completed")
 	}
-	if allEvents[4].GetItemCompleted().GetItem().GetKind() != conduitv1.ItemKind_ITEM_KIND_MARKDOWN {
+	if allEvents[4].GetItemCompleted().GetItem().GetKind() != conduitv2.ItemKind_ITEM_KIND_MARKDOWN {
 		t.Fatalf("event 4 expected MARKDOWN")
 	}
 	if allEvents[5].GetExtension() == nil || allEvents[5].GetExtension().GetNamespace() != "ext.antigravity.transcript" {
@@ -192,12 +189,12 @@ func TestPreToolUseAllowDenyOverwriteAndTimeoutAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected session agy:c1 in store: %v", err)
 	}
-	if sess.Origin != conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED ||
-		sess.Capabilities.Interrupt != conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_NONE {
+	if sess.Origin != conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED ||
+		sess.Capabilities.Interrupt != conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_NONE {
 		t.Fatalf("unexpected attached session metadata: %+v", sess)
 	}
 
-	resolveLatestPending := func(action conduitv1.ApprovalAction, overwriteJSON, reason string) {
+	resolveLatestPending := func(action conduitv2.ApprovalAction, overwriteJSON, reason string) {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
 			pending, _ := st.ListPendingApprovals("agy:c1")
@@ -205,7 +202,7 @@ func TestPreToolUseAllowDenyOverwriteAndTimeoutAsk(t *testing.T) {
 				a := pending[0]
 				res, transitioned, err := st.ResolveApprovalCAS(
 					"cmd-"+a.ApprovalId,
-					&conduitv1.ApprovalDecision{
+					&conduitv2.ApprovalDecision{
 						ApprovalId:        a.ApprovalId,
 						SessionId:         a.SessionId,
 						Action:            action,
@@ -238,21 +235,21 @@ func TestPreToolUseAllowDenyOverwriteAndTimeoutAsk(t *testing.T) {
 	}
 
 	// 3. PreToolUse -> allow
-	go resolveLatestPending(conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE, "", "ok")
+	go resolveLatestPending(conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE, "", "ok")
 	_, decAllow := postHook("PreToolUse", "secret-test-token", preToolPayload)
 	if decAllow.Decision != "allow" {
 		t.Fatalf("expected allow, got %+v", decAllow)
 	}
 
 	// 4. PreToolUse -> deny
-	go resolveLatestPending(conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT, "", "too risky")
+	go resolveLatestPending(conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT, "", "too risky")
 	_, decDeny := postHook("PreToolUse", "secret-test-token", preToolPayload)
 	if decDeny.Decision != "deny" || decDeny.Reason != "too risky" {
 		t.Fatalf("expected deny/too risky, got %+v", decDeny)
 	}
 
 	// 5. PreToolUse -> overwrite (MODIFIED)
-	go resolveLatestPending(conduitv1.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE, `{"CommandLine":"go test -short ./..."}`, "scoped down")
+	go resolveLatestPending(conduitv2.ApprovalAction_APPROVAL_ACTION_EDIT_AND_APPROVE, `{"CommandLine":"go test -short ./..."}`, "scoped down")
 	_, decOverwrite := postHook("PreToolUse", "secret-test-token", preToolPayload)
 	if decOverwrite.Decision != "allow" || string(decOverwrite.Overwrite) != `{"CommandLine":"go test -short ./..."}` {
 		t.Fatalf("expected allow+overwrite, got %+v", decOverwrite)
@@ -283,7 +280,7 @@ func TestAgyStreamJSONParser(t *testing.T) {
 		`{"type":"result","subtype":"success"}`,
 	}
 
-	var events []*conduitv1.SessionEvent
+	var events []*conduitv2.SessionEvent
 	for _, l := range lines {
 		evs, err := antigravity.ParseStreamJSONLine(st, []byte(l))
 		if err != nil {
@@ -296,18 +293,18 @@ func TestAgyStreamJSONParser(t *testing.T) {
 	for _, ev := range events {
 		if s := ev.GetItemStarted(); s != nil {
 			switch s.Item.Kind {
-			case conduitv1.ItemKind_ITEM_KIND_THINKING:
+			case conduitv2.ItemKind_ITEM_KIND_THINKING:
 				gotThinkingStart = true
-			case conduitv1.ItemKind_ITEM_KIND_MARKDOWN:
+			case conduitv2.ItemKind_ITEM_KIND_MARKDOWN:
 				gotMDStart = true
-			case conduitv1.ItemKind_ITEM_KIND_TOOL_CALL:
+			case conduitv2.ItemKind_ITEM_KIND_TOOL_CALL:
 				gotToolStart = true
 			}
 		}
-		if d := ev.GetItemDelta(); d != nil && d.Kind == conduitv1.ItemKind_ITEM_KIND_MARKDOWN {
+		if d := ev.GetItemDelta(); d != nil && d.Kind == conduitv2.ItemKind_ITEM_KIND_MARKDOWN {
 			gotMDDelta = true
 		}
-		if c := ev.GetItemCompleted(); c != nil && c.Item.Kind == conduitv1.ItemKind_ITEM_KIND_TOOL_CALL {
+		if c := ev.GetItemCompleted(); c != nil && c.Item.Kind == conduitv2.ItemKind_ITEM_KIND_TOOL_CALL {
 			gotToolDone = true
 		}
 		if ev.GetTurnCompleted() != nil {
@@ -340,7 +337,7 @@ func TestRealTranscriptSchemaAndBackfill(t *testing.T) {
 		`{"step_index":5,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","created_at":"2026-12-09T09:00:05Z","content":"rate limit hit"}`,
 	}
 
-	var out []*conduitv1.SessionEvent
+	var out []*conduitv2.SessionEvent
 	for _, l := range lines {
 		evs, err := antigravity.ParseTranscriptLineWithState("agy:real-1", []byte(l), tailer, putBlob)
 		if err != nil {
@@ -363,7 +360,7 @@ func TestRealTranscriptSchemaAndBackfill(t *testing.T) {
 	if out[4].ItemId != "step-2-tool-0" || backfilled == nil || !backfilled.Truncated || backfilled.ResultBlobId != "blob-123" || storedBlobs != 1 {
 		t.Fatalf("expected backfilled truncated tool result with blob, got %+v blobs=%d", backfilled, storedBlobs)
 	}
-	if out[5].ItemId != "step-5-error" || out[5].GetItemCompleted().GetItem().GetKind() != conduitv1.ItemKind_ITEM_KIND_SYSTEM_NOTICE {
+	if out[5].ItemId != "step-5-error" || out[5].GetItemCompleted().GetItem().GetKind() != conduitv2.ItemKind_ITEM_KIND_SYSTEM_NOTICE {
 		t.Fatalf("expected error notice at index 5, got %+v", out[5])
 	}
 	usage, model := tailer.UsageAndModel()
@@ -449,9 +446,9 @@ func TestLazyHydrationTailWindowAndDedupe(t *testing.T) {
 		t.Fatalf("expected ~40 hot-window events without static notice, got len=%d", len(events))
 	}
 	sessAfterHydrate, _ := st.GetSession(sess.SessionId)
-	if !strings.Contains(sessAfterHydrate.MetadataJson, `"has_older_history":true`) ||
-		!strings.Contains(sessAfterHydrate.MetadataJson, `"oldest_cursor":"off:`) {
-		t.Fatalf("expected has_older_history=true and oldest_cursor in metadata_json, got %q", sessAfterHydrate.MetadataJson)
+	if !sessAfterHydrate.GetHistory().GetHasOlder() ||
+		!strings.HasPrefix(sessAfterHydrate.GetHistory().GetOldestCursor(), "off:") {
+		t.Fatalf("expected has_older=true and oldest_cursor in HistoryWindow, got %+v", sessAfterHydrate.GetHistory())
 	}
 
 	// Re-hydrating or receiving a Hook for the same conversation_id must dedupe cleanly and preserve head_seq & higher-priority title.
@@ -476,11 +473,11 @@ func TestLazyHydrationTailWindowAndDedupe(t *testing.T) {
 	if sessions[0].HeadSeq < uint64(len(events)) {
 		t.Fatalf("hook upsert must not clobber head_seq: got %d want >= %d", sessions[0].HeadSeq, len(events))
 	}
-	if sessions[0].MetadataJson == "" || !bytes.Contains([]byte(sessions[0].MetadataJson), []byte("readonly_hint")) {
-		t.Fatalf("expected readonly_hint in metadata_json for standalone read-only session, got %q", sessions[0].MetadataJson)
+	if sessions[0].ReadonlyHint == "" {
+		t.Fatalf("expected readonly_hint for standalone read-only session")
 	}
-	if !strings.Contains(sessions[0].MetadataJson, `"has_older_history":true`) {
-		t.Fatalf("hook upsert must preserve merged metadata_json keys (has_older_history), got %q", sessions[0].MetadataJson)
+	if !sessions[0].GetHistory().GetHasOlder() {
+		t.Fatalf("hook upsert must preserve HistoryWindow (has_older), got %+v", sessions[0].GetHistory())
 	}
 }
 
@@ -519,7 +516,7 @@ func TestUserRequestExtractionErrorFIFOAndUTF8(t *testing.T) {
 		`{"step_index":5,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","created_at":"2026-12-09T09:00:05Z","error":"upstream 503"}`,
 	}
 
-	var all []*conduitv1.SessionEvent
+	var all []*conduitv2.SessionEvent
 	for _, l := range lines {
 		evs, err := antigravity.ParseTranscriptLineWithState("agy:fifo", []byte(l), tailer, func(sid, mime string, data []byte) (string, error) {
 			return "blob-utf8", nil
@@ -614,8 +611,8 @@ func TestOutsideOfProjectFilteredFromMetadata(t *testing.T) {
 	if !sess.Pinned {
 		t.Fatalf("expected pinned=true")
 	}
-	if strings.Contains(sess.MetadataJson, "project_id") || strings.Contains(sess.MetadataJson, "project_name") || strings.Contains(sess.MetadataJson, "outside-of-project") {
-		t.Fatalf("outside-of-project must be stripped from metadata_json, got %q", sess.MetadataJson)
+	if sess.GetProject().GetProjectId() != "" || sess.GetProject().GetProjectName() != "" {
+		t.Fatalf("outside-of-project must be stripped from ProjectRef, got %+v", sess.GetProject())
 	}
 }
 
@@ -680,7 +677,7 @@ func TestConcurrentHydrateRestartCursorAndReversePagination(t *testing.T) {
 
 	sid := "agy:" + convID
 	// Simulate legacy polluted head_seq=1 (SessionStateChanged only, 0 items).
-	_ = gw.UpdateSessionStatus(sid, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "legacy")
+	_ = gw.UpdateSessionStatus(sid, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "legacy")
 
 	// 5 concurrent HydrateSession calls MUST serialize cleanly with 0 duplicates.
 	var wg sync.WaitGroup
@@ -707,49 +704,30 @@ func TestConcurrentHydrateRestartCursorAndReversePagination(t *testing.T) {
 		t.Fatalf("restart hydration duplicated events: before=%d after=%d", len(evs1), len(evs2))
 	}
 
-	// Walk backwards using generic conduit.history.v1 / fetch_older via core.Gateway.HandleCommand!
+	// Walk backwards using first-class FetchHistoryPage RPC via core.Gateway.HandleCommand!
 	sess, _ := st.GetSession(sid)
-	var metaMap map[string]any
-	_ = json.Unmarshal([]byte(sess.MetadataJson), &metaMap)
-	cursor, _ := metaMap["oldest_cursor"].(string)
+	cursor := sess.GetHistory().GetOldestCursor()
 	if cursor == "" || cursor == "off:0" {
 		t.Fatalf("expected non-zero oldest_cursor, got %q", cursor)
 	}
 
 	totalColdItems := 0
 	for pages := 0; pages < 10; pages++ {
-		payloadBytes, _ := json.Marshal(map[string]any{"before_cursor": cursor, "limit": 15})
-		res := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+		res := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 			CmdId: "hist-page",
-			Body: &conduitv1.Command_InvokeExtension{
-				InvokeExtension: &conduitv1.InvokeExtensionRequest{
-					SessionId:   sid,
-					Namespace:   adapter.HistoryExtensionNamespace,
-					Method:      adapter.HistoryFetchOlderMethod,
-					PayloadJson: string(payloadBytes),
+			Body: &conduitv2.Command_FetchHistoryPage{
+				FetchHistoryPage: &conduitv2.FetchHistoryPageRequest{
+					SessionId:    sid,
+					BeforeCursor: cursor,
+					Limit:        15,
 				},
 			},
 		})
 		if res == nil || !res.Ok {
-			t.Fatalf("fetch_older failed: %+v", res)
+			t.Fatalf("FetchHistoryPage failed: %+v", res)
 		}
-		var pageResp struct {
-			ItemsPbB64 []string `json:"items_pb_b64"`
-			HasMore    bool     `json:"has_more"`
-			NextCursor string   `json:"next_cursor"`
-		}
-		if err := json.Unmarshal([]byte(res.GetInvokeExtension().GetPayloadJson()), &pageResp); err != nil {
-			t.Fatalf("unmarshal page resp: %v", err)
-		}
-		for _, b64 := range pageResp.ItemsPbB64 {
-			raw, err := base64.StdEncoding.DecodeString(b64)
-			if err != nil {
-				t.Fatalf("b64 decode: %v", err)
-			}
-			var item conduitv1.Item
-			if err := proto.Unmarshal(raw, &item); err != nil {
-				t.Fatalf("proto unmarshal item: %v", err)
-			}
+		pageResp := res.GetFetchHistoryPage()
+		for _, item := range pageResp.Items {
 			if item.LastSeq != 0 {
 				t.Fatalf("cold history item must have last_seq=0, got %d", item.LastSeq)
 			}
@@ -852,40 +830,35 @@ func TestSessionManagementUpdateDeleteOrphanAndDismissed(t *testing.T) {
 	_ = gw.RegisterAdapter(context.Background(), agy)
 
 	// 1. UpdateSession (rename + pin + archive)
-	res := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	newTitle := "Renamed Chat"
+	newPinned := true
+	newArchived := true
+	res := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "upd-1",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				SessionId:   "agy:conv-remote",
-				Namespace:   adapter.SessionExtensionNamespace,
-				Method:      adapter.SessionUpdateMethod,
-				PayloadJson: `{"title":"Renamed Chat","pinned":true,"archived":true}`,
+		Body: &conduitv2.Command_UpdateSession{
+			UpdateSession: &conduitv2.UpdateSessionRequest{
+				SessionId: "agy:conv-remote",
+				Title:     &newTitle,
+				Pinned:    &newPinned,
+				Archived:  &newArchived,
 			},
 		},
 	})
 	if res == nil || !res.Ok || updateCalls != 1 {
 		t.Fatalf("update failed: res=%+v updateCalls=%d", res, updateCalls)
 	}
-	var updResp struct {
-		SessionPbB64 string `json:"session_pb_b64"`
-	}
-	_ = json.Unmarshal([]byte(res.GetInvokeExtension().GetPayloadJson()), &updResp)
-	rawSess, _ := base64.StdEncoding.DecodeString(updResp.SessionPbB64)
-	var updated conduitv1.Session
-	_ = proto.Unmarshal(rawSess, &updated)
+	updated := res.GetUpdateSession().GetSession()
 	if updated.Title != "Renamed Chat" || !updated.Pinned || !updated.Archived {
-		t.Fatalf("unexpected updated session: %+v", &updated)
+		t.Fatalf("unexpected updated session: %+v", updated)
 	}
 
 	// 2. Remote delete
-	delRes := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	delRes := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "del-1",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				SessionId:   "agy:conv-remote",
-				Namespace:   adapter.SessionExtensionNamespace,
-				Method:      adapter.SessionDeleteMethod,
-				PayloadJson: `{"local_only":false}`,
+		Body: &conduitv2.Command_DeleteSession{
+			DeleteSession: &conduitv2.DeleteSessionRequest{
+				SessionId: "agy:conv-remote",
+				LocalOnly: false,
 			},
 		},
 	})
@@ -897,14 +870,12 @@ func TestSessionManagementUpdateDeleteOrphanAndDismissed(t *testing.T) {
 	}
 
 	// 3. Local-only delete writes tombstone so re-discovery NEVER resurrects it!
-	locDel := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	locDel := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "del-2",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				SessionId:   "agy:conv-local-dismiss",
-				Namespace:   adapter.SessionExtensionNamespace,
-				Method:      adapter.SessionDeleteMethod,
-				PayloadJson: `{"local_only":true}`,
+		Body: &conduitv2.Command_DeleteSession{
+			DeleteSession: &conduitv2.DeleteSessionRequest{
+				SessionId: "agy:conv-local-dismiss",
+				LocalOnly: true,
 			},
 		},
 	})
@@ -924,19 +895,17 @@ func TestSessionManagementUpdateDeleteOrphanAndDismissed(t *testing.T) {
 	}
 
 	// 4. Orphan fallback delete (session whose adapter is not registered)
-	_ = st.UpsertSession(&conduitv1.Session{
+	_ = st.UpsertSession(&conduitv2.Session{
 		SessionId: "agy-managed-orphan",
 		AgentId:   "non-existent-adapter",
 		Title:     "Zombie Error Session",
-		Status:    conduitv1.SessionStatus_SESSION_STATUS_ERROR,
+		Activity:  &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_ERROR},
 	})
-	orphDel := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	orphDel := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "del-3",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
+		Body: &conduitv2.Command_DeleteSession{
+			DeleteSession: &conduitv2.DeleteSessionRequest{
 				SessionId: "agy-managed-orphan",
-				Namespace: adapter.SessionExtensionNamespace,
-				Method:    adapter.SessionDeleteMethod,
 			},
 		},
 	})
@@ -987,13 +956,11 @@ func TestRemoteDeleteFailurePreservesInMemoryState(t *testing.T) {
 	_ = gw.RegisterAdapter(context.Background(), agy)
 
 	// First delete fails remotely -> must fail AND keep session intact in DB + adapter memory.
-	res1 := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	res1 := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "del-fail-1",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
+		Body: &conduitv2.Command_DeleteSession{
+			DeleteSession: &conduitv2.DeleteSessionRequest{
 				SessionId: "agy:conv-flaky",
-				Namespace: adapter.SessionExtensionNamespace,
-				Method:    adapter.SessionDeleteMethod,
 			},
 		},
 	})
@@ -1005,13 +972,11 @@ func TestRemoteDeleteFailurePreservesInMemoryState(t *testing.T) {
 	}
 
 	// Second delete retry MUST still call remote DeleteConversation (not orphan branch) and succeed.
-	res2 := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	res2 := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "del-retry-2",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
+		Body: &conduitv2.Command_DeleteSession{
+			DeleteSession: &conduitv2.DeleteSessionRequest{
 				SessionId: "agy:conv-flaky",
-				Namespace: adapter.SessionExtensionNamespace,
-				Method:    adapter.SessionDeleteMethod,
 			},
 		},
 	})
@@ -1118,18 +1083,18 @@ func TestSubagentAggregationAndUpdateFocusActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get session: %v", err)
 	}
-	if sess.Status != conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
-		t.Fatalf("expected RUNNING due to 2 running subagents, got %v", sess.Status)
+	if sess.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
+		t.Fatalf("expected RUNNING due to 2 running subagents, got %v", sess.GetActivity().GetStatus())
 	}
-	if !strings.Contains(sess.MetadataJson, `"activity_label":"等待子代理执行 (2)"`) || !strings.Contains(sess.MetadataJson, `"active_subagents":2`) {
-		t.Fatalf("expected subagent activity metadata, got %q", sess.MetadataJson)
+	if sess.GetActivity().GetLabel() != "等待子代理执行 (2)" || sess.GetActivity().GetActiveSubagents() != 2 {
+		t.Fatalf("expected subagent activity metadata, got %+v", sess.GetActivity())
 	}
 
 	// Hydrating transcript with update_focus updates activity_label in SQLite.
 	_ = agy.HydrateSession(context.Background(), "agy:conv-parent")
 	sess2, _ := st.GetSession("agy:conv-parent")
-	if !strings.Contains(sess2.MetadataJson, `"activity_label":"正在审阅架构设计"`) {
-		t.Fatalf("expected update_focus activity_label, got %q", sess2.MetadataJson)
+	if sess2.GetActivity().GetLabel() != "正在审阅架构设计" {
+		t.Fatalf("expected update_focus activity_label, got %+v", sess2.GetActivity())
 	}
 }
 
@@ -1187,24 +1152,24 @@ func TestHooksJSONSchemaAndNonPreToolUseEmptyResponse(t *testing.T) {
 		t.Fatalf("PreInvocation must return {}, got %q", out)
 	}
 	s1, _ := st.GetSession("agy:hk1")
-	if s1.Status != conduitv1.SessionStatus_SESSION_STATUS_RUNNING || !strings.Contains(s1.MetadataJson, `"activity_label":"正在思考..."`) {
-		t.Fatalf("PreInvocation state mismatch: status=%v meta=%q", s1.Status, s1.MetadataJson)
+	if s1.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_RUNNING || s1.GetActivity().GetLabel() != "正在思考..." {
+		t.Fatalf("PreInvocation state mismatch: %+v", s1.GetActivity())
 	}
 
 	if out := callHook("Stop", map[string]any{"conversationId": "hk1", "fullyIdle": false}); out != "{}" {
 		t.Fatalf("Stop(false) must return {}, got %q", out)
 	}
 	s2, _ := st.GetSession("agy:hk1")
-	if s2.Status != conduitv1.SessionStatus_SESSION_STATUS_RUNNING || !strings.Contains(s2.MetadataJson, `"activity_label":"等待后台任务/子代理..."`) {
-		t.Fatalf("Stop(fullyIdle=false) must stay RUNNING, got status=%v meta=%q", s2.Status, s2.MetadataJson)
+	if s2.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_RUNNING || s2.GetActivity().GetLabel() != "等待后台任务/子代理..." {
+		t.Fatalf("Stop(fullyIdle=false) must stay RUNNING, got %+v", s2.GetActivity())
 	}
 
 	if out := callHook("Stop", map[string]any{"conversationId": "hk1", "fullyIdle": true}); out != "{}" {
 		t.Fatalf("Stop(true) must return {}, got %q", out)
 	}
 	s3, _ := st.GetSession("agy:hk1")
-	if s3.Status != conduitv1.SessionStatus_SESSION_STATUS_IDLE || strings.Contains(s3.MetadataJson, "activity_label") {
-		t.Fatalf("Stop(fullyIdle=true) must be IDLE without activity_label, got status=%v meta=%q", s3.Status, s3.MetadataJson)
+	if s3.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_IDLE || s3.GetActivity().GetLabel() != "" {
+		t.Fatalf("Stop(fullyIdle=true) must be IDLE without activity_label, got %+v", s3.GetActivity())
 	}
 }
 
@@ -1248,12 +1213,12 @@ func TestPruneStaleSessionsSafeGuards(t *testing.T) {
 	defer stA.Close()
 	// Insert 3 targeted rows with newer timestamps so they are checked first, plus 55 extra rows to test the 50-row cap.
 	baseTs := time.Now().UnixMilli()
-	_ = stA.UpsertSession(&conduitv1.Session{SessionId: "agy:keep-valid-top", AgentId: antigravity.AgentID, NativeId: "keep-valid-top", Title: "Valid", UpdatedAtMs: baseTs + 300})
-	_ = stA.UpsertSession(&conduitv1.Session{SessionId: "agy:sub-beyond-cap", AgentId: antigravity.AgentID, NativeId: "sub-beyond-cap", HeadSeq: 0, UpdatedAtMs: baseTs + 200})
-	_ = stA.UpsertSession(&conduitv1.Session{SessionId: "agy:ghost-beyond-cap", AgentId: antigravity.AgentID, NativeId: "ghost-beyond-cap", UpdatedAtMs: baseTs + 100})
+	_ = stA.UpsertSession(&conduitv2.Session{SessionId: "agy:keep-valid-top", AgentId: antigravity.AgentID, NativeId: "keep-valid-top", Title: "Valid", UpdatedAtMs: baseTs + 300})
+	_ = stA.UpsertSession(&conduitv2.Session{SessionId: "agy:sub-beyond-cap", AgentId: antigravity.AgentID, NativeId: "sub-beyond-cap", HeadSeq: 0, UpdatedAtMs: baseTs + 200})
+	_ = stA.UpsertSession(&conduitv2.Session{SessionId: "agy:ghost-beyond-cap", AgentId: antigravity.AgentID, NativeId: "ghost-beyond-cap", UpdatedAtMs: baseTs + 100})
 	for i := 0; i < 55; i++ {
 		id := "extra-" + string(rune('a'+(i%26))) + "-" + time.Duration(i).String()
-		_ = stA.UpsertSession(&conduitv1.Session{SessionId: "agy:" + id, AgentId: antigravity.AgentID, NativeId: id, UpdatedAtMs: baseTs - int64(i)})
+		_ = stA.UpsertSession(&conduitv2.Session{SessionId: "agy:" + id, AgentId: antigravity.AgentID, NativeId: id, UpdatedAtMs: baseTs - int64(i)})
 	}
 	hostA, _ := stA.GetOrCreateHostIdentity("h")
 	gwA := core.NewGateway(stA, hostA, 10*time.Millisecond)
@@ -1303,10 +1268,10 @@ func TestPruneStaleSessionsSafeGuards(t *testing.T) {
 
 	stB, _ := store.Open(":memory:")
 	defer stB.Close()
-	_ = stB.UpsertSession(&conduitv1.Session{SessionId: "agy:sub-empty", AgentId: antigravity.AgentID, NativeId: "sub-empty", HeadSeq: 0})
-	_ = stB.UpsertSession(&conduitv1.Session{SessionId: "agy:sub-with-history", AgentId: antigravity.AgentID, NativeId: "sub-with-history", HeadSeq: 5})
-	_ = stB.UpsertSession(&conduitv1.Session{SessionId: "agy:ghost-404", AgentId: antigravity.AgentID, NativeId: "ghost-404"})
-	_ = stB.UpsertSession(&conduitv1.Session{SessionId: "agy:flaky-500", AgentId: antigravity.AgentID, NativeId: "flaky-500"})
+	_ = stB.UpsertSession(&conduitv2.Session{SessionId: "agy:sub-empty", AgentId: antigravity.AgentID, NativeId: "sub-empty", HeadSeq: 0})
+	_ = stB.UpsertSession(&conduitv2.Session{SessionId: "agy:sub-with-history", AgentId: antigravity.AgentID, NativeId: "sub-with-history", HeadSeq: 5})
+	_ = stB.UpsertSession(&conduitv2.Session{SessionId: "agy:ghost-404", AgentId: antigravity.AgentID, NativeId: "ghost-404"})
+	_ = stB.UpsertSession(&conduitv2.Session{SessionId: "agy:flaky-500", AgentId: antigravity.AgentID, NativeId: "flaky-500"})
 
 	hostB, _ := stB.GetOrCreateHostIdentity("h")
 	gwB := core.NewGateway(stB, hostB, 10*time.Millisecond)
@@ -1320,7 +1285,7 @@ func TestPruneStaleSessionsSafeGuards(t *testing.T) {
 		t.Fatalf("pruned subagent must not write dismissed tombstone")
 	}
 	subHist, err := stB.GetSession("agy:sub-with-history")
-	if err != nil || subHist.ParentSessionId != "agy:top-1" {
+	if err != nil || subHist.GetCollaboration().GetParentSessionId() != "agy:top-1" {
 		t.Fatalf("subagent with history should be kept with backfilled parent_session_id, got sess=%+v err=%v", subHist, err)
 	}
 	if _, err := stB.GetSession("agy:ghost-404"); err != store.ErrNotFound {
@@ -1404,8 +1369,8 @@ func TestHooksSubagentParentCacheAndTimeoutGuard(t *testing.T) {
 		t.Fatalf("subagent hook must NOT create top-level session agy:child-sub")
 	}
 	parent, _ := st.GetSession("agy:top-parent")
-	if parent.Status != conduitv1.SessionStatus_SESSION_STATUS_RUNNING || !strings.Contains(parent.MetadataJson, `"activity_label":"等待子代理执行..."`) {
-		t.Fatalf("expected parent linked to RUNNING + 等待子代理执行..., got status=%v meta=%q", parent.Status, parent.MetadataJson)
+	if parent.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_RUNNING || parent.GetActivity().GetLabel() != "等待子代理执行..." {
+		t.Fatalf("expected parent linked to RUNNING + 等待子代理执行..., got %+v", parent.GetActivity())
 	}
 
 	// Timed-out unknown conversation (>400ms) -> MUST NOT create a top-level shell!
@@ -1483,7 +1448,7 @@ func TestSideQuestionIndexBranchAttachGrandchildAndPruneWhitelist(t *testing.T) 
 	st, _ := store.Open(":memory:")
 	defer st.Close()
 	// Also seed an unindexed side-question row to test ErrIsSideQuestion prune protection directly.
-	_ = st.UpsertSession(&conduitv1.Session{SessionId: "agy:unindexed-side-q", AgentId: antigravity.AgentID, NativeId: "unindexed-side-q"})
+	_ = st.UpsertSession(&conduitv2.Session{SessionId: "agy:unindexed-side-q", AgentId: antigravity.AgentID, NativeId: "unindexed-side-q"})
 
 	hostID, _ := st.GetOrCreateHostIdentity("h")
 	gw := core.NewGateway(st, hostID, 10*time.Millisecond)
@@ -1505,27 +1470,25 @@ func TestSideQuestionIndexBranchAttachGrandchildAndPruneWhitelist(t *testing.T) 
 	if err != nil {
 		t.Fatalf("expected branch session agy:branch-1: %v", err)
 	}
-	if branch.ParentSessionId != "agy:parent-1" || branch.Title != `Quant "INT8" Branch` {
-		t.Fatalf("unexpected branch parent/title: parent=%q title=%q", branch.ParentSessionId, branch.Title)
+	if branch.GetCollaboration().GetParentSessionId() != "agy:parent-1" || branch.Title != `Quant "INT8" Branch` {
+		t.Fatalf("unexpected branch parent/title: parent=%q title=%q", branch.GetCollaboration().GetParentSessionId(), branch.Title)
 	}
-	if branch.Status != conduitv1.SessionStatus_SESSION_STATUS_RUNNING || !strings.Contains(branch.MetadataJson, `"child_kind":"branch"`) || !strings.Contains(branch.MetadataJson, `"activity_label":"等待子代理执行 (1)"`) {
-		t.Fatalf("expected branch grandchild RUNNING aggregation, got status=%v meta=%q", branch.Status, branch.MetadataJson)
+	if branch.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_RUNNING || branch.Kind != conduitv2.SessionKind_SESSION_KIND_BRANCH || branch.GetActivity().GetLabel() != "等待子代理执行 (1)" {
+		t.Fatalf("expected branch grandchild RUNNING aggregation, got kind=%v act=%+v", branch.Kind, branch.GetActivity())
 	}
-	for _, ext := range branch.Capabilities.Extensions {
-		if strings.HasPrefix(ext, "conduit.session.v1:") {
-			t.Fatalf("branch should not advertise remote session management ext %q", ext)
-		}
+	if branch.GetCapabilities().GetCanRenameSession() || branch.GetCapabilities().GetCanDeleteSession() {
+		t.Fatalf("branch should not advertise remote session management capabilities: %+v", branch.GetCapabilities())
 	}
 
 	// 3. Parent metadata updated with branch_count=1 and active_branch_count=1.
 	parent, _ := st.GetSession("agy:parent-1")
-	if !strings.Contains(parent.MetadataJson, `"branch_count":1`) || !strings.Contains(parent.MetadataJson, `"active_branch_count":1`) {
-		t.Fatalf("expected parent branch counts, got %q", parent.MetadataJson)
+	if parent.GetCollaboration().GetBranchCount() != 1 || parent.GetActivity().GetActiveBranches() != 1 {
+		t.Fatalf("expected parent branch counts=1, got collab=%+v act=%+v", parent.GetCollaboration(), parent.GetActivity())
 	}
 }
 
 func TestAntigravityModelFoldUnfoldAndSkillsDiscovery(t *testing.T) {
-	folded := antigravity.FoldModelSelection(&conduitv1.ModelSelection{ModelId: "gemini-4-neon", ReasoningEffort: "xhigh"})
+	folded := antigravity.FoldModelSelection(&conduitv2.ModelSelection{ModelId: "gemini-4-neon", ReasoningEffort: "xhigh"})
 	if folded != "gemini-4-neon-xhigh" {
 		t.Fatalf("expected gemini-4-neon-xhigh, got %q", folded)
 	}
@@ -1548,7 +1511,7 @@ func TestAntigravityModelFoldUnfoldAndSkillsDiscovery(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(cfgDir, "skills", "my-skill", "SKILL.md"), []byte("---\nname: my-skill\ndescription: User skill\n---\n"), 0o600)
 
 	cmds := antigravity.DiscoverSlashCommands(wsDir, cfgDir)
-	var deployCmd, userCmd, builtinCmd *conduitv1.SlashCommand
+	var deployCmd, userCmd, builtinCmd *conduitv2.SlashCommand
 	for _, c := range cmds {
 		switch c.Name {
 		case "deploy":
@@ -1559,13 +1522,13 @@ func TestAntigravityModelFoldUnfoldAndSkillsDiscovery(t *testing.T) {
 			builtinCmd = c
 		}
 	}
-	if deployCmd == nil || deployCmd.Source != conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_WORKSPACE_SKILL || deployCmd.Description != "Workspace deploy" {
+	if deployCmd == nil || deployCmd.Source != conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_WORKSPACE_SKILL || deployCmd.Description != "Workspace deploy" {
 		t.Fatalf("WORKSPACE_SKILL must override USER_SKILL: %+v", deployCmd)
 	}
-	if userCmd == nil || userCmd.Source != conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_USER_SKILL {
+	if userCmd == nil || userCmd.Source != conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_USER_SKILL {
 		t.Fatalf("expected USER_SKILL my-skill: %+v", userCmd)
 	}
-	if builtinCmd == nil || builtinCmd.Source != conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN {
+	if builtinCmd == nil || builtinCmd.Source != conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN {
 		t.Fatalf("expected AGENT_BUILTIN /plan: %+v", builtinCmd)
 	}
 }
@@ -1643,13 +1606,11 @@ func TestBranchHookPreservesCapabilitiesAndRecoversIdle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected branch-new session: %v", err)
 	}
-	if br.ParentSessionId != "agy:parent-x" || br.Title != "Fresh Branch" || !strings.Contains(br.MetadataJson, `"child_kind":"branch"`) {
-		t.Fatalf("branch hook failed to preserve branch metadata: parent=%q title=%q meta=%q", br.ParentSessionId, br.Title, br.MetadataJson)
+	if br.GetCollaboration().GetParentSessionId() != "agy:parent-x" || br.Title != "Fresh Branch" || br.Kind != conduitv2.SessionKind_SESSION_KIND_BRANCH {
+		t.Fatalf("branch hook failed to preserve branch metadata: parent=%q title=%q kind=%v", br.GetCollaboration().GetParentSessionId(), br.Title, br.Kind)
 	}
-	for _, ext := range br.Capabilities.Extensions {
-		if strings.HasPrefix(ext, "conduit.session.v1:") {
-			t.Fatalf("branch hook overwrote BranchCapabilities with %q", ext)
-		}
+	if br.GetCapabilities().GetCanRenameSession() || br.GetCapabilities().GetCanDeleteSession() {
+		t.Fatalf("branch hook overwrote BranchCapabilities: %+v", br.GetCapabilities())
 	}
 
 	// Stop(fullyIdle=true) transitions branch cleanly back to IDLE and clears parent active_branch_count!
@@ -1661,12 +1622,12 @@ func TestBranchHookPreservesCapabilitiesAndRecoversIdle(t *testing.T) {
 	_ = respStop.Body.Close()
 
 	brAfter, _ := st.GetSession("agy:branch-new")
-	if brAfter.Status != conduitv1.SessionStatus_SESSION_STATUS_IDLE {
-		t.Fatalf("expected branch to recover to IDLE, got %v", brAfter.Status)
+	if brAfter.GetActivity().GetStatus() != conduitv2.SessionStatus_SESSION_STATUS_IDLE {
+		t.Fatalf("expected branch to recover to IDLE, got %v", brAfter.GetActivity().GetStatus())
 	}
 	parentAfter, _ := st.GetSession("agy:parent-x")
-	if strings.Contains(parentAfter.MetadataJson, "active_branch_count") {
-		t.Fatalf("expected parent active_branch_count cleared after branch became IDLE, got %q", parentAfter.MetadataJson)
+	if parentAfter.GetActivity().GetActiveBranches() != 0 {
+		t.Fatalf("expected parent active_branches cleared after branch became IDLE, got %+v", parentAfter.GetActivity())
 	}
 }
 
@@ -1722,7 +1683,7 @@ func TestContextUsageAndQuotaWindows5h7d(t *testing.T) {
 
 	// Verify ControlCatalog does NOT fake QuotaWindows with local telemetry.
 	agy := antigravity.New(antigravity.Config{DataDir: dataDir, ConfigDir: t.TempDir()})
-	cat, err := agy.GetControlCatalog(context.Background(), &conduitv1.GetControlCatalogRequest{AgentId: antigravity.AgentID})
+	cat, err := agy.GetControlCatalog(context.Background(), &conduitv2.GetControlCatalogRequest{AgentId: antigravity.AgentID})
 	if err != nil {
 		t.Fatalf("GetControlCatalog: %v", err)
 	}
@@ -1785,14 +1746,14 @@ func TestSwarmFilesParseAndGetSubagentGraph(t *testing.T) {
 	_ = gw.RegisterAdapter(context.Background(), agy)
 
 	sess, err := st.GetSession("agy:" + convID)
-	if err != nil || !strings.Contains(sess.MetadataJson, `"has_subagent_graph":true`) {
-		t.Fatalf("expected has_subagent_graph=true in metadata_json, got sess=%+v err=%v", sess, err)
+	if err != nil || !sess.GetCollaboration().GetHasSubagentGraph() {
+		t.Fatalf("expected has_subagent_graph=true in CollaborationSummary, got sess=%+v err=%v", sess, err)
 	}
 
-	res := gw.HandleCommand(context.Background(), nil, &conduitv1.Command{
+	res := gw.HandleCommand(context.Background(), nil, &conduitv2.Command{
 		CmdId: "sg-1",
-		Body: &conduitv1.Command_GetSubagentGraph{
-			GetSubagentGraph: &conduitv1.GetSubagentGraphRequest{SessionId: "agy:" + convID, BoardLimit: 20},
+		Body: &conduitv2.Command_GetSubagentGraph{
+			GetSubagentGraph: &conduitv2.GetSubagentGraphRequest{SessionId: "agy:" + convID, BoardLimit: 20},
 		},
 	})
 	if res == nil || !res.Ok {
@@ -1814,11 +1775,11 @@ func TestSwarmFilesParseAndGetSubagentGraph(t *testing.T) {
 	if err != nil || workerSess == nil {
 		t.Fatalf("expected lazily registered worker session agy:gw-1, err=%v", err)
 	}
-	if workerSess.ParentSessionId != "agy:"+convID || workerSess.RootSessionId != "agy:"+convID {
-		t.Fatalf("expected worker parent/root=agy:%s, got parent=%q root=%q", convID, workerSess.ParentSessionId, workerSess.RootSessionId)
+	if workerSess.GetCollaboration().GetParentSessionId() != "agy:"+convID || workerSess.GetCollaboration().GetRootSessionId() != "agy:"+convID {
+		t.Fatalf("expected worker parent/root=agy:%s, got %+v", convID, workerSess.GetCollaboration())
 	}
-	if !strings.Contains(workerSess.MetadataJson, `"child_kind":"subagent"`) {
-		t.Fatalf("expected child_kind=subagent in worker metadata_json, got %q", workerSess.MetadataJson)
+	if workerSess.Kind != conduitv2.SessionKind_SESSION_KIND_SUBAGENT {
+		t.Fatalf("expected SESSION_KIND_SUBAGENT for worker, got %v", workerSess.Kind)
 	}
 	if workerSess.GetCapabilities().GetSendMessage() {
 		t.Fatalf("expected read-only capabilities for worker session")
@@ -1864,33 +1825,23 @@ func TestAntigravityAutomationsListAndProtectedGuard(t *testing.T) {
 	_ = gw.RegisterAdapter(context.Background(), agy)
 
 	ctx := context.Background()
-	listRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	listRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "auto-list",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				Namespace: adapter.AutomationsExtensionNamespace,
-				Method:    "list",
-			},
-		},
+		Body:  &conduitv2.Command_ListAutomations{ListAutomations: &conduitv2.ListAutomationsRequest{}},
 	})
 	if !listRes.GetOk() {
-		t.Fatalf("automations list failed: %+v", listRes.GetError())
+		t.Fatalf("ListAutomations failed: %+v", listRes.GetError())
 	}
-	var listBody struct {
-		Items []adapter.AutomationItem `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(listRes.GetInvokeExtension().GetPayloadJson()), &listBody); err != nil {
-		t.Fatal(err)
-	}
-	if len(listBody.Items) != 2 {
-		t.Fatalf("expected 2 automation items, got %+v", listBody.Items)
+	jobs := listRes.GetListAutomations().GetJobs()
+	if len(jobs) != 2 {
+		t.Fatalf("expected 2 automation jobs, got %+v", jobs)
 	}
 	var sawProtected, sawSchedule bool
-	for _, it := range listBody.Items {
-		if it.ID == "agy:conduit" && it.Protected && !it.CanRunNow && it.Kind == "daemon" {
+	for _, it := range jobs {
+		if it.Id == "agy:conduit" && it.Protected && !it.CanRunNow && it.Kind == conduitv2.AutomationKind_AUTOMATION_KIND_DAEMON {
 			sawProtected = true
 		}
-		if it.ID == "agy:daily-digest" && !it.Protected && it.Kind == "schedule" &&
+		if it.Id == "agy:daily-digest" && !it.Protected && it.Kind == conduitv2.AutomationKind_AUTOMATION_KIND_SCHEDULE &&
 			it.ScheduleText == "CRON_TZ=Asia/Shanghai 0 9 * * *" &&
 			it.Model == "gemini-4-neon-high" &&
 			it.Prompt == "Summarize today's commits" {
@@ -1898,21 +1849,19 @@ func TestAntigravityAutomationsListAndProtectedGuard(t *testing.T) {
 		}
 	}
 	if !sawProtected || !sawSchedule {
-		t.Fatalf("unexpected automation items: %+v", listBody.Items)
+		t.Fatalf("unexpected automation jobs: %+v", jobs)
 	}
 
-	// Protected conduit sidecar MUST be rejected with FORBIDDEN on run_now.
-	runProtected := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	// Protected conduit sidecar MUST be rejected with FORBIDDEN on TriggerAutomation.
+	runProtected := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "auto-run-protected",
-		Body: &conduitv1.Command_InvokeExtension{
-			InvokeExtension: &conduitv1.InvokeExtensionRequest{
-				Namespace:   adapter.AutomationsExtensionNamespace,
-				Method:      "run_now",
-				PayloadJson: `{"id":"agy:conduit"}`,
+		Body: &conduitv2.Command_TriggerAutomation{
+			TriggerAutomation: &conduitv2.TriggerAutomationRequest{
+				AutomationId: "agy:conduit",
 			},
 		},
 	})
-	if runProtected.GetOk() || runProtected.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN {
+	if runProtected.GetOk() || runProtected.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN {
 		t.Fatalf("expected FORBIDDEN on protected conduit run_now, got ok=%v err=%+v", runProtected.GetOk(), runProtected.GetError())
 	}
 }
@@ -1973,5 +1922,26 @@ func TestInferActiveRunStartedAtMs(t *testing.T) {
 	), 0o600)
 	if got := antigravity.InferActiveRunStartedAtMs(pNull, false); got != t3.UnixMilli() {
 		t.Fatalf("null content PLANNER_RESPONSE: expected %d (t3), got %d", t3.UnixMilli(), got)
+	}
+}
+
+func TestExtractUserAttachmentsFromTranscript(t *testing.T) {
+	tmp := t.TempDir()
+	imgPath := filepath.Join(tmp, "shot.png")
+	_ = os.WriteFile(imgPath, []byte("PNGDATA"), 0o600)
+
+	raw := "Please review this screenshot\n\nAttached local files:\n- shot.png (image/png): " + imgPath + "\n- notes.txt (text/plain): " + filepath.Join(tmp, "notes.txt")
+	clean, atts := antigravity.ExtractUserAttachments(raw)
+	if clean != "Please review this screenshot" {
+		t.Fatalf("unexpected clean text: %q", clean)
+	}
+	if len(atts) != 2 {
+		t.Fatalf("expected 2 structured attachments, got %+v", atts)
+	}
+	if atts[0].Filename != "shot.png" || !atts[0].IsImage || atts[0].SizeBytes != 7 || atts[0].FilePath != imgPath {
+		t.Fatalf("unexpected image attachment: %+v", atts[0])
+	}
+	if atts[1].Filename != "notes.txt" || atts[1].IsImage || atts[1].MimeType != "text/plain" {
+		t.Fatalf("unexpected text attachment: %+v", atts[1])
 	}
 }

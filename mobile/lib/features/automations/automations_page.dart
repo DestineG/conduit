@@ -2,27 +2,27 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/state/conduit_controller.dart';
+import '../../core/state/conduit_scope.dart';
+import '../../gen/proto/conduit/v2/session.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../session_detail/session_detail_page.dart';
 
-/// Displays scheduled automations and background services discovered via the
-/// generic `conduit.automations.v1` extension (zero vendor hardcoding).
+/// Displays host-level scheduled automations and background services via
+/// first-class `ListAutomations` / `TriggerAutomation` RPCs (zero vendor names).
 class AutomationsPage extends StatefulWidget {
   const AutomationsPage({
     super.key,
-    required this.controller,
+    required this.scope,
   });
 
-  final ConduitController controller;
+  final ConduitAppScope scope;
 
   @override
   State<AutomationsPage> createState() => _AutomationsPageState();
 }
 
 class _AutomationsPageState extends State<AutomationsPage> {
-  List<AutomationItem> _items = const [];
   bool _loading = true;
   String? _error;
   final Set<String> _runningIds = {};
@@ -39,12 +39,9 @@ class _AutomationsPageState extends State<AutomationsPage> {
       _error = null;
     });
     try {
-      final list = await widget.controller.listAutomations();
+      await widget.scope.controls.listAutomations();
       if (!mounted) return;
-      setState(() {
-        _items = list;
-        _loading = false;
-      });
+      setState(() => _loading = false);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -54,21 +51,22 @@ class _AutomationsPageState extends State<AutomationsPage> {
     }
   }
 
-  Future<void> _triggerRunNow(AutomationItem item) async {
-    if (_runningIds.contains(item.id)) return;
-    setState(() => _runningIds.add(item.id));
+  Future<void> _triggerRunNow(AutomationJob job) async {
+    if (_runningIds.contains(job.id)) return;
+    setState(() => _runningIds.add(job.id));
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      final sessionId = await widget.controller.runAutomationNow(item.id);
-      if (!mounted) return;
-      showConduitSnackBar(
-        ScaffoldMessenger.of(context),
-        '已触发「${item.name}」执行',
+      final sessionId = await widget.scope.controls.triggerAutomation(
+        job.id,
+        agentId: job.agentId,
       );
+      if (!mounted) return;
+      showConduitSnackBar(messenger, '已触发「${job.name}」执行');
       if (sessionId.isNotEmpty) {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
             builder: (_) => SessionDetailPage(
-              controller: widget.controller,
+              scope: widget.scope,
               sessionId: sessionId,
             ),
           ),
@@ -78,11 +76,11 @@ class _AutomationsPageState extends State<AutomationsPage> {
     } catch (e) {
       if (!mounted) return;
       showConduitSnackBar(
-        ScaffoldMessenger.of(context),
+        messenger,
         '触发失败: ${e.toString().replaceFirst('Bad state: ', '')}',
       );
     } finally {
-      if (mounted) setState(() => _runningIds.remove(item.id));
+      if (mounted) setState(() => _runningIds.remove(job.id));
     }
   }
 
@@ -90,7 +88,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SessionDetailPage(
-          controller: widget.controller,
+          scope: widget.scope,
           sessionId: sessionId,
         ),
       ),
@@ -109,139 +107,149 @@ class _AutomationsPageState extends State<AutomationsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('自动化与后台任务'),
-        actions: [
-          IconButton(
-            key: const Key('automations_refresh_button'),
-            tooltip: '刷新',
-            icon: const Icon(Icons.refresh_rounded, size: 20),
-            onPressed: _loading ? null : _load,
+    return ListenableBuilder(
+      listenable: widget.scope.controls,
+      builder: (context, _) {
+        final items = widget.scope.controls.automations;
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('自动化与后台任务'),
+            actions: [
+              IconButton(
+                key: const Key('automations_refresh_button'),
+                tooltip: '刷新',
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+                onPressed: _loading ? null : _load,
+              ),
+            ],
           ),
-        ],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-          : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.error_outline_rounded,
-                          size: 38,
-                          color: ConduitColors.rose,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          _error!,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: ConduitColors.textSecondary,
-                            fontSize: 13,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        FilledButton.tonal(
-                          onPressed: _load,
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: ConduitColors.surfaceElevated
-                              .withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: ConduitColors.border),
-                        ),
-                        child: const Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+          body: _loading
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+              : _error != null
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(
-                              Icons.info_outline_rounded,
-                              size: 16,
-                              color: ConduitColors.cyan,
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              size: 38,
+                              color: ConduitColors.rose,
                             ),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                '可在此查看定时任务与后台服务状态，并对定时任务发起单次立即执行。启停定时计划或修改 Cron 请在电脑端管理面板操作。',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: ConduitColors.textSecondary,
-                                  height: 1.4,
-                                ),
+                            const SizedBox(height: 10),
+                            Text(
+                              _error!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: ConduitColors.textSecondary,
+                                fontSize: 13,
                               ),
+                            ),
+                            const SizedBox(height: 14),
+                            FilledButton.tonal(
+                              onPressed: _load,
+                              child: const Text('重试'),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 14),
-                      if (_items.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 48),
-                          child: Column(
-                            children: [
-                              Icon(
-                                Icons.schedule_rounded,
-                                size: 40,
-                                color: ConduitColors.textMuted,
-                              ),
-                              SizedBox(height: 10),
-                              Text(
-                                '当前主机暂无自动化或后台任务',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: ConduitColors.textSecondary,
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _load,
+                      child: ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: ConduitColors.surfaceElevated
+                                  .withValues(alpha: 0.7),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: ConduitColors.border),
+                            ),
+                            child: const Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 16,
+                                  color: ConduitColors.cyan,
                                 ),
+                                SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    '可在此查看定时任务与后台服务状态，并对定时任务发起单次立即执行。启停定时计划或修改 Cron 请在电脑端管理面板操作。',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: ConduitColors.textSecondary,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          if (items.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 48),
+                              child: Column(
+                                children: [
+                                  Icon(
+                                    Icons.schedule_rounded,
+                                    size: 40,
+                                    color: ConduitColors.textMuted,
+                                  ),
+                                  SizedBox(height: 10),
+                                  Text(
+                                    '当前主机暂无自动化或后台任务',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: ConduitColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
                               ),
+                            )
+                          else
+                            for (final job in items) ...[
+                              _AutomationCard(
+                                job: job,
+                                isTriggering: _runningIds.contains(job.id),
+                                lastRunAge:
+                                    _formatLastRun(job.lastRunAtMs.toInt()),
+                                onRunNow: job.canRunNow && !job.protected
+                                    ? () => _triggerRunNow(job)
+                                    : null,
+                                onOpenLastSession:
+                                    job.lastRunSessionId.isNotEmpty
+                                        ? () => _openLastSession(
+                                              job.lastRunSessionId,
+                                            )
+                                        : null,
+                              ),
+                              const SizedBox(height: 10),
                             ],
-                          ),
-                        )
-                      else
-                        for (final item in _items) ...[
-                          _AutomationCard(
-                            item: item,
-                            isTriggering: _runningIds.contains(item.id),
-                            lastRunAge: _formatLastRun(item.lastRunAtMs),
-                            onRunNow: item.canRunNow && !item.protected
-                                ? () => _triggerRunNow(item)
-                                : null,
-                            onOpenLastSession: item.lastRunSessionId.isNotEmpty
-                                ? () => _openLastSession(item.lastRunSessionId)
-                                : null,
-                          ),
-                          const SizedBox(height: 10),
                         ],
-                    ],
-                  ),
-                ),
+                      ),
+                    ),
+        );
+      },
     );
   }
 }
 
 class _AutomationCard extends StatelessWidget {
   const _AutomationCard({
-    required this.item,
+    required this.job,
     required this.isTriggering,
     required this.lastRunAge,
     this.onRunNow,
     this.onOpenLastSession,
   });
 
-  final AutomationItem item;
+  final AutomationJob job;
   final bool isTriggering;
   final String lastRunAge;
   final VoidCallback? onRunNow;
@@ -249,13 +257,12 @@ class _AutomationCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isSchedule = item.kind == 'schedule';
-    final kindColor =
-        isSchedule ? ConduitColors.cyan : ConduitColors.accent;
+    final isSchedule = job.kind == AutomationKind.AUTOMATION_KIND_SCHEDULE;
+    final kindColor = isSchedule ? ConduitColors.cyan : ConduitColors.accent;
     final kindLabel = isSchedule ? '定时任务' : '后台服务';
 
     return Card(
-      key: Key('automation_card_${item.id}'),
+      key: Key('automation_card_${job.id}'),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -273,7 +280,7 @@ class _AutomationCard extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    item.name.isNotEmpty ? item.name : item.id,
+                    job.name.isNotEmpty ? job.name : job.id,
                     style: const TextStyle(
                       fontSize: 14.5,
                       fontWeight: FontWeight.w700,
@@ -301,10 +308,10 @@ class _AutomationCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (item.protected) ...[
+                if (job.protected) ...[
                   const SizedBox(width: 6),
                   Container(
-                    key: Key('automation_protected_${item.id}'),
+                    key: Key('automation_protected_${job.id}'),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 7,
                       vertical: 2,
@@ -325,10 +332,10 @@ class _AutomationCard extends StatelessWidget {
                 ],
               ],
             ),
-            if (item.description.isNotEmpty) ...[
+            if (job.description.isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(
-                item.description,
+                job.description,
                 style: const TextStyle(
                   fontSize: 12.5,
                   color: ConduitColors.textSecondary,
@@ -336,7 +343,7 @@ class _AutomationCard extends StatelessWidget {
                 ),
               ),
             ],
-            if (item.scheduleText.isNotEmpty) ...[
+            if (job.scheduleText.isNotEmpty) ...[
               const SizedBox(height: 8),
               Row(
                 children: [
@@ -348,7 +355,7 @@ class _AutomationCard extends StatelessWidget {
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
-                      item.scheduleText,
+                      job.scheduleText,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 11.5,
                         color: ConduitColors.textSecondary,
@@ -365,7 +372,7 @@ class _AutomationCard extends StatelessWidget {
                   if (onOpenLastSession != null)
                     Expanded(
                       child: OutlinedButton.icon(
-                        key: Key('automation_last_session_${item.id}'),
+                        key: Key('automation_last_session_${job.id}'),
                         onPressed: onOpenLastSession,
                         style: OutlinedButton.styleFrom(
                           foregroundColor: ConduitColors.textPrimary,
@@ -388,7 +395,7 @@ class _AutomationCard extends StatelessWidget {
                     const SizedBox(width: 8),
                   if (onRunNow != null)
                     FilledButton.icon(
-                      key: Key('automation_run_now_${item.id}'),
+                      key: Key('automation_run_now_${job.id}'),
                       onPressed: isTriggering ? null : onRunNow,
                       style: FilledButton.styleFrom(
                         backgroundColor: ConduitColors.cyan,

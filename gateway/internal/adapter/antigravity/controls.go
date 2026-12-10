@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -28,22 +28,22 @@ var effortSuffixes = []struct {
 	{"low", "Low"},
 }
 
-func standardEfforts(includeXHigh bool) []*conduitv1.ReasoningEffortOption {
-	opts := []*conduitv1.ReasoningEffortOption{
+func standardEfforts(includeXHigh bool) []*conduitv2.ReasoningEffortOption {
+	opts := []*conduitv2.ReasoningEffortOption{
 		{Id: "low", Label: "Low", Description: "快速响应，适合简单查询"},
 		{Id: "medium", Label: "Medium", Description: "均衡推理速度与质量"},
 		{Id: "high", Label: "High", Description: "深度思考，适合复杂代码改动"},
 	}
 	if includeXHigh {
-		opts = append(opts, &conduitv1.ReasoningEffortOption{
+		opts = append(opts, &conduitv2.ReasoningEffortOption{
 			Id: "xhigh", Label: "XHigh", Description: "最高推理预算，适合架构与难题攻关",
 		})
 	}
 	return opts
 }
 
-func antigravityModelDescriptors() []*conduitv1.ModelDescriptor {
-	return []*conduitv1.ModelDescriptor{
+func antigravityModelDescriptors() []*conduitv2.ModelDescriptor {
+	return []*conduitv2.ModelDescriptor{
 		{
 			ModelId:                "gemini-4-neon",
 			DisplayName:            "Gemini 4 Neon",
@@ -90,7 +90,7 @@ func antigravityModelDescriptors() []*conduitv1.ModelDescriptor {
 
 // FoldModelSelection converts a structured (model_id, reasoning_effort) pair into the flat
 // model string accepted by Antigravity `agentapi --model=<folded>` (e.g. "gemini-4-neon-xhigh").
-func FoldModelSelection(sel *conduitv1.ModelSelection) string {
+func FoldModelSelection(sel *conduitv2.ModelSelection) string {
 	if sel == nil {
 		return ""
 	}
@@ -110,7 +110,7 @@ func FoldModelSelection(sel *conduitv1.ModelSelection) string {
 }
 
 // UnfoldModelName parses a flat model string (e.g. "gemini-4-neon-medium") into a structured ModelSelection.
-func UnfoldModelName(raw string) *conduitv1.ModelSelection {
+func UnfoldModelName(raw string) *conduitv2.ModelSelection {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return nil
@@ -141,14 +141,14 @@ func UnfoldModelName(raw string) *conduitv1.ModelSelection {
 	if effortLabel != "" {
 		displayLabel = fmt.Sprintf("%s · %s", displayName, effortLabel)
 	}
-	return &conduitv1.ModelSelection{
+	return &conduitv2.ModelSelection{
 		ModelId:         baseID,
 		ReasoningEffort: effortID,
 		DisplayLabel:    displayLabel,
 	}
 }
 
-func scanSkillDir(dir string, source conduitv1.SlashCommandSource) []*conduitv1.SlashCommand {
+func scanSkillDir(dir string, source conduitv2.SlashCommandSource) []*conduitv2.SlashCommand {
 	if dir == "" {
 		return nil
 	}
@@ -156,7 +156,7 @@ func scanSkillDir(dir string, source conduitv1.SlashCommandSource) []*conduitv1.
 	if err != nil {
 		return nil
 	}
-	var out []*conduitv1.SlashCommand
+	var out []*conduitv2.SlashCommand
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
@@ -169,12 +169,12 @@ func scanSkillDir(dir string, source conduitv1.SlashCommandSource) []*conduitv1.
 		if name == "" {
 			name = e.Name()
 		}
-		out = append(out, &conduitv1.SlashCommand{
+		out = append(out, &conduitv2.SlashCommand{
 			Name:          name,
 			Description:   desc,
 			UsageHint:     "/" + name,
-			ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
-			Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
+			ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
+			Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
 			Source:        source,
 			Available:     true,
 		})
@@ -216,28 +216,28 @@ func parseSkillFrontmatter(path string) (name, desc string, ok bool) {
 	return name, desc, true
 }
 
-func antigravityBuiltinSlashCommands() []*conduitv1.SlashCommand {
+func antigravityBuiltinSlashCommands() []*conduitv2.SlashCommand {
 	builtins := []struct {
 		name, desc, hint string
-		behavior         conduitv1.SlashCommandBehavior
+		behavior         conduitv2.SlashCommandBehavior
 	}{
-		{"plan", "先制定分步实现计划再动手执行", "/plan <任务>", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
-		{"goal", "开启长程目标模式直到全部验收通过", "/goal <目标>", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
-		{"swarm", "拉起多 Agent 协作 Swarm 并行推进", "/swarm <任务>", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
-		{"compact", "压缩当前对话上下文以释放窗口", "/compact", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND},
-		{"grill-me", "通过交互问答对齐方案与关键设计决策", "/grill-me", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
-		{"learn", "总结本次经验并持久化为技能或规则", "/learn", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
-		{"boost", "提升当前轮次思考深度与执行力度", "/boost", conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
+		{"plan", "先制定分步实现计划再动手执行", "/plan <任务>", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
+		{"goal", "开启长程目标模式直到全部验收通过", "/goal <目标>", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
+		{"swarm", "拉起多 Agent 协作 Swarm 并行推进", "/swarm <任务>", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
+		{"compact", "压缩当前对话上下文以释放窗口", "/compact", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND},
+		{"grill-me", "通过交互问答对齐方案与关键设计决策", "/grill-me", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
+		{"learn", "总结本次经验并持久化为技能或规则", "/learn", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
+		{"boost", "提升当前轮次思考深度与执行力度", "/boost", conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER},
 	}
-	out := make([]*conduitv1.SlashCommand, 0, len(builtins))
+	out := make([]*conduitv2.SlashCommand, 0, len(builtins))
 	for _, b := range builtins {
-		out = append(out, &conduitv1.SlashCommand{
+		out = append(out, &conduitv2.SlashCommand{
 			Name:          b.name,
 			Description:   b.desc,
 			UsageHint:     b.hint,
-			ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
+			ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
 			Behavior:      b.behavior,
-			Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
+			Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
 			Available:     true,
 		})
 	}
@@ -246,10 +246,10 @@ func antigravityBuiltinSlashCommands() []*conduitv1.SlashCommand {
 
 // DiscoverSlashCommands discovers and merges slash commands in strict priority order:
 // WORKSPACE_SKILL > USER_SKILL > AGENT_BUILTIN.
-func DiscoverSlashCommands(workspaceRoot, configDir string) []*conduitv1.SlashCommand {
+func DiscoverSlashCommands(workspaceRoot, configDir string) []*conduitv2.SlashCommand {
 	seen := make(map[string]bool)
-	var out []*conduitv1.SlashCommand
-	addUnique := func(list []*conduitv1.SlashCommand) {
+	var out []*conduitv2.SlashCommand
+	addUnique := func(list []*conduitv2.SlashCommand) {
 		for _, c := range list {
 			key := strings.ToLower(strings.TrimPrefix(c.Name, "/"))
 			if key == "" || seen[key] {
@@ -260,71 +260,71 @@ func DiscoverSlashCommands(workspaceRoot, configDir string) []*conduitv1.SlashCo
 		}
 	}
 	if workspaceRoot != "" {
-		addUnique(scanSkillDir(filepath.Join(workspaceRoot, ".agents", "skills"), conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_WORKSPACE_SKILL))
+		addUnique(scanSkillDir(filepath.Join(workspaceRoot, ".agents", "skills"), conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_WORKSPACE_SKILL))
 	}
 	if configDir != "" {
-		addUnique(scanSkillDir(filepath.Join(configDir, "skills"), conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_USER_SKILL))
+		addUnique(scanSkillDir(filepath.Join(configDir, "skills"), conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_USER_SKILL))
 	}
 	addUnique(antigravityBuiltinSlashCommands())
 	return out
 }
 
-func antigravityReadOnlySettings() []*conduitv1.SettingDescriptor {
-	return []*conduitv1.SettingDescriptor{
+func antigravityReadOnlySettings() []*conduitv2.SettingDescriptor {
+	return []*conduitv2.SettingDescriptor{
 		{
 			Key:            "permission_policy",
 			Label:          "权限与执行策略",
 			Description:    "桌面端工具调用与命令执行权限策略",
-			Category:       conduitv1.SettingCategory_SETTING_CATEGORY_PERMISSION,
-			Scope:          conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
+			Category:       conduitv2.SettingCategory_SETTING_CATEGORY_PERMISSION,
+			Scope:          conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
 			ReadOnlyReason: antigravityPermissionReadOnlyReason,
 			DefaultValue:   "desktop_managed",
-			Icon:           conduitv1.SettingIcon_SETTING_ICON_SHIELD,
-			Options: []*conduitv1.SettingOption{
+			Icon:           conduitv2.SettingIcon_SETTING_ICON_SHIELD,
+			Options: []*conduitv2.SettingOption{
 				{
 					Value:       "desktop_managed",
 					Label:       "桌面端全局管控",
 					Description: antigravityPermissionReadOnlyReason,
-					RiskLevel:   conduitv1.RiskLevel_RISK_LEVEL_LOW,
-					Icon:        conduitv1.SettingIcon_SETTING_ICON_LOCK,
+					RiskLevel:   conduitv2.RiskLevel_RISK_LEVEL_LOW,
+					Icon:        conduitv2.SettingIcon_SETTING_ICON_LOCK,
 				},
 			},
 		},
 	}
 }
 
-func (a *Adapter) modelScopeForCurrentMode() (conduitv1.ControlScope, string) {
+func (a *Adapter) modelScopeForCurrentMode() (conduitv2.ControlScope, string) {
 	switch a.sidecar.Mode() {
 	case ModeSidecarFull, ModeSidecarAgentAPI:
 		if a.sidecar.agentAPIBin != "" {
-			return conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN, ""
+			return conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN, ""
 		}
-		return conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY, ReadOnlyHintText
+		return conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY, ReadOnlyHintText
 	case ModeStandaloneAgy:
-		return conduitv1.ControlScope_CONTROL_SCOPE_CREATE_ONLY, "仅新建 CLI 会话时可指定模型"
+		return conduitv2.ControlScope_CONTROL_SCOPE_CREATE_ONLY, "仅新建 CLI 会话时可指定模型"
 	default:
-		return conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY, ReadOnlyHintText
+		return conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY, ReadOnlyHintText
 	}
 }
 
 // GetControlCatalog implements adapter.ControlCatalogProvider.
-func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetControlCatalogRequest) (*conduitv1.ControlCatalog, error) {
+func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv2.GetControlCatalogRequest) (*conduitv2.ControlCatalog, error) {
 	wsRoot := req.GetWorkspaceRoot()
 	if wsRoot == "" && req.GetSessionId() != "" {
 		a.mu.Lock()
-		if sess, ok := a.sessions[req.SessionId]; ok {
-			wsRoot = sess.WorkspaceRoot
+		if sess, ok := a.sessions[req.SessionId]; ok && sess.Project != nil {
+			wsRoot = sess.Project.WorkspaceRoot
 		}
 		a.mu.Unlock()
 	}
 
 	modelScope, modelReadOnlyReason := a.modelScopeForCurrentMode()
-	slashScope := conduitv1.ControlScope_CONTROL_SCOPE_NEXT_TURN
+	slashScope := conduitv2.ControlScope_CONTROL_SCOPE_NEXT_TURN
 	if a.sidecar.Mode() == ModeStandaloneReadOnly {
-		slashScope = conduitv1.ControlScope_CONTROL_SCOPE_UNSUPPORTED
+		slashScope = conduitv2.ControlScope_CONTROL_SCOPE_UNSUPPORTED
 	}
 
-	var ctxUsage *conduitv1.ContextUsageSnapshot
+	var ctxUsage *conduitv2.ContextUsageSnapshot
 	if req.GetSessionId() != "" && a.usageCache != nil {
 		a.mu.Lock()
 		tp := a.transcriptPaths[req.GetSessionId()]
@@ -338,9 +338,9 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 	}
 	// Antigravity public APIs do not expose official remaining quota percentages;
 	// keep quota_windows empty rather than presenting local token totals as official quota.
-	var quotaWindows []*conduitv1.QuotaWindow
+	var quotaWindows []*conduitv2.QuotaWindow
 
-	cat := &conduitv1.ControlCatalog{
+	cat := &conduitv2.ControlCatalog{
 		AgentId:             AgentID,
 		SessionId:           req.GetSessionId(),
 		ModelScope:          modelScope,
@@ -360,7 +360,7 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 }
 
 // UpdateSessionConfig implements adapter.SessionConfigUpdater.
-func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.UpdateSessionConfigRequest) (*conduitv1.UpdateSessionConfigResponse, error) {
+func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv2.UpdateSessionConfigRequest) (*conduitv2.UpdateSessionConfigResponse, error) {
 	a.mu.Lock()
 	sess, ok := a.sessions[req.SessionId]
 	if !ok {
@@ -370,15 +370,14 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 	if req.Model != nil {
 		folded := FoldModelSelection(req.Model)
 		unfolded := UnfoldModelName(folded)
-		sess.ModelName = folded
 		sess.ActiveModel = unfolded
 	}
 	rev := fmt.Sprintf("rev-%d", time.Now().UnixNano())
 	sess.ControlRevision = rev
-	cloned := proto.Clone(sess).(*conduitv1.Session)
+	cloned := proto.Clone(sess).(*conduitv2.Session)
 	a.mu.Unlock()
 
-	return &conduitv1.UpdateSessionConfigResponse{
+	return &conduitv2.UpdateSessionConfigResponse{
 		Session:           cloned,
 		ActiveModel:       cloned.ActiveModel,
 		ActiveSettings:    cloned.ActiveSettings,
@@ -389,20 +388,20 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 }
 
 // ExecuteSlashCommand implements adapter.SlashCommandExecutor.
-func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.ExecuteSlashCommandRequest) (*conduitv1.ExecuteSlashCommandResponse, error) {
+func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv2.ExecuteSlashCommandRequest) (*conduitv2.ExecuteSlashCommandResponse, error) {
 	cmdName := strings.TrimPrefix(strings.TrimSpace(req.CommandName), "/")
 	prompt := "/" + cmdName
 	if strings.TrimSpace(req.Arguments) != "" {
 		prompt += " " + strings.TrimSpace(req.Arguments)
 	}
-	turnID, err := a.SendTurn(ctx, req.SessionId, &conduitv1.SendTurnRequest{
+	turnID, err := a.SendTurn(ctx, req.SessionId, &conduitv2.SendTurnRequest{
 		SessionId: req.SessionId,
 		Prompt:    prompt,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &conduitv1.ExecuteSlashCommandResponse{
+	return &conduitv2.ExecuteSlashCommandResponse{
 		Accepted: true,
 		Message:  fmt.Sprintf("已发送 /%s", cmdName),
 		TurnId:   turnID,

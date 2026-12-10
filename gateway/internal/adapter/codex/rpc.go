@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+
+	"github.com/conduit-dev/conduit/gateway/internal/proc"
 )
 
 type RPCError struct {
@@ -38,8 +40,8 @@ type ServerRequestHandler func(id json.RawMessage, method string, params json.Ra
 type RPCClient struct {
 	stdin  io.WriteCloser
 	stdout io.Reader
-	cmd    *exec.Cmd
-	tree   *processTree
+	cmd     *exec.Cmd
+	cleanup func()
 
 	writeMu sync.Mutex
 	nextID  atomic.Uint64
@@ -81,14 +83,15 @@ func StartStdioAppServer(binary, codexHome string, onNotif NotificationHandler, 
 		_ = stdin.Close()
 		return nil, err
 	}
-	tree, err := startProcessInTree(cmd)
-	if err != nil {
+	proc.ConfigureChild(cmd)
+	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		return nil, err
 	}
+	cleanup := proc.AttachKillOnClose(cmd)
 	c := NewRPCClientFromStreams(stdin, stdout, onNotif, onReq)
 	c.cmd = cmd
-	c.tree = tree
+	c.cleanup = cleanup
 	go func() {
 		_ = cmd.Wait()
 		c.Close()
@@ -106,8 +109,8 @@ func (c *RPCClient) Close() error {
 		if c.stdin != nil {
 			_ = c.stdin.Close()
 		}
-		if c.tree != nil {
-			c.tree.Terminate(c.cmd)
+		if c.cleanup != nil {
+			c.cleanup()
 		}
 	})
 	return nil

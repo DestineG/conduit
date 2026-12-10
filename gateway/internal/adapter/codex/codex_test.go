@@ -9,12 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter/codex"
 	"github.com/conduit-dev/conduit/gateway/internal/core"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -361,33 +362,33 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 	if err != nil || sess == nil {
 		t.Fatalf("expected codex:thr-100 session, err=%v", err)
 	}
-	if sess.GetCapabilities().GetInterrupt() != conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_GRACEFUL_RPC {
+	if sess.GetCapabilities().GetInterrupt() != conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_GRACEFUL_RPC {
 		t.Fatalf("expected GRACEFUL_RPC interrupt capability, got %v", sess.GetCapabilities().GetInterrupt())
 	}
 
 	// 2. Verify dual-axis permission.approval + permission.sandbox update (and confirmation enforcement).
-	unconfirmedRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	unconfirmedRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "cmd-cfg-1",
-		Body: &conduitv1.Command_UpdateSessionConfig{
-			UpdateSessionConfig: &conduitv1.UpdateSessionConfigRequest{
+		Body: &conduitv2.Command_UpdateSessionConfig{
+			UpdateSessionConfig: &conduitv2.UpdateSessionConfigRequest{
 				SessionId: "codex:thr-100",
-				Settings: []*conduitv1.SettingValue{
+				Settings: []*conduitv2.SettingValue{
 					{Key: "permission.sandbox", Value: "danger-full-access"},
 				},
 				Confirmed: false,
 			},
 		},
 	})
-	if unconfirmedRes.GetOk() || unconfirmedRes.GetError().GetCode() != conduitv1.ErrorCode_ERROR_CODE_FORBIDDEN {
+	if unconfirmedRes.GetOk() || unconfirmedRes.GetError().GetCode() != conduitv2.ErrorCode_ERROR_CODE_FORBIDDEN {
 		t.Fatalf("expected high-risk permission.sandbox=danger-full-access without Confirmed=true to be FORBIDDEN, got ok=%v err=%v", unconfirmedRes.GetOk(), unconfirmedRes.GetError())
 	}
 
-	confirmedRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	confirmedRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "cmd-cfg-2",
-		Body: &conduitv1.Command_UpdateSessionConfig{
-			UpdateSessionConfig: &conduitv1.UpdateSessionConfigRequest{
+		Body: &conduitv2.Command_UpdateSessionConfig{
+			UpdateSessionConfig: &conduitv2.UpdateSessionConfigRequest{
 				SessionId: "codex:thr-100",
-				Settings: []*conduitv1.SettingValue{
+				Settings: []*conduitv2.SettingValue{
 					{Key: "permission.sandbox", Value: "danger-full-access"},
 				},
 				Confirmed: true,
@@ -408,10 +409,10 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 	}
 
 	// 3. SendTurn -> verify thread/resume + turn/start with sandbox & model overrides.
-	sendRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	sendRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "cmd-send-1",
-		Body: &conduitv1.Command_SendTurn{
-			SendTurn: &conduitv1.SendTurnRequest{
+		Body: &conduitv2.Command_SendTurn{
+			SendTurn: &conduitv2.SendTurnRequest{
 				SessionId: "codex:thr-100",
 				Prompt:    "hello codex",
 			},
@@ -433,10 +434,10 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 	}
 
 	// 4. CancelTurn -> verify turn/interrupt RPC sent with active turnId.
-	cancelRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	cancelRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "cmd-cancel-1",
-		Body: &conduitv1.Command_CancelTurn{
-			CancelTurn: &conduitv1.CancelTurnRequest{
+		Body: &conduitv2.Command_CancelTurn{
+			CancelTurn: &conduitv2.CancelTurnRequest{
 				SessionId: "codex:thr-100",
 			},
 		},
@@ -466,7 +467,7 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 		},
 	})
 
-	var pendingAppr *conduitv1.Approval
+	var pendingAppr *conduitv2.Approval
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		list, _ := st.ListPendingApprovals("codex:thr-100")
@@ -480,10 +481,10 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 		t.Fatalf("expected pending native approval for codex:thr-100")
 	}
 
-	decResp, transitioned, err := st.ResolveApprovalCAS("cmd-approve-1", &conduitv1.ApprovalDecision{
+	decResp, transitioned, err := st.ResolveApprovalCAS("cmd-approve-1", &conduitv2.ApprovalDecision{
 		ApprovalId:      pendingAppr.ApprovalId,
 		ExpectedVersion: pendingAppr.Version,
-		Action:          conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+		Action:          conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
 	}, "dev-1", time.Now().UnixMilli())
 	if err != nil || !transitioned {
 		t.Fatalf("ResolveApprovalCAS: transitioned=%v err=%v", transitioned, err)
@@ -502,10 +503,10 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 	}
 
 	// 6. Execute /fork slash command -> verify created_session with child_kind="branch".
-	forkCmdRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	forkCmdRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "cmd-fork-1",
-		Body: &conduitv1.Command_ExecuteSlashCommand{
-			ExecuteSlashCommand: &conduitv1.ExecuteSlashCommandRequest{
+		Body: &conduitv2.Command_ExecuteSlashCommand{
+			ExecuteSlashCommand: &conduitv2.ExecuteSlashCommandRequest{
 				SessionId:   "codex:thr-100",
 				CommandName: "/fork",
 			},
@@ -518,8 +519,8 @@ func TestCodexAppServerLifecycleTurnInterruptAndApprovals(t *testing.T) {
 	if forkResp.GetCreatedSession() == nil || forkResp.GetCreatedSession().GetSessionId() != "codex:thr-100-fork" {
 		t.Fatalf("expected forked session codex:thr-100-fork, got %+v", forkResp.GetCreatedSession())
 	}
-	if !strings.Contains(forkResp.GetCreatedSession().GetMetadataJson(), `"child_kind":"branch"`) {
-		t.Fatalf("expected child_kind=branch in metadata_json, got %q", forkResp.GetCreatedSession().GetMetadataJson())
+	if forkResp.GetCreatedSession().GetKind() != conduitv2.SessionKind_SESSION_KIND_BRANCH {
+		t.Fatalf("expected SESSION_KIND_BRANCH, got %v", forkResp.GetCreatedSession().GetKind())
 	}
 }
 
@@ -553,14 +554,14 @@ func TestCodexRateLimitsOfficialAndLocalFallback(t *testing.T) {
 	}
 
 	// Case A: official rateLimits returned -> QUOTA_SOURCE_OFFICIAL_QUOTA.
-	cat, err := adp.GetControlCatalog(ctx, &conduitv1.GetControlCatalogRequest{
+	cat, err := adp.GetControlCatalog(ctx, &conduitv2.GetControlCatalogRequest{
 		AgentId:   codex.AgentID,
 		SessionId: "codex:thr-100",
 	})
 	if err != nil {
 		t.Fatalf("GetControlCatalog official: %v", err)
 	}
-	if len(cat.GetQuotaWindows()) < 2 || cat.GetQuotaWindows()[0].GetSource() != conduitv1.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA || !cat.GetQuotaWindows()[0].GetHasOfficialQuota() {
+	if len(cat.GetQuotaWindows()) < 2 || cat.GetQuotaWindows()[0].GetSource() != conduitv2.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA || !cat.GetQuotaWindows()[0].GetHasOfficialQuota() {
 		t.Fatalf("expected OFFICIAL_QUOTA windows with HasOfficialQuota=true, got %+v", cat.GetQuotaWindows())
 	}
 
@@ -570,7 +571,7 @@ func TestCodexRateLimitsOfficialAndLocalFallback(t *testing.T) {
 	srv.rateLimitsResult = map[string]any{"rateLimits": map[string]any{}}
 	srv.mu.Unlock()
 
-	cat2, err := adp.GetControlCatalog(ctx, &conduitv1.GetControlCatalogRequest{
+	cat2, err := adp.GetControlCatalog(ctx, &conduitv2.GetControlCatalogRequest{
 		AgentId:   codex.AgentID,
 		SessionId: "codex:thr-100",
 	})
@@ -668,10 +669,10 @@ func TestCodexProjectClassificationAndLocalImageAttachments(t *testing.T) {
 	}
 
 	// Upload PNG image
-	imgRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	imgRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "up-img",
-		Body: &conduitv1.Command_UploadBlobChunk{
-			UploadBlobChunk: &conduitv1.UploadBlobChunkRequest{
+		Body: &conduitv2.Command_UploadBlobChunk{
+			UploadBlobChunk: &conduitv2.UploadBlobChunkRequest{
 				UploadId:       "u-img-1",
 				SessionId:      "codex:thr-100",
 				Filename:       "screen.png",
@@ -689,10 +690,10 @@ func TestCodexProjectClassificationAndLocalImageAttachments(t *testing.T) {
 	imgBlobID := imgRes.GetUploadBlobChunk().GetBlobId()
 
 	// Upload text file
-	txtRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	txtRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "up-txt",
-		Body: &conduitv1.Command_UploadBlobChunk{
-			UploadBlobChunk: &conduitv1.UploadBlobChunkRequest{
+		Body: &conduitv2.Command_UploadBlobChunk{
+			UploadBlobChunk: &conduitv2.UploadBlobChunkRequest{
 				UploadId:       "u-txt-1",
 				SessionId:      "codex:thr-100",
 				Filename:       "notes.txt",
@@ -710,10 +711,10 @@ func TestCodexProjectClassificationAndLocalImageAttachments(t *testing.T) {
 	txtBlobID := txtRes.GetUploadBlobChunk().GetBlobId()
 
 	// Send attachment-only turn (empty prompt -> default Chinese prompt + localImage + file ref)
-	sendRes := gw.HandleCommand(ctx, nil, &conduitv1.Command{
+	sendRes := gw.HandleCommand(ctx, nil, &conduitv2.Command{
 		CmdId: "send-att",
-		Body: &conduitv1.Command_SendTurn{
-			SendTurn: &conduitv1.SendTurnRequest{
+		Body: &conduitv2.Command_SendTurn{
+			SendTurn: &conduitv2.SendTurnRequest{
 				SessionId:         "codex:thr-100",
 				Prompt:            "",
 				AttachmentBlobIds: []string{imgBlobID, txtBlobID},
@@ -738,5 +739,71 @@ func TestCodexProjectClassificationAndLocalImageAttachments(t *testing.T) {
 	}
 	if imgIn["type"] != "localImage" || !strings.HasSuffix(imgIn["path"].(string), "screen.png") {
 		t.Fatalf("expected native localImage input for screen.png, got %+v", imgIn)
+	}
+}
+
+func TestCodexSupervisorCrashRecovery(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	hid, _ := st.GetOrCreateHostIdentity("test-host")
+	gw := core.NewGateway(st, hid, 20*time.Millisecond)
+	defer gw.Close()
+
+	var starts atomic.Int32
+	var firstClient *codex.RPCClient
+	var firstMu sync.Mutex
+	var cleanups []func()
+
+	adp := codex.New(codex.Config{
+		CodexHome:            t.TempDir(),
+		SupervisorBackoffMin: 20 * time.Millisecond,
+		StartRPCFn: func(onNotif codex.NotificationHandler, onReq codex.ServerRequestHandler) (*codex.RPCClient, error) {
+			cli, _, cleanup := newMockRPCServer(t)
+			firstMu.Lock()
+			cleanups = append(cleanups, cleanup)
+			if starts.Add(1) == 1 {
+				firstClient = cli
+			}
+			firstMu.Unlock()
+			return cli, nil
+		},
+	})
+	defer func() {
+		_ = adp.Close()
+		firstMu.Lock()
+		for _, fn := range cleanups {
+			fn()
+		}
+		firstMu.Unlock()
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := gw.RegisterAdapter(ctx, adp); err != nil {
+		t.Fatalf("RegisterAdapter: %v", err)
+	}
+	if starts.Load() != 1 {
+		t.Fatalf("expected 1 initial start, got %d", starts.Load())
+	}
+
+	// Simulate unexpected crash of app-server process.
+	firstMu.Lock()
+	fc := firstClient
+	firstMu.Unlock()
+	_ = fc.Close()
+
+	// Wait for supervisor to restart with backoff.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if starts.Load() >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if starts.Load() < 2 {
+		t.Fatalf("expected supervisor to restart crashed codex app-server, starts=%d", starts.Load())
 	}
 }

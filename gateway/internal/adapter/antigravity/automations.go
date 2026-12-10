@@ -10,8 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
 type sidecarConfigJSON struct {
@@ -53,13 +52,13 @@ func readSidecarJSON(path string) (*sidecarConfigJSON, error) {
 	return &sc, nil
 }
 
-func sessionStatusLabel(st conduitv1.SessionStatus) string {
+func sessionStatusLabel(st conduitv2.SessionStatus) string {
 	switch st {
-	case conduitv1.SessionStatus_SESSION_STATUS_RUNNING:
+	case conduitv2.SessionStatus_SESSION_STATUS_RUNNING:
 		return "running"
-	case conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL:
+	case conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL:
 		return "waiting_approval"
-	case conduitv1.SessionStatus_SESSION_STATUS_ERROR:
+	case conduitv2.SessionStatus_SESSION_STATUS_ERROR:
 		return "error"
 	default:
 		return "idle"
@@ -123,7 +122,7 @@ func extractScheduleSpecFromSidecar(sc *sidecarConfigJSON) (schedText, model, pr
 
 // ListAutomations implements adapter.AutomationsProvider by reading ~/.gemini/config/sidecars/*/sidecar.json
 // strictly read-only without touching user_config.json or any sidecar process.
-func (a *Adapter) ListAutomations(ctx context.Context) ([]adapter.AutomationItem, error) {
+func (a *Adapter) ListAutomations(ctx context.Context) ([]*conduitv2.AutomationJob, error) {
 	dir := a.sidecarsDir()
 	if dir == "" {
 		return nil, nil
@@ -137,14 +136,14 @@ func (a *Adapter) ListAutomations(ctx context.Context) ([]adapter.AutomationItem
 	}
 
 	a.mu.Lock()
-	sessions := make([]*conduitv1.Session, 0, len(a.sessions))
+	sessions := make([]*conduitv2.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		sessions = append(sessions, s)
 	}
 	a.mu.Unlock()
 
 	canUseAgentAPI := a.sidecar != nil && a.sidecar.agentAPIBin != ""
-	var out []adapter.AutomationItem
+	var out []*conduitv2.AutomationJob
 
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
@@ -159,9 +158,9 @@ func (a *Adapter) ListAutomations(ctx context.Context) ([]adapter.AutomationItem
 		dirID := e.Name()
 		isProtected := strings.EqualFold(dirID, "conduit")
 		isSchedule := strings.EqualFold(strings.TrimSpace(sc.Builtin), "schedule")
-		kind := "daemon"
+		kind := conduitv2.AutomationKind_AUTOMATION_KIND_DAEMON
 		if isSchedule {
-			kind = "schedule"
+			kind = conduitv2.AutomationKind_AUTOMATION_KIND_SCHEDULE
 		}
 		name := strings.TrimSpace(sc.DisplayName)
 		if name == "" {
@@ -172,9 +171,9 @@ func (a *Adapter) ListAutomations(ctx context.Context) ([]adapter.AutomationItem
 		}
 		schedText, model, prompt := extractScheduleSpecFromSidecar(sc)
 
-		item := adapter.AutomationItem{
-			ID:            "agy:" + dirID,
-			AgentID:       AgentID,
+		item := &conduitv2.AutomationJob{
+			Id:            "agy:" + dirID,
+			AgentId:       AgentID,
 			Name:          name,
 			Description:   strings.TrimSpace(sc.Description),
 			Kind:          kind,
@@ -187,28 +186,32 @@ func (a *Adapter) ListAutomations(ctx context.Context) ([]adapter.AutomationItem
 			Protected:     isProtected,
 		}
 
-		// Match most recent related automation session (never fuzzy-match protected daemons by title
-		// so normal dev conversations titled "Conduit" are not attached to the conduit gateway daemon).
 		if !isProtected {
 			lowerName := strings.ToLower(name)
 			lowerDir := strings.ToLower(dirID)
-			var bestSess *conduitv1.Session
+			var bestSess *conduitv2.Session
 			for _, s := range sessions {
 				if s == nil {
 					continue
 				}
-				isBg := strings.Contains(s.MetadataJson, `"session_category":"background"`) ||
-					strings.Contains(s.MetadataJson, `"sidecar_id":"`+dirID+`"`)
+				isBg := s.Kind == conduitv2.SessionKind_SESSION_KIND_BACKGROUND
 				lt := strings.ToLower(s.Title)
-				if isBg && (strings.Contains(lt, lowerName) || strings.Contains(lt, lowerDir) || strings.Contains(s.MetadataJson, `"sidecar_id":"`+dirID+`"`)) {
+				hasTag := false
+				for _, t := range s.Tags {
+					if t == "sidecar:"+dirID {
+						hasTag = true
+						break
+					}
+				}
+				if isBg && (hasTag || strings.Contains(lt, lowerName) || strings.Contains(lt, lowerDir)) {
 					if bestSess == nil || s.UpdatedAtMs > bestSess.UpdatedAtMs {
 						bestSess = s
 					}
 				}
 			}
 			if bestSess != nil {
-				item.LastRunSessionID = bestSess.SessionId
-				item.LastRunStatus = sessionStatusLabel(bestSess.Status)
+				item.LastRunSessionId = bestSess.SessionId
+				item.LastRunStatus = bestSess.GetActivity().GetStatus()
 				item.LastRunAtMs = bestSess.UpdatedAtMs
 			}
 		}
@@ -258,18 +261,23 @@ func (a *Adapter) RunAutomationNow(ctx context.Context, automationID string) (st
 	if a.sidecar.BrainDir() != "" {
 		tp = PreferFullTranscriptPath(filepath.Join(a.sidecar.BrainDir(), convID, ".system_generated", "logs", "transcript.jsonl"))
 	}
-	sess := &conduitv1.Session{
+	var activeModel *conduitv2.ModelSelection
+	if model != "" {
+		activeModel = &conduitv2.ModelSelection{ModelId: model, DisplayLabel: model}
+	}
+	sess := &conduitv2.Session{
 		SessionId:    sid,
 		AgentId:      AgentID,
 		NativeId:     convID,
-		Origin:       conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+		Origin:       conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+		Kind:         conduitv2.SessionKind_SESSION_KIND_BACKGROUND,
 		Title:        title,
-		Status:       conduitv1.SessionStatus_SESSION_STATUS_RUNNING,
-		ModelName:    model,
+		Activity:     &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_RUNNING, StartedAtMs: now},
+		ActiveModel:  activeModel,
 		Capabilities: a.effectiveAttachedCapabilities(),
+		Tags:         []string{"sidecar:" + dirID},
 		CreatedAtMs:  now,
 		UpdatedAtMs:  now,
-		MetadataJson: fmt.Sprintf(`{"session_category":"background","sidecar_id":%q}`, dirID),
 	}
 	a.mu.Lock()
 	a.sessions[sid] = sess

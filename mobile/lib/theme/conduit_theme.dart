@@ -1,8 +1,8 @@
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../gen/proto/conduit/v1/approval.pbenum.dart';
-import '../gen/proto/conduit/v1/session.pbenum.dart';
+import '../gen/proto/conduit/v2/approval.pbenum.dart';
+import '../gen/proto/conduit/v2/session.pbenum.dart';
 import '../core/transport/conduit_connection.dart';
 
 /// Dark developer-tool design tokens for Conduit Mobile.

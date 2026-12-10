@@ -8,10 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/google/uuid"
 )
@@ -23,13 +24,14 @@ const (
 )
 
 type activeUpload struct {
-	uploadID   string
-	sessionID  string
-	filename   string
-	mimeType   string
-	totalSize  int64
-	received   int64
-	tempPath   string
+	mu           sync.Mutex
+	uploadID     string
+	sessionID    string
+	filename     string
+	mimeType     string
+	totalSize    int64
+	received     int64
+	tempPath     string
 	file         *os.File
 	hasher       hash.Hash
 	lastActiveAt time.Time
@@ -45,7 +47,6 @@ func defaultInboxDir() string {
 
 // sanitizeAttachmentFilename strips any directory components and replaces unsafe characters.
 func sanitizeAttachmentFilename(raw string) string {
-	// Normalize Windows/Unix separators before filepath.Base.
 	norm := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
 	base := filepath.Base(norm)
 	if base == "" || base == "." || base == "/" || base == ".." {
@@ -76,8 +77,7 @@ func sanitizeAttachmentFilename(raw string) string {
 	return out
 }
 
-// CleanupOldInboxFiles removes uploaded attachments older than maxAge from inboxDir,
-// skipping any paths still referenced by queued_messages and pruning empty date subdirs.
+// CleanupOldInboxFiles removes uploaded attachments older than maxAge from inboxDir.
 func CleanupOldInboxFiles(inboxDir string, maxAge time.Duration) {
 	CleanupOldInboxFilesWithSkip(inboxDir, maxAge, nil)
 }
@@ -104,7 +104,6 @@ func CleanupOldInboxFilesWithSkip(inboxDir string, maxAge time.Duration, skipPat
 		}
 		return nil
 	})
-	// Prune empty date subdirectories (deepest first).
 	for i := len(subDirs) - 1; i >= 0; i-- {
 		entries, err := os.ReadDir(subDirs[i])
 		if err == nil && len(entries) == 0 {
@@ -114,7 +113,6 @@ func CleanupOldInboxFilesWithSkip(inboxDir string, maxAge time.Duration, skipPat
 }
 
 // ensureGitInfoExclude idempotently adds ".conduit/" to <gitdir>/info/exclude
-// (supporting both standard .git/ directories and worktree/submodule .git pointer files)
 // without touching tracked .gitignore files.
 func ensureGitInfoExclude(workspaceRoot string) {
 	if strings.TrimSpace(workspaceRoot) == "" {
@@ -129,7 +127,6 @@ func ensureGitInfoExclude(workspaceRoot string) {
 			if info.IsDir() {
 				gitDir = cand
 			} else {
-				// Git worktree / submodule pointer file: "gitdir: <path>"
 				if raw, rErr := os.ReadFile(cand); rErr == nil {
 					line := strings.TrimSpace(string(raw))
 					if strings.HasPrefix(strings.ToLower(line), "gitdir:") {
@@ -173,15 +170,18 @@ func ensureGitInfoExclude(workspaceRoot string) {
 	_, _ = f.WriteString(".conduit/\n")
 }
 
-// resolveInboxDirForSessionLocked prefers <WorkspaceRoot>/.conduit/inbox when the session
+// resolveInboxDirForSession prefers <WorkspaceRoot>/.conduit/inbox when the session
 // has a valid non-broad workspace directory, falling back to ~/.conduit/inbox.
-func (g *Gateway) resolveInboxDirForSessionLocked(sessionID string) (inboxDir, workspaceRoot string) {
-	if g.inboxRoot != "" {
-		return g.inboxRoot, ""
+func (g *Gateway) resolveInboxDirForSession(sessionID string) (inboxDir, workspaceRoot string) {
+	g.uploadMu.Lock()
+	override := g.inboxRoot
+	g.uploadMu.Unlock()
+	if override != "" {
+		return override, ""
 	}
 	if sessionID != "" && g.store != nil {
-		if sess, err := g.store.GetSession(sessionID); err == nil && sess != nil && strings.TrimSpace(sess.WorkspaceRoot) != "" {
-			if resolved, err := resolveRealPath(sess.WorkspaceRoot); err == nil && !isUnsafeBroadRoot(resolved) {
+		if sess, err := g.store.GetSession(sessionID); err == nil && sess != nil && sess.Project != nil && strings.TrimSpace(sess.Project.WorkspaceRoot) != "" {
+			if resolved, err := resolveRealPath(sess.Project.WorkspaceRoot); err == nil && !isUnsafeBroadRoot(resolved) {
 				if info, sErr := os.Stat(resolved); sErr == nil && info.IsDir() {
 					return filepath.Join(resolved, ".conduit", "inbox"), resolved
 				}
@@ -191,18 +191,14 @@ func (g *Gateway) resolveInboxDirForSessionLocked(sessionID string) (inboxDir, w
 	return defaultInboxDir(), ""
 }
 
-func (g *Gateway) inboxDirLocked() string {
-	if g.inboxRoot != "" {
-		return g.inboxRoot
-	}
-	return defaultInboxDir()
-}
-
 func (g *Gateway) inboxDir() string {
 	g.uploadMu.Lock()
-	dir := g.inboxDirLocked()
+	dir := g.inboxRoot
 	g.uploadMu.Unlock()
-	return dir
+	if dir != "" {
+		return dir
+	}
+	return defaultInboxDir()
 }
 
 // SetInboxDir overrides the attachment inbox directory (used in tests).
@@ -212,65 +208,100 @@ func (g *Gateway) SetInboxDir(dir string) {
 	g.uploadMu.Unlock()
 }
 
-// ResolveBlobFile implements adapter.EventSink.
-func (g *Gateway) ResolveBlobFile(blobID string) (filePath, filename, mimeType string, err error) {
-	rec, err := g.store.GetBlobFile(blobID)
-	if err != nil {
-		return "", "", "", err
+func (g *Gateway) closeActiveUploads() {
+	g.uploadMu.Lock()
+	uploads := g.uploads
+	g.uploads = make(map[string]*activeUpload)
+	g.uploadMu.Unlock()
+
+	for _, up := range uploads {
+		up.mu.Lock()
+		if up.file != nil {
+			_ = up.file.Close()
+			up.file = nil
+		}
+		if up.tempPath != "" {
+			_ = os.Remove(up.tempPath)
+		}
+		up.mu.Unlock()
 	}
-	return rec.FilePath, rec.Filename, rec.MimeType, nil
 }
 
-func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv1.UploadBlobChunkRequest) *conduitv1.CommandResult {
+// ResolveAttachmentRef implements adapter.EventSink, converting a blob_id to a
+// first-class AttachmentRef backed by blob_files_v2.
+func (g *Gateway) ResolveAttachmentRef(blobID string) (*conduitv2.AttachmentRef, error) {
+	rec, err := g.store.GetBlobFile(blobID)
+	if err != nil {
+		return nil, err
+	}
+	return &conduitv2.AttachmentRef{
+		BlobId:    rec.BlobID,
+		Filename:  rec.Filename,
+		MimeType:  rec.MimeType,
+		SizeBytes: rec.SizeBytes,
+		Sha256Hex: rec.SHA256Hex,
+		FilePath:  rec.FilePath,
+		IsImage:   strings.HasPrefix(strings.ToLower(rec.MimeType), "image/"),
+	}, nil
+}
+
+func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv2.UploadBlobChunkRequest) *conduitv2.CommandResult {
 	if req == nil || strings.TrimSpace(req.UploadId) == "" {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing upload_id")
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "missing upload_id")
 	}
 	if len(req.Data) > MaxUploadChunkBytes {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("chunk exceeds max size (%d bytes)", MaxUploadChunkBytes))
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("chunk exceeds max size (%d bytes)", MaxUploadChunkBytes))
 	}
 	if req.TotalSizeBytes < 0 || req.Offset < 0 {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "negative size or offset")
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "negative size or offset")
 	}
 
+	// Reap stale uploads and look up / create the activeUpload under g.uploadMu,
+	// but release g.uploadMu BEFORE performing disk I/O!
 	g.uploadMu.Lock()
-	defer g.uploadMu.Unlock()
-
 	if g.uploads == nil {
 		g.uploads = make(map[string]*activeUpload)
 	}
-	// Reap abandoned partial uploads (>10m idle) to prevent FD and temp-file leaks.
+	var staleList []*activeUpload
 	for id, stale := range g.uploads {
 		if id == req.UploadId {
 			continue
 		}
 		if time.Since(stale.lastActiveAt) > 10*time.Minute {
-			if stale.file != nil {
-				_ = stale.file.Close()
-			}
-			if stale.tempPath != "" {
-				_ = os.Remove(stale.tempPath)
-			}
+			staleList = append(staleList, stale)
 			delete(g.uploads, id)
 		}
 	}
 	up, exists := g.uploads[req.UploadId]
+	g.uploadMu.Unlock()
+
+	for _, stale := range staleList {
+		stale.mu.Lock()
+		if stale.file != nil {
+			_ = stale.file.Close()
+		}
+		if stale.tempPath != "" {
+			_ = os.Remove(stale.tempPath)
+		}
+		stale.mu.Unlock()
+	}
+
 	if !exists {
 		if req.Offset != 0 {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "initial chunk must have offset=0")
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "initial chunk must have offset=0")
 		}
 		safeName := sanitizeAttachmentFilename(req.Filename)
 		mime := strings.TrimSpace(req.MimeType)
 		if mime == "" {
 			mime = "application/octet-stream"
 		}
-		targetInbox, wsRoot := g.resolveInboxDirForSessionLocked(req.SessionId)
+		targetInbox, wsRoot := g.resolveInboxDirForSession(req.SessionId)
 		dayDir := filepath.Join(targetInbox, time.Now().Format("2006-01-02"))
 		if err := os.MkdirAll(dayDir, 0o700); err != nil {
-			// Fallback to default ~/.conduit/inbox if workspace is not writable.
 			wsRoot = ""
 			dayDir = filepath.Join(defaultInboxDir(), time.Now().Format("2006-01-02"))
 			if err2 := os.MkdirAll(dayDir, 0o700); err2 != nil {
-				return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("create inbox dir: %v", err2))
+				return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("create inbox dir: %v", err2))
 			}
 		}
 		if wsRoot != "" {
@@ -279,32 +310,48 @@ func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv1.UploadBlobC
 		tmpPath := filepath.Join(dayDir, ".tmp_"+uuid.NewString()[:8]+"_"+safeName)
 		f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("create temp upload: %v", err))
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("create temp upload: %v", err))
 		}
-		up = &activeUpload{
-			uploadID:  req.UploadId,
-			sessionID: req.SessionId,
-			filename:  safeName,
-			mimeType:  mime,
-			totalSize: req.TotalSizeBytes,
-			tempPath:  tmpPath,
+		newUp := &activeUpload{
+			uploadID:     req.UploadId,
+			sessionID:    req.SessionId,
+			filename:     safeName,
+			mimeType:     mime,
+			totalSize:    req.TotalSizeBytes,
+			tempPath:     tmpPath,
 			file:         f,
 			hasher:       sha256.New(),
 			lastActiveAt: time.Now(),
 		}
-		g.uploads[req.UploadId] = up
+		g.uploadMu.Lock()
+		if existing, raced := g.uploads[req.UploadId]; raced {
+			g.uploadMu.Unlock()
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			up = existing
+		} else {
+			g.uploads[req.UploadId] = newUp
+			g.uploadMu.Unlock()
+			up = newUp
+		}
 	}
 
+	// Lock only this single upload during disk I/O so other concurrent uploads proceed freely.
+	up.mu.Lock()
+	defer up.mu.Unlock()
+
 	if req.Offset != up.received {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unexpected offset %d (expected %d)", req.Offset, up.received))
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, fmt.Sprintf("unexpected offset %d (expected %d)", req.Offset, up.received))
 	}
 
 	if len(req.Data) > 0 {
 		if _, err := up.file.Write(req.Data); err != nil {
 			_ = up.file.Close()
 			_ = os.Remove(up.tempPath)
+			g.uploadMu.Lock()
 			delete(g.uploads, req.UploadId)
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("write chunk: %v", err))
+			g.uploadMu.Unlock()
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("write chunk: %v", err))
 		}
 		_, _ = up.hasher.Write(req.Data)
 		up.received += int64(len(req.Data))
@@ -312,11 +359,11 @@ func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv1.UploadBlobC
 	up.lastActiveAt = time.Now()
 
 	if !req.IsLast {
-		return &conduitv1.CommandResult{
+		return &conduitv2.CommandResult{
 			CmdId: cmdID,
 			Ok:    true,
-			Body: &conduitv1.CommandResult_UploadBlobChunk{
-				UploadBlobChunk: &conduitv1.UploadBlobChunkResponse{
+			Body: &conduitv2.CommandResult_UploadBlobChunk{
+				UploadBlobChunk: &conduitv2.UploadBlobChunkResponse{
 					UploadId:      req.UploadId,
 					ReceivedBytes: up.received,
 					Completed:     false,
@@ -325,23 +372,23 @@ func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv1.UploadBlobC
 		}
 	}
 
-	// Finalize upload: close temp file, rename to <blob8>_<safeName>, index in SQLite blob_files.
 	_ = up.file.Close()
+	up.file = nil
+	g.uploadMu.Lock()
 	delete(g.uploads, req.UploadId)
+	g.uploadMu.Unlock()
 
 	shaHex := hex.EncodeToString(up.hasher.Sum(nil))
 	blobID := "blob_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	finalPath := filepath.Join(filepath.Dir(up.tempPath), shaHex[:8]+"_"+up.filename)
 	if err := os.Rename(up.tempPath, finalPath); err != nil {
-		// On Windows if target already exists (identical content + name), replace cleanly.
 		_ = os.Remove(finalPath)
 		if err2 := os.Rename(up.tempPath, finalPath); err2 != nil {
 			_ = os.Remove(up.tempPath)
-			return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("finalize upload: %v", err2))
+			return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("finalize upload: %v", err2))
 		}
 	}
-	absPath, err := filepath.Abs(finalPath)
-	if err == nil {
+	if absPath, err := filepath.Abs(finalPath); err == nil {
 		finalPath = absPath
 	}
 
@@ -356,14 +403,24 @@ func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv1.UploadBlobC
 		CreatedAtMs: time.Now().UnixMilli(),
 	}
 	if err := g.store.PutBlobFile(rec); err != nil {
-		return errResult(cmdID, conduitv1.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("index blob file: %v", err))
+		return errResult(cmdID, conduitv2.ErrorCode_ERROR_CODE_INTERNAL, fmt.Sprintf("index blob file: %v", err))
 	}
 
-	return &conduitv1.CommandResult{
+	attRef := &conduitv2.AttachmentRef{
+		BlobId:    blobID,
+		Filename:  up.filename,
+		MimeType:  up.mimeType,
+		SizeBytes: up.received,
+		Sha256Hex: shaHex,
+		FilePath:  finalPath,
+		IsImage:   strings.HasPrefix(strings.ToLower(up.mimeType), "image/"),
+	}
+
+	return &conduitv2.CommandResult{
 		CmdId: cmdID,
 		Ok:    true,
-		Body: &conduitv1.CommandResult_UploadBlobChunk{
-			UploadBlobChunk: &conduitv1.UploadBlobChunkResponse{
+		Body: &conduitv2.CommandResult_UploadBlobChunk{
+			UploadBlobChunk: &conduitv2.UploadBlobChunkResponse{
 				UploadId:      req.UploadId,
 				ReceivedBytes: up.received,
 				Completed:     true,
@@ -371,6 +428,7 @@ func (g *Gateway) handleUploadBlobChunk(cmdID string, req *conduitv1.UploadBlobC
 				Sha256Hex:     shaHex,
 				MimeType:      up.mimeType,
 				SizeBytes:     up.received,
+				Attachment:    attRef,
 			},
 		},
 	}

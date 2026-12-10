@@ -31,6 +31,10 @@ func CheckFirewallStatus(exePath string) FirewallStatus {
 }
 
 func EnableFirewallRules(exePath string) error {
+	return EnableFirewallRulesForPorts(exePath, DefaultWSPort, DefaultDiscoveryPort)
+}
+
+func EnableFirewallRulesForPorts(exePath string, tcpPort, udpPort int) error {
 	return errors.New("automatic firewall configuration is only supported on Windows")
 }
 

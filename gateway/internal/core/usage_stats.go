@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 )
 
-func (g *Gateway) handleGetUsageStats(ctx context.Context, cmdID string, req *conduitv1.GetUsageStatsRequest) *conduitv1.CommandResult {
+func (g *Gateway) handleGetUsageStats(ctx context.Context, cmdID string, req *conduitv2.GetUsageStatsRequest) *conduitv2.CommandResult {
 	rng := "7d"
 	agentFilter := ""
 	if req != nil {
@@ -65,29 +65,26 @@ func (g *Gateway) handleGetUsageStats(ctx context.Context, cmdID string, req *co
 	sort.Strings(availableAgents)
 
 	report := aggregateUsageReport(rng, agentFilter, availableAgents, allRecords, now)
-	return &conduitv1.CommandResult{
+	return &conduitv2.CommandResult{
 		CmdId: cmdID,
 		Ok:    true,
-		Body: &conduitv1.CommandResult_GetUsageStats{
-			GetUsageStats: &conduitv1.GetUsageStatsResponse{
+		Body: &conduitv2.CommandResult_GetUsageStats{
+			GetUsageStats: &conduitv2.GetUsageStatsResponse{
 				Report: report,
 			},
 		},
 	}
 }
 
-func aggregateUsageReport(rng, agentFilter string, availableAgents []string, recs []adapter.UsageRecord, now time.Time) *conduitv1.UsageStatsReport {
-	report := &conduitv1.UsageStatsReport{
+func aggregateUsageReport(rng, agentFilter string, availableAgents []string, recs []adapter.UsageRecord, now time.Time) *conduitv2.UsageStatsReport {
+	report := &conduitv2.UsageStatsReport{
 		Range:           rng,
 		AgentIdFilter:   agentFilter,
 		AvailableAgents: availableAgents,
 		GeneratedAtMs:   now.UnixMilli(),
 	}
 
-	// Build time buckets:
-	// - "today": 12 x 2h buckets (00:00..22:00)
-	// - "7d"/"30d"/"all": last 14 daily buckets ending today
-	var buckets []*conduitv1.UsageBucket
+	var buckets []*conduitv2.UsageBucket
 	var bucketStartMs []int64
 	var bucketStepMs int64
 	y, m, d := now.Date()
@@ -99,7 +96,7 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 			t := todayStart.Add(time.Duration(i*2) * time.Hour)
 			ms := t.UnixMilli()
 			bucketStartMs = append(bucketStartMs, ms)
-			buckets = append(buckets, &conduitv1.UsageBucket{
+			buckets = append(buckets, &conduitv2.UsageBucket{
 				Label:         fmt.Sprintf("%02d:00", i*2),
 				BucketStartMs: ms,
 			})
@@ -115,15 +112,15 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 			t := startDay.AddDate(0, 0, i)
 			ms := t.UnixMilli()
 			bucketStartMs = append(bucketStartMs, ms)
-			buckets = append(buckets, &conduitv1.UsageBucket{
+			buckets = append(buckets, &conduitv2.UsageBucket{
 				Label:         t.Format("01/02"),
 				BucketStartMs: ms,
 			})
 		}
 	}
 
-	byModel := make(map[string]*conduitv1.ModelUsageBreakdown)
-	bySession := make(map[string]*conduitv1.SessionUsageSummary)
+	byModel := make(map[string]*conduitv2.ModelUsageBreakdown)
+	bySession := make(map[string]*conduitv2.SessionUsageSummary)
 
 	for _, r := range recs {
 		tot := r.InputTokens + r.CacheReadTokens + r.OutputTokens
@@ -133,7 +130,6 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 		report.OutputTokens += r.OutputTokens
 		report.TotalTokens += tot
 
-		// Bucket assignment
 		if len(bucketStartMs) > 0 && r.TimestampMs >= bucketStartMs[0] {
 			idx := int((r.TimestampMs - bucketStartMs[0]) / bucketStepMs)
 			if idx >= 0 && idx < len(buckets) {
@@ -146,7 +142,6 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 			}
 		}
 
-		// Per-model breakdown (keyed by agent_id + model_id)
 		mKey := r.AgentID + ":" + r.ModelID
 		mb, ok := byModel[mKey]
 		if !ok {
@@ -154,7 +149,7 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 			if lbl == "" {
 				lbl = r.ModelID
 			}
-			mb = &conduitv1.ModelUsageBreakdown{
+			mb = &conduitv2.ModelUsageBreakdown{
 				ModelId:      r.ModelID,
 				DisplayLabel: lbl,
 				Group:        r.ModelGroup,
@@ -167,7 +162,6 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 		mb.CacheReadTokens += r.CacheReadTokens
 		mb.OutputTokens += r.OutputTokens
 
-		// Per-session top breakdown
 		if r.SessionID != "" {
 			ss, ok := bySession[r.SessionID]
 			if !ok {
@@ -175,7 +169,7 @@ func aggregateUsageReport(rng, agentFilter string, availableAgents []string, rec
 				if title == "" {
 					title = r.SessionID
 				}
-				ss = &conduitv1.SessionUsageSummary{
+				ss = &conduitv2.SessionUsageSummary{
 					SessionId:  r.SessionID,
 					AgentId:    r.AgentID,
 					Title:      title,

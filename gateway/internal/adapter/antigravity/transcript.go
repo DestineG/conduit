@@ -19,7 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
@@ -242,7 +242,7 @@ type TailWindowResult struct {
 
 // OlderPageResult holds one reverse-paginated page of cold historical Items.
 type OlderPageResult struct {
-	Items      []*conduitv1.Item
+	Items      []*conduitv2.Item
 	HasMore    bool
 	NextOffset int64
 }
@@ -253,15 +253,15 @@ type TranscriptTailer struct {
 	mu           sync.Mutex
 	path         string
 	offset       int64
-	pendingTools []*conduitv1.Item
-	totalUsage   *conduitv1.UsageMetrics
+	pendingTools []*conduitv2.Item
+	totalUsage   *conduitv2.UsageMetrics
 	lastModel    string
 }
 
 func NewTranscriptTailer(path string) *TranscriptTailer {
 	return &TranscriptTailer{
 		path:       path,
-		totalUsage: &conduitv1.UsageMetrics{},
+		totalUsage: &conduitv2.UsageMetrics{},
 	}
 }
 
@@ -279,13 +279,13 @@ func (t *TranscriptTailer) SetOffset(off int64) {
 	t.offset = off
 }
 
-func (t *TranscriptTailer) UsageAndModel() (*conduitv1.UsageMetrics, string) {
+func (t *TranscriptTailer) UsageAndModel() (*conduitv2.UsageMetrics, string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.totalUsage == nil {
 		return nil, t.lastModel
 	}
-	cp := proto.Clone(t.totalUsage).(*conduitv1.UsageMetrics)
+	cp := proto.Clone(t.totalUsage).(*conduitv2.UsageMetrics)
 	return cp, t.lastModel
 }
 
@@ -492,7 +492,7 @@ func ReadOlderPage(path, sessionID string, beforeOffset int64, limit int, putBlo
 
 	// Parse with an isolated temporary tailer and fold backfilled GENERIC tool outputs cleanly.
 	tmpTailer := NewTranscriptTailer(path)
-	var items []*conduitv1.Item
+	var items []*conduitv2.Item
 	idxByID := make(map[string]int)
 
 	for _, il := range selected {
@@ -501,22 +501,22 @@ func ReadOlderPage(path, sessionID string, beforeOffset int64, limit int, putBlo
 			continue
 		}
 		for _, ev := range evs {
-			var item *conduitv1.Item
+			var item *conduitv2.Item
 			switch p := ev.Payload.(type) {
-			case *conduitv1.SessionEvent_ItemCompleted:
+			case *conduitv2.SessionEvent_ItemCompleted:
 				if p.ItemCompleted != nil {
 					item = p.ItemCompleted.Item
 				}
-			case *conduitv1.SessionEvent_ItemStarted:
+			case *conduitv2.SessionEvent_ItemStarted:
 				if p.ItemStarted != nil {
 					item = p.ItemStarted.Item
 				}
-			case *conduitv1.SessionEvent_Extension:
+			case *conduitv2.SessionEvent_Extension:
 				if p.Extension != nil && p.Extension.FallbackMarkdown != "" {
-					item = &conduitv1.Item{
+					item = &conduitv2.Item{
 						ItemId:      ev.ItemId,
-						Kind:        conduitv1.ItemKind_ITEM_KIND_SYSTEM_NOTICE,
-						Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+						Kind:        conduitv2.ItemKind_ITEM_KIND_SYSTEM_NOTICE,
+						Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 						Text:        p.Extension.FallbackMarkdown,
 						StartedAtMs: ev.TsMs,
 						UpdatedAtMs: ev.TsMs,
@@ -624,7 +624,7 @@ func decodeContentString(raw json.RawMessage) string {
 }
 
 // ParseTranscriptLine converts one Antigravity transcript.jsonl record into normalized L1 SessionEvents.
-func ParseTranscriptLine(sessionID string, line []byte) ([]*conduitv1.SessionEvent, error) {
+func ParseTranscriptLine(sessionID string, line []byte) ([]*conduitv2.SessionEvent, error) {
 	return ParseTranscriptLineWithState(sessionID, line, nil, nil)
 }
 
@@ -632,7 +632,7 @@ type blobPutFunc func(sessionID, mimeType string, data []byte) (string, error)
 
 // ParseTranscriptLineWithState parses a transcript line while updating optional tailer state
 // (token usage, model name, and FIFO backfilling of recent tool_call results from GENERIC records).
-func ParseTranscriptLineWithState(sessionID string, line []byte, tailer *TranscriptTailer, putBlob blobPutFunc) ([]*conduitv1.SessionEvent, error) {
+func ParseTranscriptLineWithState(sessionID string, line []byte, tailer *TranscriptTailer, putBlob blobPutFunc) ([]*conduitv2.SessionEvent, error) {
 	var realRec realTranscriptRecord
 	if err := json.Unmarshal(line, &realRec); err != nil {
 		return nil, err
@@ -647,7 +647,7 @@ func ParseTranscriptLineWithState(sessionID string, line []byte, tailer *Transcr
 	return parseLegacyTranscriptLine(sessionID, line)
 }
 
-func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tailer *TranscriptTailer, putBlob blobPutFunc) []*conduitv1.SessionEvent {
+func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tailer *TranscriptTailer, putBlob blobPutFunc) []*conduitv2.SessionEvent {
 	upperType := strings.ToUpper(strings.TrimSpace(rec.Type))
 	if upperType == "SYSTEM_MESSAGE" || upperType == "CHECKPOINT" {
 		return nil
@@ -670,16 +670,18 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 			tailer.pendingTools = nil
 			tailer.mu.Unlock()
 		}
-		text := ExtractUserRequestText(contentStr)
-		if text == "" {
+		rawText := ExtractUserRequestText(contentStr)
+		text, attachments := ExtractUserAttachments(rawText)
+		if text == "" && len(attachments) == 0 {
 			return nil
 		}
 		itemID := fmt.Sprintf("step-%d-user", stepIdx)
-		return []*conduitv1.SessionEvent{completedItemEvent(sessionID, "", itemID, tsMs, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(sessionID, "", itemID, tsMs, &conduitv2.Item{
 			ItemId:      itemID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 			Text:        text,
+			Attachments: attachments,
 			StartedAtMs: tsMs,
 			UpdatedAtMs: tsMs,
 		})}
@@ -691,7 +693,7 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 				tailer.lastModel = rec.Model
 			}
 			if tailer.totalUsage == nil {
-				tailer.totalUsage = &conduitv1.UsageMetrics{}
+				tailer.totalUsage = &conduitv2.UsageMetrics{}
 			}
 			tailer.totalUsage.InputTokens += rec.InputTokens
 			tailer.totalUsage.CachedInputTokens += rec.CacheReadTokens
@@ -699,13 +701,13 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 			tailer.mu.Unlock()
 		}
 
-		var out []*conduitv1.SessionEvent
+		var out []*conduitv2.SessionEvent
 		if strings.TrimSpace(rec.Thinking) != "" {
 			itemID := fmt.Sprintf("step-%d-thinking", stepIdx)
-			out = append(out, completedItemEvent(sessionID, "", itemID, tsMs, &conduitv1.Item{
+			out = append(out, completedItemEvent(sessionID, "", itemID, tsMs, &conduitv2.Item{
 				ItemId:      itemID,
-				Kind:        conduitv1.ItemKind_ITEM_KIND_THINKING,
-				Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+				Kind:        conduitv2.ItemKind_ITEM_KIND_THINKING,
+				Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 				Text:        rec.Thinking,
 				StartedAtMs: tsMs,
 				UpdatedAtMs: tsMs,
@@ -722,13 +724,13 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 			if argsStr == "" || argsStr == "null" {
 				argsStr = "{}"
 			}
-			toolItem := &conduitv1.Item{
+			toolItem := &conduitv2.Item{
 				ItemId:      itemID,
-				Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
-				Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+				Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
+				Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 				StartedAtMs: tsMs,
 				UpdatedAtMs: tsMs,
-				ToolCall: &conduitv1.ToolCallData{
+				ToolCall: &conduitv2.ToolCallData{
 					ToolCallId: tcID,
 					ToolName:   tc.Name,
 					ArgsJson:   truncateString(argsStr, maxInlineBytes),
@@ -744,10 +746,10 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 
 		if strings.TrimSpace(contentStr) != "" {
 			itemID := fmt.Sprintf("step-%d-markdown", stepIdx)
-			out = append(out, completedItemEvent(sessionID, "", itemID, tsMs, &conduitv1.Item{
+			out = append(out, completedItemEvent(sessionID, "", itemID, tsMs, &conduitv2.Item{
 				ItemId:      itemID,
-				Kind:        conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
-				Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+				Kind:        conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
+				Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 				Text:        contentStr,
 				StartedAtMs: tsMs,
 				UpdatedAtMs: tsMs,
@@ -771,13 +773,13 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 			truncated = true
 		}
 
-		status := conduitv1.ItemStatus_ITEM_STATUS_COMPLETED
+		status := conduitv2.ItemStatus_ITEM_STATUS_COMPLETED
 		if errMsg != "" {
-			status = conduitv1.ItemStatus_ITEM_STATUS_FAILED
+			status = conduitv2.ItemStatus_ITEM_STATUS_FAILED
 		}
 
 		// FIFO backfill into the oldest pending TOOL_CALL from the current turn.
-		var targetItem *conduitv1.Item
+		var targetItem *conduitv2.Item
 		if tailer != nil {
 			tailer.mu.Lock()
 			if len(tailer.pendingTools) > 0 {
@@ -787,13 +789,13 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 			tailer.mu.Unlock()
 		}
 		if targetItem != nil && targetItem.ToolCall != nil {
-			updated := &conduitv1.Item{
+			updated := &conduitv2.Item{
 				ItemId:      targetItem.ItemId,
-				Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
+				Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
 				Status:      status,
 				StartedAtMs: targetItem.StartedAtMs,
 				UpdatedAtMs: tsMs,
-				ToolCall: &conduitv1.ToolCallData{
+				ToolCall: &conduitv2.ToolCallData{
 					ToolCallId:    targetItem.ToolCall.ToolCallId,
 					ToolName:      targetItem.ToolCall.ToolName,
 					ArgsJson:      targetItem.ToolCall.ArgsJson,
@@ -803,17 +805,17 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 					ErrorMessage:  errMsg,
 				},
 			}
-			return []*conduitv1.SessionEvent{completedItemEvent(sessionID, "", updated.ItemId, tsMs, updated)}
+			return []*conduitv2.SessionEvent{completedItemEvent(sessionID, "", updated.ItemId, tsMs, updated)}
 		}
 
 		itemID := fmt.Sprintf("step-%d-tool-output", stepIdx)
-		return []*conduitv1.SessionEvent{completedItemEvent(sessionID, "", itemID, tsMs, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(sessionID, "", itemID, tsMs, &conduitv2.Item{
 			ItemId:      itemID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
 			Status:      status,
 			StartedAtMs: tsMs,
 			UpdatedAtMs: tsMs,
-			ToolCall: &conduitv1.ToolCallData{
+			ToolCall: &conduitv2.ToolCallData{
 				ToolCallId:    itemID,
 				ToolName:      "tool_output",
 				ResultPreview: preview,
@@ -832,10 +834,10 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 			errText = "Unknown error"
 		}
 		itemID := fmt.Sprintf("step-%d-error", stepIdx)
-		return []*conduitv1.SessionEvent{completedItemEvent(sessionID, "", itemID, tsMs, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(sessionID, "", itemID, tsMs, &conduitv2.Item{
 			ItemId:      itemID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_SYSTEM_NOTICE,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_FAILED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_SYSTEM_NOTICE,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_FAILED,
 			Text:        errText,
 			StartedAtMs: tsMs,
 			UpdatedAtMs: tsMs,
@@ -846,7 +848,7 @@ func parseRealAntigravityRecord(sessionID string, rec *realTranscriptRecord, tai
 	}
 }
 
-func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.SessionEvent, error) {
+func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv2.SessionEvent, error) {
 	var rec map[string]any
 	if err := json.Unmarshal(line, &rec); err != nil {
 		return nil, err
@@ -869,11 +871,11 @@ func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.Sess
 		if text == "" {
 			return nil, nil
 		}
-		return []*conduitv1.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv2.Item{
 			ItemId:      itemID,
 			TurnId:      turnID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 			Text:        text,
 			StartedAtMs: now,
 			UpdatedAtMs: now,
@@ -882,11 +884,11 @@ func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.Sess
 
 	if recType == "thinking" || recType == "thought" {
 		text := extractText(rec)
-		return []*conduitv1.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv2.Item{
 			ItemId:      itemID,
 			TurnId:      turnID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_THINKING,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_THINKING,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 			Text:        text,
 			StartedAtMs: now,
 			UpdatedAtMs: now,
@@ -900,21 +902,21 @@ func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.Sess
 			toolCallID = itemID
 		}
 		argsJSON := marshalField(rec, "args", "arguments", "input")
-		return []*conduitv1.SessionEvent{{
+		return []*conduitv2.SessionEvent{{
 			SchemaVersion: 1,
 			SessionId:     sessionID,
 			TsMs:          now,
 			TurnId:        turnID,
 			ItemId:        itemID,
-			Payload: &conduitv1.SessionEvent_ItemStarted{
-				ItemStarted: &conduitv1.ItemStartedEvent{
-					Item: &conduitv1.Item{
+			Payload: &conduitv2.SessionEvent_ItemStarted{
+				ItemStarted: &conduitv2.ItemStartedEvent{
+					Item: &conduitv2.Item{
 						ItemId:      itemID,
 						TurnId:      turnID,
-						Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
-						Status:      conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+						Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
+						Status:      conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 						StartedAtMs: now,
-						ToolCall: &conduitv1.ToolCallData{
+						ToolCall: &conduitv2.ToolCallData{
 							ToolCallId: toolCallID,
 							ToolName:   toolName,
 							ArgsJson:   argsJSON,
@@ -941,18 +943,18 @@ func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.Sess
 			truncated = true
 		}
 		errMsg := stringField(rec, "error", "error_message")
-		status := conduitv1.ItemStatus_ITEM_STATUS_COMPLETED
+		status := conduitv2.ItemStatus_ITEM_STATUS_COMPLETED
 		if errMsg != "" {
-			status = conduitv1.ItemStatus_ITEM_STATUS_FAILED
+			status = conduitv2.ItemStatus_ITEM_STATUS_FAILED
 		}
-		return []*conduitv1.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv2.Item{
 			ItemId:      itemID,
 			TurnId:      turnID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
 			Status:      status,
 			StartedAtMs: now,
 			UpdatedAtMs: now,
-			ToolCall: &conduitv1.ToolCallData{
+			ToolCall: &conduitv2.ToolCallData{
 				ToolCallId:    toolCallID,
 				ToolName:      toolName,
 				ResultPreview: preview,
@@ -965,11 +967,11 @@ func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.Sess
 	if role == "assistant" || role == "model" || recType == "assistant" || recType == "markdown" || recType == "message" {
 		text := extractText(rec)
 		if text != "" {
-			return []*conduitv1.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv1.Item{
+			return []*conduitv2.SessionEvent{completedItemEvent(sessionID, turnID, itemID, now, &conduitv2.Item{
 				ItemId:      itemID,
 				TurnId:      turnID,
-				Kind:        conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
-				Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+				Kind:        conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
+				Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 				Text:        text,
 				StartedAtMs: now,
 				UpdatedAtMs: now,
@@ -978,14 +980,14 @@ func parseLegacyTranscriptLine(sessionID string, line []byte) ([]*conduitv1.Sess
 	}
 
 	fallback := fmt.Sprintf("`[antigravity:%s]` %s", recType, truncateString(string(line), 240))
-	return []*conduitv1.SessionEvent{{
+	return []*conduitv2.SessionEvent{{
 		SchemaVersion: 1,
 		SessionId:     sessionID,
 		TsMs:          now,
 		TurnId:        turnID,
 		ItemId:        itemID,
-		Payload: &conduitv1.SessionEvent_Extension{
-			Extension: &conduitv1.ExtensionEvent{
+		Payload: &conduitv2.SessionEvent_Extension{
+			Extension: &conduitv2.ExtensionEvent{
 				Namespace:        "ext.antigravity.transcript",
 				EventName:        recType,
 				PayloadJson:      truncateString(string(line), maxInlineBytes),
@@ -1275,14 +1277,13 @@ func (a *Adapter) publishTranscriptLines(sessionID string, tailer *TranscriptTai
 		}
 	}
 
-	var curStatus conduitv1.SessionStatus
+	var curStatus conduitv2.SessionStatus
 	if usage, model := tailer.UsageAndModel(); usage != nil || model != "" || maxEventTsMs > 0 {
 		a.mu.Lock()
 		sess, ok := a.sessions[sessionID]
 		if ok {
-			curStatus = sess.Status
+			curStatus = sess.GetActivity().GetStatus()
 			if model != "" {
-				sess.ModelName = model
 				sess.ActiveModel = UnfoldModelName(model)
 			}
 			if usage != nil && (usage.InputTokens > 0 || usage.OutputTokens > 0) {
@@ -1291,17 +1292,18 @@ func (a *Adapter) publishTranscriptLines(sessionID string, tailer *TranscriptTai
 			if maxEventTsMs > sess.UpdatedAtMs {
 				sess.UpdatedAtMs = maxEventTsMs
 			}
-			if curStatus == conduitv1.SessionStatus_SESSION_STATUS_RUNNING &&
-				latestUserInputMs > 0 && !sawDoneFinal && !(sess.ParentSessionId != "" && isSubagentMetadata(sess.MetadataJson)) {
+			if curStatus == conduitv2.SessionStatus_SESSION_STATUS_RUNNING &&
+				latestUserInputMs > 0 && !sawDoneFinal && sess.Kind != conduitv2.SessionKind_SESSION_KIND_SUBAGENT {
 				nowMs := time.Now().UnixMilli()
 				clamped := latestUserInputMs
 				if clamped > nowMs {
 					clamped = nowMs
 				}
-				if clamped > extractMetaInt64(sess.MetadataJson, "activity_started_at_ms") {
-					sess.MetadataJson = mergeMetadataJSON(sess.MetadataJson, map[string]any{
-						"activity_started_at_ms": clamped,
-					})
+				if sess.Activity == nil {
+					sess.Activity = &conduitv2.ActivityState{Status: curStatus}
+				}
+				if clamped > sess.Activity.StartedAtMs {
+					sess.Activity.StartedAtMs = clamped
 				}
 			}
 		}
@@ -1312,12 +1314,12 @@ func (a *Adapter) publishTranscriptLines(sessionID string, tailer *TranscriptTai
 	} else {
 		a.mu.Lock()
 		if sess, ok := a.sessions[sessionID]; ok {
-			curStatus = sess.Status
+			curStatus = sess.GetActivity().GetStatus()
 		}
 		a.mu.Unlock()
 	}
 
-	if hasActivityUpdate && curStatus == conduitv1.SessionStatus_SESSION_STATUS_RUNNING {
+	if hasActivityUpdate && curStatus == conduitv2.SessionStatus_SESSION_STATUS_RUNNING {
 		if clearActivity {
 			a.publishActivityState(sessionID, curStatus, "", 0)
 		} else {
@@ -1374,13 +1376,13 @@ func (a *Adapter) syncArtifacts(sessionID, artifactDir string) {
 		}
 		itemID := "art-" + entry.Name()
 		now := time.Now().UnixMilli()
-		_, _ = a.sink.PublishEvent(completedItemEvent(sessionID, "", itemID, now, &conduitv1.Item{
+		_, _ = a.sink.PublishEvent(completedItemEvent(sessionID, "", itemID, now, &conduitv2.Item{
 			ItemId:      itemID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_ARTIFACT,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_ARTIFACT,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 			StartedAtMs: now,
 			UpdatedAtMs: now,
-			Artifact: &conduitv1.ArtifactData{
+			Artifact: &conduitv2.ArtifactData{
 				ArtifactId:   itemID,
 				Title:        entry.Name(),
 				MimeType:     mimeType,
@@ -1417,15 +1419,15 @@ func (a *Adapter) publishGitDiff(ctx context.Context, sessionID, workspaceRoot s
 	additions, deletions := countDiffLines(diffText)
 	now := time.Now().UnixMilli()
 	itemID := "diff-" + uuid.NewString()[:8]
-	_, _ = a.sink.PublishEvent(completedItemEvent(sessionID, "", itemID, now, &conduitv1.Item{
+	_, _ = a.sink.PublishEvent(completedItemEvent(sessionID, "", itemID, now, &conduitv2.Item{
 		ItemId:      itemID,
-		Kind:        conduitv1.ItemKind_ITEM_KIND_FILE_DIFF,
-		Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+		Kind:        conduitv2.ItemKind_ITEM_KIND_FILE_DIFF,
+		Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 		StartedAtMs: now,
 		UpdatedAtMs: now,
-		FileDiff: &conduitv1.FileDiffData{
+		FileDiff: &conduitv2.FileDiffData{
 			FilePath:    workspaceRoot,
-			ChangeType:  conduitv1.FileChangeType_FILE_CHANGE_TYPE_MODIFY,
+			ChangeType:  conduitv2.FileChangeType_FILE_CHANGE_TYPE_MODIFY,
 			UnifiedDiff: diffText,
 			Additions:   int32(additions),
 			Deletions:   int32(deletions),
@@ -1446,15 +1448,15 @@ func countDiffLines(diff string) (additions, deletions int) {
 	return additions, deletions
 }
 
-func completedItemEvent(sessionID, turnID, itemID string, tsMs int64, item *conduitv1.Item) *conduitv1.SessionEvent {
-	return &conduitv1.SessionEvent{
-		SchemaVersion: 1,
+func completedItemEvent(sessionID, turnID, itemID string, tsMs int64, item *conduitv2.Item) *conduitv2.SessionEvent {
+	return &conduitv2.SessionEvent{
+		SchemaVersion: 2,
 		SessionId:     sessionID,
 		TsMs:          tsMs,
 		TurnId:        turnID,
 		ItemId:        itemID,
-		Payload: &conduitv1.SessionEvent_ItemCompleted{
-			ItemCompleted: &conduitv1.ItemCompletedEvent{
+		Payload: &conduitv2.SessionEvent_ItemCompleted{
+			ItemCompleted: &conduitv2.ItemCompletedEvent{
 				Item: item,
 			},
 		},
@@ -1508,4 +1510,75 @@ func truncateString(s string, maxBytes int) string {
 		return s
 	}
 	return truncateUTF8Bytes(s, maxBytes) + "..."
+}
+
+// ExtractUserAttachments strips the local-attachment footer injected by SendTurn
+// ("Attached local files:\n- filename (mime): path") from a USER_INPUT transcript
+// record and reconstructs structured AttachmentRef entries for Item.Attachments.
+func ExtractUserAttachments(raw string) (string, []*conduitv2.AttachmentRef) {
+	if raw == "" {
+		return "", nil
+	}
+	markers := []string{
+		"\n\nAttached local files:\n",
+		"Attached local files:\n",
+		"\n\n[用户上传的本地" + "附件]\n",
+	}
+	idx := -1
+	markerLen := 0
+	for _, m := range markers {
+		if i := strings.Index(raw, m); i >= 0 {
+			idx = i
+			markerLen = len(m)
+			break
+		}
+	}
+	if idx < 0 {
+		return raw, nil
+	}
+
+	cleanText := strings.TrimSpace(raw[:idx])
+	block := raw[idx+markerLen:]
+	var atts []*conduitv2.AttachmentRef
+	for _, line := range strings.Split(block, "\n") {
+		l := strings.TrimSpace(line)
+		if !strings.HasPrefix(l, "- ") {
+			continue
+		}
+		entry := strings.TrimPrefix(l, "- ")
+		// Expected format: "<filename> (<mime>): <path>"
+		// Locate "): " first, then find " (" strictly to its left so directory paths containing parens work cleanly.
+		closeColon := strings.Index(entry, "): ")
+		if closeColon <= 0 {
+			continue
+		}
+		openParen := strings.LastIndex(entry[:closeColon], " (")
+		if openParen <= 0 {
+			continue
+		}
+		filename := strings.TrimSpace(entry[:openParen])
+		mimeType := strings.TrimSpace(entry[openParen+2 : closeColon])
+		filePath := strings.TrimSpace(entry[closeColon+3:])
+		if filename == "" || filePath == "" {
+			continue
+		}
+		var sizeBytes int64
+		if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
+			sizeBytes = info.Size()
+		}
+		atts = append(atts, &conduitv2.AttachmentRef{
+			Filename:  filename,
+			MimeType:  mimeType,
+			SizeBytes: sizeBytes,
+			FilePath:  filePath,
+			IsImage:   strings.HasPrefix(strings.ToLower(mimeType), "image/"),
+		})
+	}
+	if len(atts) == 0 {
+		return raw, nil
+	}
+	if cleanText == "Please inspect the attached files." || cleanText == "请查看我上传的附件" {
+		cleanText = ""
+	}
+	return cleanText, atts
 }

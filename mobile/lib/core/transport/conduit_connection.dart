@@ -5,10 +5,10 @@ import 'package:fixnum/fixnum.dart';
 import 'package:uuid/uuid.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-import '../../gen/proto/conduit/v1/command.pb.dart';
-import '../../gen/proto/conduit/v1/envelope.pb.dart';
-import '../../gen/proto/conduit/v1/event.pb.dart';
-import '../../gen/proto/conduit/v1/session.pb.dart';
+import '../../gen/proto/conduit/v2/command.pb.dart';
+import '../../gen/proto/conduit/v2/envelope.pb.dart';
+import '../../gen/proto/conduit/v2/event.pb.dart';
+import '../../gen/proto/conduit/v2/session.pb.dart';
 import '../crypto/conduit_crypto.dart';
 import '../storage/device_store.dart';
 
@@ -31,18 +31,22 @@ class HandshakeResult {
     required this.hostInfo,
     required this.connectedUrl,
     required this.heartbeatIntervalMs,
+    this.serverNowMs = 0,
+    this.currentHostSeq = 0,
   });
 
   final HostInfo hostInfo;
   final String connectedUrl;
   final int heartbeatIntervalMs;
+  final int serverNowMs;
+  final int currentHostSeq;
 }
 
-/// Manages a single E2EE WebSocket connection to a Conduit Gateway.
+/// Manages a single E2EE WebSocket connection to a Conduit Gateway (v2).
 class ConduitConnection {
   ConduitConnection({
     WebSocketConnector? connector,
-    this.clientVersion = 'conduit-mobile/0.1.0',
+    this.clientVersion = 'conduit-mobile/2.0.0',
   }) : _connector = connector ?? _defaultConnector;
 
   static Future<WebSocketChannel> _defaultConnector(Uri uri) async {
@@ -78,6 +82,10 @@ class ConduitConnection {
       StreamController<SessionEvent>.broadcast();
   final StreamController<SessionSnapshot> _snapshotController =
       StreamController<SessionSnapshot>.broadcast();
+  final StreamController<HostEvent> _hostEventController =
+      StreamController<HostEvent>.broadcast();
+  final StreamController<int> _serverTimeController =
+      StreamController<int>.broadcast();
   final StreamController<ReplayComplete> _replayCompleteController =
       StreamController<ReplayComplete>.broadcast();
   final StreamController<ProtocolError> _protocolErrorController =
@@ -87,6 +95,8 @@ class ConduitConnection {
 
   Stream<SessionEvent> get sessionEvents => _eventController.stream;
   Stream<SessionSnapshot> get sessionSnapshots => _snapshotController.stream;
+  Stream<HostEvent> get hostEvents => _hostEventController.stream;
+  Stream<int> get serverTimeUpdates => _serverTimeController.stream;
   Stream<ReplayComplete> get replayCompletes =>
       _replayCompleteController.stream;
   Stream<ProtocolError> get protocolErrors => _protocolErrorController.stream;
@@ -214,6 +224,8 @@ class ConduitConnection {
       hostInfo: resp.hostInfo,
       connectedUrl: connectedUrl,
       heartbeatIntervalMs: _heartbeatIntervalMs,
+      serverNowMs: resp.serverNowMs.toInt(),
+      currentHostSeq: resp.currentHostSeq.toInt(),
     );
   }
 
@@ -222,6 +234,7 @@ class ConduitConnection {
     required PairedHost host,
     required DeviceIdentity identity,
     String? overrideUrl,
+    Int64? afterHostSeq,
     Duration timeout = const Duration(seconds: 10),
   }) async {
     final urls = <String>[];
@@ -271,6 +284,7 @@ class ConduitConnection {
         clientNonce: clientNonce,
         tsMs: tsMs,
         clientSignature: clientSig,
+        afterHostSeq: afterHostSeq ?? Int64.ZERO,
       ),
     );
 
@@ -337,6 +351,8 @@ class ConduitConnection {
       hostInfo: resp.hostInfo,
       connectedUrl: connectedUrl,
       heartbeatIntervalMs: _heartbeatIntervalMs,
+      serverNowMs: resp.serverNowMs.toInt(),
+      currentHostSeq: resp.currentHostSeq.toInt(),
     );
   }
 
@@ -379,14 +395,19 @@ class ConduitConnection {
     }
   }
 
-  /// Sends a fire-and-forget `EventAck` for replay observability.
-  Future<void> sendEventAck(String sessionId, Int64 ackedSeq) async {
+  /// Sends a fire-and-forget `EventAck` for session and/or host_seq durability.
+  Future<void> sendEventAck({
+    String sessionId = '',
+    Int64? ackedSeq,
+    Int64? hostAckedSeq,
+  }) async {
     if (!isConnected) return;
     final inner = WireEnvelope(
       v: ConduitCrypto.protocolVersion,
       eventAck: EventAck(
         sessionId: sessionId,
-        ackedSeq: ackedSeq,
+        ackedSeq: ackedSeq ?? Int64.ZERO,
+        hostAckedSeq: hostAckedSeq ?? Int64.ZERO,
       ),
     );
     try {
@@ -553,6 +574,9 @@ class ConduitConnection {
       case WireEnvelope_Message.pong:
         final pong = env.pong;
         _missedHeartbeats = 0;
+        if (pong.serverNowMs > Int64.ZERO && !_serverTimeController.isClosed) {
+          _serverTimeController.add(pong.serverNowMs.toInt());
+        }
         final c = _pendingPongs.remove(pong.nonce);
         if (c != null && !c.isCompleted) {
           c.complete();
@@ -567,6 +591,8 @@ class ConduitConnection {
         _eventController.add(env.sessionEvent);
       case WireEnvelope_Message.sessionSnapshot:
         _snapshotController.add(env.sessionSnapshot);
+      case WireEnvelope_Message.hostEvent:
+        _hostEventController.add(env.hostEvent);
       case WireEnvelope_Message.replayComplete:
         _replayCompleteController.add(env.replayComplete);
       case WireEnvelope_Message.protocolError:
@@ -670,6 +696,8 @@ class ConduitConnection {
     await close(notifyDisconnect: false);
     await _eventController.close();
     await _snapshotController.close();
+    await _hostEventController.close();
+    await _serverTimeController.close();
     await _replayCompleteController.close();
     await _protocolErrorController.close();
     await _disconnectController.close();

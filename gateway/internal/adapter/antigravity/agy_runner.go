@@ -9,7 +9,8 @@ import (
 	"strings"
 	"time"
 
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	"github.com/conduit-dev/conduit/gateway/internal/proc"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 )
 
@@ -24,7 +25,7 @@ type StreamParserState struct {
 
 // ParseStreamJSONLine parses a single NDJSON event line emitted by `agy -p "<prompt>" --output-format stream-json`
 // into zero or more standard L1 SessionEvents.
-func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.SessionEvent, error) {
+func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv2.SessionEvent, error) {
 	var rec map[string]any
 	if err := json.Unmarshal(line, &rec); err != nil {
 		return nil, err
@@ -40,22 +41,22 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		if delta == "" {
 			return nil, nil
 		}
-		var out []*conduitv1.SessionEvent
+		var out []*conduitv2.SessionEvent
 		if st.ActiveMDID == "" {
 			st.ActiveMDID = "agy-md-" + uuid.NewString()[:8]
-			out = append(out, &conduitv1.SessionEvent{
+			out = append(out, &conduitv2.SessionEvent{
 				SchemaVersion: 1,
 				SessionId:     st.SessionID,
 				TsMs:          now,
 				TurnId:        st.TurnID,
 				ItemId:        st.ActiveMDID,
-				Payload: &conduitv1.SessionEvent_ItemStarted{
-					ItemStarted: &conduitv1.ItemStartedEvent{
-						Item: &conduitv1.Item{
+				Payload: &conduitv2.SessionEvent_ItemStarted{
+					ItemStarted: &conduitv2.ItemStartedEvent{
+						Item: &conduitv2.Item{
 							ItemId:      st.ActiveMDID,
 							TurnId:      st.TurnID,
-							Kind:        conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
-							Status:      conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+							Kind:        conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
+							Status:      conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 							StartedAtMs: now,
 						},
 					},
@@ -64,16 +65,16 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		}
 		idx := st.ChunkIndex
 		st.ChunkIndex++
-		out = append(out, &conduitv1.SessionEvent{
+		out = append(out, &conduitv2.SessionEvent{
 			SchemaVersion: 1,
 			SessionId:     st.SessionID,
 			TsMs:          now,
 			TurnId:        st.TurnID,
 			ItemId:        st.ActiveMDID,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{
 					ItemId:     st.ActiveMDID,
-					Kind:       conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
+					Kind:       conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
 					TextDelta:  delta,
 					ChunkIndex: idx,
 				},
@@ -86,38 +87,38 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		if delta == "" {
 			return nil, nil
 		}
-		var out []*conduitv1.SessionEvent
+		var out []*conduitv2.SessionEvent
 		if st.ActiveThkID == "" {
 			st.ActiveThkID = "agy-thk-" + uuid.NewString()[:8]
-			out = append(out, &conduitv1.SessionEvent{
+			out = append(out, &conduitv2.SessionEvent{
 				SchemaVersion: 1,
 				SessionId:     st.SessionID,
 				TsMs:          now,
 				TurnId:        st.TurnID,
 				ItemId:        st.ActiveThkID,
-				Payload: &conduitv1.SessionEvent_ItemStarted{
-					ItemStarted: &conduitv1.ItemStartedEvent{
-						Item: &conduitv1.Item{
+				Payload: &conduitv2.SessionEvent_ItemStarted{
+					ItemStarted: &conduitv2.ItemStartedEvent{
+						Item: &conduitv2.Item{
 							ItemId:      st.ActiveThkID,
 							TurnId:      st.TurnID,
-							Kind:        conduitv1.ItemKind_ITEM_KIND_THINKING,
-							Status:      conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+							Kind:        conduitv2.ItemKind_ITEM_KIND_THINKING,
+							Status:      conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 							StartedAtMs: now,
 						},
 					},
 				},
 			})
 		}
-		out = append(out, &conduitv1.SessionEvent{
+		out = append(out, &conduitv2.SessionEvent{
 			SchemaVersion: 1,
 			SessionId:     st.SessionID,
 			TsMs:          now,
 			TurnId:        st.TurnID,
 			ItemId:        st.ActiveThkID,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{
 					ItemId:    st.ActiveThkID,
-					Kind:      conduitv1.ItemKind_ITEM_KIND_THINKING,
+					Kind:      conduitv2.ItemKind_ITEM_KIND_THINKING,
 					TextDelta: delta,
 				},
 			},
@@ -134,11 +135,11 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 			itemID = "agy-md-" + uuid.NewString()[:8]
 		}
 		st.ActiveMDID = ""
-		return []*conduitv1.SessionEvent{completedItemEvent(st.SessionID, st.TurnID, itemID, now, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(st.SessionID, st.TurnID, itemID, now, &conduitv2.Item{
 			ItemId:      itemID,
 			TurnId:      st.TurnID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 			Text:        text,
 			StartedAtMs: now,
 			UpdatedAtMs: now,
@@ -151,21 +152,21 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		}
 		toolName := stringField(rec, "name", "tool_name", "toolName")
 		argsJSON := marshalField(rec, "input", "args", "arguments")
-		return []*conduitv1.SessionEvent{{
+		return []*conduitv2.SessionEvent{{
 			SchemaVersion: 1,
 			SessionId:     st.SessionID,
 			TsMs:          now,
 			TurnId:        st.TurnID,
 			ItemId:        toolID,
-			Payload: &conduitv1.SessionEvent_ItemStarted{
-				ItemStarted: &conduitv1.ItemStartedEvent{
-					Item: &conduitv1.Item{
+			Payload: &conduitv2.SessionEvent_ItemStarted{
+				ItemStarted: &conduitv2.ItemStartedEvent{
+					Item: &conduitv2.Item{
 						ItemId:      toolID,
 						TurnId:      st.TurnID,
-						Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
-						Status:      conduitv1.ItemStatus_ITEM_STATUS_IN_PROGRESS,
+						Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
+						Status:      conduitv2.ItemStatus_ITEM_STATUS_IN_PROGRESS,
 						StartedAtMs: now,
-						ToolCall: &conduitv1.ToolCallData{
+						ToolCall: &conduitv2.ToolCallData{
 							ToolCallId: toolID,
 							ToolName:   toolName,
 							ArgsJson:   argsJSON,
@@ -185,14 +186,14 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		if preview == "" {
 			preview = marshalField(rec, "output", "result")
 		}
-		return []*conduitv1.SessionEvent{completedItemEvent(st.SessionID, st.TurnID, toolID, now, &conduitv1.Item{
+		return []*conduitv2.SessionEvent{completedItemEvent(st.SessionID, st.TurnID, toolID, now, &conduitv2.Item{
 			ItemId:      toolID,
 			TurnId:      st.TurnID,
-			Kind:        conduitv1.ItemKind_ITEM_KIND_TOOL_CALL,
-			Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+			Kind:        conduitv2.ItemKind_ITEM_KIND_TOOL_CALL,
+			Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 			StartedAtMs: now,
 			UpdatedAtMs: now,
-			ToolCall: &conduitv1.ToolCallData{
+			ToolCall: &conduitv2.ToolCallData{
 				ToolCallId:    toolID,
 				ToolName:      toolName,
 				ResultPreview: truncateString(preview, maxInlineBytes),
@@ -200,13 +201,13 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		})}, nil
 
 	case "result":
-		var out []*conduitv1.SessionEvent
+		var out []*conduitv2.SessionEvent
 		if st.ActiveMDID != "" {
-			out = append(out, completedItemEvent(st.SessionID, st.TurnID, st.ActiveMDID, now, &conduitv1.Item{
+			out = append(out, completedItemEvent(st.SessionID, st.TurnID, st.ActiveMDID, now, &conduitv2.Item{
 				ItemId:      st.ActiveMDID,
 				TurnId:      st.TurnID,
-				Kind:        conduitv1.ItemKind_ITEM_KIND_MARKDOWN,
-				Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+				Kind:        conduitv2.ItemKind_ITEM_KIND_MARKDOWN,
+				Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 				UpdatedAtMs: now,
 			}))
 			st.ActiveMDID = ""
@@ -215,13 +216,13 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		if termReason == "" {
 			termReason = "completed"
 		}
-		out = append(out, &conduitv1.SessionEvent{
+		out = append(out, &conduitv2.SessionEvent{
 			SchemaVersion: 1,
 			SessionId:     st.SessionID,
 			TsMs:          now,
 			TurnId:        st.TurnID,
-			Payload: &conduitv1.SessionEvent_TurnCompleted{
-				TurnCompleted: &conduitv1.TurnCompletedEvent{
+			Payload: &conduitv2.SessionEvent_TurnCompleted{
+				TurnCompleted: &conduitv2.TurnCompletedEvent{
 					TurnId:            st.TurnID,
 					TerminationReason: termReason,
 					ErrorMessage:      stringField(rec, "error"),
@@ -231,13 +232,13 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 		return out, nil
 
 	default:
-		return []*conduitv1.SessionEvent{{
+		return []*conduitv2.SessionEvent{{
 			SchemaVersion: 1,
 			SessionId:     st.SessionID,
 			TsMs:          now,
 			TurnId:        st.TurnID,
-			Payload: &conduitv1.SessionEvent_Extension{
-				Extension: &conduitv1.ExtensionEvent{
+			Payload: &conduitv2.SessionEvent_Extension{
+				Extension: &conduitv2.ExtensionEvent{
 					Namespace:        "ext.antigravity.stream_json",
 					EventName:        evType,
 					PayloadJson:      truncateString(string(line), maxInlineBytes),
@@ -248,44 +249,46 @@ func ParseStreamJSONLine(st *StreamParserState, line []byte) ([]*conduitv1.Sessi
 	}
 }
 
-func (a *Adapter) startAgyTurn(sess *conduitv1.Session, prompt string) (string, error) {
+func (a *Adapter) startAgyTurn(sess *conduitv2.Session, prompt string) (string, error) {
 	turnID := "agy-turn-" + uuid.NewString()[:8]
 	now := time.Now().UnixMilli()
 
 	// Persist TurnStarted and UserMessage synchronously.
 	userItemID := "agy-user-" + uuid.NewString()[:8]
-	_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+	_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 		SchemaVersion: 1,
 		SessionId:     sess.SessionId,
 		TsMs:          now,
 		TurnId:        turnID,
-		Payload: &conduitv1.SessionEvent_TurnStarted{
-			TurnStarted: &conduitv1.TurnStartedEvent{
+		Payload: &conduitv2.SessionEvent_TurnStarted{
+			TurnStarted: &conduitv2.TurnStartedEvent{
 				TurnId:        turnID,
 				PromptPreview: prompt,
 			},
 		},
 	})
-	_, _ = a.sink.PublishEvent(completedItemEvent(sess.SessionId, turnID, userItemID, now, &conduitv1.Item{
+	_, _ = a.sink.PublishEvent(completedItemEvent(sess.SessionId, turnID, userItemID, now, &conduitv2.Item{
 		ItemId:      userItemID,
 		TurnId:      turnID,
-		Kind:        conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE,
-		Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
+		Kind:        conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE,
+		Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
 		Text:        prompt,
 		StartedAtMs: now,
 		UpdatedAtMs: now,
 	}))
-	_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "agy CLI turn started")
+	_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "agy CLI turn started")
 
 	args := []string{"-p", prompt, "--output-format", "stream-json"}
-	if sess.ModelName != "" {
-		args = append(args, "--model", sess.ModelName)
+	if sess.ActiveModel != nil {
+		if folded := FoldModelSelection(sess.ActiveModel); folded != "" {
+			args = append(args, "--model", folded)
+		}
 	}
 
 	runCtx, cancelCtx := context.WithCancel(context.Background())
 	cmd := exec.Command(a.cfg.AgyBinary, args...)
-	if sess.WorkspaceRoot != "" {
-		cmd.Dir = sess.WorkspaceRoot
+	if sess.Project != nil && sess.Project.WorkspaceRoot != "" {
+		cmd.Dir = sess.Project.WorkspaceRoot
 	}
 
 	stdout, err := cmd.StdoutPipe()
@@ -294,16 +297,17 @@ func (a *Adapter) startAgyTurn(sess *conduitv1.Session, prompt string) (string, 
 		return "", fmt.Errorf("agy stdout pipe: %w", err)
 	}
 
-	tree, err := startProcessInTree(cmd)
-	if err != nil {
+	proc.ConfigureChild(cmd)
+	if err := cmd.Start(); err != nil {
 		cancelCtx()
-		_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_ERROR, err.Error())
+		_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_ERROR, err.Error())
 		return "", fmt.Errorf("start %s: %w", a.cfg.AgyBinary, err)
 	}
+	cleanupProc := proc.AttachKillOnClose(cmd)
 
 	terminate := func() {
 		cancelCtx()
-		tree.Terminate(cmd)
+		cleanupProc()
 	}
 
 	a.mu.Lock()
@@ -318,7 +322,7 @@ func (a *Adapter) startAgyTurn(sess *conduitv1.Session, prompt string) (string, 
 
 	go func() {
 		defer func() {
-			tree.Close()
+			cleanupProc()
 			cancelCtx()
 			a.mu.Lock()
 			if cur, ok := a.activeRuns[sess.SessionId]; ok && cur.turnID == turnID {
@@ -355,22 +359,22 @@ func (a *Adapter) startAgyTurn(sess *conduitv1.Session, prompt string) (string, 
 		if !sawResult {
 			termReason := "completed"
 			errMsg := ""
-			nextStatus := conduitv1.SessionStatus_SESSION_STATUS_IDLE
+			nextStatus := conduitv2.SessionStatus_SESSION_STATUS_IDLE
 			if runCtx.Err() != nil {
 				termReason = "cancelled"
-				nextStatus = conduitv1.SessionStatus_SESSION_STATUS_CANCELLED
+				nextStatus = conduitv2.SessionStatus_SESSION_STATUS_CANCELLED
 			} else if waitErr != nil {
 				termReason = "error"
 				errMsg = waitErr.Error()
-				nextStatus = conduitv1.SessionStatus_SESSION_STATUS_ERROR
+				nextStatus = conduitv2.SessionStatus_SESSION_STATUS_ERROR
 			}
-			_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+			_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 				SchemaVersion: 1,
 				SessionId:     sess.SessionId,
 				TsMs:          time.Now().UnixMilli(),
 				TurnId:        turnID,
-				Payload: &conduitv1.SessionEvent_TurnCompleted{
-					TurnCompleted: &conduitv1.TurnCompletedEvent{
+				Payload: &conduitv2.SessionEvent_TurnCompleted{
+					TurnCompleted: &conduitv2.TurnCompletedEvent{
 						TurnId:            turnID,
 						TerminationReason: termReason,
 						ErrorMessage:      errMsg,
@@ -379,7 +383,7 @@ func (a *Adapter) startAgyTurn(sess *conduitv1.Session, prompt string) (string, 
 			})
 			_ = a.sink.UpdateSessionStatus(sess.SessionId, nextStatus, termReason)
 		} else {
-			_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv1.SessionStatus_SESSION_STATUS_IDLE, "completed")
+			_ = a.sink.UpdateSessionStatus(sess.SessionId, conduitv2.SessionStatus_SESSION_STATUS_IDLE, "completed")
 		}
 	}()
 

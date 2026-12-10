@@ -10,13 +10,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/adapter"
-	conduitv1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v1"
+	conduitv2 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v2"
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
@@ -32,11 +31,15 @@ type Config struct {
 	ApprovalTimeout time.Duration
 	// Optional pre-built RPCClient for deterministic unit testing.
 	RPCClient *RPCClient
+	// Optional custom RPCClient factory for supervisor crash-recovery testing.
+	StartRPCFn func(onNotif NotificationHandler, onReq ServerRequestHandler) (*RPCClient, error)
+	// Optional base backoff for supervisor restarts (defaults to 1s).
+	SupervisorBackoffMin time.Duration
 }
 
 type pendingApprovalReq struct {
 	rpcID json.RawMessage
-	ch    chan *conduitv1.Approval
+	ch    chan *conduitv2.Approval
 }
 
 type Adapter struct {
@@ -47,13 +50,16 @@ type Adapter struct {
 	usageCache *RolloutUsageCache
 	sink       adapter.EventSink
 
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu               sync.Mutex
 	rpc              *RPCClient
-	sessions         map[string]*conduitv1.Session
+	sessions         map[string]*conduitv2.Session
 	hydrated         map[string]bool
 	rolloutPaths     map[string]string
 	activeTurns      map[string]string // session_id -> active turn_id
-	contextUsage     map[string]*conduitv1.ContextUsageSnapshot
+	contextUsage     map[string]*conduitv2.ContextUsageSnapshot
 	pendingApprovals map[string]*pendingApprovalReq
 	lastRefresh      time.Time
 }
@@ -77,56 +83,54 @@ func New(cfg Config) *Adapter {
 		tomlCfg:          tomlCfg,
 		usageCache:       NewRolloutUsageCache(),
 		rpc:              cfg.RPCClient,
-		sessions:         make(map[string]*conduitv1.Session),
+		sessions:         make(map[string]*conduitv2.Session),
 		hydrated:         make(map[string]bool),
 		rolloutPaths:     make(map[string]string),
 		activeTurns:      make(map[string]string),
-		contextUsage:     make(map[string]*conduitv1.ContextUsageSnapshot),
+		contextUsage:     make(map[string]*conduitv2.ContextUsageSnapshot),
 		pendingApprovals: make(map[string]*pendingApprovalReq),
 	}
 }
 
-func onlineCapabilities() *conduitv1.Capabilities {
-	return &conduitv1.Capabilities{
-		InteractiveApproval:          conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_NATIVE_RPC,
+func onlineCapabilities() *conduitv2.Capabilities {
+	return &conduitv2.Capabilities{
+		InteractiveApproval:          conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_NATIVE_RPC,
 		ApprovalArgOverwrite:         false,
-		StreamingGranularity:         conduitv1.StreamingGranularity_STREAMING_GRANULARITY_TOKEN,
+		StreamingGranularity:         conduitv2.StreamingGranularity_STREAMING_GRANULARITY_TOKEN,
 		StructuredDiff:               true,
 		SubagentGraph:                false,
 		Artifacts:                    false,
-		Interrupt:                    conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_GRACEFUL_RPC,
+		Interrupt:                    conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_GRACEFUL_RPC,
 		SendMessage:                  true,
 		CreateSession:                true,
 		AttachExistingDesktopSession: true,
-		ModelSwitchMidSession:        true,
 		RawTerminal:                  false,
-		ModelScope:                   conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		SlashCommandScope:            conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		PermissionScope:              conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
-		SupportedAttachments: []string{"image/*", "*/*"},
-		Extensions: []string{
-			adapter.HistoryExtensionNamespace,
-			adapter.SessionExtRename,
-			adapter.SessionExtPin,
-			adapter.SessionExtArchive,
-			adapter.SessionExtDelete,
-			adapter.QueueExtensionNamespace,
-		},
+		HistoryPagination:            true,
+		MessageQueue:                 true,
+		FileAccess:                   true,
+		CanRenameSession:             true,
+		CanPinSession:                true,
+		CanArchiveSession:            true,
+		CanDeleteSession:             true,
+		ModelScope:                   conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		SlashCommandScope:            conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		PermissionScope:              conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE,
+		SupportedAttachments:         []string{"image/*", "*/*"},
 	}
 }
 
-func offlineReadOnlyCapabilities() *conduitv1.Capabilities {
-	return &conduitv1.Capabilities{
-		InteractiveApproval:          conduitv1.ApprovalCapability_APPROVAL_CAPABILITY_NONE,
-		StreamingGranularity:         conduitv1.StreamingGranularity_STREAMING_GRANULARITY_TURN,
-		Interrupt:                    conduitv1.InterruptCapability_INTERRUPT_CAPABILITY_NONE,
+func offlineReadOnlyCapabilities() *conduitv2.Capabilities {
+	return &conduitv2.Capabilities{
+		InteractiveApproval:          conduitv2.ApprovalCapability_APPROVAL_CAPABILITY_NONE,
+		StreamingGranularity:         conduitv2.StreamingGranularity_STREAMING_GRANULARITY_TURN,
+		Interrupt:                    conduitv2.InterruptCapability_INTERRUPT_CAPABILITY_NONE,
 		SendMessage:                  false,
 		CreateSession:                false,
 		AttachExistingDesktopSession: true,
-		ModelScope:                   conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
-		SlashCommandScope:            conduitv1.ControlScope_CONTROL_SCOPE_UNSUPPORTED,
-		PermissionScope:              conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY,
-		Extensions:                   []string{adapter.SessionExtDelete},
+		CanDeleteSession:             true,
+		ModelScope:                   conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
+		SlashCommandScope:            conduitv2.ControlScope_CONTROL_SCOPE_UNSUPPORTED,
+		PermissionScope:              conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY,
 	}
 }
 
@@ -144,7 +148,7 @@ func (a *Adapter) isOnline() bool {
 	}
 }
 
-func (a *Adapter) Info() *conduitv1.AgentInfo {
+func (a *Adapter) Info() *conduitv2.AgentInfo {
 	avail := a.binaryPath != "" || a.isOnline()
 	reason := ""
 	caps := onlineCapabilities()
@@ -152,7 +156,7 @@ func (a *Adapter) Info() *conduitv1.AgentInfo {
 		reason = "未检测到 codex.exe（可通过 CONDUIT_CODEX_BIN 或安装 Codex Desktop 启用）"
 		caps = offlineReadOnlyCapabilities()
 	}
-	return &conduitv1.AgentInfo{
+	return &conduitv2.AgentInfo{
 		AgentId:             AgentID,
 		DisplayName:         "OpenAI Codex",
 		Version:             "1.0.0-appserver",
@@ -177,48 +181,146 @@ func (a *Adapter) Diagnostics() (string, map[string]any) {
 	}
 }
 
-func (a *Adapter) Init(ctx context.Context, sink adapter.EventSink) error {
-	a.sink = sink
-	if a.rpc == nil && a.binaryPath != "" {
-		cli, err := StartStdioAppServer(a.binaryPath, a.codexHome, a.handleNotification, a.handleServerRequest)
-		if err == nil {
-			initCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-			defer cancel()
-			if err := cli.Call(initCtx, "initialize", map[string]any{
-				"clientInfo": map[string]string{
-					"name":    "conduit-gateway",
-					"version": "1.0.0",
-				},
-			}, nil); err == nil {
-				_ = cli.Notify("initialized", map[string]any{})
+func (a *Adapter) Close() error {
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.mu.Lock()
+	c := a.rpc
+	a.rpc = nil
+	a.mu.Unlock()
+	if c != nil {
+		return c.Close()
+	}
+	return nil
+}
+
+func (a *Adapter) startAndInitRPC(ctx context.Context) (*RPCClient, error) {
+	var cli *RPCClient
+	var err error
+	if a.cfg.StartRPCFn != nil {
+		cli, err = a.cfg.StartRPCFn(a.handleNotification, a.handleServerRequest)
+	} else {
+		cli, err = StartStdioAppServer(a.binaryPath, a.codexHome, a.handleNotification, a.handleServerRequest)
+	}
+	if err != nil {
+		return nil, err
+	}
+	initCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := cli.Call(initCtx, "initialize", map[string]any{
+		"clientInfo": map[string]string{
+			"name":    "conduit-gateway",
+			"version": "2.0.0",
+		},
+	}, nil); err != nil {
+		_ = cli.Close()
+		return nil, err
+	}
+	_ = cli.Notify("initialized", map[string]any{})
+	return cli, nil
+}
+
+// superviseAppServer monitors the Codex app-server child process and restarts it
+// with exponential backoff on unexpected crashes, broadcasting AgentRuntimeUpdated.
+func (a *Adapter) superviseAppServer(ctx context.Context, initial *RPCClient) {
+	baseBackoff := a.cfg.SupervisorBackoffMin
+	if baseBackoff <= 0 {
+		baseBackoff = 1 * time.Second
+	}
+	maxBackoff := 30 * time.Second
+	if baseBackoff > maxBackoff {
+		maxBackoff = baseBackoff
+	}
+	backoff := baseBackoff
+	cur := initial
+
+	for {
+		if cur != nil {
+			startedAt := time.Now()
+			select {
+			case <-ctx.Done():
+				_ = cur.Close()
+				return
+			case <-cur.Done():
+				// Unexpected exit: mark offline and broadcast runtime update.
 				a.mu.Lock()
-				a.rpc = cli
+				if a.rpc == cur {
+					a.rpc = nil
+				}
 				a.mu.Unlock()
-				go func(c *RPCClient) {
-					<-ctx.Done()
-					_ = c.Close()
-				}(cli)
-			} else {
-				_ = cli.Close()
+				if a.sink != nil {
+					a.sink.PublishAgentRuntime(a.Info())
+				}
+				if time.Since(startedAt) > 30*time.Second {
+					backoff = baseBackoff
+				}
+				cur = nil
 			}
 		}
+
+		// Wait with exponential backoff before restarting.
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		next, err := a.startAndInitRPC(ctx)
+		if err != nil {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			continue
+		}
+
+		a.mu.Lock()
+		a.rpc = next
+		a.mu.Unlock()
+		backoff = baseBackoff
+		if a.sink != nil {
+			a.sink.PublishAgentRuntime(a.Info())
+		}
+		_ = a.discoverSessions(ctx, false)
+		cur = next
+	}
+}
+
+func (a *Adapter) Init(ctx context.Context, sink adapter.EventSink) error {
+	a.sink = sink
+	a.ctx, a.cancel = context.WithCancel(ctx)
+
+	if a.rpc == nil && (a.binaryPath != "" || a.cfg.StartRPCFn != nil) {
+		cli, err := a.startAndInitRPC(a.ctx)
+		if err == nil {
+			a.mu.Lock()
+			a.rpc = cli
+			a.mu.Unlock()
+			if a.sink != nil {
+				a.sink.PublishAgentRuntime(a.Info())
+			}
+		}
+		go a.superviseAppServer(a.ctx, cli)
 	} else if a.rpc != nil {
 		// Injected test RPCClient: wire callbacks and send initialize + initialized.
 		a.rpc.onNotification = a.handleNotification
 		a.rpc.onServerRequest = a.handleServerRequest
-		initCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		initCtx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
 		defer cancel()
 		if err := a.rpc.Call(initCtx, "initialize", map[string]any{
 			"clientInfo": map[string]string{
 				"name":    "conduit-gateway",
-				"version": "1.0.0",
+				"version": "2.0.0",
 			},
 		}, nil); err == nil {
 			_ = a.rpc.Notify("initialized", map[string]any{})
 		}
 	}
 
-	_ = a.discoverSessions(ctx, false)
+	_ = a.discoverSessions(a.ctx, false)
 	return nil
 }
 
@@ -233,7 +335,7 @@ func (a *Adapter) RefreshSessions(ctx context.Context, includeArchived bool) err
 	return a.discoverSessions(ctx, includeArchived)
 }
 
-func (a *Adapter) defaultActiveSettings() []*conduitv1.SettingValue {
+func (a *Adapter) defaultActiveSettings() []*conduitv2.SettingValue {
 	approval := a.tomlCfg.ApprovalPolicy
 	if approval == "" {
 		approval = "on-request"
@@ -242,7 +344,7 @@ func (a *Adapter) defaultActiveSettings() []*conduitv1.SettingValue {
 	if sandbox == "" {
 		sandbox = "workspace-write"
 	}
-	return []*conduitv1.SettingValue{
+	return []*conduitv2.SettingValue{
 		hydrateCodexSettingValue("permission.approval", approval),
 		hydrateCodexSettingValue("permission.sandbox", sandbox),
 	}
@@ -296,35 +398,42 @@ func (a *Adapter) discoverSessions(ctx context.Context, includeArchived bool) er
 				}
 				model := firstNonEmpty(th.Model, a.tomlCfg.Model, "gpt-5.3-codex")
 				parentSID := ""
-				childKind := ""
+				sessKind := conduitv2.SessionKind_SESSION_KIND_USER
 				if parent := firstNonEmpty(th.ForkedFromID, th.ParentID); parent != "" {
 					parentSID = CanonicalSessionID(parent)
-					childKind = "branch"
+					sessKind = conduitv2.SessionKind_SESSION_KIND_BRANCH
 				}
-				metaJSON := buildCodexMetadataJSON(th.Cwd, childKind, "", "")
-				sess := &conduitv1.Session{
-					SessionId:       sid,
-					AgentId:         AgentID,
-					NativeId:        tid,
-					Origin:          conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
-					Title:           title,
-					WorkspaceRoot:   th.Cwd,
-					ParentSessionId: parentSID,
-					RootSessionId:   parentSID,
-					Status:          conduitv1.SessionStatus_SESSION_STATUS_IDLE,
-					ModelName:       model,
-					ActiveModel:     &conduitv1.ModelSelection{ModelId: model, ReasoningEffort: a.tomlCfg.Effort, DisplayLabel: formatModelLabel(model, a.tomlCfg.Effort)},
-					ActiveSettings:  a.defaultActiveSettings(),
-					Capabilities:    onlineCapabilities(),
-					CreatedAtMs:     createdMs,
-					UpdatedAtMs:     updatedMs,
-					Archived:        th.Archived,
-					Tags:            []string{"codex"},
-					MetadataJson:    metaJSON,
+				projRef := buildCodexProjectRef(th.Cwd)
+				var collab *conduitv2.CollaborationSummary
+				if parentSID != "" {
+					collab = &conduitv2.CollaborationSummary{
+						ParentSessionId: parentSID,
+						RootSessionId:   parentSID,
+					}
+				}
+				sess := &conduitv2.Session{
+					SessionId:      sid,
+					AgentId:        AgentID,
+					NativeId:       tid,
+					Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+					Kind:           sessKind,
+					Title:          title,
+					Project:        projRef,
+					Activity:       &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_IDLE},
+					ActiveModel:    &conduitv2.ModelSelection{ModelId: model, ReasoningEffort: a.tomlCfg.Effort, DisplayLabel: formatModelLabel(model, a.tomlCfg.Effort)},
+					ActiveSettings: a.defaultActiveSettings(),
+					Capabilities:   onlineCapabilities(),
+					Collaboration:  collab,
+					CreatedAtMs:    createdMs,
+					UpdatedAtMs:    updatedMs,
+					Archived:       th.Archived,
+					Tags:           []string{"codex"},
 				}
 				a.mu.Lock()
 				if prev, ok := a.sessions[sid]; ok {
-					sess.Status = prev.Status
+					if prev.Activity != nil {
+						sess.Activity = proto.Clone(prev.Activity).(*conduitv2.ActivityState)
+					}
 					sess.Pinned = prev.Pinned
 					if prev.ActiveModel != nil {
 						sess.ActiveModel = prev.ActiveModel
@@ -380,18 +489,19 @@ func (a *Adapter) scanOfflineSessionIndex() {
 			continue
 		}
 		ts := parseTimeMs(rec.UpdatedAt, time.Now().UnixMilli())
-		sess := &conduitv1.Session{
+		sess := &conduitv2.Session{
 			SessionId:    sid,
 			AgentId:      AgentID,
 			NativeId:     rec.ID,
-			Origin:       conduitv1.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Origin:       conduitv2.SessionOrigin_SESSION_ORIGIN_ATTACHED,
+			Kind:         conduitv2.SessionKind_SESSION_KIND_USER,
 			Title:        firstNonEmpty(rec.ThreadName, "Codex "+rec.ID[:min(8, len(rec.ID))]),
-			Status:       conduitv1.SessionStatus_SESSION_STATUS_IDLE,
+			Activity:     &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_IDLE},
 			Capabilities: offlineReadOnlyCapabilities(),
+			ReadonlyHint: "未连接到 codex.exe app-server，当前处于离线只读模式",
 			CreatedAtMs:  ts,
 			UpdatedAtMs:  ts,
 			Tags:         []string{"codex"},
-			MetadataJson: `{"session_category":"user","readonly_hint":"未连接到 codex.exe app-server，当前处于离线只读模式"}`,
 		}
 		a.mu.Lock()
 		a.sessions[sid] = sess
@@ -403,10 +513,10 @@ func (a *Adapter) scanOfflineSessionIndex() {
 	}
 }
 
-func (a *Adapter) ListSessions(ctx context.Context) ([]*conduitv1.Session, error) {
+func (a *Adapter) ListSessions(ctx context.Context) ([]*conduitv2.Session, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]*conduitv1.Session, 0, len(a.sessions))
+	out := make([]*conduitv2.Session, 0, len(a.sessions))
 	for _, s := range a.sessions {
 		out = append(out, s)
 	}
@@ -460,14 +570,14 @@ func (a *Adapter) HydrateSession(ctx context.Context, sessionID string) error {
 			if item == nil {
 				continue
 			}
-			_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+			_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 				SchemaVersion: 1,
 				SessionId:     sessionID,
 				TsMs:          now,
 				TurnId:        turn.ID,
 				ItemId:        item.ItemId,
-				Payload: &conduitv1.SessionEvent_ItemCompleted{
-					ItemCompleted: &conduitv1.ItemCompletedEvent{Item: item},
+				Payload: &conduitv2.SessionEvent_ItemCompleted{
+					ItemCompleted: &conduitv2.ItemCompletedEvent{Item: item},
 				},
 			})
 		}
@@ -484,11 +594,11 @@ func (a *Adapter) FetchOlderHistory(ctx context.Context, sessionID, beforeCursor
 	return &adapter.HistoryPage{HasMore: false, NextCursor: "off:0"}, nil
 }
 
-func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessionRequest) (*conduitv1.Session, error) {
+func (a *Adapter) CreateSession(ctx context.Context, req *conduitv2.CreateSessionRequest) (*conduitv2.Session, error) {
 	if !a.isOnline() {
 		return nil, errors.New("codex app-server 未运行，无法新建会话")
 	}
-	model := req.ModelName
+	model := ""
 	effort := a.tomlCfg.Effort
 	if req.ModelOverride != nil && req.ModelOverride.ModelId != "" {
 		model = req.ModelOverride.ModelId
@@ -524,22 +634,21 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 	for _, sv := range req.SettingOverrides {
 		activeSettings = upsertSetting(activeSettings, hydrateCodexSettingValue(sv.Key, sv.Value))
 	}
-	sess := &conduitv1.Session{
+	sess := &conduitv2.Session{
 		SessionId:      sid,
 		AgentId:        AgentID,
 		NativeId:       tid,
-		Origin:         conduitv1.SessionOrigin_SESSION_ORIGIN_MANAGED,
+		Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_MANAGED,
+		Kind:           conduitv2.SessionKind_SESSION_KIND_USER,
 		Title:          firstNonEmpty(req.Title, "Codex "+time.Now().Format("15:04:05")),
-		WorkspaceRoot:  req.WorkspaceRoot,
-		Status:         conduitv1.SessionStatus_SESSION_STATUS_IDLE,
-		ModelName:      model,
-		ActiveModel:    &conduitv1.ModelSelection{ModelId: model, ReasoningEffort: effort, DisplayLabel: formatModelLabel(model, effort)},
+		Project:        buildCodexProjectRef(req.WorkspaceRoot),
+		Activity:       &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_IDLE},
+		ActiveModel:    &conduitv2.ModelSelection{ModelId: model, ReasoningEffort: effort, DisplayLabel: formatModelLabel(model, effort)},
 		ActiveSettings: activeSettings,
 		Capabilities:   onlineCapabilities(),
 		CreatedAtMs:    now,
 		UpdatedAtMs:    now,
 		Tags:           []string{"codex"},
-		MetadataJson:   `{"session_category":"user"}`,
 	}
 	a.mu.Lock()
 	a.sessions[sid] = sess
@@ -549,7 +658,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 		_ = a.sink.UpsertSession(sess)
 	}
 	if req.InitialPrompt != "" {
-		_, _ = a.SendTurn(ctx, sid, &conduitv1.SendTurnRequest{
+		_, _ = a.SendTurn(ctx, sid, &conduitv2.SendTurnRequest{
 			SessionId:        sid,
 			Prompt:           req.InitialPrompt,
 			ModelOverride:    req.ModelOverride,
@@ -559,7 +668,7 @@ func (a *Adapter) CreateSession(ctx context.Context, req *conduitv1.CreateSessio
 	return sess, nil
 }
 
-func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1.SendTurnRequest) (string, error) {
+func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv2.SendTurnRequest) (string, error) {
 	if !a.isOnline() {
 		return "", errors.New("codex app-server 未运行")
 	}
@@ -573,10 +682,10 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 	// Ensure thread is resumed before starting a turn.
 	_ = a.rpc.Call(ctx, "thread/resume", map[string]any{"threadId": sess.NativeId}, nil)
 
-	model := sess.ModelName
+	model := ""
 	effort := ""
 	if sess.ActiveModel != nil {
-		model = firstNonEmpty(sess.ActiveModel.ModelId, model)
+		model = sess.ActiveModel.ModelId
 		effort = sess.ActiveModel.ReasoningEffort
 	}
 	if req.ModelOverride != nil && req.ModelOverride.ModelId != "" {
@@ -591,33 +700,34 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 	sandbox := getSettingValue(settings, "permission.sandbox", "workspace-write")
 
 	prompt := strings.TrimSpace(req.Prompt)
-	if prompt == "" && len(req.AttachmentBlobIds) > 0 {
-		prompt = "请查看我上传的附件"
-	}
-
 	var inputs []map[string]any
+	var attachments []*conduitv2.AttachmentRef
 	var fileRefs []string
 	if a.sink != nil && len(req.AttachmentBlobIds) > 0 {
 		for _, blobID := range req.AttachmentBlobIds {
-			fp, fname, mime, err := a.sink.ResolveBlobFile(blobID)
-			if err != nil || fp == "" {
+			ref, err := a.sink.ResolveAttachmentRef(blobID)
+			if err != nil || ref == nil || ref.FilePath == "" {
 				continue
 			}
-			if strings.HasPrefix(strings.ToLower(mime), "image/") {
+			attachments = append(attachments, ref)
+			if ref.IsImage {
 				inputs = append(inputs, map[string]any{
 					"type": "localImage",
-					"path": fp,
+					"path": ref.FilePath,
 				})
 			} else {
-				fileRefs = append(fileRefs, fmt.Sprintf("- %s (%s): %s", fname, mime, fp))
+				fileRefs = append(fileRefs, fmt.Sprintf("- %s (%s): %s", ref.Filename, ref.MimeType, ref.FilePath))
 			}
 		}
 	}
-	effectivePrompt := prompt
-	if len(fileRefs) > 0 {
-		effectivePrompt = strings.TrimSpace(effectivePrompt) + "\n\n[用户上传的本地附件]\n" + strings.Join(fileRefs, "\n")
+	rpcPrompt := prompt
+	if rpcPrompt == "" && len(attachments) > 0 {
+		rpcPrompt = "Please inspect the attached files."
 	}
-	inputs = append([]map[string]any{{"type": "text", "text": effectivePrompt}}, inputs...)
+	if len(fileRefs) > 0 {
+		rpcPrompt = strings.TrimSpace(rpcPrompt) + "\n\nAttached local files:\n" + strings.Join(fileRefs, "\n")
+	}
+	inputs = append([]map[string]any{{"type": "text", "text": rpcPrompt}}, inputs...)
 
 	params := map[string]any{
 		"threadId":       sess.NativeId,
@@ -646,37 +756,41 @@ func (a *Adapter) SendTurn(ctx context.Context, sessionID string, req *conduitv1
 	now := time.Now().UnixMilli()
 	a.mu.Lock()
 	a.activeTurns[sessionID] = turnID
-	sess.Status = conduitv1.SessionStatus_SESSION_STATUS_RUNNING
+	if sess.Activity == nil {
+		sess.Activity = &conduitv2.ActivityState{}
+	}
+	sess.Activity.Status = conduitv2.SessionStatus_SESSION_STATUS_RUNNING
+	sess.Activity.StartedAtMs = now
 	sess.ActiveSettings = settings
 	if model != "" {
-		sess.ModelName = model
-		sess.ActiveModel = &conduitv1.ModelSelection{ModelId: model, ReasoningEffort: effort, DisplayLabel: formatModelLabel(model, effort)}
+		sess.ActiveModel = &conduitv2.ModelSelection{ModelId: model, ReasoningEffort: effort, DisplayLabel: formatModelLabel(model, effort)}
 	}
 	a.mu.Unlock()
 
 	if a.sink != nil {
 		userItemID := "codex-user-" + uuid.NewString()[:8]
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
-			SchemaVersion: 1,
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
+			SchemaVersion: 2,
 			SessionId:     sessionID,
 			TsMs:          now,
 			TurnId:        turnID,
 			ItemId:        userItemID,
-			Payload: &conduitv1.SessionEvent_ItemCompleted{
-				ItemCompleted: &conduitv1.ItemCompletedEvent{
-					Item: &conduitv1.Item{
+			Payload: &conduitv2.SessionEvent_ItemCompleted{
+				ItemCompleted: &conduitv2.ItemCompletedEvent{
+					Item: &conduitv2.Item{
 						ItemId:      userItemID,
 						TurnId:      turnID,
-						Kind:        conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE,
-						Status:      conduitv1.ItemStatus_ITEM_STATUS_COMPLETED,
-						Text:        effectivePrompt,
+						Kind:        conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE,
+						Status:      conduitv2.ItemStatus_ITEM_STATUS_COMPLETED,
+						Text:        prompt,
+						Attachments: attachments,
 						StartedAtMs: now,
 						UpdatedAtMs: now,
 					},
 				},
 			},
 		})
-		_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "codex turn started")
+		_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "codex turn started")
 	}
 	return turnID, nil
 }
@@ -704,15 +818,18 @@ func (a *Adapter) CancelTurn(ctx context.Context, sessionID, turnID, reason stri
 	}
 	a.mu.Lock()
 	delete(a.activeTurns, sessionID)
-	sess.Status = conduitv1.SessionStatus_SESSION_STATUS_CANCELLED
+	if sess.Activity == nil {
+		sess.Activity = &conduitv2.ActivityState{}
+	}
+	sess.Activity.Status = conduitv2.SessionStatus_SESSION_STATUS_CANCELLED
 	a.mu.Unlock()
 	if a.sink != nil {
-		_ = a.sink.UpdateSessionStatus(sessionID, conduitv1.SessionStatus_SESSION_STATUS_CANCELLED, "interrupted via turn/interrupt")
+		_ = a.sink.UpdateSessionStatus(sessionID, conduitv2.SessionStatus_SESSION_STATUS_CANCELLED, "interrupted via turn/interrupt")
 	}
 	return true, "已发送 turn/interrupt 中断执行", nil
 }
 
-func (a *Adapter) OnApprovalResolved(ctx context.Context, approval *conduitv1.Approval) error {
+func (a *Adapter) OnApprovalResolved(ctx context.Context, approval *conduitv2.Approval) error {
 	a.mu.Lock()
 	req, ok := a.pendingApprovals[approval.ApprovalId]
 	delete(a.pendingApprovals, approval.ApprovalId)
@@ -732,7 +849,7 @@ func (a *Adapter) InvokeExtension(ctx context.Context, sessionID, namespace, met
 
 // --- SessionManager ---
 
-func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch adapter.SessionUpdatePatch) (*conduitv1.Session, error) {
+func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch adapter.SessionUpdatePatch) (*conduitv2.Session, error) {
 	a.mu.Lock()
 	sess, ok := a.sessions[sessionID]
 	a.mu.Unlock()
@@ -767,7 +884,7 @@ func (a *Adapter) UpdateSession(ctx context.Context, sessionID string, patch ada
 		sess.Archived = *patch.Archived
 	}
 	sess.UpdatedAtMs = time.Now().UnixMilli()
-	cloned := proto.Clone(sess).(*conduitv1.Session)
+	cloned := proto.Clone(sess).(*conduitv2.Session)
 	a.mu.Unlock()
 	return cloned, nil
 }
@@ -798,41 +915,41 @@ func (a *Adapter) DeleteSession(ctx context.Context, sessionID string, localOnly
 
 // --- ControlCatalogProvider, SessionConfigUpdater, SlashCommandExecutor ---
 
-func codexSettingsDescriptors(scope conduitv1.ControlScope) []*conduitv1.SettingDescriptor {
-	return []*conduitv1.SettingDescriptor{
+func codexSettingsDescriptors(scope conduitv2.ControlScope) []*conduitv2.SettingDescriptor {
+	return []*conduitv2.SettingDescriptor{
 		{
 			Key:          "permission.approval",
 			Label:        "审批策略",
 			Description:  "控制 Codex 执行命令与写文件时是否询问确认",
-			Category:     conduitv1.SettingCategory_SETTING_CATEGORY_PERMISSION,
+			Category:     conduitv2.SettingCategory_SETTING_CATEGORY_PERMISSION,
 			Scope:        scope,
 			DefaultValue: "on-request",
-			Icon:         conduitv1.SettingIcon_SETTING_ICON_SHIELD,
-			Options: []*conduitv1.SettingOption{
-				{Value: "on-request", Label: "按需审批", Description: "敏感操作请求确认", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv1.SettingIcon_SETTING_ICON_SHIELD},
-				{Value: "never", Label: "永不询问", Description: "自动放行全部操作（高危）", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_HIGH, RequiresConfirmation: true, Icon: conduitv1.SettingIcon_SETTING_ICON_WARNING},
+			Icon:         conduitv2.SettingIcon_SETTING_ICON_SHIELD,
+			Options: []*conduitv2.SettingOption{
+				{Value: "on-request", Label: "按需审批", Description: "敏感操作请求确认", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv2.SettingIcon_SETTING_ICON_SHIELD},
+				{Value: "never", Label: "永不询问", Description: "自动放行全部操作（高危）", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_HIGH, RequiresConfirmation: true, Icon: conduitv2.SettingIcon_SETTING_ICON_WARNING},
 			},
 		},
 		{
 			Key:          "permission.sandbox",
 			Label:        "沙箱隔离",
 			Description:  "限制 Codex 文件写入与系统访问范围",
-			Category:     conduitv1.SettingCategory_SETTING_CATEGORY_SANDBOX,
+			Category:     conduitv2.SettingCategory_SETTING_CATEGORY_SANDBOX,
 			Scope:        scope,
 			DefaultValue: "workspace-write",
-			Icon:         conduitv1.SettingIcon_SETTING_ICON_LOCK,
-			Options: []*conduitv1.SettingOption{
-				{Value: "read-only", Label: "只读沙箱", Description: "禁止修改工作区文件", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv1.SettingIcon_SETTING_ICON_LOCK},
-				{Value: "workspace-write", Label: "工作区写入", Description: "仅允许写入当前工作区", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv1.SettingIcon_SETTING_ICON_LOCK},
-				{Value: "danger-full-access", Label: "完全系统访问", Description: "解除全部沙箱限制（极高危）", RiskLevel: conduitv1.RiskLevel_RISK_LEVEL_CRITICAL, RequiresConfirmation: true, Icon: conduitv1.SettingIcon_SETTING_ICON_WARNING},
+			Icon:         conduitv2.SettingIcon_SETTING_ICON_LOCK,
+			Options: []*conduitv2.SettingOption{
+				{Value: "read-only", Label: "只读沙箱", Description: "禁止修改工作区文件", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv2.SettingIcon_SETTING_ICON_LOCK},
+				{Value: "workspace-write", Label: "工作区写入", Description: "仅允许写入当前工作区", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_LOW, Icon: conduitv2.SettingIcon_SETTING_ICON_LOCK},
+				{Value: "danger-full-access", Label: "完全系统访问", Description: "解除全部沙箱限制（极高危）", RiskLevel: conduitv2.RiskLevel_RISK_LEVEL_CRITICAL, RequiresConfirmation: true, Icon: conduitv2.SettingIcon_SETTING_ICON_WARNING},
 			},
 		},
 	}
 }
 
-func hydrateCodexSettingValue(key, val string) *conduitv1.SettingValue {
-	sv := &conduitv1.SettingValue{Key: key, Value: val, DisplayLabel: val}
-	for _, desc := range codexSettingsDescriptors(conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE) {
+func hydrateCodexSettingValue(key, val string) *conduitv2.SettingValue {
+	sv := &conduitv2.SettingValue{Key: key, Value: val, DisplayLabel: val}
+	for _, desc := range codexSettingsDescriptors(conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE) {
 		if desc.Key == key {
 			for _, opt := range desc.Options {
 				if opt.Value == val {
@@ -846,17 +963,17 @@ func hydrateCodexSettingValue(key, val string) *conduitv1.SettingValue {
 	return sv
 }
 
-func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetControlCatalogRequest) (*conduitv1.ControlCatalog, error) {
+func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv2.GetControlCatalogRequest) (*conduitv2.ControlCatalog, error) {
 	online := a.isOnline()
-	scope := conduitv1.ControlScope_CONTROL_SCOPE_READ_ONLY
-	slashScope := conduitv1.ControlScope_CONTROL_SCOPE_UNSUPPORTED
+	scope := conduitv2.ControlScope_CONTROL_SCOPE_READ_ONLY
+	slashScope := conduitv2.ControlScope_CONTROL_SCOPE_UNSUPPORTED
 	if online {
-		scope = conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE
-		slashScope = conduitv1.ControlScope_CONTROL_SCOPE_SESSION_LIVE
+		scope = conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE
+		slashScope = conduitv2.ControlScope_CONTROL_SCOPE_SESSION_LIVE
 	}
 
 	// 1. Models (model/list -> models_cache.json -> config.toml custom model)
-	var models []*conduitv1.ModelDescriptor
+	var models []*conduitv2.ModelDescriptor
 	if online {
 		var mOut struct {
 			Data []struct {
@@ -879,17 +996,17 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 				if mid == "" {
 					continue
 				}
-				var effs []*conduitv1.ReasoningEffortOption
+				var effs []*conduitv2.ReasoningEffortOption
 				for _, e := range m.SupportedEfforts {
 					if e.ReasoningEffort != "" {
-						effs = append(effs, &conduitv1.ReasoningEffortOption{
+						effs = append(effs, &conduitv2.ReasoningEffortOption{
 							Id:          e.ReasoningEffort,
 							Label:       strings.ToUpper(e.ReasoningEffort[:1]) + e.ReasoningEffort[1:],
 							Description: e.Description,
 						})
 					}
 				}
-				models = append(models, &conduitv1.ModelDescriptor{
+				models = append(models, &conduitv2.ModelDescriptor{
 					ModelId:                mid,
 					DisplayName:            firstNonEmpty(m.DisplayName, mid),
 					Description:            m.Description,
@@ -914,14 +1031,14 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 			}
 		}
 		if !found {
-			models = append([]*conduitv1.ModelDescriptor{{
+			models = append([]*conduitv2.ModelDescriptor{{
 				ModelId:                a.tomlCfg.Model,
 				DisplayName:            a.tomlCfg.Model,
 				Description:            "config.toml custom model",
 				IsDefault:              true,
 				Available:              true,
 				DefaultReasoningEffort: a.tomlCfg.Effort,
-				ReasoningEfforts: []*conduitv1.ReasoningEffortOption{
+				ReasoningEfforts: []*conduitv2.ReasoningEffortOption{
 					{Id: "low", Label: "Low"},
 					{Id: "medium", Label: "Medium"},
 					{Id: "high", Label: "High"},
@@ -931,7 +1048,7 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 	}
 
 	// 2. Slash commands (skills/list + native Codex CONTROL_ACTION commands)
-	var slashCmds []*conduitv1.SlashCommand
+	var slashCmds []*conduitv2.SlashCommand
 	if online {
 		var sOut struct {
 			Data []struct {
@@ -949,13 +1066,13 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 					if sk.Name == "" {
 						continue
 					}
-					slashCmds = append(slashCmds, &conduitv1.SlashCommand{
+					slashCmds = append(slashCmds, &conduitv2.SlashCommand{
 						Name:          sk.Name,
 						Description:   sk.Description,
 						UsageHint:     "/" + sk.Name,
-						ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
-						Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
-						Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_USER_SKILL,
+						ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_PROMPT_PREFIX,
+						Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
+						Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_USER_SKILL,
 						Available:     sk.Enabled,
 					})
 				}
@@ -964,28 +1081,28 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 		cancel()
 	}
 	slashCmds = append(slashCmds,
-		&conduitv1.SlashCommand{
+		&conduitv2.SlashCommand{
 			Name: "compact", Description: "压缩当前 Codex 上下文", UsageHint: "/compact",
-			ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
-			Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
-			Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN, Available: online,
+			ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
+			Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
+			Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN, Available: online,
 		},
-		&conduitv1.SlashCommand{
+		&conduitv2.SlashCommand{
 			Name: "fork", Description: "从当前位置分叉出新的分支对话", UsageHint: "/fork",
-			ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
-			Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
-			Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN, Available: online,
+			ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
+			Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND,
+			Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN, Available: online,
 		},
-		&conduitv1.SlashCommand{
+		&conduitv2.SlashCommand{
 			Name: "review", Description: "启动 Codex 代码审阅模式", UsageHint: "/review [范围]",
-			ExecutionMode: conduitv1.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
-			Behavior:      conduitv1.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
-			Source:        conduitv1.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN, Available: online,
+			ExecutionMode: conduitv2.SlashCommandExecutionMode_SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION,
+			Behavior:      conduitv2.SlashCommandBehavior_SLASH_COMMAND_BEHAVIOR_FILL_COMPOSER,
+			Source:        conduitv2.SlashCommandSource_SLASH_COMMAND_SOURCE_AGENT_BUILTIN, Available: online,
 		},
 	)
 
 	// 3. Context usage & 5h/7d rate limits (official -> local telemetry fallback)
-	var ctxUsage *conduitv1.ContextUsageSnapshot
+	var ctxUsage *conduitv2.ContextUsageSnapshot
 	if req.GetSessionId() != "" {
 		a.mu.Lock()
 		ctxUsage = a.contextUsage[req.GetSessionId()]
@@ -1013,16 +1130,16 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 		}
 		cancel()
 	}
-	var quotaWindows []*conduitv1.QuotaWindow
+	var quotaWindows []*conduitv2.QuotaWindow
 	if officialRL != nil && (officialRL.Primary != nil || officialRL.Secondary != nil) {
 		for _, w := range a.usageCache.ComputeQuotaWindows(a.codexHome, officialRL, time.Now()) {
-			if w.GetHasOfficialQuota() && w.GetSource() == conduitv1.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA {
+			if w.GetHasOfficialQuota() && w.GetSource() == conduitv2.QuotaSource_QUOTA_SOURCE_OFFICIAL_QUOTA {
 				quotaWindows = append(quotaWindows, w)
 			}
 		}
 	}
 
-	cat := &conduitv1.ControlCatalog{
+	cat := &conduitv2.ControlCatalog{
 		AgentId:           AgentID,
 		SessionId:         req.GetSessionId(),
 		ModelScope:        scope,
@@ -1039,7 +1156,7 @@ func (a *Adapter) GetControlCatalog(ctx context.Context, req *conduitv1.GetContr
 	return cat, nil
 }
 
-func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.UpdateSessionConfigRequest) (*conduitv1.UpdateSessionConfigResponse, error) {
+func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv2.UpdateSessionConfigRequest) (*conduitv2.UpdateSessionConfigResponse, error) {
 	a.mu.Lock()
 	sess, ok := a.sessions[req.SessionId]
 	if !ok {
@@ -1047,8 +1164,7 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 		return nil, fmt.Errorf("codex session %q not found", req.SessionId)
 	}
 	if req.Model != nil && req.Model.ModelId != "" {
-		sess.ModelName = req.Model.ModelId
-		sess.ActiveModel = &conduitv1.ModelSelection{
+		sess.ActiveModel = &conduitv2.ModelSelection{
 			ModelId:         req.Model.ModelId,
 			ReasoningEffort: req.Model.ReasoningEffort,
 			DisplayLabel:    formatModelLabel(req.Model.ModelId, req.Model.ReasoningEffort),
@@ -1059,10 +1175,10 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 	}
 	rev := fmt.Sprintf("codex-rev-%d", time.Now().UnixNano())
 	sess.ControlRevision = rev
-	cloned := proto.Clone(sess).(*conduitv1.Session)
+	cloned := proto.Clone(sess).(*conduitv2.Session)
 	a.mu.Unlock()
 
-	return &conduitv1.UpdateSessionConfigResponse{
+	return &conduitv2.UpdateSessionConfigResponse{
 		Session:         cloned,
 		ActiveModel:     cloned.ActiveModel,
 		ActiveSettings:  cloned.ActiveSettings,
@@ -1071,7 +1187,7 @@ func (a *Adapter) UpdateSessionConfig(ctx context.Context, req *conduitv1.Update
 	}, nil
 }
 
-func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.ExecuteSlashCommandRequest) (*conduitv1.ExecuteSlashCommandResponse, error) {
+func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv2.ExecuteSlashCommandRequest) (*conduitv2.ExecuteSlashCommandResponse, error) {
 	if !a.isOnline() {
 		return nil, errors.New("codex app-server 未运行")
 	}
@@ -1088,7 +1204,7 @@ func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.Execut
 		if err := a.rpc.Call(ctx, "thread/compact/start", map[string]any{"threadId": sess.NativeId}, nil); err != nil {
 			return nil, err
 		}
-		return &conduitv1.ExecuteSlashCommandResponse{Accepted: true, Message: "已启动上下文压缩"}, nil
+		return &conduitv2.ExecuteSlashCommandResponse{Accepted: true, Message: "已启动上下文压缩"}, nil
 
 	case "fork":
 		var out struct {
@@ -1104,30 +1220,32 @@ func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.Execut
 		newTID := firstNonEmpty(out.Thread.ID, out.ThreadID, uuid.NewString())
 		now := time.Now().UnixMilli()
 		newSID := CanonicalSessionID(newTID)
-		branch := &conduitv1.Session{
-			SessionId:       newSID,
-			AgentId:         AgentID,
-			NativeId:        newTID,
-			Origin:          conduitv1.SessionOrigin_SESSION_ORIGIN_MANAGED,
-			Title:           firstNonEmpty(out.Thread.Title, "Fork of "+sess.Title),
-			WorkspaceRoot:   sess.WorkspaceRoot,
-			ParentSessionId: sess.SessionId,
-			RootSessionId:   sess.SessionId,
-			Status:          conduitv1.SessionStatus_SESSION_STATUS_IDLE,
-			ModelName:       sess.ModelName,
-			ActiveModel:     sess.ActiveModel,
-			ActiveSettings:  sess.ActiveSettings,
-			Capabilities:    onlineCapabilities(),
-			CreatedAtMs:     now,
-			UpdatedAtMs:     now,
-			Tags:            []string{"codex"},
-			MetadataJson:    fmt.Sprintf(`{"session_category":"user","child_kind":"branch","parent_title":%s}`, strconv.Quote(sess.Title)),
+		branch := &conduitv2.Session{
+			SessionId:      newSID,
+			AgentId:        AgentID,
+			NativeId:       newTID,
+			Origin:         conduitv2.SessionOrigin_SESSION_ORIGIN_MANAGED,
+			Kind:           conduitv2.SessionKind_SESSION_KIND_BRANCH,
+			Title:          firstNonEmpty(out.Thread.Title, "Fork of "+sess.Title),
+			Project:        sess.Project,
+			Activity:       &conduitv2.ActivityState{Status: conduitv2.SessionStatus_SESSION_STATUS_IDLE},
+			ActiveModel:    sess.ActiveModel,
+			ActiveSettings: sess.ActiveSettings,
+			Capabilities:   onlineCapabilities(),
+			Collaboration: &conduitv2.CollaborationSummary{
+				ParentSessionId: sess.SessionId,
+				RootSessionId:   sess.SessionId,
+				ParentTitle:     sess.Title,
+			},
+			CreatedAtMs: now,
+			UpdatedAtMs: now,
+			Tags:        []string{"codex"},
 		}
 		a.mu.Lock()
 		a.sessions[newSID] = branch
 		a.hydrated[newSID] = true
 		a.mu.Unlock()
-		return &conduitv1.ExecuteSlashCommandResponse{
+		return &conduitv2.ExecuteSlashCommandResponse{
 			Accepted:       true,
 			Message:        "已创建分支对话",
 			CreatedSession: branch,
@@ -1141,18 +1259,18 @@ func (a *Adapter) ExecuteSlashCommand(ctx context.Context, req *conduitv1.Execut
 		if err := a.rpc.Call(ctx, "review/start", params, nil); err != nil {
 			return nil, err
 		}
-		return &conduitv1.ExecuteSlashCommandResponse{Accepted: true, Message: "已启动代码审阅"}, nil
+		return &conduitv2.ExecuteSlashCommandResponse{Accepted: true, Message: "已启动代码审阅"}, nil
 
 	default:
 		prompt := "/" + cmdName
 		if strings.TrimSpace(req.Arguments) != "" {
 			prompt += " " + strings.TrimSpace(req.Arguments)
 		}
-		tid, err := a.SendTurn(ctx, req.SessionId, &conduitv1.SendTurnRequest{SessionId: req.SessionId, Prompt: prompt})
+		tid, err := a.SendTurn(ctx, req.SessionId, &conduitv2.SendTurnRequest{SessionId: req.SessionId, Prompt: prompt})
 		if err != nil {
 			return nil, err
 		}
-		return &conduitv1.ExecuteSlashCommandResponse{Accepted: true, Message: "已发送 /" + cmdName, TurnId: tid}, nil
+		return &conduitv2.ExecuteSlashCommandResponse{Accepted: true, Message: "已发送 /" + cmdName, TurnId: tid}, nil
 	}
 }
 
@@ -1181,10 +1299,10 @@ func (a *Adapter) handleNotification(method string, params json.RawMessage) {
 		if itemID == "" {
 			itemID = "codex-md-" + turnID
 		}
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 			SchemaVersion: 1, SessionId: sid, TsMs: now, TurnId: turnID, ItemId: itemID,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{ItemId: itemID, Kind: conduitv1.ItemKind_ITEM_KIND_MARKDOWN, TextDelta: delta},
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{ItemId: itemID, Kind: conduitv2.ItemKind_ITEM_KIND_MARKDOWN, TextDelta: delta},
 			},
 		})
 
@@ -1193,10 +1311,10 @@ func (a *Adapter) handleNotification(method string, params json.RawMessage) {
 		if itemID == "" {
 			itemID = "codex-thk-" + turnID
 		}
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 			SchemaVersion: 1, SessionId: sid, TsMs: now, TurnId: turnID, ItemId: itemID,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{ItemId: itemID, Kind: conduitv1.ItemKind_ITEM_KIND_THINKING, TextDelta: delta},
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{ItemId: itemID, Kind: conduitv2.ItemKind_ITEM_KIND_THINKING, TextDelta: delta},
 			},
 		})
 
@@ -1205,10 +1323,10 @@ func (a *Adapter) handleNotification(method string, params json.RawMessage) {
 		if itemID == "" {
 			itemID = "codex-term-" + turnID
 		}
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 			SchemaVersion: 1, SessionId: sid, TsMs: now, TurnId: turnID, ItemId: itemID,
-			Payload: &conduitv1.SessionEvent_ItemDelta{
-				ItemDelta: &conduitv1.ItemDeltaEvent{ItemId: itemID, Kind: conduitv1.ItemKind_ITEM_KIND_TERMINAL_OUTPUT, TerminalChunk: delta},
+			Payload: &conduitv2.SessionEvent_ItemDelta{
+				ItemDelta: &conduitv2.ItemDeltaEvent{ItemId: itemID, Kind: conduitv2.ItemKind_ITEM_KIND_TERMINAL_OUTPUT, TerminalChunk: delta},
 			},
 		})
 
@@ -1226,10 +1344,10 @@ func (a *Adapter) handleNotification(method string, params json.RawMessage) {
 				now,
 			)
 			if it != nil {
-				_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+				_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 					SchemaVersion: 1, SessionId: sid, TsMs: now, TurnId: turnID, ItemId: it.ItemId,
-					Payload: &conduitv1.SessionEvent_ItemCompleted{
-						ItemCompleted: &conduitv1.ItemCompletedEvent{Item: it},
+					Payload: &conduitv2.SessionEvent_ItemCompleted{
+						ItemCompleted: &conduitv2.ItemCompletedEvent{Item: it},
 					},
 				})
 			}
@@ -1238,22 +1356,26 @@ func (a *Adapter) handleNotification(method string, params json.RawMessage) {
 	case "turn/completed":
 		statusStr := strFromMap(p, "status")
 		errMsg := strFromMap(p, "error")
-		nextStatus := conduitv1.SessionStatus_SESSION_STATUS_IDLE
+		nextStatus := conduitv2.SessionStatus_SESSION_STATUS_IDLE
 		if strings.EqualFold(statusStr, "interrupted") || strings.EqualFold(statusStr, "cancelled") {
-			nextStatus = conduitv1.SessionStatus_SESSION_STATUS_CANCELLED
+			nextStatus = conduitv2.SessionStatus_SESSION_STATUS_CANCELLED
 		} else if errMsg != "" {
-			nextStatus = conduitv1.SessionStatus_SESSION_STATUS_ERROR
+			nextStatus = conduitv2.SessionStatus_SESSION_STATUS_ERROR
 		}
 		a.mu.Lock()
 		delete(a.activeTurns, sid)
 		if s, ok := a.sessions[sid]; ok {
-			s.Status = nextStatus
+			if s.Activity == nil {
+				s.Activity = &conduitv2.ActivityState{}
+			}
+			s.Activity.Status = nextStatus
+			s.Activity.StartedAtMs = 0
 		}
 		a.mu.Unlock()
-		_, _ = a.sink.PublishEvent(&conduitv1.SessionEvent{
+		_, _ = a.sink.PublishEvent(&conduitv2.SessionEvent{
 			SchemaVersion: 1, SessionId: sid, TsMs: now, TurnId: turnID,
-			Payload: &conduitv1.SessionEvent_TurnCompleted{
-				TurnCompleted: &conduitv1.TurnCompletedEvent{
+			Payload: &conduitv2.SessionEvent_TurnCompleted{
+				TurnCompleted: &conduitv2.TurnCompletedEvent{
 					TurnId:            turnID,
 					TerminationReason: firstNonEmpty(statusStr, "completed"),
 					ErrorMessage:      errMsg,
@@ -1284,7 +1406,7 @@ func (a *Adapter) handleNotification(method string, params json.RawMessage) {
 				pct = 100
 			}
 			a.mu.Lock()
-			a.contextUsage[sid] = &conduitv1.ContextUsageSnapshot{
+			a.contextUsage[sid] = &conduitv2.ContextUsageSnapshot{
 				ContextWindowTokens: win,
 				UsedTokens:          used,
 				RemainingTokens:     rem,
@@ -1312,24 +1434,24 @@ func (a *Adapter) handleServerRequest(id json.RawMessage, method string, params 
 	threadID := strFromMap(p, "threadId", "thread_id")
 	sid := CanonicalSessionID(threadID)
 
-	var kind conduitv1.ApprovalKind
-	var risk conduitv1.RiskLevel
+	var kind conduitv2.ApprovalKind
+	var risk conduitv2.RiskLevel
 	title := "Codex Approval"
 	cmdLine := strFromMap(p, "command", "commandLine")
 	filePath := strFromMap(p, "path", "filePath")
 
 	switch method {
 	case "item/commandExecution/requestApproval":
-		kind = conduitv1.ApprovalKind_APPROVAL_KIND_SHELL_EXEC
-		risk = conduitv1.RiskLevel_RISK_LEVEL_HIGH
+		kind = conduitv2.ApprovalKind_APPROVAL_KIND_SHELL_EXEC
+		risk = conduitv2.RiskLevel_RISK_LEVEL_HIGH
 		title = "Codex 请求执行命令"
 	case "item/fileChange/requestApproval":
-		kind = conduitv1.ApprovalKind_APPROVAL_KIND_FILE_WRITE
-		risk = conduitv1.RiskLevel_RISK_LEVEL_MEDIUM
+		kind = conduitv2.ApprovalKind_APPROVAL_KIND_FILE_WRITE
+		risk = conduitv2.RiskLevel_RISK_LEVEL_MEDIUM
 		title = "Codex 请求修改文件"
 	case "item/permissions/requestApproval":
-		kind = conduitv1.ApprovalKind_APPROVAL_KIND_GENERIC_TOOL
-		risk = conduitv1.RiskLevel_RISK_LEVEL_HIGH
+		kind = conduitv2.ApprovalKind_APPROVAL_KIND_GENERIC_TOOL
+		risk = conduitv2.RiskLevel_RISK_LEVEL_HIGH
 		title = "Codex 请求额外权限"
 	default:
 		_ = a.rpc.Respond(id, map[string]string{"decision": "decline"}, nil)
@@ -1338,7 +1460,7 @@ func (a *Adapter) handleServerRequest(id json.RawMessage, method string, params 
 
 	apprID := "codex-appr-" + uuid.NewString()[:8]
 	now := time.Now().UnixMilli()
-	ch := make(chan *conduitv1.Approval, 1)
+	ch := make(chan *conduitv2.Approval, 1)
 	a.mu.Lock()
 	a.pendingApprovals[apprID] = &pendingApprovalReq{rpcID: id, ch: ch}
 	a.mu.Unlock()
@@ -1348,7 +1470,7 @@ func (a *Adapter) handleServerRequest(id json.RawMessage, method string, params 
 		a.mu.Unlock()
 	}()
 
-	appr := &conduitv1.Approval{
+	appr := &conduitv2.Approval{
 		ApprovalId:  apprID,
 		SessionId:   sid,
 		TurnId:      strFromMap(p, "turnId", "turn_id"),
@@ -1361,12 +1483,12 @@ func (a *Adapter) handleServerRequest(id json.RawMessage, method string, params 
 		CommandLine: cmdLine,
 		FilePath:    filePath,
 		DetailJson:  string(params),
-		AllowedActions: []conduitv1.ApprovalAction{
-			conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
-			conduitv1.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION,
-			conduitv1.ApprovalAction_APPROVAL_ACTION_REJECT,
+		AllowedActions: []conduitv2.ApprovalAction{
+			conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_ONCE,
+			conduitv2.ApprovalAction_APPROVAL_ACTION_APPROVE_SESSION,
+			conduitv2.ApprovalAction_APPROVAL_ACTION_REJECT,
 		},
-		State:       conduitv1.ApprovalState_APPROVAL_STATE_PENDING,
+		State:       conduitv2.ApprovalState_APPROVAL_STATE_PENDING,
 		Version:     1,
 		CreatedAtMs: now,
 		ExpiresAtMs: now + a.cfg.ApprovalTimeout.Milliseconds(),
@@ -1375,7 +1497,7 @@ func (a *Adapter) handleServerRequest(id json.RawMessage, method string, params 
 		_ = a.rpc.Respond(id, map[string]string{"decision": "decline"}, nil)
 		return
 	}
-	_ = a.sink.UpdateSessionStatus(sid, conduitv1.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "waiting for codex approval")
+	_ = a.sink.UpdateSessionStatus(sid, conduitv2.SessionStatus_SESSION_STATUS_WAITING_APPROVAL, "waiting for codex approval")
 
 	timer := time.NewTimer(a.cfg.ApprovalTimeout)
 	defer timer.Stop()
@@ -1388,18 +1510,18 @@ func (a *Adapter) handleServerRequest(id json.RawMessage, method string, params 
 
 	select {
 	case resolved := <-ch:
-		_ = a.sink.UpdateSessionStatus(sid, conduitv1.SessionStatus_SESSION_STATUS_RUNNING, "codex approval resolved")
+		_ = a.sink.UpdateSessionStatus(sid, conduitv2.SessionStatus_SESSION_STATUS_RUNNING, "codex approval resolved")
 		decision := "decline"
-		if resolved.State == conduitv1.ApprovalState_APPROVAL_STATE_APPROVED {
+		if resolved.State == conduitv2.ApprovalState_APPROVAL_STATE_APPROVED {
 			decision = "accept"
 		}
 		if rpc != nil {
 			_ = rpc.Respond(id, map[string]string{"decision": decision}, nil)
 		}
 	case <-rpcDone:
-		_, _ = a.sink.ExpireApproval(apprID, conduitv1.ApprovalState_APPROVAL_STATE_CANCELLED, "Codex app-server disconnected")
+		_, _ = a.sink.ExpireApproval(apprID, conduitv2.ApprovalState_APPROVAL_STATE_CANCELLED, "Codex app-server disconnected")
 	case <-timer.C:
-		_, _ = a.sink.ExpireApproval(apprID, conduitv1.ApprovalState_APPROVAL_STATE_TIMED_OUT, "Codex approval timed out")
+		_, _ = a.sink.ExpireApproval(apprID, conduitv2.ApprovalState_APPROVAL_STATE_TIMED_OUT, "Codex approval timed out")
 		if rpc != nil {
 			_ = rpc.Respond(id, map[string]string{"decision": "decline"}, nil)
 		}
@@ -1452,25 +1574,17 @@ func ClassifyCodexProject(cwd string) (projectID, projectName string) {
 	return "cwd:" + norm, name
 }
 
-func buildCodexMetadataJSON(cwd, childKind, parentTitle, readonlyHint string) string {
-	m := map[string]any{
-		"session_category": "user",
+func buildCodexProjectRef(cwd string) *conduitv2.ProjectRef {
+	cleanCwd := strings.TrimSpace(cwd)
+	pid, pname := ClassifyCodexProject(cleanCwd)
+	if cleanCwd == "" && pid == "" {
+		return nil
 	}
-	if pid, pname := ClassifyCodexProject(cwd); pid != "" {
-		m["project_id"] = pid
-		m["project_name"] = pname
+	return &conduitv2.ProjectRef{
+		ProjectId:     pid,
+		ProjectName:   pname,
+		WorkspaceRoot: cleanCwd,
 	}
-	if childKind != "" {
-		m["child_kind"] = childKind
-	}
-	if parentTitle != "" {
-		m["parent_title"] = parentTitle
-	}
-	if readonlyHint != "" {
-		m["readonly_hint"] = readonlyHint
-	}
-	raw, _ := json.Marshal(m)
-	return string(raw)
 }
 
 // CollectUsageRecords implements adapter.UsageStatsProvider using the cached rollout telemetry scanner.
@@ -1500,32 +1614,32 @@ func (a *Adapter) CollectUsageRecords(ctx context.Context, sinceMs int64) ([]ada
 
 // --- Helpers ---
 
-func mapCodexItemToL1(id, turnID, typ, text, cmd, output, diff, path string, tsMs int64) *conduitv1.Item {
+func mapCodexItemToL1(id, turnID, typ, text, cmd, output, diff, path string, tsMs int64) *conduitv2.Item {
 	if id == "" {
 		id = "codex-it-" + uuid.NewString()[:8]
 	}
 	switch strings.ToLower(typ) {
 	case "usermessage", "user_message":
-		return &conduitv1.Item{ItemId: id, TurnId: turnID, Kind: conduitv1.ItemKind_ITEM_KIND_USER_MESSAGE, Status: conduitv1.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
+		return &conduitv2.Item{ItemId: id, TurnId: turnID, Kind: conduitv2.ItemKind_ITEM_KIND_USER_MESSAGE, Status: conduitv2.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
 	case "agentmessage", "agent_message", "assistant":
-		return &conduitv1.Item{ItemId: id, TurnId: turnID, Kind: conduitv1.ItemKind_ITEM_KIND_MARKDOWN, Status: conduitv1.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
+		return &conduitv2.Item{ItemId: id, TurnId: turnID, Kind: conduitv2.ItemKind_ITEM_KIND_MARKDOWN, Status: conduitv2.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
 	case "reasoning", "thinking":
-		return &conduitv1.Item{ItemId: id, TurnId: turnID, Kind: conduitv1.ItemKind_ITEM_KIND_THINKING, Status: conduitv1.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
+		return &conduitv2.Item{ItemId: id, TurnId: turnID, Kind: conduitv2.ItemKind_ITEM_KIND_THINKING, Status: conduitv2.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
 	case "commandexecution", "command_execution":
-		return &conduitv1.Item{
-			ItemId: id, TurnId: turnID, Kind: conduitv1.ItemKind_ITEM_KIND_TERMINAL_OUTPUT, Status: conduitv1.ItemStatus_ITEM_STATUS_COMPLETED, StartedAtMs: tsMs, UpdatedAtMs: tsMs,
-			Terminal: &conduitv1.TerminalOutputData{CommandLine: cmd, ChunkText: output},
+		return &conduitv2.Item{
+			ItemId: id, TurnId: turnID, Kind: conduitv2.ItemKind_ITEM_KIND_TERMINAL_OUTPUT, Status: conduitv2.ItemStatus_ITEM_STATUS_COMPLETED, StartedAtMs: tsMs, UpdatedAtMs: tsMs,
+			Terminal: &conduitv2.TerminalOutputData{CommandLine: cmd, ChunkText: output},
 		}
 	case "filechange", "file_change":
-		return &conduitv1.Item{
-			ItemId: id, TurnId: turnID, Kind: conduitv1.ItemKind_ITEM_KIND_FILE_DIFF, Status: conduitv1.ItemStatus_ITEM_STATUS_COMPLETED, StartedAtMs: tsMs, UpdatedAtMs: tsMs,
-			FileDiff: &conduitv1.FileDiffData{FilePath: path, UnifiedDiff: diff, ChangeType: conduitv1.FileChangeType_FILE_CHANGE_TYPE_MODIFY},
+		return &conduitv2.Item{
+			ItemId: id, TurnId: turnID, Kind: conduitv2.ItemKind_ITEM_KIND_FILE_DIFF, Status: conduitv2.ItemStatus_ITEM_STATUS_COMPLETED, StartedAtMs: tsMs, UpdatedAtMs: tsMs,
+			FileDiff: &conduitv2.FileDiffData{FilePath: path, UnifiedDiff: diff, ChangeType: conduitv2.FileChangeType_FILE_CHANGE_TYPE_MODIFY},
 		}
 	default:
 		if text == "" {
 			return nil
 		}
-		return &conduitv1.Item{ItemId: id, TurnId: turnID, Kind: conduitv1.ItemKind_ITEM_KIND_MARKDOWN, Status: conduitv1.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
+		return &conduitv2.Item{ItemId: id, TurnId: turnID, Kind: conduitv2.ItemKind_ITEM_KIND_MARKDOWN, Status: conduitv2.ItemStatus_ITEM_STATUS_COMPLETED, Text: text, StartedAtMs: tsMs, UpdatedAtMs: tsMs}
 	}
 }
 
@@ -1561,11 +1675,11 @@ func formatModelLabel(model, effort string) string {
 	return fmt.Sprintf("%s · %s", model, strings.ToUpper(effort[:1])+effort[1:])
 }
 
-func upsertSetting(list []*conduitv1.SettingValue, sv *conduitv1.SettingValue) []*conduitv1.SettingValue {
+func upsertSetting(list []*conduitv2.SettingValue, sv *conduitv2.SettingValue) []*conduitv2.SettingValue {
 	if sv == nil || sv.Key == "" {
 		return list
 	}
-	cp := proto.Clone(sv).(*conduitv1.SettingValue)
+	cp := proto.Clone(sv).(*conduitv2.SettingValue)
 	for i, existing := range list {
 		if existing.Key == cp.Key {
 			list[i] = cp
@@ -1575,7 +1689,7 @@ func upsertSetting(list []*conduitv1.SettingValue, sv *conduitv1.SettingValue) [
 	return append(list, cp)
 }
 
-func getSettingValue(list []*conduitv1.SettingValue, key, fallback string) string {
+func getSettingValue(list []*conduitv2.SettingValue, key, fallback string) string {
 	for _, sv := range list {
 		if sv.Key == key && sv.Value != "" {
 			return sv.Value
