@@ -326,8 +326,12 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     final atts = widget.scope.composer.attachmentsFor(widget.sessionId);
     if (text.isEmpty && atts.isEmpty) return;
 
+    final originalRawText = widget.promptController.text;
+    final originalAtts = List<LocalPendingAttachment>.from(atts);
+
     setState(() => _submitting = true);
     final messenger = ScaffoldMessenger.of(context);
+    var clearedLocal = false;
     try {
       // Ensure all pending files are uploaded before submitting (awaiting any in-flight uploadFuture).
       for (final att in atts) {
@@ -351,6 +355,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
       // IntentLedger renders the ghost bubble while RPC completes.
       widget.promptController.clear();
       widget.scope.composer.clearLocal(widget.sessionId);
+      clearedLocal = true;
 
       final resp = await widget.scope.commands.submitToSession(
         sessionId: widget.sessionId,
@@ -392,7 +397,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
           }
         } else if (resp.disposition ==
             SubmitDisposition.SUBMIT_DISPOSITION_STEERED) {
-          showConduitSnackBar(messenger, '已向当前运行轮次插话');
+          showConduitSnackBar(messenger, '已直接发送至当前对话');
         } else if (resp.disposition ==
             SubmitDisposition.SUBMIT_DISPOSITION_INPUT_ANSWERED) {
           showConduitSnackBar(messenger, '已提交回复');
@@ -400,6 +405,22 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
       }
     } catch (e) {
       if (mounted) {
+        if (clearedLocal) {
+          if (widget.promptController.text.isEmpty &&
+              originalRawText.isNotEmpty) {
+            widget.promptController.value = TextEditingValue(
+              text: originalRawText,
+              selection: TextSelection.collapsed(offset: originalRawText.length),
+            );
+          }
+          if (originalAtts.isNotEmpty &&
+              widget.scope.composer
+                  .attachmentsFor(widget.sessionId)
+                  .isEmpty) {
+            widget.scope.composer
+                .addAttachments(widget.sessionId, originalAtts);
+          }
+        }
         final msg = e is ConduitRpcException ? e.message : '$e';
         showConduitSnackBar(messenger, '发送失败: $msg');
       }
@@ -517,9 +538,9 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                     Icons.bolt_rounded,
                     color: ConduitColors.emerald,
                   ),
-                  title: const Text('运行中插话 (Steer)'),
+                  title: const Text('运行中直接发送'),
                   subtitle: const Text(
-                    '不中断当前轮次，直接向正在执行的 Agent 补充指令',
+                    '不中断当前轮次，直接向正在执行的对话补充指令',
                     style: TextStyle(fontSize: 12),
                   ),
                   onTap: () => Navigator.of(ctx)
@@ -546,7 +567,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                   Icons.playlist_add_rounded,
                   color: ConduitColors.cyan,
                 ),
-                title: const Text('加入排队'),
+                title: const Text('暂存到待发队列'),
                 subtitle: const Text(
                   '固定排入待发队列，按顺序执行',
                   style: TextStyle(fontSize: 12),
@@ -597,10 +618,10 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
             mode: SubmitInputMode.SUBMIT_INPUT_MODE_STEER,
           );
           if (mounted) {
-            showConduitSnackBar(messenger, '已向当前运行轮次插话');
+            showConduitSnackBar(messenger, '已直接发送至当前对话');
           }
         },
-        errorPrefix: '插话失败',
+        errorPrefix: '直接发送失败',
       );
       return;
     }
@@ -961,6 +982,9 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         final isCancelling =
             row?.phase == SessionPhase.SESSION_PHASE_CANCELLING;
         final isUnknown = row?.phase == SessionPhase.SESSION_PHASE_UNKNOWN;
+        final queuePaused = queue?.paused ?? false;
+        final willDirectSteer =
+            !canSendNow && canSteer && queueItems.isEmpty && !queuePaused;
         final showStopBtn = canInterrupt && !hasContent && !isCancelling;
 
         // Quota exhaustion suggestion bar
@@ -1320,14 +1344,19 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                                         ? '正在等待你的回答，点击直接回复…'
                                         : (isUnknown
                                             ? '桌面端未连接，消息将自动排队…'
-                                            : '输入指令，或输入 / 查看命令...')),
+                                            : (willDirectSteer
+                                                ? '对话运行中，点击直接补充发送（长按可暂存队列）'
+                                                : '输入指令，或输入 / 查看命令...'))),
                                 hintStyle: TextStyle(
                                   color: hasPendingInput
                                       ? ConduitColors.cyan
                                       : (isUnknown
                                           ? ConduitColors.amber
                                               .withValues(alpha: 0.75)
-                                          : ConduitColors.textMuted),
+                                          : (willDirectSteer
+                                              ? ConduitColors.emerald
+                                                  .withValues(alpha: 0.8)
+                                              : ConduitColors.textMuted)),
                                   fontSize: 14,
                                 ),
                                 filled: false,
@@ -1564,6 +1593,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                                     isReadOnly: isReadOnlySession,
                                     hasPendingInput: hasPendingInput,
                                     canSendNow: canSendNow,
+                                    willDirectSteer: willDirectSteer,
                                     canDispatchNow: canDispatchNow,
                                     canSteer: canSteer,
                                     canInterruptAndSend: canInterruptAndSend,
@@ -1592,6 +1622,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     required bool isReadOnly,
     required bool hasPendingInput,
     required bool canSendNow,
+    required bool willDirectSteer,
     required bool canDispatchNow,
     required bool canSteer,
     required bool canInterruptAndSend,
@@ -1663,10 +1694,14 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     }
 
     final enabled = !isReadOnly && !_submitting && hasContent;
-    final willEnqueueOnAuto = enabled && !hasPendingInput && !canSendNow;
+    final directSteerActive = enabled && !hasPendingInput && willDirectSteer;
+    final willEnqueueOnAuto =
+        enabled && !hasPendingInput && !canSendNow && !willDirectSteer;
     final bgColor = !enabled
         ? ConduitColors.border.withValues(alpha: 0.7)
-        : (willEnqueueOnAuto ? ConduitColors.cyan : ConduitColors.accent);
+        : (directSteerActive
+            ? ConduitColors.emerald
+            : (willEnqueueOnAuto ? ConduitColors.cyan : ConduitColors.accent));
 
     return SizedBox(
       width: 36,
@@ -1679,6 +1714,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
               width: 34,
               height: 34,
               child: Material(
+                key: const Key('prompt_send_button_bg'),
                 color: bgColor,
                 shape: const CircleBorder(),
                 child: InkWell(
@@ -1706,12 +1742,14 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                             ),
                           )
                         : Icon(
-                            willEnqueueOnAuto
-                                ? Icons.schedule_send_rounded
-                                : Icons.arrow_upward_rounded,
+                            directSteerActive
+                                ? Icons.bolt_rounded
+                                : (willEnqueueOnAuto
+                                    ? Icons.schedule_send_rounded
+                                    : Icons.arrow_upward_rounded),
                             size: willEnqueueOnAuto ? 17 : 19,
                             color: enabled
-                                ? (willEnqueueOnAuto
+                                ? ((willEnqueueOnAuto || directSteerActive)
                                     ? Colors.black
                                     : Colors.white)
                                 : ConduitColors.textMuted,

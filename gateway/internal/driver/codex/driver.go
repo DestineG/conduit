@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,27 @@ import (
 )
 
 const AgentID = "codex"
+
+// VerifiedRPCMethods is the static allowlist of verified codex app-server JSON-RPC methods (#534/#535).
+var VerifiedRPCMethods = map[string]bool{
+	"initialize":              true,
+	"account/read":            true,
+	"account/rateLimits/read": true,
+	"account/login/start":     true,
+	"account/login/cancel":    true,
+	"model/list":              true,
+	"thread/list":             true,
+	"thread/start":            true,
+	"thread/resume":           true,
+	"thread/read":             true,
+	"thread/fork":             true,
+	"thread/archive":          true,
+	"thread/compact/start":    true,
+	"turn/start":              true,
+	"turn/steer":              true,
+	"turn/interrupt":          true,
+	"review/start":            true,
+}
 
 type Config struct {
 	BinaryPath      string
@@ -712,7 +734,15 @@ func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error 
 		"input":          buildCodexInput(req.Text, req.Attachments),
 	}
 	if err := r.rpc.Call(ctx, "turn/steer", params, nil); err != nil {
-		return classifyCodexError(err)
+		classified := classifyCodexError(err)
+		// #539 P1-GW4-1(b): If app-server explicitly rejected steer with *RPCError (e.g. turn just ended)
+		// and classifyCodexError didn't already map it to Quota/Auth, wrap as ErrorCodeConflict so
+		// kernel steerSync can safely downgrade to AUTO!
+		var rpcErr *RPCError
+		if errors.As(classified, &rpcErr) {
+			return model.NewError(model.ErrorCodeConflict, rpcErr.Error())
+		}
+		return classified
 	}
 	return nil
 }

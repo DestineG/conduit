@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 )
 
@@ -148,6 +149,9 @@ func (c *RPCClient) writeJSON(v any) error {
 }
 
 func (c *RPCClient) Call(ctx context.Context, method string, params any, resultOut any) error {
+	if !VerifiedRPCMethods[method] {
+		return model.NewError(model.ErrorCodeUnsupported, fmt.Sprintf("unverified Codex RPC method %q", method))
+	}
 	idNum := c.nextID.Add(1)
 	idKey := fmt.Sprintf("%d", idNum)
 	ch := make(chan rpcEnvelope, 1)

@@ -623,6 +623,109 @@ void main() {
     scope.dispose();
   });
 
+  testWidgets('v3.1.4 direct-steer renders emerald button without queue badge on empty queue, restores queue badge when non-empty, and recovers draft on submit failure', (WidgetTester tester) async {
+    final scope = ConduitAppScope(
+      store: InMemoryDeviceStore(),
+      lanDiscoverer: ({
+        Duration timeout = const Duration(milliseconds: 500),
+      }) async =>
+          const [],
+    );
+    final mirror = scope.sessions.mirrorFor('s_steer');
+    final ctrl = TextEditingController();
+    final focus = FocusNode();
+
+    Future<void> pumpSteer({
+      List<QueueItem> items = const [],
+      bool paused = false,
+    }) async {
+      mirror.applyDetail(
+        SessionDetail(
+          row: SessionRow(
+            sessionId: 's_steer',
+            phase: SessionPhase.SESSION_PHASE_RUNNING,
+            actionMask: SessionActionFlag.SESSION_ACTION_FLAG_STEER.value |
+                SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value,
+          ),
+          capabilities: Capabilities(
+            sendMessage: true,
+            steer: true,
+            interrupt: InterruptCapability.INTERRUPT_CAPABILITY_NONE,
+          ),
+        ),
+      );
+      mirror.applyQueueState(
+        QueueState(items: items, paused: paused, version: Int64(1)),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ConduitTheme.dark(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposerPanel(
+                scope: scope,
+                sessionId: 's_steer',
+                mirror: mirror,
+                catalog: null,
+                promptController: ctrl,
+                promptFocusNode: focus,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    // 1. Empty queue + STEER + no INTERRUPT: no fake stop button, emerald direct-steer hint
+    await pumpSteer();
+    expect(find.byKey(const Key('composer_stop_button')), findsNothing);
+    final tf = tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
+    expect(tf.decoration?.hintText, equals('对话运行中，点击直接补充发送（长按可暂存队列）'));
+
+    // 2. Typing text -> emerald send button, NO queue badge; long-press has steer+enqueue, NO interrupt
+    ctrl.text = '补充一条细节';
+    await pumpSteer();
+    final bg = tester.widget<Material>(find.byKey(const Key('prompt_send_button_bg')));
+    expect(bg.color, equals(ConduitColors.emerald));
+    expect(find.byKey(const Key('prompt_send_queue_badge')), findsNothing);
+
+    await tester.longPress(find.byKey(const Key('prompt_send_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('submit_mode_steer')), findsOneWidget);
+    expect(find.byKey(const Key('submit_mode_enqueue')), findsOneWidget);
+    expect(find.byKey(const Key('submit_mode_interrupt')), findsNothing);
+    Navigator.of(tester.element(find.byKey(const Key('submit_mode_enqueue')))).pop();
+    await tester.pumpAndSettle();
+
+    // 3. Submit failure (unconnected host) automatically restores draft text!
+    await tester.tap(find.byKey(const Key('prompt_send_button')));
+    await tester.pumpAndSettle();
+    expect(ctrl.text, equals('补充一条细节'));
+    expect(find.textContaining('发送失败'), findsOneWidget);
+
+    // 4. Non-empty queue + STEER -> restores queue badge to preserve FIFO, emerald queue flush tooltip
+    await pumpSteer(
+      items: [
+        QueueItem(
+          itemId: 'q_s1',
+          text: 'queued first',
+          state: QueueItemState.QUEUE_ITEM_STATE_QUEUED,
+        ),
+      ],
+    );
+    expect(find.byKey(const Key('prompt_send_queue_badge')), findsOneWidget);
+    final flushBtn = tester.widget<IconButton>(find.byKey(const Key('queue_flush_q_s1')));
+    expect(flushBtn.tooltip, equals('运行中直接发送'));
+    expect((flushBtn.icon as Icon).color, equals(ConduitColors.emerald));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    ctrl.dispose();
+    focus.dispose();
+    scope.dispose();
+  });
+
   testWidgets('ReverseTimelineView anchors at bottom, renders GhostSubmitBubble, and formats >=1h LiveActivityBar', (WidgetTester tester) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final startedAtMs =

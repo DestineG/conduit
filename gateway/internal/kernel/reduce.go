@@ -223,9 +223,10 @@ func CanAcceptForegroundTurn(s *SessionState) bool {
 }
 
 // CanAutoDispatch (ActionSendNow = 4): single-click AUTO send dispatches immediately (without enqueueing).
+// #534/#535: Intentionally does NOT block on ChildrenBusy > 0 (matches desktop behavior);
+// explicit queued items still wait for ChildrenBusy == 0 via ShouldScheduleDequeue / DequeuePredicate!
 func CanAutoDispatch(s *SessionState) bool {
 	return CanAcceptForegroundTurn(s) &&
-		len(s.ChildrenBusy) == 0 &&
 		!s.Queue.Paused &&
 		len(s.Queue.Items) == 0
 }
@@ -235,15 +236,16 @@ func CanDispatchNow(s *SessionState) bool {
 	return CanAcceptForegroundTurn(s) && len(s.ChildrenBusy) == 0
 }
 
-// CanSteer (ActionSteer = 2): mid-turn steering into our own active RPC turn.
-// Requires no pending approvals/inputs (#526 P1-GW-1).
+// CanSteer (ActionSteer = 2): mid-turn steering / native user-queued injection while FGActive.
+// Codex (TurnLifecycleEvents=true) requires ProvenanceOurs (needs expectedTurnId);
+// Antigravity (TurnLifecycleEvents=false) supports both ProvenanceOurs and ProvenanceObserved (#534/#535).
 func CanSteer(s *SessionState) bool {
 	return HardGate(s) &&
 		len(s.PendingApprovals) == 0 &&
 		len(s.PendingInputs) == 0 &&
+		s.Record.Capabilities.Steer &&
 		s.Foreground.Kind == FGActive &&
-		s.Foreground.Provenance == ProvenanceOurs &&
-		s.Record.Capabilities.Steer
+		(s.Foreground.Provenance == ProvenanceOurs || !s.Record.Capabilities.TurnLifecycleEvents)
 }
 
 // CanInterruptForeground (ActionInterrupt = 1): true ONLY when the foreground slot itself is interruptible.
@@ -1720,14 +1722,14 @@ func isAgentOutputItemKind(k model.ItemKind) bool {
 	}
 }
 
-// findAbsorbableUserItem locates the earliest unmatched gateway usr_* item within 120s
-// that corresponds to an incoming transcript USER_INPUT item (1:1 absorption; #432 P0-3).
+// findAbsorbableUserItem locates the earliest unmatched gateway usr_* item within 15m
+// that corresponds to an incoming transcript USER_INPUT item (1:1 absorption; #432 P0-3, #534/#535).
 func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) int {
 	if incoming.Kind != model.ItemKindUserMessage || strings.HasPrefix(incoming.ItemID, "usr_") {
 		return -1
 	}
 	incText := strings.TrimSpace(incoming.Text)
-	const windowMs int64 = 120_000
+	const windowMs int64 = 15 * 60_000
 	for i, existing := range s.Items {
 		if existing.Kind != model.ItemKindUserMessage || !strings.HasPrefix(existing.ItemID, "usr_") {
 			continue

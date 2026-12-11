@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -392,12 +393,16 @@ func (k *Kernel) syncHotSessions() {
 }
 
 func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]model.SessionAnnotation) *SessionActor {
-	// #383 P0-3: Migrated v2 sessions have empty Capabilities ({}) in SQLite;
-	// hydrate from the registered driver so SendMessage/ModelScope/Steer are accurate
-	// and sessions are NOT misclassified into READONLY/Background!
-	if !rec.Capabilities.SendMessage && rec.Capabilities.ModelScope == 0 && rec.AgentID != "" {
+	// #383 P0-3 + #534/#535: Always refresh capabilities from the registered driver for non-readonly
+	// sessions on startup and persist back to SQLite so upgraded gateways never retain stale
+	// capabilities (e.g. old Antigravity rows with Interrupt=GracefulRPC, Steer=false).
+	if rec.ReadonlyHint == "" && rec.AgentID != "" {
 		if drv, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
-			rec.Capabilities = drv.Capabilities()
+			freshCaps := drv.Capabilities()
+			if !capabilitiesEqual(rec.Capabilities, freshCaps) {
+				rec.Capabilities = freshCaps
+				_ = k.st.UpsertSession(&rec)
+			}
 		}
 	}
 	// #415: Always ensure driver default authorized roots (e.g. Antigravity brain/<NativeID>)
@@ -1484,50 +1489,67 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	return item, needCancel, accID, nativeID, nativeTurnID
 }
 
-func (k *Kernel) startCancelEffectAsync(actor *SessionActor, accID, nativeID, turnID string, clearFlushOnRollback bool) {
-	rollback := func() {
-		now := k.clk.NowMs()
-		actor.mu.Lock()
-		changed := false
-		if actor.state.Foreground.Kind == FGCancelling {
-			if actor.state.Foreground.Saved != nil {
-				actor.state.Foreground = *actor.state.Foreground.Saved
-			} else {
-				actor.state.Foreground = ForegroundSlot{Kind: FGNone}
-			}
-			changed = true
-		}
-		if clearFlushOnRollback && clearFlushOnIdle(&actor.state.Queue, now) {
-			_ = k.st.SaveQueueState(actor.state.Queue)
-			qCopy := actor.state.Queue
-			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-			actor.appendEventsLocked([]model.SessionEvent{{
-				TsMs:        now,
-				Kind:        model.EventDetailPatch,
-				DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
-			}})
-			changed = true
-		}
-		if changed {
-			var r ReduceResult
-			updatePhase(actor.state, now, &r)
-			row := BuildSessionRow(actor.state)
-			canSend := actor.state.Record.Capabilities.SendMessage
-			actor.mu.Unlock()
-			k.proj.UpsertSessionRow(row, canSend, true)
-			return
-		}
-		actor.mu.Unlock()
+// cancelTurnSync is the single bounded synchronous cancel primitive reused by all 4 cancel entry points
+// (CancelTurn, FlushQueueItem, SubmitInput, SwitchSessionAccount; #534/#535).
+// Never fire-and-forget: on RPC failure, rolls back FGCancelling -> Saved (ONLY if still FGCancelling),
+// clears FlushOnIdle or removes newly inserted item, logs, and returns the real error!
+func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, accID, nativeID, turnID string, clearFlushOnRollback bool, removeItemIDOnRollback string) error {
+	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	rt, err := k.accounts.AcquireRuntime(cancelCtx, accID)
+	if err == nil {
+		err = rt.CancelTurn(cancelCtx, nativeID, turnID)
+	}
+	if err == nil {
+		return nil
 	}
 
-	rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
-	if err != nil {
-		rollback()
-		return
+	k.logger.Printf("cancelTurnSync failed for %s: %v", actor.SessionID(), err)
+	now := k.clk.NowMs()
+	actor.mu.Lock()
+	// #539 P1-GW4-2: ONLY roll back Foreground and Queue if STILL in FGCancelling!
+	// If the old turn already finished naturally while CancelTurn was in flight, never delete
+	// a newly-dispatched item or return an error when the cancel goal is already achieved.
+	if actor.state.Foreground.Kind != FGCancelling {
+		alreadySatisfied := actor.state.Foreground.Kind == FGNone ||
+			(removeItemIDOnRollback != "" && actor.state.Foreground.QueueItemID == removeItemIDOnRollback)
+		actor.mu.Unlock()
+		if alreadySatisfied {
+			return nil
+		}
+		return err
 	}
-	if err := rt.CancelTurn(context.Background(), nativeID, turnID); err != nil {
-		rollback()
+	if actor.state.Foreground.Saved != nil {
+		actor.state.Foreground = *actor.state.Foreground.Saved
+	} else {
+		actor.state.Foreground = ForegroundSlot{Kind: FGNone}
 	}
+	queueChanged := false
+	if removeItemIDOnRollback != "" {
+		if removeQueueItemByID(&actor.state.Queue, removeItemIDOnRollback) {
+			queueChanged = true
+		}
+	} else if clearFlushOnRollback && clearFlushOnIdle(&actor.state.Queue, now) {
+		queueChanged = true
+	}
+	if queueChanged {
+		_ = k.st.SaveQueueState(actor.state.Queue)
+		qCopy := actor.state.Queue
+		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
+		}})
+	}
+	var r ReduceResult
+	updatePhase(actor.state, now, &r)
+	row := BuildSessionRow(actor.state)
+	canSend := actor.state.Record.Capabilities.SendMessage
+	actor.mu.Unlock()
+	k.proj.UpsertSessionRow(row, canSend, true)
+	return err
 }
 
 func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
@@ -1566,8 +1588,19 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 }
 
-func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, queueItemID string, draftCopy *model.SessionDraft, skipUserItem bool, now int64) (bool, model.QueueState, uint64) {
-	steerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+func isSteerDowngradeable(err error) bool {
+	if de, ok := err.(*model.DomainError); ok {
+		return de.Code == model.ErrorCodeConflict || de.Code == model.ErrorCodeUnsupported
+	}
+	return false
+}
+
+func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, queueItemID string, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
+	timeout := 10 * time.Second // CLI snapshot drivers (e.g. Antigravity agentapi cold start)
+	if isLifecycle {
+		timeout = 5 * time.Second
+	}
+	steerCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	rt, err := k.accounts.AcquireRuntime(steerCtx, accID)
 	if err == nil {
@@ -1577,12 +1610,31 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 			ExpectedNativeTurnID: nativeTurnID,
 			Text:                 text,
 			Attachments:          atts,
+			Config:               cfg,
 		})
 	}
 	if err != nil {
-		return false, model.QueueState{}, 0
+		// #534/#535/#539 P1-GW4-1: Three-way error classification:
+		// 1. Explicit Conflict/Unsupported -> safe downgrade to AUTO/enqueue.
+		// 2. DeadlineExceeded/Canceled -> explicit timeout warning (never auto-enqueue, never clear draft).
+		// 3. Any other error (QuotaExhausted/AuthRequired/CLI stderr) -> pass through real err untouched!
+		if isSteerDowngradeable(err) {
+			return model.QueueState{}, model.SessionDraft{}, 0, true, nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewRetryableError(model.ErrorCodeTimeout, "发送超时，请核对时间轴确认是否已送达（未自动重发以防重复）")
+		}
+		return model.QueueState{}, model.SessionDraft{}, 0, false, err
 	}
 	actor.mu.Lock()
+	var draftPatch *model.SessionDraft
+	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, clearDraft, baseDraftRev, deviceID, now); cleared {
+		actor.state.Draft = nextDraft
+		_ = k.st.SaveDraft(&nextDraft)
+		cp := nextDraft
+		draftPatch = &cp
+	}
+	draftCopy := actor.state.Draft
 	if queueItemID != "" {
 		if removeQueueItemByID(&actor.state.Queue, queueItemID) {
 			_ = k.st.SaveQueueState(actor.state.Queue)
@@ -1611,8 +1663,8 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	}
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-	if queueItemID != "" || draftCopy != nil {
-		patch := &model.SessionDetailPatch{Draft: draftCopy}
+	if queueItemID != "" || draftPatch != nil {
+		patch := &model.SessionDetailPatch{Draft: draftPatch}
 		if queueItemID != "" {
 			patch.Queue = &qCopy
 		}
@@ -1627,7 +1679,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
-	return true, qCopy, rev
+	return qCopy, draftCopy, rev, false, nil
 }
 
 // RespondInput answers a pending interactive user input request (SESSION_PHASE_WAITING_INPUT; #520 N1, #526 P1-GW-3).
@@ -1776,13 +1828,6 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}, nil
 	}
 
-	// #363 #5: Clear draft atomically AFTER pre-validation passes.
-	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
-		actor.state.Draft = nextDraft
-		_ = k.st.SaveDraft(&nextDraft)
-	}
-	draftCopy := actor.state.Draft
-
 	// Clear dismissible error attention when user actively submits.
 	actor.state.AttentionFlags &^= model.AttentionError
 	if actor.state.AttentionFlags&model.AttentionError == 0 {
@@ -1799,8 +1844,11 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 
 	downgraded := false
 
-	// Handle STEER with 3s bounded synchronous RPC (no orphan usr_* bubble on failure; #520).
-	if mode == model.SubmitInputModeSteer {
+	// #534/#535: Handle explicit STEER OR AUTO direct steer (when queue is empty & unpaused & CanSteer)!
+	// Draft is cleared ONLY AFTER steerSync succeeds so timeouts/errors NEVER lose draft text!
+	tryDirectSteer := mode == model.SubmitInputModeSteer ||
+		(mode == model.SubmitInputModeAuto && !CanAutoDispatch(actor.state) && CanSteer(actor.state) && !actor.state.Queue.Paused && len(actor.state.Queue.Items) == 0)
+	if tryDirectSteer {
 		if !CanSteer(actor.state) {
 			mode = model.SubmitInputModeAuto
 			downgraded = true
@@ -1809,32 +1857,42 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 			turnID := actor.state.Foreground.TurnID
 			nativeID := actor.state.Record.NativeID
 			accID := actor.state.Record.AccountID
+			cfg := actor.state.Record.ActiveConfig
+			isLifecycle := caps.TurnLifecycleEvents
 			actor.mu.Unlock()
 
-			if ok, qCopy, rev := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, p.Text, atts, "", &draftCopy, p.SkipUserItem, now); ok {
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, "", p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			if sErr != nil {
+				return nil, sErr
+			}
+			if !shouldDowngrade {
 				return &SubmitInputResult{
 					Disposition: model.SubmitDispositionSteered,
 					SessionID:   sid,
 					TurnID:      firstNonEmpty(nativeTurnID, turnID),
 					AppliedRev:  rev,
 					Queue:       qCopy,
-					Draft:       draftCopy,
+					Draft:       draftOut,
 				}, nil
 			}
-			// Steer failed (e.g. turn just ended): atomically downgrade to AUTO.
+			// Explicit Conflict/Unsupported (e.g. turn just ended): atomically downgrade to AUTO.
 			mode = model.SubmitInputModeAuto
 			downgraded = true
 			actor.mu.Lock()
 		}
 	}
 
-	// Handle INTERRUPT_AND_SEND (#520 N3 + 6-rule Cancel-Then-Dispatch transaction).
+	// Handle INTERRUPT_AND_SEND (#520 N3 + #535 synchronous cancelTurnSync).
 	if mode == model.SubmitInputModeInterruptAndSend {
 		if !HardGate(actor.state) || len(actor.state.PendingApprovals) > 0 || len(actor.state.PendingInputs) > 0 {
-			// Never bypass hard gates! Safely downgrade to enqueue.
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true
 		} else if CanAcceptForegroundTurn(actor.state) {
+			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+				actor.state.Draft = nextDraft
+				_ = k.st.SaveDraft(&nextDraft)
+			}
+			draftCopy := actor.state.Draft
 			dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
 				Text:         p.Text,
 				Attachments:  atts,
@@ -1856,31 +1914,52 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 				Draft:       draftCopy,
 			}, nil
 		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, &draftCopy, now)
-			qCopy := actor.state.Queue
-			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			// Do NOT clear draft until cancelTurnSync succeeds!
+			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
 			row := BuildSessionRow(actor.state)
 			canSend := caps.SendMessage
 			actor.mu.Unlock()
-			rev := k.proj.UpsertSessionRow(row, canSend, true)
+			k.proj.UpsertSessionRow(row, canSend, true)
 			if needCancel {
-				go k.startCancelEffectAsync(actor, accID, nativeID, nativeTurnID, true)
+				if cErr := k.cancelTurnSync(ctx, actor, accID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
+					return nil, cErr
+				}
 			}
+			actor.mu.Lock()
+			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+				actor.state.Draft = nextDraft
+				_ = k.st.SaveDraft(&nextDraft)
+			}
+			draftCopy := actor.state.Draft
+			qCopy := actor.state.Queue
+			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			actor.appendEventsLocked([]model.SessionEvent{{
+				TsMs:        now,
+				Kind:        model.EventDetailPatch,
+				DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
+			}})
+			actor.mu.Unlock()
 			return &SubmitInputResult{
 				Disposition:   model.SubmitDispositionQueued,
 				SessionID:     sid,
 				QueueItemID:   item.ItemID,
 				QueuePosition: int32(item.Position),
-				AppliedRev:    rev,
+				AppliedRev:    k.proj.CurrentRev(),
 				Queue:         qCopy,
 				Draft:         draftCopy,
 			}, nil
 		} else {
-			// External non-interruptible turn -> safely downgrade to enqueue.
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true
 		}
 	}
+
+	// Clear draft atomically for DISPATCH_NOW / AUTO dispatch / ENQUEUE paths.
+	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+		actor.state.Draft = nextDraft
+		_ = k.st.SaveDraft(&nextDraft)
+	}
+	draftCopy := actor.state.Draft
 
 	// Explicit DISPATCH_NOW or AUTO immediate dispatch via unique beginDispatchLocked primitive!
 	if mode == model.SubmitInputModeDispatchNow || (mode == model.SubmitInputModeAuto && CanAutoDispatch(actor.state)) {
@@ -2420,11 +2499,20 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		nativeID := actor.state.Record.NativeID
 		nativeTurnID := actor.state.Foreground.NativeTurnID
 		turnID := actor.state.Foreground.TurnID
+		cfg := actor.state.Record.ActiveConfig
+		if it.ConfigMode == model.QueueConfigModePinned && it.ConfigSnapshot != nil {
+			cfg = *it.ConfigSnapshot
+		}
+		isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 		actor.mu.Unlock()
-		if ok, qCopy, rev := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, it.ItemID, nil, false, now); ok {
+		qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
+		if sErr != nil {
+			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
+		}
+		if !shouldDowngrade {
 			return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
 		}
-		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "插话失败，请稍后重试")
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "当前轮次已结束，请重试")
 
 	case model.SubmitInputModeInterruptAndSend:
 		// #526 P1-GW-2(a): Strictly guard HardGate & PendingApprovals/PendingInputs BEFORE FGCancelling!
@@ -2452,7 +2540,10 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			actor.mu.Unlock()
 			rev := k.proj.UpsertSessionRow(row, canSend, true)
 			if needCancel {
-				go k.startCancelEffectAsync(actor, accID, nativeID, nativeTurnID, true)
+				// #534/#535: Synchronous cancelTurnSync — never return fake OK on cancel failure!
+				if cErr := k.cancelTurnSync(ctx, actor, accID, nativeID, nativeTurnID, true, ""); cErr != nil {
+					return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, cErr
+				}
 			}
 			return "", model.SubmitDispositionQueued, qCopy, rev, nil
 		}
@@ -2476,11 +2567,20 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			nativeID := actor.state.Record.NativeID
 			nativeTurnID := actor.state.Foreground.NativeTurnID
 			turnID := actor.state.Foreground.TurnID
+			cfg := actor.state.Record.ActiveConfig
+			if it.ConfigMode == model.QueueConfigModePinned && it.ConfigSnapshot != nil {
+				cfg = *it.ConfigSnapshot
+			}
+			isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 			actor.mu.Unlock()
-			if ok, qCopy, rev := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, it.ItemID, nil, false, now); ok {
+			qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
+			if sErr != nil {
+				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
+			}
+			if !shouldDowngrade {
 				return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
 			}
-			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "插话失败，请稍后重试")
+			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "当前轮次已结束，请重试")
 		}
 		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "主对话正在回复中，请确认中断当前回复并立即发送")
 		actor.mu.Unlock()
@@ -2677,12 +2777,13 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 		actor.mu.Unlock()
 
 		rev := k.proj.UpsertSessionRow(row, canSend, true)
-		if needCancel {
-			go k.startCancelEffectAsync(actor, cancelAccID, cancelNativeID, cancelTurnID, false)
-		}
 		notice := fmt.Sprintf("已预约在本轮结束后切换至「%s」", targetAcc.Label)
 		if needCancel {
-			notice = fmt.Sprintf("正在停止当前轮次，随后切换至「%s」", targetAcc.Label)
+			if cErr := k.cancelTurnSync(ctx, actor, cancelAccID, cancelNativeID, cancelTurnID, false, ""); cErr != nil {
+				notice = "停止失败，已改为本轮结束后自动切换"
+			} else {
+				notice = fmt.Sprintf("正在停止当前轮次，随后切换至「%s」", targetAcc.Label)
+			}
 		}
 		return &SwitchAccountResult{
 			ResolvedMode:      targetAcc.SwitchMode,
@@ -3035,42 +3136,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
-	rollbackCancel := func() {
-		cbNow := k.clk.NowMs()
-		actor.mu.Lock()
-		if actor.state.Foreground.Kind == FGCancelling {
-			if actor.state.Foreground.Saved != nil {
-				actor.state.Foreground = *actor.state.Foreground.Saved
-			} else {
-				actor.state.Foreground = ForegroundSlot{Kind: FGNone}
-			}
-			if clearFlushOnIdle(&actor.state.Queue, cbNow) {
-				_ = k.st.SaveQueueState(actor.state.Queue)
-				qCopy := actor.state.Queue
-				qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-				actor.appendEventsLocked([]model.SessionEvent{{
-					TsMs:        cbNow,
-					Kind:        model.EventDetailPatch,
-					DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
-				}})
-			}
-			var r ReduceResult
-			updatePhase(actor.state, cbNow, &r)
-			row = BuildSessionRow(actor.state)
-			canSend = actor.state.Record.Capabilities.SendMessage
-			actor.mu.Unlock()
-			k.proj.UpsertSessionRow(row, canSend, true)
-			return
-		}
-		actor.mu.Unlock()
-	}
-	rt, err := k.accounts.AcquireRuntime(ctx, accID)
-	if err != nil {
-		rollbackCancel()
-		return false, err.Error(), err
-	}
-	if err := rt.CancelTurn(ctx, nativeID, turnID); err != nil {
-		rollbackCancel()
+	if err := k.cancelTurnSync(ctx, actor, accID, nativeID, turnID, true, ""); err != nil {
 		return false, err.Error(), err
 	}
 	return true, "已发送停止信号", nil

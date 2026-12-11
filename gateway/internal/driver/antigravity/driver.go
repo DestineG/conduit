@@ -93,8 +93,8 @@ func (d *Driver) Capabilities() model.Capabilities {
 		StructuredDiff:        true,
 		SubagentGraph:         true,
 		Artifacts:             true,
-		Interrupt:             model.InterruptCapabilityGracefulRPC,
-		Steer:                 false,
+		Interrupt:             model.InterruptCapabilityNone,
+		Steer:                 client.CanSend(),
 		SendMessage:           client.CanSend(),
 		CreateSession:         client.CanSend(),
 		AttachExistingDesktop: true,
@@ -1274,8 +1274,25 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	return req.TurnID, nil
 }
 
+// SteerTurn injects a follow-up user message while a conversation is running via Antigravity's
+// native user-queued message path (`agentapi send-message --as-user`; #534/#535).
 func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error {
-	return model.NewError(model.ErrorCodeUnsupported, "antigravity does not support mid-turn steer")
+	if !r.client.CanSend() {
+		return model.NewError(model.ErrorCodeUnsupported, "Antigravity 当前为只读模式，无法发送消息")
+	}
+	effectivePrompt := FormatPromptWithAttachments(req.Text, req.Attachments)
+	foldedModel := FoldModelSelection(req.Config.Model)
+	if err := r.client.SendMessageAsUser(ctx, req.NativeID, effectivePrompt, foldedModel); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	pollCtx := r.rtCtx
+	r.mu.Unlock()
+	if pollCtx == nil {
+		pollCtx = context.Background()
+	}
+	go r.pollOnce(pollCtx)
+	return nil
 }
 
 // RespondInput sends the user's answer to the conversation and emits FactInputResolved (#520 N1).
@@ -1296,7 +1313,7 @@ func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer 
 }
 
 func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error {
-	return r.client.CancelConversation(ctx, nativeID)
+	return model.NewError(model.ErrorCodeUnsupported, "Antigravity 暂不支持远程停止运行中的对话")
 }
 
 func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {

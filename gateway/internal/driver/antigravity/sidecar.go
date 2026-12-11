@@ -17,6 +17,24 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 )
 
+// VerifiedConversationServiceMethods is the single static source of truth for officially documented
+// Antigravity product.v1.ConversationService RPCs (conversations/SKILL.md; #534/#535).
+// Any method not in this allowlist is rejected before sending HTTP requests.
+var VerifiedConversationServiceMethods = map[string]bool{
+	"CreateConversation": true,
+	"ListConversations":  true,
+	"GetConversation":    true,
+	"UpdateConversation": true,
+	"DeleteConversation": true,
+}
+
+// VerifiedAgentAPICommands is the static allowlist of verified agentapi CLI subcommands (#534/#535).
+var VerifiedAgentAPICommands = map[string]bool{
+	"get-conversation-metadata": true,
+	"new-conversation":          true,
+	"send-message":              true,
+}
+
 const (
 	ModeSidecarFull        = "sidecar_full"
 	ModeSidecarAgentAPI    = "sidecar_agentapi"
@@ -243,6 +261,9 @@ func (c *SidecarClient) Probe() EnvProbe {
 // callConversationService invokes the verified ConnectRPC endpoint
 // /product.v1.ConversationService/<method> with Connect-Protocol-Version: 1 and x-antigravity-csrf-token.
 func (c *SidecarClient) callConversationService(ctx context.Context, method string, reqBody any, respOut any) error {
+	if !VerifiedConversationServiceMethods[method] {
+		return model.NewError(model.ErrorCodeUnsupported, fmt.Sprintf("unverified ConversationService method %q", method))
+	}
 	if !c.HasLS() {
 		return errors.New("ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN not available")
 	}
@@ -442,6 +463,13 @@ func (c *SidecarClient) CreateConversation(ctx context.Context, title, modelName
 }
 
 func (c *SidecarClient) runAgentAPI(ctx context.Context, args ...string) ([]byte, error) {
+	if len(args) == 0 || !VerifiedAgentAPICommands[args[0]] {
+		cmd := ""
+		if len(args) > 0 {
+			cmd = args[0]
+		}
+		return nil, model.NewError(model.ErrorCodeUnsupported, fmt.Sprintf("unverified agentapi subcommand %q", cmd))
+	}
 	if c.agentAPIBin == "" {
 		return nil, errors.New("agentapi executable not found")
 	}
@@ -502,15 +530,6 @@ func (c *SidecarClient) NewConversationViaAgentAPI(ctx context.Context, title, m
 		return "", fmt.Errorf("agentapi new-conversation failed: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-func (c *SidecarClient) CancelConversation(ctx context.Context, convID string) error {
-	if !c.HasLS() {
-		return nil
-	}
-	return c.callConversationService(ctx, "CancelConversation", map[string]any{
-		"conversationId": convID,
-	}, nil)
 }
 
 func (c *SidecarClient) scanBrainDirFallback() []Conversation {

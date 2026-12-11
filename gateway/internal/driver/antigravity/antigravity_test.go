@@ -361,3 +361,31 @@ func TestHotSessionCoverageInvariantAndHealthyRecovery(t *testing.T) {
 		t.Fatalf("expected ActivityHealthy=%v and hot-orphan-1 ActivityIdle=%v, got facts=%+v", gotHealthy, gotOrphanIdle, facts)
 	}
 }
+
+func TestUnverifiedConversationServiceMethodRejected(t *testing.T) {
+	// #534/#535: Unverified ConversationService RPC methods (like fabricated CancelConversation)
+	// MUST be rejected locally with ErrorCodeUnsupported BEFORE making any HTTP request!
+	httpCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := NewSidecarClientWithConfig(Config{
+		DataDir:   t.TempDir(),
+		ConfigDir: t.TempDir(),
+		LSAddress: strings.TrimPrefix(srv.URL, "http://"),
+		CSRFToken: "tok",
+	})
+	err := c.callConversationService(context.Background(), "CancelConversation", map[string]any{"conversationId": "c1"}, nil)
+	if err == nil {
+		t.Fatalf("expected ErrorCodeUnsupported for unverified method CancelConversation")
+	}
+	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeUnsupported {
+		t.Fatalf("expected ErrorCodeUnsupported, got %v", err)
+	}
+	if httpCalls != 0 {
+		t.Fatalf("expected 0 HTTP requests for unverified method, got %d", httpCalls)
+	}
+}

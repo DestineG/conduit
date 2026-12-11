@@ -87,6 +87,7 @@ type SteerTurnReq struct {
 	ExpectedNativeTurnID string
 	Text                 string
 	Attachments          []model.AttachmentRef
+	Config               model.SessionConfig
 }
 
 type HistoryPageReq struct {

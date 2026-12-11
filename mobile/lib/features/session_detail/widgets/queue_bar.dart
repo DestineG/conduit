@@ -76,7 +76,7 @@ class MessageQueueBar extends StatelessWidget {
     } else if (canSteer) {
       flushIcon = Icons.bolt_rounded;
       flushColor = ConduitColors.emerald;
-      flushTooltip = '插话发送';
+      flushTooltip = '运行中直接发送';
     } else if (canInterruptAndSend) {
       flushIcon = Icons.flash_on_rounded;
       flushColor = ConduitColors.amber;
