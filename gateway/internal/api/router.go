@@ -860,8 +860,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 
 	case *conduitv3.Command_PrepareFileAccess:
 		r := req.PrepareFileAccess
-		wsRoot, authRoots := b.kernel.SessionRoots(r.SessionId)
-		pf, err := b.kernel.VFS().PrepareFileAccess(r.SessionId, r.Path, wsRoot, authRoots)
+		pf, err := b.kernel.PrepareFileAccess(ctx, r.SessionId, r.Path)
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}
@@ -878,8 +877,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 
 	case *conduitv3.Command_ReadFileChunk:
 		r := req.ReadFileChunk
-		wsRoot, authRoots := b.kernel.SessionRoots(r.SessionId)
-		ch, err := b.kernel.VFS().ReadFileChunk(r.SessionId, r.Path, wsRoot, authRoots, r.Offset, r.MaxBytes)
+		ch, err := b.kernel.ReadFileChunk(ctx, r.SessionId, r.Path, r.Offset, r.MaxBytes)
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}
@@ -895,8 +893,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 
 	case *conduitv3.Command_GetImageThumbnail:
 		r := req.GetImageThumbnail
-		wsRoot, authRoots := b.kernel.SessionRoots(r.SessionId)
-		mt, data, w, h, fb, err := b.kernel.VFS().GetImageThumbnail(r.SessionId, r.Path, wsRoot, authRoots, int(r.MaxDim))
+		mt, data, w, h, fb, err := b.kernel.GetImageThumbnail(ctx, r.SessionId, r.Path, int(r.MaxDim))
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}

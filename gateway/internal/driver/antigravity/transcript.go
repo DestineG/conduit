@@ -23,6 +23,8 @@ var (
 	metaBlockRe        = regexp.MustCompile(`(?s)<ADDITIONAL_METADATA>(.*?)</ADDITIONAL_METADATA>`)
 	attachedLineRe     = regexp.MustCompile(`^-\s+(.+?)\s+\(([^)]+)\):\s+(.+)$`)
 	uploadedPathLineRe = regexp.MustCompile(`^-\s+([A-Za-z]:[\\/].+|/.+)$`)
+	transcriptAngleURI = regexp.MustCompile(`(?i)<(file://[^<>]+)>`)
+	transcriptBareURI  = regexp.MustCompile("(?i)file://[^\\s<>()\\[\\]\"'`]+")
 )
 
 // IsInternalArtifactSidecar returns true for vendor-internal metadata/resolved sidecars
@@ -913,6 +915,136 @@ func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items
 		nextCursor = strconv.Itoa(start)
 	}
 	return items, hasMore, nextCursor
+}
+
+func extractRawFileURIs(text string) []string {
+	if !strings.Contains(strings.ToLower(text), "file://") {
+		return nil
+	}
+	var out []string
+	for _, m := range transcriptAngleURI.FindAllStringSubmatch(text, -1) {
+		if len(m) == 2 {
+			out = append(out, m[1])
+		}
+	}
+	for _, m := range transcriptBareURI.FindAllString(text, -1) {
+		out = append(out, strings.TrimRight(m, ".,;"))
+	}
+	return out
+}
+
+// ScanTranscriptReferencedFiles streams transcript.jsonl (hydrating truncated PLANNER_RESPONSE/USER_INPUT
+// lines from transcript_full.jsonl when needed) and extracts raw file:// links and user attachment paths (#557).
+// Uses file mtime caching so repeated calls when unchanged perform zero transcript reads.
+func ScanTranscriptReferencedFiles(brainDir, convID string, lastMtimeNs int64) (paths []string, newMtimeNs int64, scanned bool) {
+	path := TranscriptPath(brainDir, convID)
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, lastMtimeNs, false
+	}
+	mtimeNs := info.ModTime().UnixNano()
+	if lastMtimeNs > 0 && mtimeNs == lastMtimeNs {
+		return nil, mtimeNs, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, lastMtimeNs, false
+	}
+	defer f.Close()
+
+	type candidateLine struct {
+		lineNum   int
+		trimmed   string
+		stepIdx   int64
+		needsFull bool
+	}
+	var candidates []candidateLine
+	var wantedSteps map[int64]bool
+
+	reader := bufio.NewReaderSize(f, 128*1024)
+	idx := 0
+	for {
+		b, rErr := reader.ReadBytes('\n')
+		trimmed := strings.TrimSpace(string(b))
+		if trimmed != "" {
+			idx++
+			hasPlanner := strings.Contains(trimmed, `"PLANNER_RESPONSE"`)
+			hasUser := strings.Contains(trimmed, `"USER_INPUT"`)
+			if hasPlanner || hasUser {
+				si, need := needsFullHydration(trimmed)
+				low := strings.ToLower(trimmed)
+				mightHaveRef := need || strings.Contains(low, "file://") ||
+					(hasUser && (strings.Contains(low, `"media"`) || strings.Contains(low, "attached local files") || strings.Contains(low, "uploaded")))
+				if mightHaveRef {
+					if need {
+						if wantedSteps == nil {
+							wantedSteps = make(map[int64]bool)
+						}
+						wantedSteps[si] = true
+					}
+					candidates = append(candidates, candidateLine{
+						lineNum:   idx,
+						trimmed:   trimmed,
+						stepIdx:   si,
+						needsFull: need,
+					})
+				}
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+
+	var fullLines map[int64]string
+	if len(wantedSteps) > 0 {
+		fullLines = lookupFullTranscriptLines(FullTranscriptPath(path), wantedSteps, false)
+	}
+
+	sid := CanonicalSessionID(convID)
+	seen := make(map[string]struct{})
+	addPath := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		key := strings.ToLower(p)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		paths = append(paths, p)
+	}
+
+	for _, c := range candidates {
+		src := c.trimmed
+		if c.needsFull {
+			if fl, ok := fullLines[c.stepIdx]; ok && fl != "" {
+				src = fl
+			}
+		}
+		parsed := ParseTranscriptLine(sid, "antigravity/default", convID, c.lineNum, src)
+		for _, it := range parsed.Items {
+			switch it.Kind {
+			case model.ItemKindMarkdown:
+				for _, u := range extractRawFileURIs(it.Text) {
+					addPath(u)
+				}
+			case model.ItemKindUserMessage:
+				for _, att := range it.Attachments {
+					addPath(att.FilePath)
+				}
+				for _, u := range extractRawFileURIs(it.Text) {
+					addPath(u)
+				}
+			case model.ItemKindArtifact:
+				if it.Artifact != nil {
+					addPath(it.Artifact.RelativePath)
+				}
+			}
+		}
+	}
+	return paths, mtimeNs, true
 }
 
 // DiscoverUserArtifacts lists user-visible artifact files in brain/<convID>,

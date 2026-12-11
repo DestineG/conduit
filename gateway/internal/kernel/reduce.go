@@ -8,7 +8,10 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/projection"
+	"github.com/conduit-dev/conduit/gateway/internal/vfs"
 )
+
+const MaxReferencedFilesPerSession = 512
 
 const (
 	SettleWindowLifecycleMs         int64 = 800
@@ -98,10 +101,12 @@ type SessionState struct {
 	QueuePausedBySystem  bool
 	Draft                model.SessionDraft
 	PendingAccountSwitch *model.PendingAccountSwitch
-	Items                []model.Item
-	ItemIndex            map[string]int
-	AbsorbedUserItems    map[string]bool // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
-	Usage                model.UsageMetrics
+	Items                 []model.Item
+	ItemIndex             map[string]int
+	AbsorbedUserItems     map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
+	ReferencedFiles       map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
+	ReferencedScanMtimeNs int64               // #557: mtime cache for lazy transcript referenced-file scan
+	Usage                 model.UsageMetrics
 	ContextUsage         *model.ContextUsage
 	SubagentGraph        *model.SubagentGraph
 	History              model.HistoryWindow
@@ -136,6 +141,7 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 		Draft:             model.SessionDraft{SessionID: rec.SessionID},
 		ItemIndex:         make(map[string]int),
 		AbsorbedUserItems: make(map[string]bool),
+		ReferencedFiles:   make(map[string]struct{}),
 		Phase:             model.SessionPhaseIdle,
 		PhaseSinceMs:      rec.UpdatedAtMs,
 	}
@@ -799,6 +805,8 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			resolveActiveRetryNotices(s, false, nowMs, &res)
 		}
 
+		recordReferencedFilesFromItem(s, item)
+
 		res.Events = append(res.Events, model.SessionEvent{
 			SchemaVersion: 3,
 			SessionID:     s.Record.SessionID,
@@ -866,6 +874,11 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			}
 			s.ItemIndex[f.ItemID] = len(s.Items)
 			s.Items = append(s.Items, it)
+		}
+		if f.Kind == model.ItemKindMarkdown {
+			if idx, ok := s.ItemIndex[f.ItemID]; ok {
+				recordReferencedFilesFromItem(s, s.Items[idx])
+			}
 		}
 		res.Events = append(res.Events, model.SessionEvent{
 			SchemaVersion: 3,
@@ -1851,6 +1864,55 @@ func FindPendingFlushItem(s *SessionState) (int, bool) {
 		}
 	}
 	return -1, false
+}
+
+func recordReferencedFile(s *SessionState, raw string) bool {
+	if s == nil {
+		return false
+	}
+	norm, ok := vfs.NormalizeFileURI(raw)
+	if !ok {
+		return false
+	}
+	if s.ReferencedFiles == nil {
+		s.ReferencedFiles = make(map[string]struct{})
+	}
+	if _, exists := s.ReferencedFiles[norm]; exists {
+		return false
+	}
+	if len(s.ReferencedFiles) >= MaxReferencedFilesPerSession {
+		return false
+	}
+	s.ReferencedFiles[norm] = struct{}{}
+	return true
+}
+
+// recordReferencedFilesFromItem collects explicitly referenced file paths ONLY from
+// ItemKindMarkdown (file:// links), ItemKindArtifact (absolute RelativePath), and
+// ItemKindUserMessage (Attachments[].FilePath + file:// links). NEVER scans tool/terminal/thinking/system output (#557).
+func recordReferencedFilesFromItem(s *SessionState, item model.Item) {
+	if s == nil {
+		return
+	}
+	switch item.Kind {
+	case model.ItemKindMarkdown:
+		for _, p := range vfs.ExtractReferencedFilePaths(item.Text) {
+			recordReferencedFile(s, p)
+		}
+	case model.ItemKindArtifact:
+		if item.Artifact != nil && item.Artifact.RelativePath != "" {
+			recordReferencedFile(s, item.Artifact.RelativePath)
+		}
+	case model.ItemKindUserMessage:
+		for _, att := range item.Attachments {
+			if att.FilePath != "" {
+				recordReferencedFile(s, att.FilePath)
+			}
+		}
+		for _, p := range vfs.ExtractReferencedFilePaths(item.Text) {
+			recordReferencedFile(s, p)
+		}
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

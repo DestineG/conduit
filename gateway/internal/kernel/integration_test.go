@@ -434,15 +434,15 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	att := userItem.Attachments[0]
 
 	// Verify SessionRoots automatically includes brain/<convID> and VFS returns real JPEG thumbnail + PrepareFileAccess!
-	wsRoot, authRoots := k.SessionRoots(sid)
-	mt, thumb, w, h, _, err := k.VFS().GetImageThumbnail(sid, att.FilePath, wsRoot, authRoots, 512)
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sid)
+	mt, thumb, w, h, _, err := k.VFS().GetImageThumbnail(sid, att.FilePath, wsRoot, authRoots, allowedFiles, 512)
 	if err != nil {
 		t.Fatalf("GetImageThumbnail failed (wsRoot=%q authRoots=%v path=%q): %v", wsRoot, authRoots, att.FilePath, err)
 	}
 	if mt != "image/jpeg" || len(thumb) < 100 || w != 80 || h != 60 {
 		t.Fatalf("unexpected thumbnail: mt=%q len=%d w=%d h=%d", mt, len(thumb), w, h)
 	}
-	pf, err := k.VFS().PrepareFileAccess(sid, att.FilePath, wsRoot, authRoots)
+	pf, err := k.VFS().PrepareFileAccess(sid, att.FilePath, wsRoot, authRoots, allowedFiles)
 	if err != nil {
 		t.Fatalf("PrepareFileAccess failed: %v", err)
 	}

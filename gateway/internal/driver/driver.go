@@ -43,6 +43,13 @@ type IdleReleaser interface {
 	ReleaseIdle() error
 }
 
+// ReferencedFileScanner is optionally implemented by driver runtimes (e.g. Antigravity)
+// to lazily scan a session's local transcript for explicitly referenced file:// links
+// on VFS cache miss (e.g. after gateway restart or deep history pagination; #557).
+type ReferencedFileScanner interface {
+	ScanReferencedFiles(ctx context.Context, nativeID string, lastMtimeNs int64) (paths []string, newMtimeNs int64, scanned bool)
+}
+
 // AccountEnv provides isolated runtime credentials/directories for one account profile.
 type AccountEnv struct {
 	AccountID string

@@ -160,6 +160,7 @@ func runServe(args []string) error {
 	pairTTL := fs.Duration("pair-ttl", 10*time.Minute, "initial pairing ticket TTL")
 	approvalTimeout := fs.Duration("approval-timeout", antigravity.DefaultApprovalTimeout, "approval wait timeout")
 	extraURL := fs.String("advertise-url", "", "optional additional ws:// endpoint URL")
+	extraRootsFlag := fs.String("extra-roots", "", "optional extra authorized VFS root directories separated by OS path list separator (or CONDUIT_EXTRA_ROOTS)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -231,6 +232,20 @@ func runServe(args []string) error {
 	box := secrets.NewBox(filepath.Join(dataDir, "master.key"))
 	accSvc := account.NewService(st, pool, ledger, box, dataDir)
 	vfsSvc := vfs.NewService(st, dataDir)
+	var extraRoots []string
+	for _, rawList := range []string{os.Getenv("CONDUIT_EXTRA_ROOTS"), *extraRootsFlag} {
+		if strings.TrimSpace(rawList) == "" {
+			continue
+		}
+		for _, p := range filepath.SplitList(rawList) {
+			if p = strings.TrimSpace(p); p != "" {
+				extraRoots = append(extraRoots, p)
+			}
+		}
+	}
+	if len(extraRoots) > 0 {
+		vfsSvc.SetExtraRoots(extraRoots)
+	}
 	k = kernel.New(st, clock.Real(), res, accSvc, proj, vfsSvc, logger)
 	defer k.Close()
 

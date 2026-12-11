@@ -3033,6 +3033,11 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 					actor.state.Items = append([]model.Item(nil), page.Items...)
 					for i, it := range actor.state.Items {
 						actor.state.ItemIndex[it.ItemID] = i
+						recordReferencedFilesFromItem(actor.state, it)
+					}
+				} else {
+					for _, it := range page.Items {
+						recordReferencedFilesFromItem(actor.state, it)
 					}
 				}
 				actor.state.History = model.HistoryWindow{
@@ -3115,12 +3120,20 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 	if err != nil {
 		return driver.HistoryPageResult{}, err
 	}
-	return rt.FetchHistoryPage(ctx, driver.HistoryPageReq{
+	page, err := rt.FetchHistoryPage(ctx, driver.HistoryPageReq{
 		SessionID:    sessionID,
 		NativeID:     nativeID,
 		BeforeCursor: beforeCursor,
 		Limit:        limit,
 	})
+	if err == nil && len(page.Items) > 0 {
+		actor.mu.Lock()
+		for _, it := range page.Items {
+			recordReferencedFilesFromItem(actor.state, it)
+		}
+		actor.mu.Unlock()
+	}
+	return page, err
 }
 
 func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool, string, error) {
@@ -3460,6 +3473,11 @@ func (k *Kernel) TriggerAutomation(ctx context.Context, agentID, automationID st
 }
 
 func (k *Kernel) SessionRoots(sessionID string) (wsRoot string, authRoots []string) {
+	wsRoot, authRoots, _ = k.SessionRootsAndFiles(sessionID)
+	return wsRoot, authRoots
+}
+
+func (k *Kernel) SessionRootsAndFiles(sessionID string) (wsRoot string, authRoots []string, allowedFiles []string) {
 	var agentID, nativeID string
 	if actor, ok := k.getActor(sessionID); ok {
 		actor.mu.Lock()
@@ -3467,6 +3485,12 @@ func (k *Kernel) SessionRoots(sessionID string) (wsRoot string, authRoots []stri
 		authRoots = append([]string(nil), actor.state.Record.AuthorizedRoots...)
 		agentID = actor.state.Record.AgentID
 		nativeID = actor.state.Record.NativeID
+		if len(actor.state.ReferencedFiles) > 0 {
+			allowedFiles = make([]string, 0, len(actor.state.ReferencedFiles))
+			for p := range actor.state.ReferencedFiles {
+				allowedFiles = append(allowedFiles, p)
+			}
+		}
 		actor.mu.Unlock()
 	}
 	if agentID != "" && nativeID != "" {
@@ -3476,7 +3500,91 @@ func (k *Kernel) SessionRoots(sessionID string) (wsRoot string, authRoots []stri
 			}
 		}
 	}
-	return wsRoot, authRoots
+	return wsRoot, authRoots, allowedFiles
+}
+
+// EnsureReferencedFilesScanned lazily scans the session's backing transcript (cached by file mtime)
+// via driver.ReferencedFileScanner so cross-root file:// links from deep history or before gateway restart
+// are authorized seamlessly without SQLite schema changes (#557).
+func (k *Kernel) EnsureReferencedFilesScanned(ctx context.Context, sessionID string) bool {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return false
+	}
+	actor.mu.Lock()
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	lastMtimeNs := actor.state.ReferencedScanMtimeNs
+	actor.mu.Unlock()
+	if accID == "" || nativeID == "" {
+		return false
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rt, err := k.accounts.AcquireRuntime(scanCtx, accID)
+	if err != nil {
+		return false
+	}
+	scanner, ok := rt.(driver.ReferencedFileScanner)
+	if !ok {
+		return false
+	}
+	paths, newMtimeNs, scanned := scanner.ScanReferencedFiles(scanCtx, nativeID, lastMtimeNs)
+	if !scanned {
+		return false
+	}
+	added := 0
+	actor.mu.Lock()
+	actor.state.ReferencedScanMtimeNs = newMtimeNs
+	for _, p := range paths {
+		if recordReferencedFile(actor.state, p) {
+			added++
+		}
+	}
+	actor.mu.Unlock()
+	return added > 0
+}
+
+func shouldLazyRescanVFS(err error) bool {
+	de, ok := err.(*model.DomainError)
+	if !ok || de.Code != model.ErrorCodeForbidden {
+		return false
+	}
+	msg := strings.ToLower(de.Message)
+	if strings.Contains(msg, "sensitive") || strings.Contains(msg, "remote file uri") || strings.Contains(msg, "unc") {
+		return false
+	}
+	return true
+}
+
+func (k *Kernel) PrepareFileAccess(ctx context.Context, sessionID, rawPath string) (*vfs.PreparedFile, error) {
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sessionID)
+	pf, err := k.VFS().PrepareFileAccess(sessionID, rawPath, wsRoot, authRoots, allowedFiles)
+	if err != nil && shouldLazyRescanVFS(err) && k.EnsureReferencedFilesScanned(ctx, sessionID) {
+		wsRoot, authRoots, allowedFiles = k.SessionRootsAndFiles(sessionID)
+		return k.VFS().PrepareFileAccess(sessionID, rawPath, wsRoot, authRoots, allowedFiles)
+	}
+	return pf, err
+}
+
+func (k *Kernel) ReadFileChunk(ctx context.Context, sessionID, rawPath string, offset uint64, maxBytes uint32) (*vfs.FileChunk, error) {
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sessionID)
+	ch, err := k.VFS().ReadFileChunk(sessionID, rawPath, wsRoot, authRoots, allowedFiles, offset, maxBytes)
+	if err != nil && shouldLazyRescanVFS(err) && k.EnsureReferencedFilesScanned(ctx, sessionID) {
+		wsRoot, authRoots, allowedFiles = k.SessionRootsAndFiles(sessionID)
+		return k.VFS().ReadFileChunk(sessionID, rawPath, wsRoot, authRoots, allowedFiles, offset, maxBytes)
+	}
+	return ch, err
+}
+
+func (k *Kernel) GetImageThumbnail(ctx context.Context, sessionID, rawPath string, maxDim int) (string, []byte, int, int, string, error) {
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sessionID)
+	mt, data, w, h, fb, err := k.VFS().GetImageThumbnail(sessionID, rawPath, wsRoot, authRoots, allowedFiles, maxDim)
+	if err != nil && shouldLazyRescanVFS(err) && k.EnsureReferencedFilesScanned(ctx, sessionID) {
+		wsRoot, authRoots, allowedFiles = k.SessionRootsAndFiles(sessionID)
+		return k.VFS().GetImageThumbnail(sessionID, rawPath, wsRoot, authRoots, allowedFiles, maxDim)
+	}
+	return mt, data, w, h, fb, err
 }
 
 func mergeUniqueRoots(base, extra []string) []string {

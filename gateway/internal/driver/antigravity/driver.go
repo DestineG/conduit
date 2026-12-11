@@ -1368,6 +1368,14 @@ func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageRe
 	}, nil
 }
 
+// ScanReferencedFiles implements driver.ReferencedFileScanner for lazy cross-root single-file VFS authorization (#557).
+func (r *Runtime) ScanReferencedFiles(ctx context.Context, nativeID string, lastMtimeNs int64) ([]string, int64, bool) {
+	if ctx.Err() != nil {
+		return nil, lastMtimeNs, false
+	}
+	return ScanTranscriptReferencedFiles(r.client.BrainDir(), nativeID, lastMtimeNs)
+}
+
 func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot string) (*model.ControlCatalog, error) {
 	modelScope := model.ControlScopeReadOnly
 	readOnlyReason := antigravityReadOnlyHint

@@ -2,6 +2,8 @@ package kernel
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,6 +55,9 @@ type invFakeRuntime struct {
 	failSteerQuota   atomic.Bool
 	failRespond      atomic.Bool
 	onCancelHook     func()
+	historyPages     []driver.HistoryPageResult
+	scannedRefPaths  []string
+	scanCalls        atomic.Int32
 }
 
 func (r *invFakeRuntime) AccountID() string                                          { return r.accID }
@@ -93,8 +98,23 @@ func (r *invFakeRuntime) CancelTurn(ctx context.Context, nativeID, nativeTurnID 
 	return nil
 }
 func (r *invFakeRuntime) DecideApproval(context.Context, string, model.ApprovalDecision) error { return nil }
-func (r *invFakeRuntime) FetchHistoryPage(context.Context, driver.HistoryPageReq) (driver.HistoryPageResult, error) {
+func (r *invFakeRuntime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
+	if len(r.historyPages) > 0 {
+		idx := 0
+		if req.BeforeCursor == "page2" && len(r.historyPages) > 1 {
+			idx = 1
+		}
+		return r.historyPages[idx], nil
+	}
 	return driver.HistoryPageResult{}, nil
+}
+
+func (r *invFakeRuntime) ScanReferencedFiles(ctx context.Context, nativeID string, lastMtimeNs int64) ([]string, int64, bool) {
+	if lastMtimeNs == 999 {
+		return nil, 999, false
+	}
+	r.scanCalls.Add(1)
+	return append([]string(nil), r.scannedRefPaths...), 999, true
 }
 func (r *invFakeRuntime) GetControlCatalog(context.Context, string, string) (*model.ControlCatalog, error) {
 	return nil, nil
@@ -874,5 +894,97 @@ func TestV315SessionRowAuthoritativeOnAllRPCsAndNoWriteAmplification(t *testing.
 	}
 	if swRes.Detail.Row.Section == model.DirectorySectionUnspecified || swRes.Detail.Row.SortKey == "" {
 		t.Fatalf("SwitchSessionAccount Detail.Row missing Section/SortKey: %+v", swRes.Detail.Row)
+	}
+}
+
+func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true}
+	k, rt, clk, _ := newInvariantKernel(t, caps)
+	ctx := context.Background()
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "ws")
+	desktopDir := filepath.Join(tmp, "Desktop")
+	_ = os.MkdirAll(wsDir, 0o700)
+	_ = os.MkdirAll(desktopDir, 0o700)
+
+	fAttach := filepath.Join(desktopDir, "from-attach.yaml")
+	fPage := filepath.Join(desktopDir, "from-page.yaml")
+	fLazy := filepath.Join(desktopDir, "Phone-clash.yaml")
+	fToolNoise := filepath.Join(desktopDir, "tool-noise.yaml")
+	fSibling := filepath.Join(desktopDir, "sibling-secret.yaml")
+	_ = os.WriteFile(fAttach, []byte("attach: ok\n"), 0o600)
+	_ = os.WriteFile(fPage, []byte("page: ok\n"), 0o600)
+	_ = os.WriteFile(fLazy, []byte("clash: ok\n"), 0o600)
+	_ = os.WriteFile(fToolNoise, []byte("noise\n"), 0o600)
+	_ = os.WriteFile(fSibling, []byte("nope\n"), 0o600)
+
+	attachURI := "file:///" + filepath.ToSlash(fAttach)
+	pageURI := "file:///" + filepath.ToSlash(fPage)
+	lazyURI := "file:///" + filepath.ToSlash(fLazy)
+	noiseURI := "file:///" + filepath.ToSlash(fToolNoise)
+
+	rt.historyPages = []driver.HistoryPageResult{
+		{
+			Items: []model.Item{
+				{ItemID: "m1", Kind: model.ItemKindMarkdown, Text: "See [cfg](" + attachURI + ")"},
+				{ItemID: "t1", Kind: model.ItemKindToolCall, Text: noiseURI},
+			},
+			HasMore:    true,
+			NextCursor: "page2",
+		},
+		{
+			Items: []model.Item{
+				{ItemID: "m0", Kind: model.ItemKindMarkdown, Text: "Older [page](" + pageURI + ")"},
+			},
+		},
+	}
+	rt.scannedRefPaths = []string{lazyURI}
+
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta:      model.FactMeta{SID: "inv:vfs1", TsMs: clk.NowMs()},
+		AgentID:       "inv",
+		AccountID:     "inv/acc1",
+		NativeID:      "vfs1",
+		WorkspaceRoot: wsDir,
+		Capabilities:  &caps,
+	})
+
+	// 1. AttachSession hydrates page 1 and authorizes fAttach (but NOT tool-noise!)
+	if _, err := k.AttachSession("sub1", "inv:vfs1", 0, true, 20); err != nil {
+		t.Fatalf("AttachSession: %v", err)
+	}
+	if pf, err := k.PrepareFileAccess(ctx, "inv:vfs1", attachURI); err != nil || pf.PreviewText != "attach: ok\n" {
+		t.Fatalf("AttachSession referenced file failed: %+v, %v", pf, err)
+	}
+
+	// 2. FetchHistoryPage (page2) authorizes fPage!
+	if _, err := k.FetchHistoryPage(ctx, "inv:vfs1", "page2", 20); err != nil {
+		t.Fatalf("FetchHistoryPage: %v", err)
+	}
+	if pf, err := k.PrepareFileAccess(ctx, "inv:vfs1", pageURI); err != nil || pf.PreviewText != "page: ok\n" {
+		t.Fatalf("FetchHistoryPage referenced file failed: %+v, %v", pf, err)
+	}
+
+	// 3. Deep/post-restart file (fLazy) triggers lazy ScanReferencedFiles ONCE and authorizes PrepareFileAccess + ReadFileChunk!
+	if pf, err := k.PrepareFileAccess(ctx, "inv:vfs1", lazyURI+"#L1-L1"); err != nil || pf.PreviewText != "clash: ok\n" {
+		t.Fatalf("Lazy rescan PrepareFileAccess failed: %+v, %v", pf, err)
+	}
+	if ch, err := k.ReadFileChunk(ctx, "inv:vfs1", lazyURI, 0, 64); err != nil || string(ch.Data) != "clash: ok\n" {
+		t.Fatalf("Lazy rescan ReadFileChunk failed: %+v, %v", ch, err)
+	}
+	if got := rt.scanCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 lazy scan call, got %d", got)
+	}
+
+	// 4. Unreferenced sibling & ToolCall noise MUST remain FORBIDDEN (and mtime cache prevents redundant rescan!)
+	if _, err := k.PrepareFileAccess(ctx, "inv:vfs1", fSibling); err == nil {
+		t.Fatalf("unreferenced sibling file must be FORBIDDEN")
+	}
+	if _, err := k.PrepareFileAccess(ctx, "inv:vfs1", noiseURI); err == nil {
+		t.Fatalf("ToolCall noise URI must be FORBIDDEN")
+	}
+	if got := rt.scanCalls.Load(); got != 1 {
+		t.Fatalf("mtime cache should prevent redundant rescans, got %d", got)
 	}
 }

@@ -35,14 +35,14 @@ func TestVFSSensitiveBlacklistAndErrorCodes(t *testing.T) {
 	svc := NewService(st, filepath.Join(tmp, "conduit-data"))
 
 	// 1. Authorized normal file succeeds
-	pf, err := svc.PrepareFileAccess("s1", "README.md", wsDir, nil)
+	pf, err := svc.PrepareFileAccess("s1", "README.md", wsDir, nil, nil)
 	if err != nil || pf.PreviewText != "hello" {
 		t.Fatalf("PrepareFileAccess(README.md) = %+v, %v", pf, err)
 	}
 
 	// 2. Sensitive files inside workspace MUST be blocked with FORBIDDEN
 	for _, sens := range []string{".env", "auth.json", "id_ed25519"} {
-		_, err := svc.PrepareFileAccess("s1", sens, wsDir, nil)
+		_, err := svc.PrepareFileAccess("s1", sens, wsDir, nil, nil)
 		de, ok := err.(*model.DomainError)
 		if !ok || de.Code != model.ErrorCodeForbidden {
 			t.Fatalf("expected FORBIDDEN for %s, got %v", sens, err)
@@ -50,14 +50,14 @@ func TestVFSSensitiveBlacklistAndErrorCodes(t *testing.T) {
 	}
 
 	// 3. Missing file INSIDE authorized root -> NOT_FOUND (not FORBIDDEN!)
-	_, err = svc.PrepareFileAccess("s1", "does_not_exist.txt", wsDir, nil)
+	_, err = svc.PrepareFileAccess("s1", "does_not_exist.txt", wsDir, nil, nil)
 	de, ok := err.(*model.DomainError)
 	if !ok || de.Code != model.ErrorCodeNotFound {
 		t.Fatalf("expected NOT_FOUND for missing in-root file, got %v", err)
 	}
 
 	// 4. File OUTSIDE authorized root -> FORBIDDEN
-	_, err = svc.PrepareFileAccess("s1", filepath.Join(outsideDir, "other.txt"), wsDir, nil)
+	_, err = svc.PrepareFileAccess("s1", filepath.Join(outsideDir, "other.txt"), wsDir, nil, nil)
 	de, ok = err.(*model.DomainError)
 	if !ok || de.Code != model.ErrorCodeForbidden {
 		t.Fatalf("expected FORBIDDEN for outside file, got %v", err)
@@ -121,7 +121,7 @@ func TestVFSDesktopUserUploadedJPEGThumbnailWithVirtualWorkspace(t *testing.T) {
 	}
 
 	slashPath := filepath.ToSlash(imgPath)
-	mt, thumb, w, h, _, err := svc.GetImageThumbnail("antigravity:f7c59567", slashPath, "agy-project:long-term", []string{convDir}, 512)
+	mt, thumb, w, h, _, err := svc.GetImageThumbnail("antigravity:f7c59567", slashPath, "agy-project:long-term", []string{convDir}, nil, 512)
 	if err != nil {
 		t.Fatalf("GetImageThumbnail failed: %v", err)
 	}
@@ -129,11 +129,151 @@ func TestVFSDesktopUserUploadedJPEGThumbnailWithVirtualWorkspace(t *testing.T) {
 		t.Fatalf("unexpected thumbnail: mt=%q len=%d w=%d h=%d", mt, len(thumb), w, h)
 	}
 
-	pf, err := svc.PrepareFileAccess("antigravity:f7c59567", slashPath, "agy-project:long-term", []string{convDir})
+	pf, err := svc.PrepareFileAccess("antigravity:f7c59567", slashPath, "agy-project:long-term", []string{convDir}, nil)
 	if err != nil {
 		t.Fatalf("PrepareFileAccess failed: %v", err)
 	}
 	if !pf.IsImage || !pf.CanPreview || pf.BlobID == "" {
 		t.Fatalf("unexpected PreparedFile: %+v", pf)
+	}
+}
+
+func TestVFSNormalizeFileURIAndExtractReferencedFiles(t *testing.T) {
+	// 1. Valid Windows file:/// URIs with #L10-L20, %20, c%3A, localhost, UTF-8 Chinese
+	validCases := []struct {
+		raw  string
+		want string
+	}{
+		{"file:///C:/Users/six/Desktop/Phone-clash.yaml", `C:\Users\six\Desktop\Phone-clash.yaml`},
+		{"file:///C:/Users/six/Desktop/Phone-clash.yaml#L10-L20", `C:\Users\six\Desktop\Phone-clash.yaml`},
+		{"file:///c%3A/Users/six/My%20Files/%E9%85%8D%E7%BD%AE.yaml?raw=1", `c:\Users\six\My Files\配置.yaml`},
+		{"FILE://localhost/C:/Users/six/Desktop/a.yaml", `C:\Users\six\Desktop\a.yaml`},
+	}
+	for _, tc := range validCases {
+		got, ok := NormalizeFileURI(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("NormalizeFileURI(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	// 2. Rejected: remote host, UNC paths, relative paths, non-file schemes
+	invalidCases := []string{
+		"",
+		"relative/path.yaml",
+		`\\evil-server\share\secret.txt`,
+		"//evil-server/share/secret.txt",
+		"file://evil-server/share/secret.txt",
+		"file:////evil-server/share/secret.txt",
+		"https://example.com/a.yaml",
+	}
+	for _, raw := range invalidCases {
+		if got, ok := NormalizeFileURI(raw); ok {
+			t.Fatalf("NormalizeFileURI(%q) should fail, got %q", raw, got)
+		}
+	}
+
+	// 3. ExtractReferencedFilePaths extracts ONLY explicit file:// links (never plain text paths)
+	md := "Saved [Phone-clash.yaml](file:///C:/Users/six/Desktop/Phone-clash.yaml#L1-L5) and bare file:///C:/Users/six/Desktop/note%201.txt. " +
+		"Plain text path C:\\Users\\six\\Desktop\\plain_not_linked.yaml must be ignored! Remote file://evil/share/x.txt ignored."
+	extracted := ExtractReferencedFilePaths(md)
+	if len(extracted) != 2 ||
+		extracted[0] != `C:\Users\six\Desktop\Phone-clash.yaml` ||
+		extracted[1] != `C:\Users\six\Desktop\note 1.txt` {
+		t.Fatalf("unexpected ExtractReferencedFilePaths: %+v", extracted)
+	}
+}
+
+func TestVFSAllowedFilesSingleFileWhitelistAndHardenedSensitivePaths(t *testing.T) {
+	st, _ := store.Open(":memory:")
+	defer st.Close()
+
+	tmp := t.TempDir()
+	wsDir := filepath.Join(tmp, "repo")
+	desktopDir := filepath.Join(tmp, "Desktop")
+	extraDir := filepath.Join(tmp, "ExtraRoot")
+	_ = os.MkdirAll(wsDir, 0o700)
+	_ = os.MkdirAll(desktopDir, 0o700)
+	_ = os.MkdirAll(extraDir, 0o700)
+
+	clashPath := filepath.Join(desktopDir, "Phone-clash.yaml")
+	siblingPath := filepath.Join(desktopDir, "other.yaml")
+	sensDesktopPath := filepath.Join(desktopDir, "release.keystore")
+	extraFile := filepath.Join(extraDir, "doc.txt")
+	_ = os.WriteFile(clashPath, []byte("port: 7890\n"), 0o600)
+	_ = os.WriteFile(siblingPath, []byte("sibling\n"), 0o600)
+	_ = os.WriteFile(sensDesktopPath, []byte("secret\n"), 0o600)
+	_ = os.WriteFile(extraFile, []byte("from-extra\n"), 0o600)
+
+	svc := NewService(st, filepath.Join(tmp, ".conduit"))
+
+	// 1. Exact single file in allowedFiles succeeds via file:/// URI with #L anchor!
+	clashURI := "file:///" + filepath.ToSlash(clashPath) + "#L1-L2"
+	pf, err := svc.PrepareFileAccess("s1", clashURI, wsDir, nil, []string{clashPath})
+	if err != nil || pf.PreviewText != "port: 7890\n" {
+		t.Fatalf("PrepareFileAccess(allowed single file) = %+v, %v", pf, err)
+	}
+	ch, err := svc.ReadFileChunk("s1", clashURI, wsDir, nil, []string{clashPath}, 0, 64)
+	if err != nil || string(ch.Data) != "port: 7890\n" {
+		t.Fatalf("ReadFileChunk(allowed single file) = %+v, %v", ch, err)
+	}
+
+	// 2. Sibling file in the SAME Desktop directory MUST be rejected (no parent dir leak!)
+	if _, err := svc.PrepareFileAccess("s1", siblingPath, wsDir, nil, []string{clashPath}); err == nil {
+		t.Fatalf("sibling file in same directory must be FORBIDDEN")
+	}
+
+	// 3. Directory itself in allowedFiles MUST be rejected (regular files only!)
+	if _, err := svc.ResolveAuthorizedPath("s1", desktopDir, wsDir, nil, []string{desktopDir}); err == nil {
+		t.Fatalf("directory in allowedFiles must be FORBIDDEN")
+	}
+
+	// 4. Sensitive file even when explicitly listed in allowedFiles MUST be blocked!
+	if _, err := svc.PrepareFileAccess("s1", sensDesktopPath, wsDir, nil, []string{sensDesktopPath}); err == nil {
+		t.Fatalf("sensitive .keystore file must be FORBIDDEN even in allowedFiles")
+	}
+
+	// 5. Hardened IsSensitivePath checks (including .conduit/master.key blocked vs .conduit/inbox/a.png allowed)
+	mustBlock := []string{
+		`C:\Users\six\.conduit\master.key`,
+		`C:\Users\six\.conduit\gateway.db`,
+		`C:\Users\six\.conduit\accounts\a.json`,
+		`C:\Users\six\.config\gcloud\application_default_credentials.json`,
+		`C:\Users\six\AppData\Roaming\gcloud\credentials.db`,
+		`C:\Users\six\.codex\auth.json`,
+		`C:\Users\six\AppData\Local\Google\Chrome\User Data\Default\Cookies`,
+		`C:\Users\six\Desktop\app.jks`,
+		`C:\Users\six\Desktop\key.properties`,
+		`C:\Users\six\Desktop\vault.kdbx`,
+		`C:\Users\six\.docker\config.json`,
+		`C:\Users\six\.npmrc`,
+		`C:\Users\six\.git-credentials`,
+	}
+	for _, p := range mustBlock {
+		if !IsSensitivePath(p) {
+			t.Fatalf("IsSensitivePath(%q) expected true", p)
+		}
+	}
+	mustAllow := []string{
+		`C:\Users\six\Desktop\Phone-clash.yaml`,
+		`C:\Users\six\.conduit\inbox\a.png`,
+	}
+	for _, p := range mustAllow {
+		if IsSensitivePath(p) {
+			t.Fatalf("IsSensitivePath(%q) expected false", p)
+		}
+	}
+
+	// 6. Optional SetExtraRoots authorizes extraDir while still blocking sensitive files inside it
+	svc.SetExtraRoots([]string{extraDir})
+	if pfExtra, err := svc.PrepareFileAccess("s1", extraFile, wsDir, nil, nil); err != nil || pfExtra.PreviewText != "from-extra\n" {
+		t.Fatalf("extraRoots file access failed: %+v, %v", pfExtra, err)
+	}
+
+	// 7. Symlink escape to sensitive file MUST be blocked (when OS allows symlink creation)
+	symPath := filepath.Join(desktopDir, "harmless_link.yaml")
+	if err := os.Symlink(sensDesktopPath, symPath); err == nil {
+		if _, err := svc.PrepareFileAccess("s1", symPath, wsDir, nil, []string{symPath}); err == nil {
+			t.Fatalf("symlink pointing to sensitive .keystore must be FORBIDDEN even in allowedFiles")
+		}
 	}
 }

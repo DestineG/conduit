@@ -521,3 +521,45 @@ func TestV315ColdPaginationRetryLifecycle(t *testing.T) {
 		t.Fatalf("item[4] expected trailing InProgress RetryNotice, got %+v (ri=%+v)", items[4], items[4].RetryInfo)
 	}
 }
+
+func TestV316ScanTranscriptReferencedFilesWithFullHydrationAndMtimeCache(t *testing.T) {
+	brainDir := t.TempDir()
+	convID := "conv-ref-1"
+	compactPath := TranscriptPath(brainDir, convID)
+	fullPath := FullTranscriptPath(compactPath)
+	if err := os.MkdirAll(filepath.Dir(compactPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	compactLines := strings.Join([]string{
+		`{"type":"PLANNER_RESPONSE","step_index":0,"truncated_fields":["response"],"response":"truncated <truncated 100 bytes>"}`,
+		`{"type":"TOOL_RESULT","step_index":1,"toolCallId":"t1","output":"file:///C:/Users/six/Desktop/tool_noise.yaml"}`,
+		`{"type":"USER_INPUT","step_index":2,"content":"check file:///C:/Users/six/Desktop/user_ref.yaml"}`,
+	}, "\n") + "\n"
+	fullLines := `{"type":"PLANNER_RESPONSE","step_index":0,"response":"Done! See [Phone-clash.yaml](file:///C:/Users/six/Desktop/Phone-clash.yaml#L1-L10)"}` + "\n"
+
+	if err := os.WriteFile(compactPath, []byte(compactLines), 0o644); err != nil {
+		t.Fatalf("write compact: %v", err)
+	}
+	if err := os.WriteFile(fullPath, []byte(fullLines), 0o644); err != nil {
+		t.Fatalf("write full: %v", err)
+	}
+
+	paths, mtime1, scanned := ScanTranscriptReferencedFiles(brainDir, convID, 0)
+	if !scanned || mtime1 == 0 {
+		t.Fatalf("expected scanned=true and non-zero mtime, got scanned=%v mtime=%d", scanned, mtime1)
+	}
+	joined := strings.Join(paths, "|")
+	if !strings.Contains(joined, "Phone-clash.yaml") || !strings.Contains(joined, "user_ref.yaml") {
+		t.Fatalf("expected hydrated Phone-clash.yaml and user_ref.yaml, got %+v", paths)
+	}
+	if strings.Contains(joined, "tool_noise.yaml") {
+		t.Fatalf("TOOL_RESULT file:// URI must NOT be extracted, got %+v", paths)
+	}
+
+	// Second call with same mtime -> cache hit (scanned=false)
+	paths2, mtime2, scanned2 := ScanTranscriptReferencedFiles(brainDir, convID, mtime1)
+	if scanned2 || mtime2 != mtime1 || len(paths2) != 0 {
+		t.Fatalf("expected mtime cache hit, got scanned=%v mtime=%d paths=%+v", scanned2, mtime2, paths2)
+	}
+}
