@@ -36,6 +36,8 @@ const (
 	SubmitInputMode_SUBMIT_INPUT_MODE_STEER SubmitInputMode = 3
 	// Interrupt active turn and dispatch this input next.
 	SubmitInputMode_SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND SubmitInputMode = 4
+	// Explicit user override bypassing polite subagent/queue-paused waits when foreground slot is free.
+	SubmitInputMode_SUBMIT_INPUT_MODE_DISPATCH_NOW SubmitInputMode = 5
 )
 
 // Enum value maps for SubmitInputMode.
@@ -46,6 +48,7 @@ var (
 		2: "SUBMIT_INPUT_MODE_ENQUEUE",
 		3: "SUBMIT_INPUT_MODE_STEER",
 		4: "SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND",
+		5: "SUBMIT_INPUT_MODE_DISPATCH_NOW",
 	}
 	SubmitInputMode_value = map[string]int32{
 		"SUBMIT_INPUT_MODE_UNSPECIFIED":        0,
@@ -53,6 +56,7 @@ var (
 		"SUBMIT_INPUT_MODE_ENQUEUE":            2,
 		"SUBMIT_INPUT_MODE_STEER":              3,
 		"SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND": 4,
+		"SUBMIT_INPUT_MODE_DISPATCH_NOW":       5,
 	}
 )
 
@@ -87,11 +91,12 @@ func (SubmitInputMode) EnumDescriptor() ([]byte, []int) {
 type SubmitDisposition int32
 
 const (
-	SubmitDisposition_SUBMIT_DISPOSITION_UNSPECIFIED SubmitDisposition = 0
-	SubmitDisposition_SUBMIT_DISPOSITION_DISPATCHING SubmitDisposition = 1
-	SubmitDisposition_SUBMIT_DISPOSITION_QUEUED      SubmitDisposition = 2
-	SubmitDisposition_SUBMIT_DISPOSITION_STEERED     SubmitDisposition = 3
-	SubmitDisposition_SUBMIT_DISPOSITION_REJECTED    SubmitDisposition = 4
+	SubmitDisposition_SUBMIT_DISPOSITION_UNSPECIFIED    SubmitDisposition = 0
+	SubmitDisposition_SUBMIT_DISPOSITION_DISPATCHING    SubmitDisposition = 1
+	SubmitDisposition_SUBMIT_DISPOSITION_QUEUED         SubmitDisposition = 2
+	SubmitDisposition_SUBMIT_DISPOSITION_STEERED        SubmitDisposition = 3
+	SubmitDisposition_SUBMIT_DISPOSITION_REJECTED       SubmitDisposition = 4
+	SubmitDisposition_SUBMIT_DISPOSITION_INPUT_ANSWERED SubmitDisposition = 5
 )
 
 // Enum value maps for SubmitDisposition.
@@ -102,13 +107,15 @@ var (
 		2: "SUBMIT_DISPOSITION_QUEUED",
 		3: "SUBMIT_DISPOSITION_STEERED",
 		4: "SUBMIT_DISPOSITION_REJECTED",
+		5: "SUBMIT_DISPOSITION_INPUT_ANSWERED",
 	}
 	SubmitDisposition_value = map[string]int32{
-		"SUBMIT_DISPOSITION_UNSPECIFIED": 0,
-		"SUBMIT_DISPOSITION_DISPATCHING": 1,
-		"SUBMIT_DISPOSITION_QUEUED":      2,
-		"SUBMIT_DISPOSITION_STEERED":     3,
-		"SUBMIT_DISPOSITION_REJECTED":    4,
+		"SUBMIT_DISPOSITION_UNSPECIFIED":    0,
+		"SUBMIT_DISPOSITION_DISPATCHING":    1,
+		"SUBMIT_DISPOSITION_QUEUED":         2,
+		"SUBMIT_DISPOSITION_STEERED":        3,
+		"SUBMIT_DISPOSITION_REJECTED":       4,
+		"SUBMIT_DISPOSITION_INPUT_ANSWERED": 5,
 	}
 )
 
@@ -413,6 +420,7 @@ type SubmitInputResponse struct {
 	AppliedRev    uint64                 `protobuf:"varint,6,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
 	Queue         *QueueState            `protobuf:"bytes,7,opt,name=queue,proto3" json:"queue,omitempty"`
 	Draft         *SessionDraft          `protobuf:"bytes,8,opt,name=draft,proto3" json:"draft,omitempty"`
+	Downgraded    bool                   `protobuf:"varint,9,opt,name=downgraded,proto3" json:"downgraded,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -501,6 +509,13 @@ func (x *SubmitInputResponse) GetDraft() *SessionDraft {
 		return x.Draft
 	}
 	return nil
+}
+
+func (x *SubmitInputResponse) GetDowngraded() bool {
+	if x != nil {
+		return x.Downgraded
+	}
+	return false
 }
 
 // PutDraftRequest syncs the cross-device composer draft (800ms client debounce, non-destructive CAS).
@@ -1138,12 +1153,12 @@ func (x *PullQueueItemToDraftResponse) GetAppliedRev() uint64 {
 	return 0
 }
 
-// FlushQueueItemRequest immediately dispatches a queued turn ONLY when session phase is IDLE;
-// returns ERROR_CODE_CONFLICT when busy (use SubmitInput INTERRUPT_AND_SEND for interruption).
+// FlushQueueItemRequest explicitly dispatches, steers, or atomically interrupt-and-dispatches a queued turn.
 type FlushQueueItemRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	ItemId        string                 `protobuf:"bytes,2,opt,name=item_id,json=itemId,proto3" json:"item_id,omitempty"`
+	Mode          SubmitInputMode        `protobuf:"varint,3,opt,name=mode,proto3,enum=conduit.v3.SubmitInputMode" json:"mode,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1192,12 +1207,20 @@ func (x *FlushQueueItemRequest) GetItemId() string {
 	return ""
 }
 
-// FlushQueueItemResponse returns the newly dispatched turn_id and updated QueueState.
+func (x *FlushQueueItemRequest) GetMode() SubmitInputMode {
+	if x != nil {
+		return x.Mode
+	}
+	return SubmitInputMode_SUBMIT_INPUT_MODE_UNSPECIFIED
+}
+
+// FlushQueueItemResponse returns the authoritative outcome, turn_id (if dispatched/steered), and updated QueueState.
 type FlushQueueItemResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TurnId        string                 `protobuf:"bytes,1,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
 	Queue         *QueueState            `protobuf:"bytes,2,opt,name=queue,proto3" json:"queue,omitempty"`
 	AppliedRev    uint64                 `protobuf:"varint,3,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
+	Disposition   SubmitDisposition      `protobuf:"varint,4,opt,name=disposition,proto3,enum=conduit.v3.SubmitDisposition" json:"disposition,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1251,6 +1274,13 @@ func (x *FlushQueueItemResponse) GetAppliedRev() uint64 {
 		return x.AppliedRev
 	}
 	return 0
+}
+
+func (x *FlushQueueItemResponse) GetDisposition() SubmitDisposition {
+	if x != nil {
+		return x.Disposition
+	}
+	return SubmitDisposition_SUBMIT_DISPOSITION_UNSPECIFIED
 }
 
 // SetQueuePausedRequest pauses or resumes automatic queue draining for a session.
@@ -5536,6 +5566,7 @@ type Command struct {
 	//	*Command_FetchBlob
 	//	*Command_UploadBlobChunk
 	//	*Command_InvokeExtension
+	//	*Command_RespondInput
 	Body          isCommand_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5961,6 +5992,15 @@ func (x *Command) GetInvokeExtension() *InvokeExtensionRequest {
 	return nil
 }
 
+func (x *Command) GetRespondInput() *RespondInputRequest {
+	if x != nil {
+		if x, ok := x.Body.(*Command_RespondInput); ok {
+			return x.RespondInput
+		}
+	}
+	return nil
+}
+
 type isCommand_Body interface {
 	isCommand_Body()
 }
@@ -6133,6 +6173,10 @@ type Command_InvokeExtension struct {
 	InvokeExtension *InvokeExtensionRequest `protobuf:"bytes,50,opt,name=invoke_extension,json=invokeExtension,proto3,oneof"`
 }
 
+type Command_RespondInput struct {
+	RespondInput *RespondInputRequest `protobuf:"bytes,51,opt,name=respond_input,json=respondInput,proto3,oneof"`
+}
+
 func (*Command_SubmitInput) isCommand_Body() {}
 
 func (*Command_PutDraft) isCommand_Body() {}
@@ -6215,6 +6259,8 @@ func (*Command_UploadBlobChunk) isCommand_Body() {}
 
 func (*Command_InvokeExtension) isCommand_Body() {}
 
+func (*Command_RespondInput) isCommand_Body() {}
+
 // CommandResult is the gateway's correlated response to a Command.
 type CommandResult struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
@@ -6265,6 +6311,7 @@ type CommandResult struct {
 	//	*CommandResult_FetchBlob
 	//	*CommandResult_UploadBlobChunk
 	//	*CommandResult_InvokeExtension
+	//	*CommandResult_RespondInput
 	Body          isCommandResult_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6704,6 +6751,15 @@ func (x *CommandResult) GetInvokeExtension() *InvokeExtensionResponse {
 	return nil
 }
 
+func (x *CommandResult) GetRespondInput() *RespondInputResponse {
+	if x != nil {
+		if x, ok := x.Body.(*CommandResult_RespondInput); ok {
+			return x.RespondInput
+		}
+	}
+	return nil
+}
+
 type isCommandResult_Body interface {
 	isCommandResult_Body()
 }
@@ -6872,6 +6928,10 @@ type CommandResult_InvokeExtension struct {
 	InvokeExtension *InvokeExtensionResponse `protobuf:"bytes,50,opt,name=invoke_extension,json=invokeExtension,proto3,oneof"`
 }
 
+type CommandResult_RespondInput struct {
+	RespondInput *RespondInputResponse `protobuf:"bytes,51,opt,name=respond_input,json=respondInput,proto3,oneof"`
+}
+
 func (*CommandResult_SubmitInput) isCommandResult_Body() {}
 
 func (*CommandResult_PutDraft) isCommandResult_Body() {}
@@ -6954,6 +7014,138 @@ func (*CommandResult_UploadBlobChunk) isCommandResult_Body() {}
 
 func (*CommandResult_InvokeExtension) isCommandResult_Body() {}
 
+func (*CommandResult_RespondInput) isCommandResult_Body() {}
+
+// RespondInputRequest delivers the user's answer to a pending interactive input request (WAITING_INPUT).
+type RespondInputRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Text          string                 `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RespondInputRequest) Reset() {
+	*x = RespondInputRequest{}
+	mi := &file_conduit_v3_command_proto_msgTypes[85]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RespondInputRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RespondInputRequest) ProtoMessage() {}
+
+func (x *RespondInputRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_command_proto_msgTypes[85]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RespondInputRequest.ProtoReflect.Descriptor instead.
+func (*RespondInputRequest) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{85}
+}
+
+func (x *RespondInputRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RespondInputRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RespondInputRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+// RespondInputResponse confirms resolution of a pending interactive input request.
+type RespondInputResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	RequestId     string                 `protobuf:"bytes,2,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Resolved      bool                   `protobuf:"varint,3,opt,name=resolved,proto3" json:"resolved,omitempty"`
+	AppliedRev    uint64                 `protobuf:"varint,4,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RespondInputResponse) Reset() {
+	*x = RespondInputResponse{}
+	mi := &file_conduit_v3_command_proto_msgTypes[86]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RespondInputResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RespondInputResponse) ProtoMessage() {}
+
+func (x *RespondInputResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_command_proto_msgTypes[86]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RespondInputResponse.ProtoReflect.Descriptor instead.
+func (*RespondInputResponse) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{86}
+}
+
+func (x *RespondInputResponse) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RespondInputResponse) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RespondInputResponse) GetResolved() bool {
+	if x != nil {
+		return x.Resolved
+	}
+	return false
+}
+
+func (x *RespondInputResponse) GetAppliedRev() uint64 {
+	if x != nil {
+		return x.AppliedRev
+	}
+	return 0
+}
+
 var File_conduit_v3_command_proto protoreflect.FileDescriptor
 
 const file_conduit_v3_command_proto_rawDesc = "" +
@@ -6979,7 +7171,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x0ebase_draft_rev\x18\x06 \x01(\x04R\fbaseDraftRev\x12\x1f\n" +
 	"\vclear_draft\x18\a \x01(\bR\n" +
 	"clearDraftB\b\n" +
-	"\x06target\"\xd8\x02\n" +
+	"\x06target\"\xf8\x02\n" +
 	"\x13SubmitInputResponse\x12?\n" +
 	"\vdisposition\x18\x01 \x01(\x0e2\x1d.conduit.v3.SubmitDispositionR\vdisposition\x12\x1d\n" +
 	"\n" +
@@ -6990,7 +7182,10 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\vapplied_rev\x18\x06 \x01(\x04R\n" +
 	"appliedRev\x12,\n" +
 	"\x05queue\x18\a \x01(\v2\x16.conduit.v3.QueueStateR\x05queue\x12.\n" +
-	"\x05draft\x18\b \x01(\v2\x18.conduit.v3.SessionDraftR\x05draft\"\x8f\x01\n" +
+	"\x05draft\x18\b \x01(\v2\x18.conduit.v3.SessionDraftR\x05draft\x12\x1e\n" +
+	"\n" +
+	"downgraded\x18\t \x01(\bR\n" +
+	"downgraded\"\x8f\x01\n" +
 	"\x0fPutDraftRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x19\n" +
@@ -7043,16 +7238,18 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x05queue\x18\x01 \x01(\v2\x16.conduit.v3.QueueStateR\x05queue\x12.\n" +
 	"\x05draft\x18\x02 \x01(\v2\x18.conduit.v3.SessionDraftR\x05draft\x12\x1f\n" +
 	"\vapplied_rev\x18\x03 \x01(\x04R\n" +
-	"appliedRev\"O\n" +
+	"appliedRev\"\x80\x01\n" +
 	"\x15FlushQueueItemRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
-	"\aitem_id\x18\x02 \x01(\tR\x06itemId\"\x80\x01\n" +
+	"\aitem_id\x18\x02 \x01(\tR\x06itemId\x12/\n" +
+	"\x04mode\x18\x03 \x01(\x0e2\x1b.conduit.v3.SubmitInputModeR\x04mode\"\xc1\x01\n" +
 	"\x16FlushQueueItemResponse\x12\x17\n" +
 	"\aturn_id\x18\x01 \x01(\tR\x06turnId\x12,\n" +
 	"\x05queue\x18\x02 \x01(\v2\x16.conduit.v3.QueueStateR\x05queue\x12\x1f\n" +
 	"\vapplied_rev\x18\x03 \x01(\x04R\n" +
-	"appliedRev\"f\n" +
+	"appliedRev\x12?\n" +
+	"\vdisposition\x18\x04 \x01(\x0e2\x1d.conduit.v3.SubmitDispositionR\vdisposition\"f\n" +
 	"\x15SetQueuePausedRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x16\n" +
@@ -7413,7 +7610,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12!\n" +
 	"\fpayload_json\x18\x04 \x01(\tR\vpayloadJson\"<\n" +
 	"\x17InvokeExtensionResponse\x12!\n" +
-	"\fpayload_json\x18\x01 \x01(\tR\vpayloadJson\"\xeb\x1a\n" +
+	"\fpayload_json\x18\x01 \x01(\tR\vpayloadJson\"\xb3\x1b\n" +
 	"\aCommand\x12\x15\n" +
 	"\x06cmd_id\x18\x01 \x01(\tR\x05cmdId\x12\x1c\n" +
 	"\n" +
@@ -7462,8 +7659,9 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\n" +
 	"fetch_blob\x180 \x01(\v2\x1c.conduit.v3.FetchBlobRequestH\x00R\tfetchBlob\x12P\n" +
 	"\x11upload_blob_chunk\x181 \x01(\v2\".conduit.v3.UploadBlobChunkRequestH\x00R\x0fuploadBlobChunk\x12O\n" +
-	"\x10invoke_extension\x182 \x01(\v2\".conduit.v3.InvokeExtensionRequestH\x00R\x0finvokeExtensionB\x06\n" +
-	"\x04body\"\xe3\x1b\n" +
+	"\x10invoke_extension\x182 \x01(\v2\".conduit.v3.InvokeExtensionRequestH\x00R\x0finvokeExtension\x12F\n" +
+	"\rrespond_input\x183 \x01(\v2\x1f.conduit.v3.RespondInputRequestH\x00R\frespondInputB\x06\n" +
+	"\x04body\"\xac\x1c\n" +
 	"\rCommandResult\x12\x15\n" +
 	"\x06cmd_id\x18\x01 \x01(\tR\x05cmdId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x124\n" +
@@ -7514,20 +7712,37 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\n" +
 	"fetch_blob\x180 \x01(\v2\x1d.conduit.v3.FetchBlobResponseH\x00R\tfetchBlob\x12Q\n" +
 	"\x11upload_blob_chunk\x181 \x01(\v2#.conduit.v3.UploadBlobChunkResponseH\x00R\x0fuploadBlobChunk\x12P\n" +
-	"\x10invoke_extension\x182 \x01(\v2#.conduit.v3.InvokeExtensionResponseH\x00R\x0finvokeExtensionB\x06\n" +
-	"\x04body*\xb6\x01\n" +
+	"\x10invoke_extension\x182 \x01(\v2#.conduit.v3.InvokeExtensionResponseH\x00R\x0finvokeExtension\x12G\n" +
+	"\rrespond_input\x183 \x01(\v2 .conduit.v3.RespondInputResponseH\x00R\frespondInputB\x06\n" +
+	"\x04body\"g\n" +
+	"\x13RespondInputRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\"\x91\x01\n" +
+	"\x14RespondInputResponse\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x02 \x01(\tR\trequestId\x12\x1a\n" +
+	"\bresolved\x18\x03 \x01(\bR\bresolved\x12\x1f\n" +
+	"\vapplied_rev\x18\x04 \x01(\x04R\n" +
+	"appliedRev*\xda\x01\n" +
 	"\x0fSubmitInputMode\x12!\n" +
 	"\x1dSUBMIT_INPUT_MODE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16SUBMIT_INPUT_MODE_AUTO\x10\x01\x12\x1d\n" +
 	"\x19SUBMIT_INPUT_MODE_ENQUEUE\x10\x02\x12\x1b\n" +
 	"\x17SUBMIT_INPUT_MODE_STEER\x10\x03\x12(\n" +
-	"$SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND\x10\x04*\xbb\x01\n" +
+	"$SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND\x10\x04\x12\"\n" +
+	"\x1eSUBMIT_INPUT_MODE_DISPATCH_NOW\x10\x05*\xe2\x01\n" +
 	"\x11SubmitDisposition\x12\"\n" +
 	"\x1eSUBMIT_DISPOSITION_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eSUBMIT_DISPOSITION_DISPATCHING\x10\x01\x12\x1d\n" +
 	"\x19SUBMIT_DISPOSITION_QUEUED\x10\x02\x12\x1e\n" +
 	"\x1aSUBMIT_DISPOSITION_STEERED\x10\x03\x12\x1f\n" +
-	"\x1bSUBMIT_DISPOSITION_REJECTED\x10\x04*\x89\x01\n" +
+	"\x1bSUBMIT_DISPOSITION_REJECTED\x10\x04\x12%\n" +
+	"!SUBMIT_DISPOSITION_INPUT_ANSWERED\x10\x05*\x89\x01\n" +
 	"\x15DispatchConfirmAction\x12'\n" +
 	"#DISPATCH_CONFIRM_ACTION_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eDISPATCH_CONFIRM_ACTION_RESEND\x10\x01\x12#\n" +
@@ -7546,7 +7761,7 @@ func file_conduit_v3_command_proto_rawDescGZIP() []byte {
 }
 
 var file_conduit_v3_command_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_conduit_v3_command_proto_msgTypes = make([]protoimpl.MessageInfo, 85)
+var file_conduit_v3_command_proto_msgTypes = make([]protoimpl.MessageInfo, 87)
 var file_conduit_v3_command_proto_goTypes = []any{
 	(SubmitInputMode)(0),                        // 0: conduit.v3.SubmitInputMode
 	(SubmitDisposition)(0),                      // 1: conduit.v3.SubmitDisposition
@@ -7636,167 +7851,173 @@ var file_conduit_v3_command_proto_goTypes = []any{
 	(*InvokeExtensionResponse)(nil),             // 85: conduit.v3.InvokeExtensionResponse
 	(*Command)(nil),                             // 86: conduit.v3.Command
 	(*CommandResult)(nil),                       // 87: conduit.v3.CommandResult
-	(*SessionConfig)(nil),                       // 88: conduit.v3.SessionConfig
-	(*QueueState)(nil),                          // 89: conduit.v3.QueueState
-	(*SessionDraft)(nil),                        // 90: conduit.v3.SessionDraft
-	(QueueConfigMode)(0),                        // 91: conduit.v3.QueueConfigMode
-	(*DirectorySnapshot)(nil),                   // 92: conduit.v3.DirectorySnapshot
-	(*WorkspaceRow)(nil),                        // 93: conduit.v3.WorkspaceRow
-	(*SessionDetail)(nil),                       // 94: conduit.v3.SessionDetail
-	(*Item)(nil),                                // 95: conduit.v3.Item
-	(*ApprovalDecision)(nil),                    // 96: conduit.v3.ApprovalDecision
-	(*Approval)(nil),                            // 97: conduit.v3.Approval
-	(*ModelSelection)(nil),                      // 98: conduit.v3.ModelSelection
-	(*SettingValue)(nil),                        // 99: conduit.v3.SettingValue
-	(*ControlCatalog)(nil),                      // 100: conduit.v3.ControlCatalog
-	(*SessionRow)(nil),                          // 101: conduit.v3.SessionRow
-	(AccountKind)(0),                            // 102: conduit.v3.AccountKind
-	(*AccountRow)(nil),                          // 103: conduit.v3.AccountRow
-	(AccountLoginMethod)(0),                     // 104: conduit.v3.AccountLoginMethod
-	(*AccountLoginChallenge)(nil),               // 105: conduit.v3.AccountLoginChallenge
-	(*AgentRow)(nil),                            // 106: conduit.v3.AgentRow
-	(SwitchAccountMode)(0),                      // 107: conduit.v3.SwitchAccountMode
-	(AccountSwitchMode)(0),                      // 108: conduit.v3.AccountSwitchMode
-	(*UsageStatsReport)(nil),                    // 109: conduit.v3.UsageStatsReport
-	(*AutomationJob)(nil),                       // 110: conduit.v3.AutomationJob
-	(*SubagentGraph)(nil),                       // 111: conduit.v3.SubagentGraph
-	(*AttachmentRef)(nil),                       // 112: conduit.v3.AttachmentRef
-	(*v1.ProtocolError)(nil),                    // 113: conduit.wire.v1.ProtocolError
+	(*RespondInputRequest)(nil),                 // 88: conduit.v3.RespondInputRequest
+	(*RespondInputResponse)(nil),                // 89: conduit.v3.RespondInputResponse
+	(*SessionConfig)(nil),                       // 90: conduit.v3.SessionConfig
+	(*QueueState)(nil),                          // 91: conduit.v3.QueueState
+	(*SessionDraft)(nil),                        // 92: conduit.v3.SessionDraft
+	(QueueConfigMode)(0),                        // 93: conduit.v3.QueueConfigMode
+	(*DirectorySnapshot)(nil),                   // 94: conduit.v3.DirectorySnapshot
+	(*WorkspaceRow)(nil),                        // 95: conduit.v3.WorkspaceRow
+	(*SessionDetail)(nil),                       // 96: conduit.v3.SessionDetail
+	(*Item)(nil),                                // 97: conduit.v3.Item
+	(*ApprovalDecision)(nil),                    // 98: conduit.v3.ApprovalDecision
+	(*Approval)(nil),                            // 99: conduit.v3.Approval
+	(*ModelSelection)(nil),                      // 100: conduit.v3.ModelSelection
+	(*SettingValue)(nil),                        // 101: conduit.v3.SettingValue
+	(*ControlCatalog)(nil),                      // 102: conduit.v3.ControlCatalog
+	(*SessionRow)(nil),                          // 103: conduit.v3.SessionRow
+	(AccountKind)(0),                            // 104: conduit.v3.AccountKind
+	(*AccountRow)(nil),                          // 105: conduit.v3.AccountRow
+	(AccountLoginMethod)(0),                     // 106: conduit.v3.AccountLoginMethod
+	(*AccountLoginChallenge)(nil),               // 107: conduit.v3.AccountLoginChallenge
+	(*AgentRow)(nil),                            // 108: conduit.v3.AgentRow
+	(SwitchAccountMode)(0),                      // 109: conduit.v3.SwitchAccountMode
+	(AccountSwitchMode)(0),                      // 110: conduit.v3.AccountSwitchMode
+	(*UsageStatsReport)(nil),                    // 111: conduit.v3.UsageStatsReport
+	(*AutomationJob)(nil),                       // 112: conduit.v3.AutomationJob
+	(*SubagentGraph)(nil),                       // 113: conduit.v3.SubagentGraph
+	(*AttachmentRef)(nil),                       // 114: conduit.v3.AttachmentRef
+	(*v1.ProtocolError)(nil),                    // 115: conduit.wire.v1.ProtocolError
 }
 var file_conduit_v3_command_proto_depIdxs = []int32{
-	88,  // 0: conduit.v3.NewSessionTarget.initial_config:type_name -> conduit.v3.SessionConfig
+	90,  // 0: conduit.v3.NewSessionTarget.initial_config:type_name -> conduit.v3.SessionConfig
 	3,   // 1: conduit.v3.SubmitInputRequest.new_session:type_name -> conduit.v3.NewSessionTarget
 	0,   // 2: conduit.v3.SubmitInputRequest.mode:type_name -> conduit.v3.SubmitInputMode
 	1,   // 3: conduit.v3.SubmitInputResponse.disposition:type_name -> conduit.v3.SubmitDisposition
-	89,  // 4: conduit.v3.SubmitInputResponse.queue:type_name -> conduit.v3.QueueState
-	90,  // 5: conduit.v3.SubmitInputResponse.draft:type_name -> conduit.v3.SessionDraft
-	90,  // 6: conduit.v3.PutDraftResponse.draft:type_name -> conduit.v3.SessionDraft
-	91,  // 7: conduit.v3.EditQueueItemRequest.config_mode:type_name -> conduit.v3.QueueConfigMode
-	88,  // 8: conduit.v3.EditQueueItemRequest.config_snapshot:type_name -> conduit.v3.SessionConfig
-	89,  // 9: conduit.v3.EditQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	89,  // 10: conduit.v3.MoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	89,  // 11: conduit.v3.RemoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	89,  // 12: conduit.v3.PullQueueItemToDraftResponse.queue:type_name -> conduit.v3.QueueState
-	90,  // 13: conduit.v3.PullQueueItemToDraftResponse.draft:type_name -> conduit.v3.SessionDraft
-	89,  // 14: conduit.v3.FlushQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	89,  // 15: conduit.v3.SetQueuePausedResponse.queue:type_name -> conduit.v3.QueueState
-	2,   // 16: conduit.v3.ResolveDispatchConfirmationRequest.action:type_name -> conduit.v3.DispatchConfirmAction
-	89,  // 17: conduit.v3.ResolveDispatchConfirmationResponse.queue:type_name -> conduit.v3.QueueState
-	92,  // 18: conduit.v3.GetDirectorySnapshotResponse.snapshot:type_name -> conduit.v3.DirectorySnapshot
-	93,  // 19: conduit.v3.ListWorkspacesResponse.workspaces:type_name -> conduit.v3.WorkspaceRow
-	94,  // 20: conduit.v3.AttachSessionResponse.detail:type_name -> conduit.v3.SessionDetail
-	95,  // 21: conduit.v3.FetchHistoryPageResponse.items:type_name -> conduit.v3.Item
-	96,  // 22: conduit.v3.DecideApprovalRequest.decision:type_name -> conduit.v3.ApprovalDecision
-	97,  // 23: conduit.v3.DecideApprovalResponse.approval:type_name -> conduit.v3.Approval
-	98,  // 24: conduit.v3.SetSessionConfigRequest.model:type_name -> conduit.v3.ModelSelection
-	99,  // 25: conduit.v3.SetSessionConfigRequest.settings:type_name -> conduit.v3.SettingValue
-	88,  // 26: conduit.v3.SetSessionConfigResponse.config:type_name -> conduit.v3.SessionConfig
-	100, // 27: conduit.v3.GetControlCatalogResponse.catalog:type_name -> conduit.v3.ControlCatalog
-	101, // 28: conduit.v3.ExecuteSlashCommandResponse.updated_session:type_name -> conduit.v3.SessionRow
-	101, // 29: conduit.v3.ExecuteSlashCommandResponse.created_session:type_name -> conduit.v3.SessionRow
-	101, // 30: conduit.v3.AnnotateSessionResponse.session:type_name -> conduit.v3.SessionRow
-	102, // 31: conduit.v3.AddAccountRequest.kind:type_name -> conduit.v3.AccountKind
-	103, // 32: conduit.v3.AddAccountResponse.account:type_name -> conduit.v3.AccountRow
-	103, // 33: conduit.v3.UpdateAccountResponse.account:type_name -> conduit.v3.AccountRow
-	104, // 34: conduit.v3.StartAccountLoginRequest.method:type_name -> conduit.v3.AccountLoginMethod
-	105, // 35: conduit.v3.StartAccountLoginResponse.challenge:type_name -> conduit.v3.AccountLoginChallenge
-	106, // 36: conduit.v3.SetAgentDefaultAccountResponse.agent:type_name -> conduit.v3.AgentRow
-	107, // 37: conduit.v3.SwitchSessionAccountRequest.mode:type_name -> conduit.v3.SwitchAccountMode
-	108, // 38: conduit.v3.SwitchSessionAccountResponse.resolved_mode:type_name -> conduit.v3.AccountSwitchMode
-	94,  // 39: conduit.v3.SwitchSessionAccountResponse.detail:type_name -> conduit.v3.SessionDetail
-	103, // 40: conduit.v3.RefreshAccountQuotaResponse.account:type_name -> conduit.v3.AccountRow
-	109, // 41: conduit.v3.GetUsageStatsResponse.report:type_name -> conduit.v3.UsageStatsReport
-	110, // 42: conduit.v3.ListAutomationsResponse.jobs:type_name -> conduit.v3.AutomationJob
-	111, // 43: conduit.v3.GetSubagentGraphResponse.graph:type_name -> conduit.v3.SubagentGraph
-	112, // 44: conduit.v3.UploadBlobChunkResponse.attachment:type_name -> conduit.v3.AttachmentRef
-	4,   // 45: conduit.v3.Command.submit_input:type_name -> conduit.v3.SubmitInputRequest
-	6,   // 46: conduit.v3.Command.put_draft:type_name -> conduit.v3.PutDraftRequest
-	8,   // 47: conduit.v3.Command.edit_queue_item:type_name -> conduit.v3.EditQueueItemRequest
-	10,  // 48: conduit.v3.Command.move_queue_item:type_name -> conduit.v3.MoveQueueItemRequest
-	12,  // 49: conduit.v3.Command.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemRequest
-	14,  // 50: conduit.v3.Command.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftRequest
-	16,  // 51: conduit.v3.Command.flush_queue_item:type_name -> conduit.v3.FlushQueueItemRequest
-	18,  // 52: conduit.v3.Command.set_queue_paused:type_name -> conduit.v3.SetQueuePausedRequest
-	20,  // 53: conduit.v3.Command.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationRequest
-	22,  // 54: conduit.v3.Command.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotRequest
-	24,  // 55: conduit.v3.Command.list_workspaces:type_name -> conduit.v3.ListWorkspacesRequest
-	26,  // 56: conduit.v3.Command.attach_session:type_name -> conduit.v3.AttachSessionRequest
-	28,  // 57: conduit.v3.Command.detach_session:type_name -> conduit.v3.DetachSessionRequest
-	30,  // 58: conduit.v3.Command.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageRequest
-	32,  // 59: conduit.v3.Command.cancel_turn:type_name -> conduit.v3.CancelTurnRequest
-	34,  // 60: conduit.v3.Command.decide_approval:type_name -> conduit.v3.DecideApprovalRequest
-	36,  // 61: conduit.v3.Command.ack_attention:type_name -> conduit.v3.AckAttentionRequest
-	38,  // 62: conduit.v3.Command.ack_notification:type_name -> conduit.v3.AckNotificationRequest
-	40,  // 63: conduit.v3.Command.set_session_config:type_name -> conduit.v3.SetSessionConfigRequest
-	42,  // 64: conduit.v3.Command.get_control_catalog:type_name -> conduit.v3.GetControlCatalogRequest
-	44,  // 65: conduit.v3.Command.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandRequest
-	46,  // 66: conduit.v3.Command.annotate_session:type_name -> conduit.v3.AnnotateSessionRequest
-	48,  // 67: conduit.v3.Command.delete_session:type_name -> conduit.v3.DeleteSessionRequest
-	50,  // 68: conduit.v3.Command.add_account:type_name -> conduit.v3.AddAccountRequest
-	52,  // 69: conduit.v3.Command.update_account:type_name -> conduit.v3.UpdateAccountRequest
-	54,  // 70: conduit.v3.Command.remove_account:type_name -> conduit.v3.RemoveAccountRequest
-	56,  // 71: conduit.v3.Command.start_account_login:type_name -> conduit.v3.StartAccountLoginRequest
-	58,  // 72: conduit.v3.Command.cancel_account_login:type_name -> conduit.v3.CancelAccountLoginRequest
-	60,  // 73: conduit.v3.Command.set_agent_default_account:type_name -> conduit.v3.SetAgentDefaultAccountRequest
-	62,  // 74: conduit.v3.Command.switch_session_account:type_name -> conduit.v3.SwitchSessionAccountRequest
-	64,  // 75: conduit.v3.Command.refresh_account_quota:type_name -> conduit.v3.RefreshAccountQuotaRequest
-	66,  // 76: conduit.v3.Command.get_usage_stats:type_name -> conduit.v3.GetUsageStatsRequest
-	68,  // 77: conduit.v3.Command.list_automations:type_name -> conduit.v3.ListAutomationsRequest
-	70,  // 78: conduit.v3.Command.trigger_automation:type_name -> conduit.v3.TriggerAutomationRequest
-	72,  // 79: conduit.v3.Command.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphRequest
-	74,  // 80: conduit.v3.Command.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessRequest
-	76,  // 81: conduit.v3.Command.read_file_chunk:type_name -> conduit.v3.ReadFileChunkRequest
-	78,  // 82: conduit.v3.Command.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailRequest
-	80,  // 83: conduit.v3.Command.fetch_blob:type_name -> conduit.v3.FetchBlobRequest
-	82,  // 84: conduit.v3.Command.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkRequest
-	84,  // 85: conduit.v3.Command.invoke_extension:type_name -> conduit.v3.InvokeExtensionRequest
-	113, // 86: conduit.v3.CommandResult.error:type_name -> conduit.wire.v1.ProtocolError
-	5,   // 87: conduit.v3.CommandResult.submit_input:type_name -> conduit.v3.SubmitInputResponse
-	7,   // 88: conduit.v3.CommandResult.put_draft:type_name -> conduit.v3.PutDraftResponse
-	9,   // 89: conduit.v3.CommandResult.edit_queue_item:type_name -> conduit.v3.EditQueueItemResponse
-	11,  // 90: conduit.v3.CommandResult.move_queue_item:type_name -> conduit.v3.MoveQueueItemResponse
-	13,  // 91: conduit.v3.CommandResult.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemResponse
-	15,  // 92: conduit.v3.CommandResult.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftResponse
-	17,  // 93: conduit.v3.CommandResult.flush_queue_item:type_name -> conduit.v3.FlushQueueItemResponse
-	19,  // 94: conduit.v3.CommandResult.set_queue_paused:type_name -> conduit.v3.SetQueuePausedResponse
-	21,  // 95: conduit.v3.CommandResult.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationResponse
-	23,  // 96: conduit.v3.CommandResult.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotResponse
-	25,  // 97: conduit.v3.CommandResult.list_workspaces:type_name -> conduit.v3.ListWorkspacesResponse
-	27,  // 98: conduit.v3.CommandResult.attach_session:type_name -> conduit.v3.AttachSessionResponse
-	29,  // 99: conduit.v3.CommandResult.detach_session:type_name -> conduit.v3.DetachSessionResponse
-	31,  // 100: conduit.v3.CommandResult.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageResponse
-	33,  // 101: conduit.v3.CommandResult.cancel_turn:type_name -> conduit.v3.CancelTurnResponse
-	35,  // 102: conduit.v3.CommandResult.decide_approval:type_name -> conduit.v3.DecideApprovalResponse
-	37,  // 103: conduit.v3.CommandResult.ack_attention:type_name -> conduit.v3.AckAttentionResponse
-	39,  // 104: conduit.v3.CommandResult.ack_notification:type_name -> conduit.v3.AckNotificationResponse
-	41,  // 105: conduit.v3.CommandResult.set_session_config:type_name -> conduit.v3.SetSessionConfigResponse
-	43,  // 106: conduit.v3.CommandResult.get_control_catalog:type_name -> conduit.v3.GetControlCatalogResponse
-	45,  // 107: conduit.v3.CommandResult.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandResponse
-	47,  // 108: conduit.v3.CommandResult.annotate_session:type_name -> conduit.v3.AnnotateSessionResponse
-	49,  // 109: conduit.v3.CommandResult.delete_session:type_name -> conduit.v3.DeleteSessionResponse
-	51,  // 110: conduit.v3.CommandResult.add_account:type_name -> conduit.v3.AddAccountResponse
-	53,  // 111: conduit.v3.CommandResult.update_account:type_name -> conduit.v3.UpdateAccountResponse
-	55,  // 112: conduit.v3.CommandResult.remove_account:type_name -> conduit.v3.RemoveAccountResponse
-	57,  // 113: conduit.v3.CommandResult.start_account_login:type_name -> conduit.v3.StartAccountLoginResponse
-	59,  // 114: conduit.v3.CommandResult.cancel_account_login:type_name -> conduit.v3.CancelAccountLoginResponse
-	61,  // 115: conduit.v3.CommandResult.set_agent_default_account:type_name -> conduit.v3.SetAgentDefaultAccountResponse
-	63,  // 116: conduit.v3.CommandResult.switch_session_account:type_name -> conduit.v3.SwitchSessionAccountResponse
-	65,  // 117: conduit.v3.CommandResult.refresh_account_quota:type_name -> conduit.v3.RefreshAccountQuotaResponse
-	67,  // 118: conduit.v3.CommandResult.get_usage_stats:type_name -> conduit.v3.GetUsageStatsResponse
-	69,  // 119: conduit.v3.CommandResult.list_automations:type_name -> conduit.v3.ListAutomationsResponse
-	71,  // 120: conduit.v3.CommandResult.trigger_automation:type_name -> conduit.v3.TriggerAutomationResponse
-	73,  // 121: conduit.v3.CommandResult.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphResponse
-	75,  // 122: conduit.v3.CommandResult.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessResponse
-	77,  // 123: conduit.v3.CommandResult.read_file_chunk:type_name -> conduit.v3.ReadFileChunkResponse
-	79,  // 124: conduit.v3.CommandResult.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailResponse
-	81,  // 125: conduit.v3.CommandResult.fetch_blob:type_name -> conduit.v3.FetchBlobResponse
-	83,  // 126: conduit.v3.CommandResult.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkResponse
-	85,  // 127: conduit.v3.CommandResult.invoke_extension:type_name -> conduit.v3.InvokeExtensionResponse
-	128, // [128:128] is the sub-list for method output_type
-	128, // [128:128] is the sub-list for method input_type
-	128, // [128:128] is the sub-list for extension type_name
-	128, // [128:128] is the sub-list for extension extendee
-	0,   // [0:128] is the sub-list for field type_name
+	91,  // 4: conduit.v3.SubmitInputResponse.queue:type_name -> conduit.v3.QueueState
+	92,  // 5: conduit.v3.SubmitInputResponse.draft:type_name -> conduit.v3.SessionDraft
+	92,  // 6: conduit.v3.PutDraftResponse.draft:type_name -> conduit.v3.SessionDraft
+	93,  // 7: conduit.v3.EditQueueItemRequest.config_mode:type_name -> conduit.v3.QueueConfigMode
+	90,  // 8: conduit.v3.EditQueueItemRequest.config_snapshot:type_name -> conduit.v3.SessionConfig
+	91,  // 9: conduit.v3.EditQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	91,  // 10: conduit.v3.MoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	91,  // 11: conduit.v3.RemoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	91,  // 12: conduit.v3.PullQueueItemToDraftResponse.queue:type_name -> conduit.v3.QueueState
+	92,  // 13: conduit.v3.PullQueueItemToDraftResponse.draft:type_name -> conduit.v3.SessionDraft
+	0,   // 14: conduit.v3.FlushQueueItemRequest.mode:type_name -> conduit.v3.SubmitInputMode
+	91,  // 15: conduit.v3.FlushQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	1,   // 16: conduit.v3.FlushQueueItemResponse.disposition:type_name -> conduit.v3.SubmitDisposition
+	91,  // 17: conduit.v3.SetQueuePausedResponse.queue:type_name -> conduit.v3.QueueState
+	2,   // 18: conduit.v3.ResolveDispatchConfirmationRequest.action:type_name -> conduit.v3.DispatchConfirmAction
+	91,  // 19: conduit.v3.ResolveDispatchConfirmationResponse.queue:type_name -> conduit.v3.QueueState
+	94,  // 20: conduit.v3.GetDirectorySnapshotResponse.snapshot:type_name -> conduit.v3.DirectorySnapshot
+	95,  // 21: conduit.v3.ListWorkspacesResponse.workspaces:type_name -> conduit.v3.WorkspaceRow
+	96,  // 22: conduit.v3.AttachSessionResponse.detail:type_name -> conduit.v3.SessionDetail
+	97,  // 23: conduit.v3.FetchHistoryPageResponse.items:type_name -> conduit.v3.Item
+	98,  // 24: conduit.v3.DecideApprovalRequest.decision:type_name -> conduit.v3.ApprovalDecision
+	99,  // 25: conduit.v3.DecideApprovalResponse.approval:type_name -> conduit.v3.Approval
+	100, // 26: conduit.v3.SetSessionConfigRequest.model:type_name -> conduit.v3.ModelSelection
+	101, // 27: conduit.v3.SetSessionConfigRequest.settings:type_name -> conduit.v3.SettingValue
+	90,  // 28: conduit.v3.SetSessionConfigResponse.config:type_name -> conduit.v3.SessionConfig
+	102, // 29: conduit.v3.GetControlCatalogResponse.catalog:type_name -> conduit.v3.ControlCatalog
+	103, // 30: conduit.v3.ExecuteSlashCommandResponse.updated_session:type_name -> conduit.v3.SessionRow
+	103, // 31: conduit.v3.ExecuteSlashCommandResponse.created_session:type_name -> conduit.v3.SessionRow
+	103, // 32: conduit.v3.AnnotateSessionResponse.session:type_name -> conduit.v3.SessionRow
+	104, // 33: conduit.v3.AddAccountRequest.kind:type_name -> conduit.v3.AccountKind
+	105, // 34: conduit.v3.AddAccountResponse.account:type_name -> conduit.v3.AccountRow
+	105, // 35: conduit.v3.UpdateAccountResponse.account:type_name -> conduit.v3.AccountRow
+	106, // 36: conduit.v3.StartAccountLoginRequest.method:type_name -> conduit.v3.AccountLoginMethod
+	107, // 37: conduit.v3.StartAccountLoginResponse.challenge:type_name -> conduit.v3.AccountLoginChallenge
+	108, // 38: conduit.v3.SetAgentDefaultAccountResponse.agent:type_name -> conduit.v3.AgentRow
+	109, // 39: conduit.v3.SwitchSessionAccountRequest.mode:type_name -> conduit.v3.SwitchAccountMode
+	110, // 40: conduit.v3.SwitchSessionAccountResponse.resolved_mode:type_name -> conduit.v3.AccountSwitchMode
+	96,  // 41: conduit.v3.SwitchSessionAccountResponse.detail:type_name -> conduit.v3.SessionDetail
+	105, // 42: conduit.v3.RefreshAccountQuotaResponse.account:type_name -> conduit.v3.AccountRow
+	111, // 43: conduit.v3.GetUsageStatsResponse.report:type_name -> conduit.v3.UsageStatsReport
+	112, // 44: conduit.v3.ListAutomationsResponse.jobs:type_name -> conduit.v3.AutomationJob
+	113, // 45: conduit.v3.GetSubagentGraphResponse.graph:type_name -> conduit.v3.SubagentGraph
+	114, // 46: conduit.v3.UploadBlobChunkResponse.attachment:type_name -> conduit.v3.AttachmentRef
+	4,   // 47: conduit.v3.Command.submit_input:type_name -> conduit.v3.SubmitInputRequest
+	6,   // 48: conduit.v3.Command.put_draft:type_name -> conduit.v3.PutDraftRequest
+	8,   // 49: conduit.v3.Command.edit_queue_item:type_name -> conduit.v3.EditQueueItemRequest
+	10,  // 50: conduit.v3.Command.move_queue_item:type_name -> conduit.v3.MoveQueueItemRequest
+	12,  // 51: conduit.v3.Command.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemRequest
+	14,  // 52: conduit.v3.Command.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftRequest
+	16,  // 53: conduit.v3.Command.flush_queue_item:type_name -> conduit.v3.FlushQueueItemRequest
+	18,  // 54: conduit.v3.Command.set_queue_paused:type_name -> conduit.v3.SetQueuePausedRequest
+	20,  // 55: conduit.v3.Command.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationRequest
+	22,  // 56: conduit.v3.Command.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotRequest
+	24,  // 57: conduit.v3.Command.list_workspaces:type_name -> conduit.v3.ListWorkspacesRequest
+	26,  // 58: conduit.v3.Command.attach_session:type_name -> conduit.v3.AttachSessionRequest
+	28,  // 59: conduit.v3.Command.detach_session:type_name -> conduit.v3.DetachSessionRequest
+	30,  // 60: conduit.v3.Command.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageRequest
+	32,  // 61: conduit.v3.Command.cancel_turn:type_name -> conduit.v3.CancelTurnRequest
+	34,  // 62: conduit.v3.Command.decide_approval:type_name -> conduit.v3.DecideApprovalRequest
+	36,  // 63: conduit.v3.Command.ack_attention:type_name -> conduit.v3.AckAttentionRequest
+	38,  // 64: conduit.v3.Command.ack_notification:type_name -> conduit.v3.AckNotificationRequest
+	40,  // 65: conduit.v3.Command.set_session_config:type_name -> conduit.v3.SetSessionConfigRequest
+	42,  // 66: conduit.v3.Command.get_control_catalog:type_name -> conduit.v3.GetControlCatalogRequest
+	44,  // 67: conduit.v3.Command.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandRequest
+	46,  // 68: conduit.v3.Command.annotate_session:type_name -> conduit.v3.AnnotateSessionRequest
+	48,  // 69: conduit.v3.Command.delete_session:type_name -> conduit.v3.DeleteSessionRequest
+	50,  // 70: conduit.v3.Command.add_account:type_name -> conduit.v3.AddAccountRequest
+	52,  // 71: conduit.v3.Command.update_account:type_name -> conduit.v3.UpdateAccountRequest
+	54,  // 72: conduit.v3.Command.remove_account:type_name -> conduit.v3.RemoveAccountRequest
+	56,  // 73: conduit.v3.Command.start_account_login:type_name -> conduit.v3.StartAccountLoginRequest
+	58,  // 74: conduit.v3.Command.cancel_account_login:type_name -> conduit.v3.CancelAccountLoginRequest
+	60,  // 75: conduit.v3.Command.set_agent_default_account:type_name -> conduit.v3.SetAgentDefaultAccountRequest
+	62,  // 76: conduit.v3.Command.switch_session_account:type_name -> conduit.v3.SwitchSessionAccountRequest
+	64,  // 77: conduit.v3.Command.refresh_account_quota:type_name -> conduit.v3.RefreshAccountQuotaRequest
+	66,  // 78: conduit.v3.Command.get_usage_stats:type_name -> conduit.v3.GetUsageStatsRequest
+	68,  // 79: conduit.v3.Command.list_automations:type_name -> conduit.v3.ListAutomationsRequest
+	70,  // 80: conduit.v3.Command.trigger_automation:type_name -> conduit.v3.TriggerAutomationRequest
+	72,  // 81: conduit.v3.Command.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphRequest
+	74,  // 82: conduit.v3.Command.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessRequest
+	76,  // 83: conduit.v3.Command.read_file_chunk:type_name -> conduit.v3.ReadFileChunkRequest
+	78,  // 84: conduit.v3.Command.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailRequest
+	80,  // 85: conduit.v3.Command.fetch_blob:type_name -> conduit.v3.FetchBlobRequest
+	82,  // 86: conduit.v3.Command.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkRequest
+	84,  // 87: conduit.v3.Command.invoke_extension:type_name -> conduit.v3.InvokeExtensionRequest
+	88,  // 88: conduit.v3.Command.respond_input:type_name -> conduit.v3.RespondInputRequest
+	115, // 89: conduit.v3.CommandResult.error:type_name -> conduit.wire.v1.ProtocolError
+	5,   // 90: conduit.v3.CommandResult.submit_input:type_name -> conduit.v3.SubmitInputResponse
+	7,   // 91: conduit.v3.CommandResult.put_draft:type_name -> conduit.v3.PutDraftResponse
+	9,   // 92: conduit.v3.CommandResult.edit_queue_item:type_name -> conduit.v3.EditQueueItemResponse
+	11,  // 93: conduit.v3.CommandResult.move_queue_item:type_name -> conduit.v3.MoveQueueItemResponse
+	13,  // 94: conduit.v3.CommandResult.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemResponse
+	15,  // 95: conduit.v3.CommandResult.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftResponse
+	17,  // 96: conduit.v3.CommandResult.flush_queue_item:type_name -> conduit.v3.FlushQueueItemResponse
+	19,  // 97: conduit.v3.CommandResult.set_queue_paused:type_name -> conduit.v3.SetQueuePausedResponse
+	21,  // 98: conduit.v3.CommandResult.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationResponse
+	23,  // 99: conduit.v3.CommandResult.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotResponse
+	25,  // 100: conduit.v3.CommandResult.list_workspaces:type_name -> conduit.v3.ListWorkspacesResponse
+	27,  // 101: conduit.v3.CommandResult.attach_session:type_name -> conduit.v3.AttachSessionResponse
+	29,  // 102: conduit.v3.CommandResult.detach_session:type_name -> conduit.v3.DetachSessionResponse
+	31,  // 103: conduit.v3.CommandResult.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageResponse
+	33,  // 104: conduit.v3.CommandResult.cancel_turn:type_name -> conduit.v3.CancelTurnResponse
+	35,  // 105: conduit.v3.CommandResult.decide_approval:type_name -> conduit.v3.DecideApprovalResponse
+	37,  // 106: conduit.v3.CommandResult.ack_attention:type_name -> conduit.v3.AckAttentionResponse
+	39,  // 107: conduit.v3.CommandResult.ack_notification:type_name -> conduit.v3.AckNotificationResponse
+	41,  // 108: conduit.v3.CommandResult.set_session_config:type_name -> conduit.v3.SetSessionConfigResponse
+	43,  // 109: conduit.v3.CommandResult.get_control_catalog:type_name -> conduit.v3.GetControlCatalogResponse
+	45,  // 110: conduit.v3.CommandResult.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandResponse
+	47,  // 111: conduit.v3.CommandResult.annotate_session:type_name -> conduit.v3.AnnotateSessionResponse
+	49,  // 112: conduit.v3.CommandResult.delete_session:type_name -> conduit.v3.DeleteSessionResponse
+	51,  // 113: conduit.v3.CommandResult.add_account:type_name -> conduit.v3.AddAccountResponse
+	53,  // 114: conduit.v3.CommandResult.update_account:type_name -> conduit.v3.UpdateAccountResponse
+	55,  // 115: conduit.v3.CommandResult.remove_account:type_name -> conduit.v3.RemoveAccountResponse
+	57,  // 116: conduit.v3.CommandResult.start_account_login:type_name -> conduit.v3.StartAccountLoginResponse
+	59,  // 117: conduit.v3.CommandResult.cancel_account_login:type_name -> conduit.v3.CancelAccountLoginResponse
+	61,  // 118: conduit.v3.CommandResult.set_agent_default_account:type_name -> conduit.v3.SetAgentDefaultAccountResponse
+	63,  // 119: conduit.v3.CommandResult.switch_session_account:type_name -> conduit.v3.SwitchSessionAccountResponse
+	65,  // 120: conduit.v3.CommandResult.refresh_account_quota:type_name -> conduit.v3.RefreshAccountQuotaResponse
+	67,  // 121: conduit.v3.CommandResult.get_usage_stats:type_name -> conduit.v3.GetUsageStatsResponse
+	69,  // 122: conduit.v3.CommandResult.list_automations:type_name -> conduit.v3.ListAutomationsResponse
+	71,  // 123: conduit.v3.CommandResult.trigger_automation:type_name -> conduit.v3.TriggerAutomationResponse
+	73,  // 124: conduit.v3.CommandResult.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphResponse
+	75,  // 125: conduit.v3.CommandResult.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessResponse
+	77,  // 126: conduit.v3.CommandResult.read_file_chunk:type_name -> conduit.v3.ReadFileChunkResponse
+	79,  // 127: conduit.v3.CommandResult.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailResponse
+	81,  // 128: conduit.v3.CommandResult.fetch_blob:type_name -> conduit.v3.FetchBlobResponse
+	83,  // 129: conduit.v3.CommandResult.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkResponse
+	85,  // 130: conduit.v3.CommandResult.invoke_extension:type_name -> conduit.v3.InvokeExtensionResponse
+	89,  // 131: conduit.v3.CommandResult.respond_input:type_name -> conduit.v3.RespondInputResponse
+	132, // [132:132] is the sub-list for method output_type
+	132, // [132:132] is the sub-list for method input_type
+	132, // [132:132] is the sub-list for extension type_name
+	132, // [132:132] is the sub-list for extension extendee
+	0,   // [0:132] is the sub-list for field type_name
 }
 
 func init() { file_conduit_v3_command_proto_init() }
@@ -7858,6 +8079,7 @@ func file_conduit_v3_command_proto_init() {
 		(*Command_FetchBlob)(nil),
 		(*Command_UploadBlobChunk)(nil),
 		(*Command_InvokeExtension)(nil),
+		(*Command_RespondInput)(nil),
 	}
 	file_conduit_v3_command_proto_msgTypes[84].OneofWrappers = []any{
 		(*CommandResult_SubmitInput)(nil),
@@ -7901,6 +8123,7 @@ func file_conduit_v3_command_proto_init() {
 		(*CommandResult_FetchBlob)(nil),
 		(*CommandResult_UploadBlobChunk)(nil),
 		(*CommandResult_InvokeExtension)(nil),
+		(*CommandResult_RespondInput)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -7908,7 +8131,7 @@ func file_conduit_v3_command_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_conduit_v3_command_proto_rawDesc), len(file_conduit_v3_command_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   85,
+			NumMessages:   87,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

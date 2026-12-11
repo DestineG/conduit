@@ -97,6 +97,7 @@ class IntentLedger extends ChangeNotifier {
         appliedRev > Int64.ZERO &&
         currentHostRev >= appliedRev;
     if (disposition == SubmitDisposition.SUBMIT_DISPOSITION_QUEUED ||
+        disposition == SubmitDisposition.SUBMIT_DISPOSITION_INPUT_ANSWERED ||
         alreadySeenTurn ||
         revReached) {
       _byCmdId.remove(cmdId);

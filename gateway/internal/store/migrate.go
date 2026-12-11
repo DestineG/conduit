@@ -221,7 +221,8 @@ CREATE TABLE IF NOT EXISTS queue_items (
 	client_turn_token TEXT NOT NULL DEFAULT '',
 	created_by_device TEXT NOT NULL DEFAULT '',
 	created_at_ms INTEGER NOT NULL,
-	updated_at_ms INTEGER NOT NULL
+	updated_at_ms INTEGER NOT NULL,
+	flush_on_idle INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_queue_items_session_pos ON queue_items(session_id, position);
 
@@ -356,6 +357,15 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 	if userVersion > 0 && userVersion < 4 {
 		if err := s.migrateV3ToV4(); err != nil {
 			return fmt.Errorf("migrate v3 -> v4: %w", err)
+		}
+	}
+
+	// 4c. Perform v4 -> v5 idempotent column add for queue_items.flush_on_idle (#520).
+	if userVersion > 0 && userVersion < 5 {
+		if _, err := s.writeDB.Exec(`ALTER TABLE queue_items ADD COLUMN flush_on_idle INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				return fmt.Errorf("migrate v4 -> v5 (flush_on_idle): %w", err)
+			}
 		}
 	}
 

@@ -38,16 +38,22 @@ class SubmitInputMode extends $pb.ProtobufEnum {
       SubmitInputMode._(
           4, _omitEnumNames ? '' : 'SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND');
 
+  /// Explicit user override bypassing polite subagent/queue-paused waits when foreground slot is free.
+  static const SubmitInputMode SUBMIT_INPUT_MODE_DISPATCH_NOW =
+      SubmitInputMode._(
+          5, _omitEnumNames ? '' : 'SUBMIT_INPUT_MODE_DISPATCH_NOW');
+
   static const $core.List<SubmitInputMode> values = <SubmitInputMode>[
     SUBMIT_INPUT_MODE_UNSPECIFIED,
     SUBMIT_INPUT_MODE_AUTO,
     SUBMIT_INPUT_MODE_ENQUEUE,
     SUBMIT_INPUT_MODE_STEER,
     SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND,
+    SUBMIT_INPUT_MODE_DISPATCH_NOW,
   ];
 
   static final $core.List<SubmitInputMode?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 4);
+      $pb.ProtobufEnum.$_initByValueList(values, 5);
   static SubmitInputMode? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
@@ -70,6 +76,9 @@ class SubmitDisposition extends $pb.ProtobufEnum {
   static const SubmitDisposition SUBMIT_DISPOSITION_REJECTED =
       SubmitDisposition._(
           4, _omitEnumNames ? '' : 'SUBMIT_DISPOSITION_REJECTED');
+  static const SubmitDisposition SUBMIT_DISPOSITION_INPUT_ANSWERED =
+      SubmitDisposition._(
+          5, _omitEnumNames ? '' : 'SUBMIT_DISPOSITION_INPUT_ANSWERED');
 
   static const $core.List<SubmitDisposition> values = <SubmitDisposition>[
     SUBMIT_DISPOSITION_UNSPECIFIED,
@@ -77,10 +86,11 @@ class SubmitDisposition extends $pb.ProtobufEnum {
     SUBMIT_DISPOSITION_QUEUED,
     SUBMIT_DISPOSITION_STEERED,
     SUBMIT_DISPOSITION_REJECTED,
+    SUBMIT_DISPOSITION_INPUT_ANSWERED,
   ];
 
   static final $core.List<SubmitDisposition?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 4);
+      $pb.ProtobufEnum.$_initByValueList(values, 5);
   static SubmitDisposition? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 

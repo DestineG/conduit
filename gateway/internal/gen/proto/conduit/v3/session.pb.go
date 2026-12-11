@@ -106,22 +106,35 @@ const (
 	SessionActionFlag_SESSION_ACTION_FLAG_UNSPECIFIED SessionActionFlag = 0
 	SessionActionFlag_SESSION_ACTION_FLAG_INTERRUPT   SessionActionFlag = 1
 	SessionActionFlag_SESSION_ACTION_FLAG_STEER       SessionActionFlag = 2
-	SessionActionFlag_SESSION_ACTION_FLAG_SEND_NOW    SessionActionFlag = 4
+	// Normal AUTO tap will dispatch immediately (false => AUTO will enqueue; show queue badge on ↑).
+	SessionActionFlag_SESSION_ACTION_FLAG_SEND_NOW SessionActionFlag = 4
+	// Foreground slot is physically free & unblocked: explicit user override (Queue ➤ / long-press "立即发送") can dispatch immediately.
+	SessionActionFlag_SESSION_ACTION_FLAG_DISPATCH_NOW SessionActionFlag = 8
+	// Active foreground turn is interruptible & unblocked: allows atomic Cancel-Then-Dispatch.
+	SessionActionFlag_SESSION_ACTION_FLAG_INTERRUPT_AND_SEND SessionActionFlag = 16
+	// Session accepts user input / queueing (0 on read-only sessions).
+	SessionActionFlag_SESSION_ACTION_FLAG_ENQUEUE SessionActionFlag = 32
 )
 
 // Enum value maps for SessionActionFlag.
 var (
 	SessionActionFlag_name = map[int32]string{
-		0: "SESSION_ACTION_FLAG_UNSPECIFIED",
-		1: "SESSION_ACTION_FLAG_INTERRUPT",
-		2: "SESSION_ACTION_FLAG_STEER",
-		4: "SESSION_ACTION_FLAG_SEND_NOW",
+		0:  "SESSION_ACTION_FLAG_UNSPECIFIED",
+		1:  "SESSION_ACTION_FLAG_INTERRUPT",
+		2:  "SESSION_ACTION_FLAG_STEER",
+		4:  "SESSION_ACTION_FLAG_SEND_NOW",
+		8:  "SESSION_ACTION_FLAG_DISPATCH_NOW",
+		16: "SESSION_ACTION_FLAG_INTERRUPT_AND_SEND",
+		32: "SESSION_ACTION_FLAG_ENQUEUE",
 	}
 	SessionActionFlag_value = map[string]int32{
-		"SESSION_ACTION_FLAG_UNSPECIFIED": 0,
-		"SESSION_ACTION_FLAG_INTERRUPT":   1,
-		"SESSION_ACTION_FLAG_STEER":       2,
-		"SESSION_ACTION_FLAG_SEND_NOW":    4,
+		"SESSION_ACTION_FLAG_UNSPECIFIED":        0,
+		"SESSION_ACTION_FLAG_INTERRUPT":          1,
+		"SESSION_ACTION_FLAG_STEER":              2,
+		"SESSION_ACTION_FLAG_SEND_NOW":           4,
+		"SESSION_ACTION_FLAG_DISPATCH_NOW":       8,
+		"SESSION_ACTION_FLAG_INTERRUPT_AND_SEND": 16,
+		"SESSION_ACTION_FLAG_ENQUEUE":            32,
 	}
 )
 
@@ -1734,9 +1747,11 @@ type SessionRow struct {
 	// Static human-readable provenance of current phase (no ticking seconds; e.g. "正在回复", "子代理 architect 工作中").
 	PhaseReason string `protobuf:"bytes,33,opt,name=phase_reason,json=phaseReason,proto3" json:"phase_reason,omitempty"`
 	// Bitmask of SessionActionFlag values currently permitted on this session.
-	ActionMask    uint32 `protobuf:"varint,34,opt,name=action_mask,json=actionMask,proto3" json:"action_mask,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ActionMask uint32 `protobuf:"varint,34,opt,name=action_mask,json=actionMask,proto3" json:"action_mask,omitempty"`
+	// Human-readable reason explaining why immediate dispatch/flush is currently unavailable.
+	ActionBlockReason string `protobuf:"bytes,35,opt,name=action_block_reason,json=actionBlockReason,proto3" json:"action_block_reason,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SessionRow) Reset() {
@@ -2005,6 +2020,13 @@ func (x *SessionRow) GetActionMask() uint32 {
 		return x.ActionMask
 	}
 	return 0
+}
+
+func (x *SessionRow) GetActionBlockReason() string {
+	if x != nil {
+		return x.ActionBlockReason
+	}
+	return ""
 }
 
 // SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,
@@ -2407,7 +2429,8 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\routput_tokens\x18\x02 \x01(\x03R\foutputTokens\x12.\n" +
 	"\x13cached_input_tokens\x18\x03 \x01(\x03R\x11cachedInputTokens\x12)\n" +
 	"\x10reasoning_tokens\x18\x04 \x01(\x03R\x0freasoningTokens\x12,\n" +
-	"\x12estimated_cost_usd\x18\x05 \x01(\x01R\x10estimatedCostUsd\"\xfa\t\n" +
+	"\x12estimated_cost_usd\x18\x05 \x01(\x01R\x10estimatedCostUsd\"\xaa\n" +
+	"\n" +
 	"\n" +
 	"SessionRow\x12\x1d\n" +
 	"\n" +
@@ -2450,7 +2473,8 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\x13pending_input_count\x18  \x01(\x05R\x11pendingInputCount\x12!\n" +
 	"\fphase_reason\x18! \x01(\tR\vphaseReason\x12\x1f\n" +
 	"\vaction_mask\x18\" \x01(\rR\n" +
-	"actionMask\"\xf1\x05\n" +
+	"actionMask\x12.\n" +
+	"\x13action_block_reason\x18# \x01(\tR\x11actionBlockReason\"\xf1\x05\n" +
 	"\rSessionDetail\x12(\n" +
 	"\x03row\x18\x01 \x01(\v2\x16.conduit.v3.SessionRowR\x03row\x12\x1b\n" +
 	"\tnative_id\x18\x02 \x01(\tR\bnativeId\x12<\n" +
@@ -2495,12 +2519,15 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\x1bSESSION_PHASE_WAITING_INPUT\x10\x06\x12\x19\n" +
 	"\x15SESSION_PHASE_BLOCKED\x10\a\x12\x1c\n" +
 	"\x18SESSION_PHASE_CANCELLING\x10\b\x12\x19\n" +
-	"\x15SESSION_PHASE_UNKNOWN\x10\t*\x9c\x01\n" +
+	"\x15SESSION_PHASE_UNKNOWN\x10\t*\x8f\x02\n" +
 	"\x11SessionActionFlag\x12#\n" +
 	"\x1fSESSION_ACTION_FLAG_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dSESSION_ACTION_FLAG_INTERRUPT\x10\x01\x12\x1d\n" +
 	"\x19SESSION_ACTION_FLAG_STEER\x10\x02\x12 \n" +
-	"\x1cSESSION_ACTION_FLAG_SEND_NOW\x10\x04*\xe5\x01\n" +
+	"\x1cSESSION_ACTION_FLAG_SEND_NOW\x10\x04\x12$\n" +
+	" SESSION_ACTION_FLAG_DISPATCH_NOW\x10\b\x12*\n" +
+	"&SESSION_ACTION_FLAG_INTERRUPT_AND_SEND\x10\x10\x12\x1f\n" +
+	"\x1bSESSION_ACTION_FLAG_ENQUEUE\x10 *\xe5\x01\n" +
 	"\rAttentionFlag\x12\x1e\n" +
 	"\x1aATTENTION_FLAG_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17ATTENTION_FLAG_APPROVAL\x10\x01\x12\x18\n" +

@@ -73,7 +73,7 @@ func TestForegroundSlotTransitionsTableDriven(t *testing.T) {
 	})
 
 	t.Run("Dispatching+T2AgentOutput->Active(Ours)->2xIdle->Completed", func(t *testing.T) {
-		s := NewSessionState(model.SessionRecord{SessionID: "agy:3", Kind: model.SessionKindUser})
+		s := NewSessionState(model.SessionRecord{SessionID: "agy:3", Kind: model.SessionKindUser, Capabilities: model.Capabilities{SendMessage: true}})
 		s.Foreground = ForegroundSlot{Kind: FGDispatching, Provenance: ProvenanceOurs, TurnID: "t1", StartedAtMs: 1000, DeadlineMs: 31000}
 		s.Queue.Items = []model.QueueItem{{ItemID: "q1", State: model.QueueItemStateQueued, Text: "next"}}
 		// SystemNotice does NOT promote Dispatching
@@ -134,7 +134,7 @@ func TestForegroundSlotTransitionsTableDriven(t *testing.T) {
 	})
 
 	t.Run("UnknownSavesAndRestoresOursAndFreezesDequeue", func(t *testing.T) {
-		s := NewSessionState(model.SessionRecord{SessionID: "agy:u1", Kind: model.SessionKindUser})
+		s := NewSessionState(model.SessionRecord{SessionID: "agy:u1", Kind: model.SessionKindUser, Capabilities: model.Capabilities{SendMessage: true}})
 		s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t1", QueueItemID: "q0", Dispatched: true, StartedAtMs: 1000}
 		s.Queue.Items = []model.QueueItem{{ItemID: "q1", State: model.QueueItemStateQueued, Text: "queued"}}
 		// Unknown on busy session -> FGUnknown, no completion, no notification, dequeue frozen

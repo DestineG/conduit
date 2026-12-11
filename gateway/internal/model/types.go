@@ -100,10 +100,13 @@ func (p SessionPhase) IsBusy() bool {
 type SessionActionFlag uint32
 
 const (
-	ActionNone      SessionActionFlag = 0
-	ActionInterrupt SessionActionFlag = 1
-	ActionSteer     SessionActionFlag = 2
-	ActionSendNow   SessionActionFlag = 4
+	ActionNone             SessionActionFlag = 0
+	ActionInterrupt        SessionActionFlag = 1
+	ActionSteer            SessionActionFlag = 2
+	ActionSendNow          SessionActionFlag = 4
+	ActionDispatchNow      SessionActionFlag = 8
+	ActionInterruptAndSend SessionActionFlag = 16
+	ActionEnqueue          SessionActionFlag = 32
 )
 
 // AttentionFlag is an orthogonal bitmask on SessionRow.
@@ -254,16 +257,18 @@ const (
 	SubmitInputModeEnqueue          SubmitInputMode = 2
 	SubmitInputModeSteer            SubmitInputMode = 3
 	SubmitInputModeInterruptAndSend SubmitInputMode = 4
+	SubmitInputModeDispatchNow      SubmitInputMode = 5
 )
 
 type SubmitDisposition int32
 
 const (
-	SubmitDispositionUnspecified SubmitDisposition = 0
-	SubmitDispositionDispatching SubmitDisposition = 1
-	SubmitDispositionQueued      SubmitDisposition = 2
-	SubmitDispositionSteered     SubmitDisposition = 3
-	SubmitDispositionRejected    SubmitDisposition = 4
+	SubmitDispositionUnspecified   SubmitDisposition = 0
+	SubmitDispositionDispatching   SubmitDisposition = 1
+	SubmitDispositionQueued        SubmitDisposition = 2
+	SubmitDispositionSteered       SubmitDisposition = 3
+	SubmitDispositionRejected      SubmitDisposition = 4
+	SubmitDispositionInputAnswered SubmitDisposition = 5
 )
 
 type QueueConfigMode int32

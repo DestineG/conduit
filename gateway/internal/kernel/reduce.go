@@ -164,6 +164,7 @@ type ReduceResult struct {
 	Events             []model.SessionEvent
 	Notification       *model.HostNotification
 	TriggerSwitchCheck bool
+	TriggerFlushOnIdle bool
 }
 
 // DerivePhase computes SessionPhase purely from authoritative facts (#459 priority):
@@ -198,61 +199,143 @@ func DerivePhase(s *SessionState) model.SessionPhase {
 	return model.SessionPhaseIdle
 }
 
-// CanDispatchNow is the single authoritative control-plane predicate shared by ComputeActionMask(ActionSendNow),
-// ShouldScheduleDequeue, and Kernel.SubmitInput(AUTO) (#476 (e), #484 P1-GW-1, #485).
+// Four-layer orthogonal control-plane predicates (#520 v3.1.3):
+// Single source of truth shared by ComputeActionMask, ComputeActionBlockReason, and all RPC gates.
 // Strictly reads ONLY T1 control-plane state (NEVER LiveTasks / ChildrenTasks).
-func CanDispatchNow(s *SessionState) bool {
-	return !s.AccountBlocked &&
-		!s.DriverUnhealthy &&
-		len(s.PendingApprovals) == 0 &&
-		len(s.PendingInputs) == 0 &&
-		s.Foreground.Kind == FGNone &&
-		len(s.ChildrenBusy) == 0
+
+// HardGate reports whether the session is fundamentally capable of sending turns right now.
+func HardGate(s *SessionState) bool {
+	return s.Record.Capabilities.SendMessage && !s.DriverUnhealthy && !s.AccountBlocked
 }
 
-// ComputeActionMask computes the server-authoritative action bitmask for clients (#459).
-func ComputeActionMask(s *SessionState) uint32 {
-	var mask model.SessionActionFlag
-	caps := s.Record.Capabilities
+// SlotFree reports whether the single foreground slot is empty (FGNone).
+func SlotFree(s *SessionState) bool {
+	return s.Foreground.Kind == FGNone
+}
 
-	// ActionInterrupt: only when driver supports Interrupt and foreground/children are interruptible.
-	// Codex (TurnLifecycleEvents=true) Active(Observed) runs in an external desktop process that our
-	// app-server cannot reliably interrupt -> omit ActionInterrupt and ActionSteer!
-	if caps.Interrupt != model.InterruptCapabilityNone &&
-		s.Foreground.Kind != FGCancelling &&
-		s.Foreground.Kind != FGUnknown &&
-		!s.DriverUnhealthy {
-		switch s.Foreground.Kind {
-		case FGDispatching:
-			mask |= model.ActionInterrupt
-		case FGActive:
-			if s.Foreground.Provenance == ProvenanceOurs || !caps.TurnLifecycleEvents {
-				mask |= model.ActionInterrupt
-			}
-		case FGNone:
-			if len(s.ChildrenBusy) > 0 && !caps.TurnLifecycleEvents {
-				mask |= model.ActionInterrupt
-			}
-		}
-	}
+// CanAcceptForegroundTurn (ActionDispatchNow = 8): explicit user dispatch ("立即发送" / queue flush).
+// Intentionally allows bypassing ChildrenBusy > 0, Queue.Paused, and len(Queue.Items) > 0!
+func CanAcceptForegroundTurn(s *SessionState) bool {
+	return HardGate(s) &&
+		SlotFree(s) &&
+		len(s.PendingApprovals) == 0 &&
+		len(s.PendingInputs) == 0
+}
 
-	// ActionSteer: only when driver supports Steer AND foreground is Active(Ours).
-	if caps.Steer &&
+// CanAutoDispatch (ActionSendNow = 4): single-click AUTO send dispatches immediately (without enqueueing).
+func CanAutoDispatch(s *SessionState) bool {
+	return CanAcceptForegroundTurn(s) &&
+		len(s.ChildrenBusy) == 0 &&
+		!s.Queue.Paused &&
+		len(s.Queue.Items) == 0
+}
+
+// CanDispatchNow is true when foreground + children are idle and hard gates are clear (used by dequeue).
+func CanDispatchNow(s *SessionState) bool {
+	return CanAcceptForegroundTurn(s) && len(s.ChildrenBusy) == 0
+}
+
+// CanSteer (ActionSteer = 2): mid-turn steering into our own active RPC turn.
+// Requires no pending approvals/inputs (#526 P1-GW-1).
+func CanSteer(s *SessionState) bool {
+	return HardGate(s) &&
+		len(s.PendingApprovals) == 0 &&
+		len(s.PendingInputs) == 0 &&
 		s.Foreground.Kind == FGActive &&
 		s.Foreground.Provenance == ProvenanceOurs &&
-		!s.DriverUnhealthy {
+		s.Record.Capabilities.Steer
+}
+
+// CanInterruptForeground (ActionInterrupt = 1): true ONLY when the foreground slot itself is interruptible.
+// NEVER set when Foreground==FGNone (even if ChildrenBusy > 0) so no fake red stop button appears!
+func CanInterruptForeground(s *SessionState) bool {
+	if s.Record.Capabilities.Interrupt == model.InterruptCapabilityNone || s.DriverUnhealthy {
+		return false
+	}
+	switch s.Foreground.Kind {
+	case FGDispatching:
+		return true
+	case FGActive:
+		return s.Foreground.Provenance == ProvenanceOurs || !s.Record.Capabilities.TurnLifecycleEvents
+	default:
+		return false
+	}
+}
+
+// CanInterruptAndSend (ActionInterruptAndSend = 16): atomic cancel-then-dispatch transaction allowed.
+func CanInterruptAndSend(s *SessionState) bool {
+	return HardGate(s) &&
+		len(s.PendingApprovals) == 0 &&
+		len(s.PendingInputs) == 0 &&
+		CanInterruptForeground(s)
+}
+
+// CanEnqueue (ActionEnqueue = 32): session accepts queued input (non-readonly).
+func CanEnqueue(s *SessionState) bool {
+	return s.Record.Capabilities.SendMessage
+}
+
+// CanSwitchAccountNow: only requires SlotFree (allows switching away from blocked/unhealthy accounts immediately!).
+func CanSwitchAccountNow(s *SessionState) bool {
+	return SlotFree(s)
+}
+
+// ComputeActionMask computes the 6-bit server-authoritative action bitmask for clients (#518/#519/#520).
+func ComputeActionMask(s *SessionState) uint32 {
+	var mask model.SessionActionFlag
+	if CanInterruptForeground(s) {
+		mask |= model.ActionInterrupt
+	}
+	if CanSteer(s) {
 		mask |= model.ActionSteer
 	}
-
-	// ActionSendNow: immediate dispatch allowed only when completely idle & healthy.
-	if caps.SendMessage && CanDispatchNow(s) {
+	if CanAutoDispatch(s) {
 		mask |= model.ActionSendNow
+	}
+	if CanAcceptForegroundTurn(s) {
+		mask |= model.ActionDispatchNow
+	}
+	if CanInterruptAndSend(s) {
+		mask |= model.ActionInterruptAndSend
+	}
+	if CanEnqueue(s) {
+		mask |= model.ActionEnqueue
 	}
 	return uint32(mask)
 }
 
-// ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459):
-// foreground==None && children_busy==0 && no approvals/inputs && !paused && driver healthy.
+// ComputeActionBlockReason returns a human-readable Chinese explanation when none of
+// DISPATCH_NOW / STEER / INTERRUPT_AND_SEND is currently available (#520).
+func ComputeActionBlockReason(s *SessionState) string {
+	if CanAcceptForegroundTurn(s) || CanSteer(s) || CanInterruptAndSend(s) {
+		return ""
+	}
+	if !s.Record.Capabilities.SendMessage {
+		return firstNonEmpty(s.Record.ReadonlyHint, "只读会话，不支持发送消息")
+	}
+	if s.AccountBlocked {
+		return firstNonEmpty(s.AccountBlockReason, "当前账号受限，请切换账号后重试")
+	}
+	if s.DriverUnhealthy {
+		return "桌面端未连接，恢复后将自动发送"
+	}
+	if len(s.PendingApprovals) > 0 {
+		return "请先在上方处理待审批请求"
+	}
+	if len(s.PendingInputs) > 0 {
+		return "请先回答上方提问"
+	}
+	if s.Foreground.Kind == FGCancelling {
+		return "正在停止当前轮次，请稍候"
+	}
+	if s.Foreground.Kind == FGUnknown {
+		return "状态未同步，恢复后将自动发送"
+	}
+	return "桌面外部轮次运行中，结束后将自动发送"
+}
+
+// ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):
+// CanAcceptForegroundTurn && children_busy==0 && !paused && head item is QUEUED.
 func ShouldScheduleDequeue(s *SessionState) bool {
 	if !CanDispatchNow(s) {
 		return false
@@ -368,6 +451,10 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.SettleUntilMs = nowMs + SettleWindowFor(s.Record.Capabilities)
 	s.Record.UpdatedAtMs = nowMs
+	// #520 N1 safety net: clear any residual PendingInputs when the turn finishes.
+	if len(s.PendingInputs) > 0 {
+		s.PendingInputs = make(map[string]string)
+	}
 
 	if usage != nil {
 		s.Usage.InputTokens += usage.InputTokens
@@ -470,6 +557,11 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			Usage:        usage,
 		},
 	})
+	if outcome == "quota_exhausted" || outcome == "auth_required" || outcome == "failed" {
+		if clearFlushOnIdle(&s.Queue, nowMs) {
+			res.QueueDirty = true
+		}
+	}
 	if res.QueueDirty {
 		qCopy := s.Queue
 		qCopy.Items = append([]model.QueueItem(nil), s.Queue.Items...)
@@ -485,6 +577,9 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	res.DirectoryImmediate = true
 	if s.PendingAccountSwitch != nil {
 		res.TriggerSwitchCheck = true
+	}
+	if _, hasFlush := FindPendingFlushItem(s); hasFlush {
+		res.TriggerFlushOnIdle = true
 	}
 }
 
@@ -981,7 +1076,17 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 	case model.ActivityIdle:
 		switch s.Foreground.Kind {
 		case FGNone:
-			// Already idle.
+			// #520 N1 safety net for snapshot drivers (e.g. Antigravity): clear stale PendingInputs on Idle.
+			if !s.Record.Capabilities.TurnLifecycleEvents && len(s.PendingInputs) > 0 {
+				s.PendingInputs = make(map[string]string)
+				res.DirectoryDirty = true
+				res.DirectoryImmediate = true
+			}
+			// #526 P1-GW-6: For snapshot drivers restored after restart with a persisted FlushOnIdle item,
+			// trigger flush ONLY once LS confirms ActivityIdle while FGNone!
+			if _, hasPending := FindPendingFlushItem(s); hasPending {
+				res.TriggerFlushOnIdle = true
+			}
 		case FGDispatching:
 			// #459 §3: Dispatching + Idle MUST NOT complete unless T2 evidence was already observed!
 			if !s.Foreground.HasEvidenceAfterDispatch {
@@ -1084,6 +1189,20 @@ func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	}
 	s.Foreground.IdleConfirmCount = 0
 	s.Foreground.LastEvidenceMs = nowMs
+	// #520 Cancel-Then-Dispatch boundary rule 6: on 10s cancel timeout, clear FlushOnIdle so the item
+	// stays safely queued at #1 without unexpectedly firing later.
+	if clearFlushOnIdle(&s.Queue, nowMs) {
+		res.QueueDirty = true
+		qCopy := s.Queue
+		qCopy.Items = append([]model.QueueItem(nil), s.Queue.Items...)
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			Kind:          model.EventDetailPatch,
+			DetailPatch:   &model.SessionDetailPatch{Queue: &qCopy},
+		})
+	}
 	notice := model.Item{
 		ItemID:      fmt.Sprintf("cancel_timeout:%d", nowMs),
 		Kind:        model.ItemKindSystemNotice,
@@ -1530,6 +1649,7 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 		PhaseSinceMs:         s.PhaseSinceMs,
 		PhaseReason:          phaseReason,
 		ActionMask:           ComputeActionMask(s),
+		ActionBlockReason:    ComputeActionBlockReason(s),
 		AttentionFlags:       s.AttentionFlags,
 		AttentionSummary:     s.AttentionSummary,
 		PendingApprovalCount: int32(len(s.PendingApprovals)),
@@ -1628,6 +1748,31 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 		}
 	}
 	return -1
+}
+
+func clearFlushOnIdle(q *model.QueueState, nowMs int64) bool {
+	changed := false
+	for i := range q.Items {
+		if q.Items[i].FlushOnIdle {
+			q.Items[i].FlushOnIdle = false
+			q.Items[i].UpdatedAtMs = nowMs
+			changed = true
+		}
+	}
+	if changed {
+		q.Version++
+	}
+	return changed
+}
+
+// FindPendingFlushItem returns the index of the first QUEUED item marked FlushOnIdle (#520).
+func FindPendingFlushItem(s *SessionState) (int, bool) {
+	for i, it := range s.Queue.Items {
+		if it.FlushOnIdle && it.State == model.QueueItemStateQueued {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
 func firstNonEmpty(vals ...string) string {

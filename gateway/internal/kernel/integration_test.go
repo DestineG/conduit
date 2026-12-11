@@ -208,8 +208,8 @@ func TestKernelSubmitQueuePullAndAccountSwitch(t *testing.T) {
 		t.Fatalf("expected QUEUED while busy, got %+v, %v", sub2, err)
 	}
 
-	// 3. FlushQueueItem while busy MUST return ERROR_CODE_CONFLICT!
-	if _, _, _, err := k.FlushQueueItem(sub1.SessionID, sub2.QueueItemID); err == nil {
+	// 3. FlushQueueItem(DISPATCH_NOW) while busy MUST return ERROR_CODE_CONFLICT!
+	if _, _, _, _, err := k.FlushQueueItem(ctx, sub1.SessionID, sub2.QueueItemID, model.SubmitInputModeDispatchNow); err == nil {
 		t.Fatalf("expected CONFLICT on FlushQueueItem while busy")
 	}
 

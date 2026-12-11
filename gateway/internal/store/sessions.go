@@ -684,7 +684,7 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 
 	rows, err := s.readDB.Query(`
 		SELECT item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
-		       pinned_account_id, state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms
+		       pinned_account_id, state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle
 		FROM queue_items WHERE session_id = ? ORDER BY position ASC, created_at_ms ASC`, sessionID)
 	if err != nil {
 		return qs, err
@@ -693,15 +693,16 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	for rows.Next() {
 		var it model.QueueItem
 		var attJSON, cfgJSON string
-		var cfgMode, st int
+		var cfgMode, st, flushOnIdle int
 		if err := rows.Scan(
 			&it.ItemID, &it.SessionID, &it.Position, &it.Text, &attJSON, &cfgMode, &cfgJSON,
-			&it.PinnedAccountID, &st, &it.TurnID, &it.ClientTurnToken, &it.CreatedByDevice, &it.CreatedAtMs, &it.UpdatedAtMs,
+			&it.PinnedAccountID, &st, &it.TurnID, &it.ClientTurnToken, &it.CreatedByDevice, &it.CreatedAtMs, &it.UpdatedAtMs, &flushOnIdle,
 		); err != nil {
 			return qs, err
 		}
 		it.ConfigMode = model.QueueConfigMode(cfgMode)
 		it.State = model.QueueItemState(st)
+		it.FlushOnIdle = flushOnIdle != 0
 		_ = json.Unmarshal([]byte(attJSON), &it.Attachments)
 		if cfgJSON != "" {
 			var snap model.SessionConfig
@@ -748,13 +749,17 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 			b, _ := json.Marshal(it.ConfigSnapshot)
 			cfgJSON = string(b)
 		}
+		flushInt := 0
+		if it.FlushOnIdle {
+			flushInt = 1
+		}
 		if _, err := tx.Exec(`
 			INSERT INTO queue_items (
 				item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
-				pinned_account_id, state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				pinned_account_id, state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.ItemID, qs.SessionID, int64(i), it.Text, string(attJSON), int32(it.ConfigMode), cfgJSON,
-			it.PinnedAccountID, int32(it.State), it.TurnID, it.ClientTurnToken, it.CreatedByDevice, it.CreatedAtMs, it.UpdatedAtMs,
+			it.PinnedAccountID, int32(it.State), it.TurnID, it.ClientTurnToken, it.CreatedByDevice, it.CreatedAtMs, it.UpdatedAtMs, flushInt,
 		); err != nil {
 			_ = tx.Rollback()
 			return err

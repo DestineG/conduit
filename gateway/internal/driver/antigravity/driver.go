@@ -1278,6 +1278,23 @@ func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error 
 	return model.NewError(model.ErrorCodeUnsupported, "antigravity does not support mid-turn steer")
 }
 
+// RespondInput sends the user's answer to the conversation and emits FactInputResolved (#520 N1).
+func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer string) error {
+	if err := r.client.SendMessageAsUser(ctx, nativeID, answer, ""); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	sink := r.sink
+	r.mu.Unlock()
+	if sink != nil {
+		sink(model.FactInputResolved{
+			FactMeta:  model.FactMeta{SID: CanonicalSessionID(nativeID), TsMs: time.Now().UnixMilli()},
+			RequestID: requestID,
+		})
+	}
+	return nil
+}
+
 func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error {
 	return r.client.CancelConversation(ctx, nativeID)
 }

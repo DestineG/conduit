@@ -311,6 +311,7 @@ class SubmitInputResponse extends $pb.GeneratedMessage {
     $fixnum.Int64? appliedRev,
     $1.QueueState? queue,
     $1.SessionDraft? draft,
+    $core.bool? downgraded,
   }) {
     final result = SubmitInputResponse._();
     if (disposition != null) result.disposition = disposition;
@@ -321,6 +322,7 @@ class SubmitInputResponse extends $pb.GeneratedMessage {
     if (appliedRev != null) result.appliedRev = appliedRev;
     if (queue != null) result.queue = queue;
     if (draft != null) result.draft = draft;
+    if (downgraded != null) result.downgraded = downgraded;
     return result;
   }
 
@@ -350,6 +352,7 @@ class SubmitInputResponse extends $pb.GeneratedMessage {
         subBuilder: $1.QueueState.$_createMessage)
     ..aOM<$1.SessionDraft>(8, _omitFieldNames ? '' : 'draft',
         subBuilder: $1.SessionDraft.$_createMessage)
+    ..aOB(9, _omitFieldNames ? '' : 'downgraded')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -450,6 +453,15 @@ class SubmitInputResponse extends $pb.GeneratedMessage {
   void clearDraft() => $_clearField(8);
   @$pb.TagNumber(8)
   $1.SessionDraft ensureDraft() => $_ensure(7);
+
+  @$pb.TagNumber(9)
+  $core.bool get downgraded => $_getBF(8);
+  @$pb.TagNumber(9)
+  set downgraded($core.bool value) => $_setBool(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasDowngraded() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearDowngraded() => $_clearField(9);
 }
 
 /// PutDraftRequest syncs the cross-device composer draft (800ms client debounce, non-destructive CAS).
@@ -1363,16 +1375,17 @@ class PullQueueItemToDraftResponse extends $pb.GeneratedMessage {
   void clearAppliedRev() => $_clearField(3);
 }
 
-/// FlushQueueItemRequest immediately dispatches a queued turn ONLY when session phase is IDLE;
-/// returns ERROR_CODE_CONFLICT when busy (use SubmitInput INTERRUPT_AND_SEND for interruption).
+/// FlushQueueItemRequest explicitly dispatches, steers, or atomically interrupt-and-dispatches a queued turn.
 class FlushQueueItemRequest extends $pb.GeneratedMessage {
   factory FlushQueueItemRequest({
     $core.String? sessionId,
     $core.String? itemId,
+    SubmitInputMode? mode,
   }) {
     final result = FlushQueueItemRequest._();
     if (sessionId != null) result.sessionId = sessionId;
     if (itemId != null) result.itemId = itemId;
+    if (mode != null) result.mode = mode;
     return result;
   }
 
@@ -1391,6 +1404,8 @@ class FlushQueueItemRequest extends $pb.GeneratedMessage {
       createEmptyInstance: FlushQueueItemRequest.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'sessionId')
     ..aOS(2, _omitFieldNames ? '' : 'itemId')
+    ..aE<SubmitInputMode>(3, _omitFieldNames ? '' : 'mode',
+        enumValues: SubmitInputMode.values)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1434,19 +1449,30 @@ class FlushQueueItemRequest extends $pb.GeneratedMessage {
   $core.bool hasItemId() => $_has(1);
   @$pb.TagNumber(2)
   void clearItemId() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  SubmitInputMode get mode => $_getN(2);
+  @$pb.TagNumber(3)
+  set mode(SubmitInputMode value) => $_setField(3, value);
+  @$pb.TagNumber(3)
+  $core.bool hasMode() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearMode() => $_clearField(3);
 }
 
-/// FlushQueueItemResponse returns the newly dispatched turn_id and updated QueueState.
+/// FlushQueueItemResponse returns the authoritative outcome, turn_id (if dispatched/steered), and updated QueueState.
 class FlushQueueItemResponse extends $pb.GeneratedMessage {
   factory FlushQueueItemResponse({
     $core.String? turnId,
     $1.QueueState? queue,
     $fixnum.Int64? appliedRev,
+    SubmitDisposition? disposition,
   }) {
     final result = FlushQueueItemResponse._();
     if (turnId != null) result.turnId = turnId;
     if (queue != null) result.queue = queue;
     if (appliedRev != null) result.appliedRev = appliedRev;
+    if (disposition != null) result.disposition = disposition;
     return result;
   }
 
@@ -1469,6 +1495,8 @@ class FlushQueueItemResponse extends $pb.GeneratedMessage {
     ..a<$fixnum.Int64>(
         3, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
         defaultOrMaker: $fixnum.Int64.ZERO)
+    ..aE<SubmitDisposition>(4, _omitFieldNames ? '' : 'disposition',
+        enumValues: SubmitDisposition.values)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1523,6 +1551,15 @@ class FlushQueueItemResponse extends $pb.GeneratedMessage {
   $core.bool hasAppliedRev() => $_has(2);
   @$pb.TagNumber(3)
   void clearAppliedRev() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  SubmitDisposition get disposition => $_getN(3);
+  @$pb.TagNumber(4)
+  set disposition(SubmitDisposition value) => $_setField(4, value);
+  @$pb.TagNumber(4)
+  $core.bool hasDisposition() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearDisposition() => $_clearField(4);
 }
 
 /// SetQueuePausedRequest pauses or resumes automatic queue draining for a session.
@@ -7563,6 +7600,7 @@ enum Command_Body {
   fetchBlob,
   uploadBlobChunk,
   invokeExtension,
+  respondInput,
   notSet
 }
 
@@ -7612,6 +7650,7 @@ class Command extends $pb.GeneratedMessage {
     FetchBlobRequest? fetchBlob,
     UploadBlobChunkRequest? uploadBlobChunk,
     InvokeExtensionRequest? invokeExtension,
+    RespondInputRequest? respondInput,
   }) {
     final result = Command._();
     if (cmdId != null) result.cmdId = cmdId;
@@ -7665,6 +7704,7 @@ class Command extends $pb.GeneratedMessage {
     if (fetchBlob != null) result.fetchBlob = fetchBlob;
     if (uploadBlobChunk != null) result.uploadBlobChunk = uploadBlobChunk;
     if (invokeExtension != null) result.invokeExtension = invokeExtension;
+    if (respondInput != null) result.respondInput = respondInput;
     return result;
   }
 
@@ -7719,6 +7759,7 @@ class Command extends $pb.GeneratedMessage {
     48: Command_Body.fetchBlob,
     49: Command_Body.uploadBlobChunk,
     50: Command_Body.invokeExtension,
+    51: Command_Body.respondInput,
     0: Command_Body.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
@@ -7766,7 +7807,8 @@ class Command extends $pb.GeneratedMessage {
       47,
       48,
       49,
-      50
+      50,
+      51
     ])
     ..aOS(1, _omitFieldNames ? '' : 'cmdId')
     ..aInt64(2, _omitFieldNames ? '' : 'sentAtMs')
@@ -7868,6 +7910,8 @@ class Command extends $pb.GeneratedMessage {
         subBuilder: UploadBlobChunkRequest.$_createMessage)
     ..aOM<InvokeExtensionRequest>(50, _omitFieldNames ? '' : 'invokeExtension',
         subBuilder: InvokeExtensionRequest.$_createMessage)
+    ..aOM<RespondInputRequest>(51, _omitFieldNames ? '' : 'respondInput',
+        subBuilder: RespondInputRequest.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -7931,6 +7975,7 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(48)
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
+  @$pb.TagNumber(51)
   Command_Body whichBody() => _Command_BodyByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(10)
   @$pb.TagNumber(11)
@@ -7973,6 +8018,7 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(48)
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
+  @$pb.TagNumber(51)
   void clearBody() => $_clearField($_whichOneof(0));
 
   @$pb.TagNumber(1)
@@ -8462,6 +8508,17 @@ class Command extends $pb.GeneratedMessage {
   void clearInvokeExtension() => $_clearField(50);
   @$pb.TagNumber(50)
   InvokeExtensionRequest ensureInvokeExtension() => $_ensure(42);
+
+  @$pb.TagNumber(51)
+  RespondInputRequest get respondInput => $_getN(43);
+  @$pb.TagNumber(51)
+  set respondInput(RespondInputRequest value) => $_setField(51, value);
+  @$pb.TagNumber(51)
+  $core.bool hasRespondInput() => $_has(43);
+  @$pb.TagNumber(51)
+  void clearRespondInput() => $_clearField(51);
+  @$pb.TagNumber(51)
+  RespondInputRequest ensureRespondInput() => $_ensure(43);
 }
 
 enum CommandResult_Body {
@@ -8506,6 +8563,7 @@ enum CommandResult_Body {
   fetchBlob,
   uploadBlobChunk,
   invokeExtension,
+  respondInput,
   notSet
 }
 
@@ -8557,6 +8615,7 @@ class CommandResult extends $pb.GeneratedMessage {
     FetchBlobResponse? fetchBlob,
     UploadBlobChunkResponse? uploadBlobChunk,
     InvokeExtensionResponse? invokeExtension,
+    RespondInputResponse? respondInput,
   }) {
     final result = CommandResult._();
     if (cmdId != null) result.cmdId = cmdId;
@@ -8612,6 +8671,7 @@ class CommandResult extends $pb.GeneratedMessage {
     if (fetchBlob != null) result.fetchBlob = fetchBlob;
     if (uploadBlobChunk != null) result.uploadBlobChunk = uploadBlobChunk;
     if (invokeExtension != null) result.invokeExtension = invokeExtension;
+    if (respondInput != null) result.respondInput = respondInput;
     return result;
   }
 
@@ -8667,6 +8727,7 @@ class CommandResult extends $pb.GeneratedMessage {
     48: CommandResult_Body.fetchBlob,
     49: CommandResult_Body.uploadBlobChunk,
     50: CommandResult_Body.invokeExtension,
+    51: CommandResult_Body.respondInput,
     0: CommandResult_Body.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
@@ -8714,7 +8775,8 @@ class CommandResult extends $pb.GeneratedMessage {
       47,
       48,
       49,
-      50
+      50,
+      51
     ])
     ..aOS(1, _omitFieldNames ? '' : 'cmdId')
     ..aOB(2, _omitFieldNames ? '' : 'ok')
@@ -8821,6 +8883,8 @@ class CommandResult extends $pb.GeneratedMessage {
         subBuilder: UploadBlobChunkResponse.$_createMessage)
     ..aOM<InvokeExtensionResponse>(50, _omitFieldNames ? '' : 'invokeExtension',
         subBuilder: InvokeExtensionResponse.$_createMessage)
+    ..aOM<RespondInputResponse>(51, _omitFieldNames ? '' : 'respondInput',
+        subBuilder: RespondInputResponse.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -8886,6 +8950,7 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(48)
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
+  @$pb.TagNumber(51)
   CommandResult_Body whichBody() => _CommandResult_BodyByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(10)
   @$pb.TagNumber(11)
@@ -8928,6 +8993,7 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(48)
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
+  @$pb.TagNumber(51)
   void clearBody() => $_clearField($_whichOneof(0));
 
   @$pb.TagNumber(1)
@@ -9433,6 +9499,197 @@ class CommandResult extends $pb.GeneratedMessage {
   void clearInvokeExtension() => $_clearField(50);
   @$pb.TagNumber(50)
   InvokeExtensionResponse ensureInvokeExtension() => $_ensure(44);
+
+  @$pb.TagNumber(51)
+  RespondInputResponse get respondInput => $_getN(45);
+  @$pb.TagNumber(51)
+  set respondInput(RespondInputResponse value) => $_setField(51, value);
+  @$pb.TagNumber(51)
+  $core.bool hasRespondInput() => $_has(45);
+  @$pb.TagNumber(51)
+  void clearRespondInput() => $_clearField(51);
+  @$pb.TagNumber(51)
+  RespondInputResponse ensureRespondInput() => $_ensure(45);
+}
+
+/// RespondInputRequest delivers the user's answer to a pending interactive input request (WAITING_INPUT).
+class RespondInputRequest extends $pb.GeneratedMessage {
+  factory RespondInputRequest({
+    $core.String? sessionId,
+    $core.String? requestId,
+    $core.String? text,
+  }) {
+    final result = RespondInputRequest._();
+    if (sessionId != null) result.sessionId = sessionId;
+    if (requestId != null) result.requestId = requestId;
+    if (text != null) result.text = text;
+    return result;
+  }
+
+  RespondInputRequest._();
+
+  factory RespondInputRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RespondInputRequest()..mergeFromBuffer(data, registry);
+  factory RespondInputRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RespondInputRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RespondInputRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: RespondInputRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'sessionId')
+    ..aOS(2, _omitFieldNames ? '' : 'requestId')
+    ..aOS(3, _omitFieldNames ? '' : 'text')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RespondInputRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RespondInputRequest copyWith(void Function(RespondInputRequest) updates) =>
+      super.copyWith((message) => updates(message as RespondInputRequest))
+          as RespondInputRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core
+      .Deprecated('Use RespondInputRequest() / RespondInputRequest.new instead')
+  static RespondInputRequest create() => RespondInputRequest._();
+  static $pb.GeneratedMessage $_createMessage() => RespondInputRequest._();
+  @$core.override
+  RespondInputRequest createEmptyInstance() => RespondInputRequest._();
+  @$core.pragma('dart2js:noInline')
+  static RespondInputRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<RespondInputRequest>(
+          RespondInputRequest.$_createMessage);
+  static RespondInputRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get sessionId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set sessionId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasSessionId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearSessionId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get requestId => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set requestId($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasRequestId() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearRequestId() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get text => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set text($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasText() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearText() => $_clearField(3);
+}
+
+/// RespondInputResponse confirms resolution of a pending interactive input request.
+class RespondInputResponse extends $pb.GeneratedMessage {
+  factory RespondInputResponse({
+    $core.String? sessionId,
+    $core.String? requestId,
+    $core.bool? resolved,
+    $fixnum.Int64? appliedRev,
+  }) {
+    final result = RespondInputResponse._();
+    if (sessionId != null) result.sessionId = sessionId;
+    if (requestId != null) result.requestId = requestId;
+    if (resolved != null) result.resolved = resolved;
+    if (appliedRev != null) result.appliedRev = appliedRev;
+    return result;
+  }
+
+  RespondInputResponse._();
+
+  factory RespondInputResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RespondInputResponse()..mergeFromBuffer(data, registry);
+  factory RespondInputResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RespondInputResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RespondInputResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: RespondInputResponse.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'sessionId')
+    ..aOS(2, _omitFieldNames ? '' : 'requestId')
+    ..aOB(3, _omitFieldNames ? '' : 'resolved')
+    ..a<$fixnum.Int64>(
+        4, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RespondInputResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RespondInputResponse copyWith(void Function(RespondInputResponse) updates) =>
+      super.copyWith((message) => updates(message as RespondInputResponse))
+          as RespondInputResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use RespondInputResponse() / RespondInputResponse.new instead')
+  static RespondInputResponse create() => RespondInputResponse._();
+  static $pb.GeneratedMessage $_createMessage() => RespondInputResponse._();
+  @$core.override
+  RespondInputResponse createEmptyInstance() => RespondInputResponse._();
+  @$core.pragma('dart2js:noInline')
+  static RespondInputResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<RespondInputResponse>(
+          RespondInputResponse.$_createMessage);
+  static RespondInputResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get sessionId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set sessionId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasSessionId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearSessionId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get requestId => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set requestId($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasRequestId() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearRequestId() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.bool get resolved => $_getBF(2);
+  @$pb.TagNumber(3)
+  set resolved($core.bool value) => $_setBool(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasResolved() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearResolved() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $fixnum.Int64 get appliedRev => $_getI64(3);
+  @$pb.TagNumber(4)
+  set appliedRev($fixnum.Int64 value) => $_setInt64(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasAppliedRev() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearAppliedRev() => $_clearField(4);
 }
 
 const $core.bool _omitFieldNames =

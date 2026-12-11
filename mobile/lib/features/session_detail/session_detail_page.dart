@@ -136,6 +136,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         text: intent.text,
         attachments: intent.attachments,
         mode: intent.mode,
+        clearDraft: false,
         cmdId: intent.cmdId,
       );
     } catch (e) {

@@ -445,13 +445,14 @@ void main() {
     final tf = tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
     expect(tf.decoration?.hintText, equals('桌面端未连接，消息将自动排队…'));
 
-    // 5. Long-press send with STEER bit (no INTERRUPT bit) -> shows steer, hides interrupt
+    // 5. Long-press send with STEER bit (no INTERRUPT_AND_SEND bit) -> shows steer, hides interrupt
     ctrl.text = 'follow up';
     await pumpWithRow(
       SessionRow(
         sessionId: 's_act',
         phase: SessionPhase.SESSION_PHASE_RUNNING,
-        actionMask: SessionActionFlag.SESSION_ACTION_FLAG_STEER.value,
+        actionMask: SessionActionFlag.SESSION_ACTION_FLAG_STEER.value |
+            SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value,
       ),
     );
     await tester.longPress(find.byKey(const Key('prompt_send_button')));
@@ -461,6 +462,160 @@ void main() {
     expect(find.byKey(const Key('submit_mode_interrupt')), findsNothing);
     Navigator.of(tester.element(find.byKey(const Key('submit_mode_enqueue')))).pop();
     await tester.pumpAndSettle();
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    ctrl.dispose();
+    focus.dispose();
+    scope.dispose();
+  });
+
+  testWidgets('6-bit action_mask drives queue 4-state flush, queue badge, DISPATCH_NOW menu, flushOnIdle pill, and read-only lock', (WidgetTester tester) async {
+    final scope = ConduitAppScope(
+      store: InMemoryDeviceStore(),
+      lanDiscoverer: ({
+        Duration timeout = const Duration(milliseconds: 500),
+      }) async =>
+          const [],
+    );
+    final mirror = scope.sessions.mirrorFor('s_q');
+    final ctrl = TextEditingController();
+    final focus = FocusNode();
+
+    Future<void> pumpState(
+      SessionRow row, {
+      Capabilities? caps,
+      List<QueueItem> items = const [],
+    }) async {
+      mirror.applyDetail(
+        SessionDetail(
+          row: row,
+          capabilities: caps ?? Capabilities(sendMessage: true),
+        ),
+      );
+      mirror.applyQueueState(QueueState(items: items, version: Int64(1)));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ConduitTheme.dark(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: SessionComposerPanel(
+                scope: scope,
+                sessionId: 's_q',
+                mirror: mirror,
+                catalog: null,
+                promptController: ctrl,
+                promptFocusNode: focus,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    // State A: Subagents busy (DISPATCH_NOW=8, ENQUEUE=32; SEND_NOW=0, INTERRUPT=0)
+    ctrl.text = 'check progress';
+    await pumpState(
+      SessionRow(
+        sessionId: 's_q',
+        phase: SessionPhase.SESSION_PHASE_RUNNING,
+        activeChildren: 2,
+        actionMask: SessionActionFlag.SESSION_ACTION_FLAG_DISPATCH_NOW.value |
+            SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value,
+      ),
+      items: [
+        QueueItem(
+          itemId: 'q1',
+          text: 'queued msg',
+          state: QueueItemState.QUEUE_ITEM_STATE_QUEUED,
+        ),
+      ],
+    );
+    expect(find.byKey(const Key('prompt_send_queue_badge')), findsOneWidget);
+    final flushIconA = tester.widget<IconButton>(find.byKey(const Key('queue_flush_q1')));
+    expect((flushIconA.icon as Icon).color, equals(ConduitColors.cyan));
+
+    // Long-press send shows DISPATCH_NOW option
+    await tester.longPress(find.byKey(const Key('prompt_send_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('submit_mode_dispatch_now')), findsOneWidget);
+    Navigator.of(tester.element(find.byKey(const Key('submit_mode_dispatch_now')))).pop();
+    await tester.pumpAndSettle();
+
+    // State C: Foreground busy with INTERRUPT_AND_SEND=16 -> amber flush opens confirm sheet
+    await pumpState(
+      SessionRow(
+        sessionId: 's_q',
+        phase: SessionPhase.SESSION_PHASE_RUNNING,
+        actionMask: SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT.value |
+            SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT_AND_SEND.value |
+            SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value,
+      ),
+      items: [
+        QueueItem(
+          itemId: 'q1',
+          text: 'urgent msg',
+          state: QueueItemState.QUEUE_ITEM_STATE_QUEUED,
+          flushOnIdle: true,
+        ),
+      ],
+    );
+    expect(find.byKey(const Key('queue_flush_on_idle_q1')), findsOneWidget);
+    final flushIconC = tester.widget<IconButton>(find.byKey(const Key('queue_flush_q1')));
+    expect((flushIconC.icon as Icon).color, equals(ConduitColors.amber));
+    await tester.tap(find.byKey(const Key('queue_flush_q1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('confirm_interrupt_flush_sheet')), findsOneWidget);
+    expect(find.byKey(const Key('confirm_interrupt_flush_button')), findsOneWidget);
+    Navigator.of(tester.element(find.byKey(const Key('confirm_interrupt_flush_sheet')))).pop();
+    await tester.pumpAndSettle();
+
+    // State D: Hard blocked -> muted flush icon, tap shows actionBlockReason SnackBar
+    await pumpState(
+      SessionRow(
+        sessionId: 's_q',
+        phase: SessionPhase.SESSION_PHASE_UNKNOWN,
+        actionMask: SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value,
+        actionBlockReason: '桌面端未连接，恢复后将自动发送',
+      ),
+      items: [
+        QueueItem(
+          itemId: 'q1',
+          text: 'waiting msg',
+          state: QueueItemState.QUEUE_ITEM_STATE_QUEUED,
+        ),
+      ],
+    );
+    await tester.tap(find.byKey(const Key('queue_flush_q1')));
+    await tester.pump();
+    expect(find.text('桌面端未连接，恢复后将自动发送'), findsOneWidget);
+
+    // Pending input prompt + read-only lock
+    await pumpState(
+      SessionRow(
+        sessionId: 's_q',
+        phase: SessionPhase.SESSION_PHASE_WAITING_INPUT,
+        pendingInputCount: 1,
+        actionMask: SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value,
+      ),
+    );
+    final inputField =
+        tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
+    expect(inputField.decoration?.hintText, equals('正在等待你的回答，点击直接回复…'));
+
+    await pumpState(
+      SessionRow(
+        sessionId: 's_q',
+        phase: SessionPhase.SESSION_PHASE_IDLE,
+        actionMask: 0,
+        actionBlockReason: '当前会话仅支持只读查看',
+      ),
+      caps: Capabilities(sendMessage: false),
+    );
+    final roField =
+        tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
+    expect(roField.enabled, isFalse);
 
     await tester.pumpWidget(const SizedBox.shrink());
     ctrl.dispose();
@@ -580,6 +735,7 @@ void main() {
     );
     final snackRe = RegExp(r'showSnackBar\(');
     final legacyBgRe = RegExp(r'后台运行中');
+    final bareCmdArrowRe = RegExp(r'=>\s*(?:widget\.)?scope\.commands\.');
 
     final violations = <String>[];
     for (final entity in libDir.listSync(recursive: true)) {
@@ -599,6 +755,9 @@ void main() {
       }
       if (legacyBgRe.hasMatch(content)) {
         violations.add('Legacy 后台运行中 copy in $normPath');
+      }
+      if (normPath.contains('/features/') && bareCmdArrowRe.hasMatch(content)) {
+        violations.add('Bare async command arrow callback in $normPath');
       }
     }
     expect(violations, isEmpty, reason: violations.join('\n'));

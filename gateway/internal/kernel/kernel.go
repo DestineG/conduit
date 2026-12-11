@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -171,10 +172,17 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		RefreshDerivedFlags(actor.state)
 		var initPhRes ReduceResult
 		updatePhase(actor.state, k.clk.NowMs(), &initPhRes)
+		_, hasPendingFlush := FindPendingFlushItem(actor.state)
+		isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
 		actor.mu.Unlock()
 		k.proj.UpsertSessionRow(row, canSend, false)
+		// #526 P1-GW-6: Only auto-flush immediately on Bootstrap for TurnLifecycleEvents drivers;
+		// snapshot drivers (Antigravity) wait for LS ActivityIdle observation via syncHotSessions!
+		if hasPendingFlush && isLifecycle {
+			go k.tryFlushPendingOnIdle(actor)
+		}
 	}
 
 	// 4. Cold-discover sessions from all drivers asynchronously, pre-warm default runtimes,
@@ -290,6 +298,7 @@ func (k *Kernel) leaseReaperLoop() {
 			k.mu.RUnlock()
 			var changedBusy []string
 			var changedTasks []string
+			var toSwitch []*SessionActor
 			for _, a := range list {
 				a.mu.Lock()
 				wasExtBusy := a.state.IsExternallyBusy()
@@ -307,6 +316,9 @@ func (k *Kernel) leaseReaperLoop() {
 				}
 				a.ensureDequeueScheduledLocked(now)
 				nowExtBusy := a.state.IsExternallyBusy()
+				if a.state.PendingAccountSwitch != nil && CanSwitchAccountNow(a.state) {
+					toSwitch = append(toSwitch, a)
+				}
 				sid := a.state.Record.SessionID
 				row := BuildSessionRow(a.state)
 				canSend := a.state.Record.Capabilities.SendMessage
@@ -333,6 +345,9 @@ func (k *Kernel) leaseReaperLoop() {
 			for _, sid := range changedTasks {
 				k.propagateChildTasks(sid)
 			}
+			for _, a := range toSwitch {
+				go k.executePendingAccountSwitch(a)
+			}
 			k.syncHotSessions()
 		}
 	}
@@ -355,10 +370,12 @@ func (k *Kernel) syncHotSessions() {
 	byAccount := make(map[string][]string, len(activeRTs))
 	for _, a := range list {
 		a.mu.Lock()
+		_, hasPendingFlush := FindPendingFlushItem(a.state)
 		isHot := a.state.Foreground.Kind != FGNone ||
 			len(a.state.ChildrenBusy) > 0 ||
 			len(a.state.LiveTasks) > 0 ||
 			len(a.state.ChildrenTasks) > 0 ||
+			hasPendingFlush ||
 			len(a.subs) > 0
 		accID := a.state.Record.AccountID
 		nativeID := a.state.Record.NativeID
@@ -585,6 +602,8 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	}
 	nowExtBusy := actor.state.IsExternallyBusy()
 	nowTasks := collectDisplayTasks(actor.state)
+	shouldSwitch := res.TriggerSwitchCheck || (actor.state.PendingAccountSwitch != nil && CanSwitchAccountNow(actor.state))
+	shouldFlushOnIdle := res.TriggerFlushOnIdle
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
@@ -602,8 +621,11 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		res.Notification.NotifID = ids.NewPrefixed("ntf")
 		k.proj.PublishNotification(*res.Notification)
 	}
-	if res.TriggerSwitchCheck {
+	if shouldSwitch {
 		go k.executePendingAccountSwitch(actor)
+	}
+	if shouldFlushOnIdle {
+		go k.tryFlushPendingOnIdle(actor)
 	}
 }
 
@@ -778,6 +800,8 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 	k.mu.RUnlock()
 
 	var changedBusy []string
+	var toSwitch []*SessionActor
+	var toFlush []*SessionActor
 	for _, a := range list {
 		a.mu.Lock()
 		match := (accountID != "" && a.state.Record.AccountID == accountID) ||
@@ -796,6 +820,12 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 		}
 		a.ensureDequeueScheduledLocked(now)
 		nowExtBusy := a.state.IsExternallyBusy()
+		if res.TriggerSwitchCheck || (a.state.PendingAccountSwitch != nil && CanSwitchAccountNow(a.state)) {
+			toSwitch = append(toSwitch, a)
+		}
+		if res.TriggerFlushOnIdle {
+			toFlush = append(toFlush, a)
+		}
 		sid := a.state.Record.SessionID
 		row := BuildSessionRow(a.state)
 		canSend := a.state.Record.Capabilities.SendMessage
@@ -813,6 +843,12 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 	}
 	for _, sid := range changedBusy {
 		k.propagateChildBusy(sid)
+	}
+	for _, a := range toSwitch {
+		go k.executePendingAccountSwitch(a)
+	}
+	for _, a := range toFlush {
+		go k.tryFlushPendingOnIdle(a)
 	}
 }
 
@@ -1168,6 +1204,500 @@ type SubmitInputResult struct {
 	AppliedRev    uint64
 	Queue         model.QueueState
 	Draft         model.SessionDraft
+	Downgraded    bool
+}
+
+type dispatchSpec struct {
+	QueueItemID  string
+	Text         string
+	Attachments  []model.AttachmentRef
+	Draft        *model.SessionDraft
+	SkipUserItem bool
+}
+
+type dispatchResult struct {
+	TurnID    string
+	AccountID string
+	SendReq   driver.SendTurnReq
+	Queue     model.QueueState
+	Row       model.SessionRow
+	CanSend   bool
+}
+
+// beginDispatchLocked is the SOLE primitive in internal/kernel allowed to construct FGDispatching (#520 Rule 8).
+// Caller MUST hold actor.mu.
+func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now int64) (dispatchResult, error) {
+	turnID := ids.NewPrefixed("trn")
+	clientToken := ids.NewPrefixed("ctt")
+	cfg := actor.state.Record.ActiveConfig
+	accID := actor.state.Record.AccountID
+	text := spec.Text
+	atts := spec.Attachments
+
+	if spec.QueueItemID != "" {
+		idx := -1
+		for i := range actor.state.Queue.Items {
+			if actor.state.Queue.Items[i].ItemID == spec.QueueItemID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return dispatchResult{}, model.NewError(model.ErrorCodeNotFound, "queue item not found")
+		}
+		if actor.state.Queue.Items[idx].State != model.QueueItemStateQueued {
+			return dispatchResult{}, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
+		}
+		item := actor.state.Queue.Items[idx]
+		if idx > 0 {
+			actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
+			actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
+		}
+		actor.state.Queue.Items[0].State = model.QueueItemStateDispatching
+		actor.state.Queue.Items[0].FlushOnIdle = false
+		actor.state.Queue.Items[0].TurnID = turnID
+		actor.state.Queue.Items[0].ClientTurnToken = clientToken
+		actor.state.Queue.Items[0].UpdatedAtMs = now
+		for i := range actor.state.Queue.Items {
+			actor.state.Queue.Items[i].Position = int64(i)
+		}
+		actor.state.Queue.Version++
+		_ = k.st.SaveQueueState(actor.state.Queue)
+
+		head := actor.state.Queue.Items[0]
+		if head.ConfigMode == model.QueueConfigModePinned && head.ConfigSnapshot != nil {
+			cfg = *head.ConfigSnapshot
+		}
+		if head.PinnedAccountID != "" {
+			accID = head.PinnedAccountID
+		}
+		text = head.Text
+		atts = append([]model.AttachmentRef(nil), head.Attachments...)
+	}
+
+	actor.state.Foreground = ForegroundSlot{
+		Kind:            FGDispatching,
+		Provenance:      ProvenanceOurs,
+		TurnID:          turnID,
+		ClientTurnToken: clientToken,
+		AccountID:       accID,
+		QueueItemID:     spec.QueueItemID,
+		StartedAtMs:     now,
+		DeadlineMs:      StartingDeadlineFor(actor.state.Record.Capabilities, now),
+		Reason:          "正在启动",
+	}
+	if actor.state.AttentionFlags&model.AttentionError != 0 {
+		actor.state.AttentionFlags &^= model.AttentionError
+		actor.state.AttentionSummary = ""
+	}
+	if !spec.SkipUserItem {
+		userItem := model.Item{
+			ItemID:      ids.NewPrefixed("usr"),
+			TurnID:      turnID,
+			Kind:        model.ItemKindUserMessage,
+			Status:      model.ItemStatusCompleted,
+			Text:        text,
+			Attachments: atts,
+			StartedAtMs: now,
+			UpdatedAtMs: now,
+		}
+		actor.state.Foreground.UserItemID = userItem.ItemID
+		actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
+		actor.state.Items = append(actor.state.Items, userItem)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:       now,
+			TurnID:     turnID,
+			ItemID:     userItem.ItemID,
+			Kind:       model.EventItemUpsert,
+			ItemUpsert: &userItem,
+		}})
+	}
+
+	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	if spec.QueueItemID != "" || spec.Draft != nil {
+		patch := &model.SessionDetailPatch{Draft: spec.Draft}
+		if spec.QueueItemID != "" {
+			patch.Queue = &qCopy
+		}
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: patch,
+		}})
+	}
+
+	var phRes ReduceResult
+	updatePhase(actor.state, now, &phRes)
+	actor.state.Record.UpdatedAtMs = now
+
+	return dispatchResult{
+		TurnID:    turnID,
+		AccountID: accID,
+		SendReq: driver.SendTurnReq{
+			SessionID:       actor.state.Record.SessionID,
+			NativeID:        actor.state.Record.NativeID,
+			TurnID:          turnID,
+			ClientTurnToken: clientToken,
+			Text:            text,
+			Attachments:     atts,
+			Config:          cfg,
+			WorkspaceRoot:   actor.state.Record.WorkspaceRoot,
+		},
+		Queue:   qCopy,
+		Row:     BuildSessionRow(actor.state),
+		CanSend: actor.state.Record.Capabilities.SendMessage,
+	}, nil
+}
+
+// enqueueCancelThenDispatchLocked persists the message at queue head with FlushOnIdle=true and begins
+// FGCancelling (or places it at position 1 without overwriting if a pending FlushOnIdle item already exists).
+// Caller MUST hold actor.mu. (#515, #526 P1-GW-2)
+func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID, text string, atts []model.AttachmentRef, deviceID string, draftCopy *model.SessionDraft, now int64) (model.QueueItem, bool, string, string, string) {
+	pendingIdx, alreadyPending := FindPendingFlushItem(actor.state)
+	alreadyCancelling := actor.state.Foreground.Kind == FGCancelling
+
+	var item model.QueueItem
+	if alreadyPending {
+		// P1-GW-2(b): Idempotently preserve #1 FlushOnIdle if caller re-triggers the SAME pending item!
+		if existingItemID != "" && actor.state.Queue.Items[pendingIdx].ItemID == existingItemID {
+			return actor.state.Queue.Items[pendingIdx], false, "", "", ""
+		}
+		// Boundary rule 3 (#515): second interrupt-and-send does NOT overwrite the #1 pending item; place at pos 1.
+		insertPos := 1
+		if len(actor.state.Queue.Items) == 0 {
+			insertPos = 0
+		}
+		if existingItemID != "" {
+			idx := -1
+			for i := range actor.state.Queue.Items {
+				if actor.state.Queue.Items[i].ItemID == existingItemID {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				item = actor.state.Queue.Items[idx]
+				item.FlushOnIdle = false
+				item.UpdatedAtMs = now
+				actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
+				if insertPos > len(actor.state.Queue.Items) {
+					insertPos = len(actor.state.Queue.Items)
+				}
+				actor.state.Queue.Items = append(actor.state.Queue.Items[:insertPos], append([]model.QueueItem{item}, actor.state.Queue.Items[insertPos:]...)...)
+			}
+		} else {
+			item = model.QueueItem{
+				ItemID:          ids.NewPrefixed("qi"),
+				SessionID:       actor.state.Record.SessionID,
+				Position:        int64(insertPos),
+				Text:            text,
+				Attachments:     atts,
+				ConfigMode:      model.QueueConfigModeInherit,
+				State:           model.QueueItemStateQueued,
+				CreatedByDevice: deviceID,
+				CreatedAtMs:     now,
+				UpdatedAtMs:     now,
+				FlushOnIdle:     false,
+			}
+			actor.state.Queue.Items = append(actor.state.Queue.Items[:insertPos], append([]model.QueueItem{item}, actor.state.Queue.Items[insertPos:]...)...)
+		}
+		for i := range actor.state.Queue.Items {
+			actor.state.Queue.Items[i].Position = int64(i)
+			if actor.state.Queue.Items[i].ItemID == item.ItemID {
+				item.Position = int64(i)
+			}
+		}
+		actor.state.Queue.Version++
+		_ = k.st.SaveQueueState(actor.state.Queue)
+		qCopy := actor.state.Queue
+		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: draftCopy},
+		}})
+		RefreshDerivedFlags(actor.state)
+		return item, false, "", "", ""
+	}
+
+	// !alreadyPending: Place at head (position 0) with FlushOnIdle = true and persist to SQLite.
+	if existingItemID != "" {
+		idx := -1
+		for i := range actor.state.Queue.Items {
+			if actor.state.Queue.Items[i].ItemID == existingItemID {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			item = actor.state.Queue.Items[idx]
+			item.FlushOnIdle = true
+			item.UpdatedAtMs = now
+			if idx > 0 {
+				actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
+				actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
+			} else {
+				actor.state.Queue.Items[0] = item
+			}
+		}
+	} else {
+		item = model.QueueItem{
+			ItemID:          ids.NewPrefixed("qi"),
+			SessionID:       actor.state.Record.SessionID,
+			Position:        0,
+			Text:            text,
+			Attachments:     atts,
+			ConfigMode:      model.QueueConfigModeInherit,
+			State:           model.QueueItemStateQueued,
+			CreatedByDevice: deviceID,
+			CreatedAtMs:     now,
+			UpdatedAtMs:     now,
+			FlushOnIdle:     true,
+		}
+		actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
+	}
+	for i := range actor.state.Queue.Items {
+		actor.state.Queue.Items[i].Position = int64(i)
+	}
+	item.Position = 0
+	actor.state.Queue.Version++
+	_ = k.st.SaveQueueState(actor.state.Queue)
+
+	var needCancel bool
+	var accID, nativeID, nativeTurnID string
+	if !alreadyCancelling {
+		accID = actor.state.Record.AccountID
+		nativeID = actor.state.Record.NativeID
+		nativeTurnID = actor.state.Foreground.NativeTurnID
+		BeginCancel(actor.state, now)
+		needCancel = true
+	}
+
+	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	actor.appendEventsLocked([]model.SessionEvent{{
+		TsMs:        now,
+		Kind:        model.EventDetailPatch,
+		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: draftCopy},
+	}})
+	return item, needCancel, accID, nativeID, nativeTurnID
+}
+
+func (k *Kernel) startCancelEffectAsync(actor *SessionActor, accID, nativeID, turnID string, clearFlushOnRollback bool) {
+	rollback := func() {
+		now := k.clk.NowMs()
+		actor.mu.Lock()
+		changed := false
+		if actor.state.Foreground.Kind == FGCancelling {
+			if actor.state.Foreground.Saved != nil {
+				actor.state.Foreground = *actor.state.Foreground.Saved
+			} else {
+				actor.state.Foreground = ForegroundSlot{Kind: FGNone}
+			}
+			changed = true
+		}
+		if clearFlushOnRollback && clearFlushOnIdle(&actor.state.Queue, now) {
+			_ = k.st.SaveQueueState(actor.state.Queue)
+			qCopy := actor.state.Queue
+			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			actor.appendEventsLocked([]model.SessionEvent{{
+				TsMs:        now,
+				Kind:        model.EventDetailPatch,
+				DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
+			}})
+			changed = true
+		}
+		if changed {
+			var r ReduceResult
+			updatePhase(actor.state, now, &r)
+			row := BuildSessionRow(actor.state)
+			canSend := actor.state.Record.Capabilities.SendMessage
+			actor.mu.Unlock()
+			k.proj.UpsertSessionRow(row, canSend, true)
+			return
+		}
+		actor.mu.Unlock()
+	}
+
+	rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
+	if err != nil {
+		rollback()
+		return
+	}
+	if err := rt.CancelTurn(context.Background(), nativeID, turnID); err != nil {
+		rollback()
+	}
+}
+
+func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
+	now := k.clk.NowMs()
+	actor.mu.Lock()
+	idx, ok := FindPendingFlushItem(actor.state)
+	if !ok {
+		actor.mu.Unlock()
+		return
+	}
+	// Boundary rule 1 (#515): re-check CanAcceptForegroundTurn before dispatching!
+	if !CanAcceptForegroundTurn(actor.state) {
+		if clearFlushOnIdle(&actor.state.Queue, now) {
+			_ = k.st.SaveQueueState(actor.state.Queue)
+			qCopy := actor.state.Queue
+			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			actor.appendEventsLocked([]model.SessionEvent{{
+				TsMs:        now,
+				Kind:        model.EventDetailPatch,
+				DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
+			}})
+		}
+		row := BuildSessionRow(actor.state)
+		canSend := actor.state.Record.Capabilities.SendMessage
+		actor.mu.Unlock()
+		k.proj.UpsertSessionRow(row, canSend, true)
+		return
+	}
+	itemID := actor.state.Queue.Items[idx].ItemID
+	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID}, now)
+	actor.mu.Unlock()
+	if err != nil {
+		return
+	}
+	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+}
+
+func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, queueItemID string, draftCopy *model.SessionDraft, skipUserItem bool, now int64) (bool, model.QueueState, uint64) {
+	steerCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	rt, err := k.accounts.AcquireRuntime(steerCtx, accID)
+	if err == nil {
+		err = rt.SteerTurn(steerCtx, driver.SteerTurnReq{
+			SessionID:            actor.SessionID(),
+			NativeID:             nativeID,
+			ExpectedNativeTurnID: nativeTurnID,
+			Text:                 text,
+			Attachments:          atts,
+		})
+	}
+	if err != nil {
+		return false, model.QueueState{}, 0
+	}
+	actor.mu.Lock()
+	if queueItemID != "" {
+		if removeQueueItemByID(&actor.state.Queue, queueItemID) {
+			_ = k.st.SaveQueueState(actor.state.Queue)
+		}
+	}
+	if !skipUserItem {
+		userItem := model.Item{
+			ItemID:      ids.NewPrefixed("usr"),
+			TurnID:      turnID,
+			Kind:        model.ItemKindUserMessage,
+			Status:      model.ItemStatusCompleted,
+			Text:        text,
+			Attachments: atts,
+			StartedAtMs: now,
+			UpdatedAtMs: now,
+		}
+		actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
+		actor.state.Items = append(actor.state.Items, userItem)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:       now,
+			TurnID:     turnID,
+			ItemID:     userItem.ItemID,
+			Kind:       model.EventItemUpsert,
+			ItemUpsert: &userItem,
+		}})
+	}
+	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	if queueItemID != "" || draftCopy != nil {
+		patch := &model.SessionDetailPatch{Draft: draftCopy}
+		if queueItemID != "" {
+			patch.Queue = &qCopy
+		}
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: patch,
+		}})
+	}
+	RefreshDerivedFlags(actor.state)
+	row := BuildSessionRow(actor.state)
+	canSend := actor.state.Record.Capabilities.SendMessage
+	actor.mu.Unlock()
+	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	return true, qCopy, rev
+}
+
+// RespondInput answers a pending interactive user input request (SESSION_PHASE_WAITING_INPUT; #520 N1, #526 P1-GW-3).
+// Strictly validates runtime & performs RPC BEFORE appending usr_* bubble or resolving PendingInputs!
+func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text string) (string, uint64, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return "", 0, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	now := k.clk.NowMs()
+	actor.mu.Lock()
+	if len(actor.state.PendingInputs) == 0 {
+		actor.mu.Unlock()
+		return "", 0, model.NewError(model.ErrorCodeConflict, "当前没有待回答的提问")
+	}
+	if strings.TrimSpace(requestID) == "" {
+		keys := make([]string, 0, len(actor.state.PendingInputs))
+		for id := range actor.state.PendingInputs {
+			keys = append(keys, id)
+		}
+		sort.Strings(keys)
+		requestID = keys[0]
+	} else if _, exists := actor.state.PendingInputs[requestID]; !exists {
+		actor.mu.Unlock()
+		return "", 0, model.NewError(model.ErrorCodeNotFound, "input request not found")
+	}
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	turnID := actor.state.Foreground.TurnID
+	actor.mu.Unlock()
+
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return "", 0, err
+	}
+	ir, ok := rt.(driver.InputResponder)
+	if !ok {
+		return "", 0, model.NewError(model.ErrorCodeUnsupported, "当前驱动不支持交互式提问回答")
+	}
+	if err := ir.RespondInput(ctx, nativeID, requestID, text); err != nil {
+		return "", 0, err
+	}
+
+	// Only append user bubble and resolve PendingInputs AFTER RPC succeeds!
+	actor.mu.Lock()
+	userItem := model.Item{
+		ItemID:      ids.NewPrefixed("usr"),
+		TurnID:      turnID,
+		Kind:        model.ItemKindUserMessage,
+		Status:      model.ItemStatusCompleted,
+		Text:        text,
+		StartedAtMs: now,
+		UpdatedAtMs: now,
+	}
+	actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
+	actor.state.Items = append(actor.state.Items, userItem)
+	actor.appendEventsLocked([]model.SessionEvent{{
+		TsMs:       now,
+		TurnID:     turnID,
+		ItemID:     userItem.ItemID,
+		Kind:       model.EventItemUpsert,
+		ItemUpsert: &userItem,
+	}})
+	actor.mu.Unlock()
+
+	k.IngestFact(model.FactInputResolved{
+		FactMeta:  model.FactMeta{SID: sessionID, TsMs: now},
+		RequestID: requestID,
+	})
+	return requestID, k.proj.CurrentRev(), nil
 }
 
 func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
@@ -1195,21 +1725,70 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	}
 
 	actor.mu.Lock()
-	// #363 #5: Clear draft atomically iff clear_draft && (base_draft_rev == 0 || rev matches).
+	caps := actor.state.Record.Capabilities
+
+	// #520 N7: Pre-validate BEFORE clearing draft so rejected submissions NEVER lose draft text!
+	if !CanEnqueue(actor.state) {
+		reason := firstNonEmpty(actor.state.Record.ReadonlyHint, "只读会话，不支持发送消息")
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeUnsupported, reason)
+	}
+	if mode == model.SubmitInputModeSteer && !caps.Steer {
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
+	}
+	if mode == model.SubmitInputModeDispatchNow && !CanAcceptForegroundTurn(actor.state) {
+		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法立即发送")
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeConflict, reason)
+	}
+
+	sid := actor.state.Record.SessionID
+
+	// #520 N1 + #526 P1-GW-3: Auto-route plain-text AUTO submit while WAITING_INPUT to RespondInput.
+	// Clear draft ONLY AFTER RespondInput RPC succeeds so failed replies never lose draft text!
+	if mode == model.SubmitInputModeAuto && len(actor.state.PendingInputs) > 0 && len(atts) == 0 {
+		actor.mu.Unlock()
+		_, rev, rErr := k.RespondInput(ctx, sid, "", p.Text)
+		if rErr != nil {
+			return nil, rErr
+		}
+		actor.mu.Lock()
+		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+			actor.state.Draft = nextDraft
+			_ = k.st.SaveDraft(&nextDraft)
+		}
+		draftCopy := actor.state.Draft
+		qCopy := actor.state.Queue
+		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
+		}})
+		actor.mu.Unlock()
+		return &SubmitInputResult{
+			Disposition: model.SubmitDispositionInputAnswered,
+			SessionID:   sid,
+			AppliedRev:  rev,
+			Queue:       qCopy,
+			Draft:       draftCopy,
+		}, nil
+	}
+
+	// #363 #5: Clear draft atomically AFTER pre-validation passes.
 	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
 		actor.state.Draft = nextDraft
 		_ = k.st.SaveDraft(&nextDraft)
 	}
 	draftCopy := actor.state.Draft
-	caps := actor.state.Record.Capabilities
 
 	// Clear dismissible error attention when user actively submits.
 	actor.state.AttentionFlags &^= model.AttentionError
 	if actor.state.AttentionFlags&model.AttentionError == 0 {
 		actor.state.AttentionSummary = ""
 	}
-	// #373 P1-8: If queue was auto-paused by a system error (not manually by user) and account is not blocked,
-	// submitting a new AUTO message resumes the queue so FIFO draining proceeds instead of silently stalling.
+	// #373 P1-8: Resume auto-paused queue on AUTO submit when account is not blocked.
 	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && !actor.state.AccountBlocked {
 		actor.state.Queue.Paused = false
 		actor.state.QueuePausedBySystem = false
@@ -1218,210 +1797,155 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		_ = k.st.SaveQueueState(actor.state.Queue)
 	}
 
-	// Handle STEER (#373 P1-6: persist user item first; on steer failure fall back to AUTO path).
+	downgraded := false
+
+	// Handle STEER with 3s bounded synchronous RPC (no orphan usr_* bubble on failure; #520).
 	if mode == model.SubmitInputModeSteer {
-		if !caps.Steer {
-			actor.mu.Unlock()
-			return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
-		}
-		if actor.state.Foreground.Kind != FGActive || actor.state.Foreground.Provenance != ProvenanceOurs {
+		if !CanSteer(actor.state) {
 			mode = model.SubmitInputModeAuto
+			downgraded = true
 		} else {
 			nativeTurnID := actor.state.Foreground.NativeTurnID
 			turnID := actor.state.Foreground.TurnID
 			nativeID := actor.state.Record.NativeID
 			accID := actor.state.Record.AccountID
-			sid := actor.state.Record.SessionID
-			if !p.SkipUserItem {
-				userItem := model.Item{
-					ItemID:      ids.NewPrefixed("usr"),
-					TurnID:      turnID,
-					Kind:        model.ItemKindUserMessage,
-					Status:      model.ItemStatusCompleted,
-					Text:        p.Text,
-					Attachments: atts,
-					StartedAtMs: now,
-					UpdatedAtMs: now,
-				}
-				actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
-				actor.state.Items = append(actor.state.Items, userItem)
-				actor.appendEventsLocked([]model.SessionEvent{{
-					TsMs:       now,
-					TurnID:     turnID,
-					ItemID:     userItem.ItemID,
-					Kind:       model.EventItemUpsert,
-					ItemUpsert: &userItem,
-				}})
-			}
-			qCopy := actor.state.Queue
 			actor.mu.Unlock()
 
-			// Async effect runner dispatch (<20ms RPC return) with AUTO fallback on steer failure.
-			go func() {
-				rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
-				if err == nil {
-					err = rt.SteerTurn(context.Background(), driver.SteerTurnReq{
-						SessionID:            sid,
-						NativeID:             nativeID,
-						ExpectedNativeTurnID: nativeTurnID,
-						Text:                 p.Text,
-						Attachments:          atts,
-					})
-				}
-				if err != nil {
-					k.logger.Printf("steer failed (%v), falling back to AUTO submit for %s", err, sid)
-					_, _ = k.SubmitInput(context.Background(), SubmitInputParams{
-						SessionID:    sid,
-						Text:         p.Text,
-						BlobIDs:      p.BlobIDs,
-						Mode:         model.SubmitInputModeAuto,
-						DeviceID:     p.DeviceID,
-						SkipUserItem: true,
-					})
-				}
-			}()
-			return &SubmitInputResult{
-				Disposition: model.SubmitDispositionSteered,
-				SessionID:   sid,
-				TurnID:      firstNonEmpty(nativeTurnID, turnID),
-				AppliedRev:  k.proj.CurrentRev(),
-				Queue:       qCopy,
-				Draft:       draftCopy,
-			}, nil
+			if ok, qCopy, rev := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, p.Text, atts, "", &draftCopy, p.SkipUserItem, now); ok {
+				return &SubmitInputResult{
+					Disposition: model.SubmitDispositionSteered,
+					SessionID:   sid,
+					TurnID:      firstNonEmpty(nativeTurnID, turnID),
+					AppliedRev:  rev,
+					Queue:       qCopy,
+					Draft:       draftCopy,
+				}, nil
+			}
+			// Steer failed (e.g. turn just ended): atomically downgrade to AUTO.
+			mode = model.SubmitInputModeAuto
+			downgraded = true
+			actor.mu.Lock()
 		}
 	}
 
-	// Decide whether to enqueue or dispatch immediately (#484 P1-GW-1: strictly use control-plane CanDispatchNow,
-	// NEVER display phase != Idle, so timer-only sessions dispatch directly and DriverUnhealthy sessions queue safely).
-	shouldEnqueue := mode == model.SubmitInputModeEnqueue ||
-		(mode == model.SubmitInputModeAuto && (!CanDispatchNow(actor.state) || actor.state.Queue.Paused || len(actor.state.Queue.Items) > 0))
-
-	if shouldEnqueue {
-		item := model.QueueItem{
-			ItemID:          ids.NewPrefixed("qi"),
-			SessionID:       actor.state.Record.SessionID,
-			Position:        int64(len(actor.state.Queue.Items)),
-			Text:            p.Text,
-			Attachments:     atts,
-			ConfigMode:      model.QueueConfigModeInherit,
-			State:           model.QueueItemStateQueued,
-			CreatedByDevice: p.DeviceID,
-			CreatedAtMs:     now,
-			UpdatedAtMs:     now,
+	// Handle INTERRUPT_AND_SEND (#520 N3 + 6-rule Cancel-Then-Dispatch transaction).
+	if mode == model.SubmitInputModeInterruptAndSend {
+		if !HardGate(actor.state) || len(actor.state.PendingApprovals) > 0 || len(actor.state.PendingInputs) > 0 {
+			// Never bypass hard gates! Safely downgrade to enqueue.
+			mode = model.SubmitInputModeEnqueue
+			downgraded = true
+		} else if CanAcceptForegroundTurn(actor.state) {
+			dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
+				Text:         p.Text,
+				Attachments:  atts,
+				Draft:        &draftCopy,
+				SkipUserItem: p.SkipUserItem,
+			}, now)
+			actor.mu.Unlock()
+			if dErr != nil {
+				return nil, dErr
+			}
+			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			return &SubmitInputResult{
+				Disposition: model.SubmitDispositionDispatching,
+				SessionID:   sid,
+				TurnID:      dr.TurnID,
+				AppliedRev:  rev,
+				Queue:       dr.Queue,
+				Draft:       draftCopy,
+			}, nil
+		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
+			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, &draftCopy, now)
+			qCopy := actor.state.Queue
+			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			row := BuildSessionRow(actor.state)
+			canSend := caps.SendMessage
+			actor.mu.Unlock()
+			rev := k.proj.UpsertSessionRow(row, canSend, true)
+			if needCancel {
+				go k.startCancelEffectAsync(actor, accID, nativeID, nativeTurnID, true)
+			}
+			return &SubmitInputResult{
+				Disposition:   model.SubmitDispositionQueued,
+				SessionID:     sid,
+				QueueItemID:   item.ItemID,
+				QueuePosition: int32(item.Position),
+				AppliedRev:    rev,
+				Queue:         qCopy,
+				Draft:         draftCopy,
+			}, nil
+		} else {
+			// External non-interruptible turn -> safely downgrade to enqueue.
+			mode = model.SubmitInputModeEnqueue
+			downgraded = true
 		}
-		actor.state.Queue.Items = append(actor.state.Queue.Items, item)
-		actor.state.Queue.Version++
-		_ = k.st.SaveQueueState(actor.state.Queue)
-		qCopy := actor.state.Queue
-		actor.appendEventsLocked([]model.SessionEvent{{
-			TsMs:        now,
-			Kind:        model.EventDetailPatch,
-			DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: &draftCopy},
-		}})
-		RefreshDerivedFlags(actor.state)
-		actor.ensureDequeueScheduledLocked(now)
-		row := BuildSessionRow(actor.state)
-		canSend := caps.SendMessage
-		actor.mu.Unlock()
+	}
 
-		rev := k.proj.UpsertSessionRow(row, canSend, true)
+	// Explicit DISPATCH_NOW or AUTO immediate dispatch via unique beginDispatchLocked primitive!
+	if mode == model.SubmitInputModeDispatchNow || (mode == model.SubmitInputModeAuto && CanAutoDispatch(actor.state)) {
+		dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
+			Text:         p.Text,
+			Attachments:  atts,
+			Draft:        &draftCopy,
+			SkipUserItem: p.SkipUserItem,
+		}, now)
+		actor.mu.Unlock()
+		if dErr != nil {
+			return nil, dErr
+		}
+		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+		go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 		return &SubmitInputResult{
-			Disposition:   model.SubmitDispositionQueued,
-			SessionID:     actor.state.Record.SessionID,
-			QueueItemID:   item.ItemID,
-			QueuePosition: int32(item.Position),
-			AppliedRev:    rev,
-			Queue:         qCopy,
-			Draft:         draftCopy,
+			Disposition: model.SubmitDispositionDispatching,
+			SessionID:   sid,
+			TurnID:      dr.TurnID,
+			AppliedRev:  rev,
+			Queue:       dr.Queue,
+			Draft:       draftCopy,
+			Downgraded:  downgraded,
 		}, nil
 	}
 
-	// Immediate dispatch (or INTERRUPT_AND_SEND)
-	var cancelNativeID, cancelTurnID, cancelAccID string
-	if mode == model.SubmitInputModeInterruptAndSend && actor.state.Foreground.Kind != FGNone {
-		cancelNativeID = actor.state.Record.NativeID
-		cancelTurnID = actor.state.Foreground.NativeTurnID
-		cancelAccID = actor.state.Record.AccountID
-	}
-
-	turnID := ids.NewPrefixed("trn")
-	clientToken := ids.NewPrefixed("ctt")
-	actor.state.Foreground = ForegroundSlot{
-		Kind:            FGDispatching,
-		Provenance:      ProvenanceOurs,
-		TurnID:          turnID,
-		ClientTurnToken: clientToken,
-		AccountID:       actor.state.Record.AccountID,
-		StartedAtMs:     now,
-		DeadlineMs:      StartingDeadlineFor(caps, now),
-		Reason:          "正在启动",
-	}
-	if actor.state.AttentionFlags&model.AttentionError != 0 {
-		actor.state.AttentionFlags &^= model.AttentionError
-		actor.state.AttentionSummary = ""
-	}
-	var subPhRes ReduceResult
-	updatePhase(actor.state, now, &subPhRes)
-	actor.state.Record.UpdatedAtMs = now
-
-	if !p.SkipUserItem {
-		userItem := model.Item{
-			ItemID:      ids.NewPrefixed("usr"),
-			TurnID:      turnID,
-			Kind:        model.ItemKindUserMessage,
-			Status:      model.ItemStatusCompleted,
-			Text:        p.Text,
-			Attachments: atts,
-			StartedAtMs: now,
-			UpdatedAtMs: now,
-		}
-		actor.state.Foreground.UserItemID = userItem.ItemID
-		actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
-		actor.state.Items = append(actor.state.Items, userItem)
-		actor.appendEventsLocked([]model.SessionEvent{{
-			TsMs:       now,
-			TurnID:     turnID,
-			ItemID:     userItem.ItemID,
-			Kind:       model.EventItemUpsert,
-			ItemUpsert: &userItem,
-		}})
-	}
-
-	sendReq := driver.SendTurnReq{
-		SessionID:       actor.state.Record.SessionID,
-		NativeID:        actor.state.Record.NativeID,
-		TurnID:          turnID,
-		ClientTurnToken: clientToken,
+	// Enqueue (explicit ENQUEUE, or AUTO when CanAutoDispatch == false).
+	item := model.QueueItem{
+		ItemID:          ids.NewPrefixed("qi"),
+		SessionID:       sid,
+		Position:        int64(len(actor.state.Queue.Items)),
 		Text:            p.Text,
 		Attachments:     atts,
-		Config:          actor.state.Record.ActiveConfig,
-		WorkspaceRoot:   actor.state.Record.WorkspaceRoot,
+		ConfigMode:      model.QueueConfigModeInherit,
+		State:           model.QueueItemStateQueued,
+		CreatedByDevice: p.DeviceID,
+		CreatedAtMs:     now,
+		UpdatedAtMs:     now,
 	}
-	accID := actor.state.Record.AccountID
+	actor.state.Queue.Items = append(actor.state.Queue.Items, item)
+	actor.state.Queue.Version++
+	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	actor.appendEventsLocked([]model.SessionEvent{{
+		TsMs:        now,
+		Kind:        model.EventDetailPatch,
+		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: &draftCopy},
+	}})
+	RefreshDerivedFlags(actor.state)
+	actor.ensureDequeueScheduledLocked(now)
 	row := BuildSessionRow(actor.state)
 	canSend := caps.SendMessage
 	actor.mu.Unlock()
 
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
-
-	// Async Effect Runner: interrupt (if needed) then SendTurn!
-	go func() {
-		if cancelNativeID != "" {
-			if rt, err := k.accounts.AcquireRuntime(context.Background(), cancelAccID); err == nil {
-				_ = rt.CancelTurn(context.Background(), cancelNativeID, cancelTurnID)
-			}
-		}
-		k.dispatchTurnEffect(actor, accID, sendReq)
-	}()
-
 	return &SubmitInputResult{
-		Disposition: model.SubmitDispositionDispatching,
-		SessionID:   actor.SessionID(),
-		TurnID:      turnID,
-		AppliedRev:  rev,
-		Queue:       qCopy,
-		Draft:       draftCopy,
+		Disposition:   model.SubmitDispositionQueued,
+		SessionID:     sid,
+		QueueItemID:   item.ItemID,
+		QueuePosition: int32(item.Position),
+		AppliedRev:    rev,
+		Queue:         qCopy,
+		Draft:         draftCopy,
+		Downgraded:    downgraded,
 	}, nil
 }
 
@@ -1492,6 +2016,9 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		failTurn(err, outcome, errClass)
 		return
 	}
+	var updateRow bool
+	var row model.SessionRow
+	var canSend bool
 	actor.mu.Lock()
 	if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.TurnID == req.TurnID {
 		actor.state.Foreground.NativeTurnID = nativeTurnID
@@ -1500,16 +2027,24 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 			if removeQueueItemByID(&actor.state.Queue, actor.state.Foreground.QueueItemID) {
 				actor.state.Foreground.QueueItemID = ""
 				_ = k.st.SaveQueueState(actor.state.Queue)
+				RefreshDerivedFlags(actor.state)
 				qCopy := actor.state.Queue
+				qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 				actor.appendEventsLocked([]model.SessionEvent{{
 					TsMs:        k.clk.NowMs(),
 					Kind:        model.EventDetailPatch,
 					DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
 				}})
+				row = BuildSessionRow(actor.state)
+				canSend = actor.state.Record.Capabilities.SendMessage
+				updateRow = true
 			}
 		}
 	}
 	actor.mu.Unlock()
+	if updateRow {
+		k.proj.UpsertSessionRow(row, canSend, false)
+	}
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {
@@ -1523,61 +2058,14 @@ func (k *Kernel) tryDequeue(sessionID string) {
 		actor.mu.Unlock()
 		return
 	}
-	item := &actor.state.Queue.Items[0]
-	turnID := ids.NewPrefixed("trn")
-	clientToken := ids.NewPrefixed("ctt")
-	item.State = model.QueueItemStateDispatching
-	item.TurnID = turnID
-	item.ClientTurnToken = clientToken
-	item.UpdatedAtMs = now
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
-
-	cfg := actor.state.Record.ActiveConfig
-	if item.ConfigMode == model.QueueConfigModePinned && item.ConfigSnapshot != nil {
-		cfg = *item.ConfigSnapshot
-	}
-	accID := actor.state.Record.AccountID
-	if item.PinnedAccountID != "" {
-		accID = item.PinnedAccountID
-	}
-
-	actor.state.Foreground = ForegroundSlot{
-		Kind:            FGDispatching,
-		Provenance:      ProvenanceOurs,
-		TurnID:          turnID,
-		ClientTurnToken: clientToken,
-		AccountID:       accID,
-		QueueItemID:     item.ItemID,
-		StartedAtMs:     now,
-		DeadlineMs:      StartingDeadlineFor(actor.state.Record.Capabilities, now),
-		Reason:          "正在启动",
-	}
-	var deqPhRes ReduceResult
-	updatePhase(actor.state, now, &deqPhRes)
-
-	sendReq := driver.SendTurnReq{
-		SessionID:       actor.state.Record.SessionID,
-		NativeID:        actor.state.Record.NativeID,
-		TurnID:          turnID,
-		ClientTurnToken: clientToken,
-		Text:            item.Text,
-		Attachments:     append([]model.AttachmentRef(nil), item.Attachments...),
-		Config:          cfg,
-		WorkspaceRoot:   actor.state.Record.WorkspaceRoot,
-	}
-	qCopy := actor.state.Queue
-	actor.appendEventsLocked([]model.SessionEvent{{
-		TsMs:        now,
-		Kind:        model.EventDetailPatch,
-		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
-	}})
-	row := BuildSessionRow(actor.state)
-	canSend := actor.state.Record.Capabilities.SendMessage
+	itemID := actor.state.Queue.Items[0].ItemID
+	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID}, now)
 	actor.mu.Unlock()
-
-	k.proj.UpsertSessionRow(row, canSend, true)
-	go k.dispatchTurnEffect(actor, accID, sendReq)
+	if err != nil {
+		return
+	}
+	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 }
 
 func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string) (*SessionActor, error) {
@@ -1699,6 +2187,10 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 	found := false
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
+			if actor.state.Queue.Items[i].State == model.QueueItemStateDispatching {
+				actor.mu.Unlock()
+				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法编辑")
+			}
 			actor.state.Queue.Items[i].Text = text
 			actor.state.Queue.Items[i].Attachments = atts
 			if cfgMode != model.QueueConfigModeUnspecified {
@@ -1706,6 +2198,7 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 			}
 			actor.state.Queue.Items[i].ConfigSnapshot = cfgSnap
 			actor.state.Queue.Items[i].PinnedAccountID = pinnedAcc
+			actor.state.Queue.Items[i].FlushOnIdle = false // #526 P1-GW-4 boundary rule 2
 			actor.state.Queue.Items[i].UpdatedAtMs = now
 			found = true
 			break
@@ -1718,6 +2211,7 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 	actor.state.Queue.Version++
 	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
 		Kind:        model.EventDetailPatch,
@@ -1750,6 +2244,10 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
+	if items[src].State == model.QueueItemStateDispatching {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法移动")
+	}
 	dst := int(targetIdx)
 	if dst < 0 {
 		dst = 0
@@ -1764,9 +2262,11 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 		items[i].Position = int64(i)
 	}
 	actor.state.Queue.Items = items
+	clearFlushOnIdle(&actor.state.Queue, now) // #526 P1-GW-4 boundary rule 2
 	actor.state.Queue.Version++
 	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
 		Kind:        model.EventDetailPatch,
@@ -1787,12 +2287,19 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
 	}
+	for i := range actor.state.Queue.Items {
+		if actor.state.Queue.Items[i].ItemID == itemID && actor.state.Queue.Items[i].State == model.QueueItemStateDispatching {
+			actor.mu.Unlock()
+			return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法删除")
+		}
+	}
 	if !removeQueueItemByID(&actor.state.Queue, itemID) {
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
 	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	RefreshDerivedFlags(actor.state)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
@@ -1816,6 +2323,10 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	var pulled *model.QueueItem
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
+			if actor.state.Queue.Items[i].State == model.QueueItemStateDispatching {
+				actor.mu.Unlock()
+				return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法撤回草稿")
+			}
 			cp := actor.state.Queue.Items[i]
 			pulled = &cp
 			break
@@ -1857,6 +2368,7 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	actor.state.Draft = nextDraft
 	_ = k.st.SaveDraft(&nextDraft)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	RefreshDerivedFlags(actor.state)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
@@ -1871,18 +2383,14 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	return qCopy, nextDraft, rev, nil
 }
 
-// FlushQueueItem dispatches a queued item ONLY when session phase is IDLE; returns CONFLICT when busy.
-func (k *Kernel) FlushQueueItem(sessionID, itemID string) (string, model.QueueState, uint64, error) {
+// FlushQueueItem explicitly dispatches, steers, or atomically interrupt-and-dispatches a queued item (#520).
+func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, mode model.SubmitInputMode) (string, model.SubmitDisposition, model.QueueState, uint64, error) {
 	actor, ok := k.getActor(sessionID)
 	if !ok {
-		return "", model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
 	actor.mu.Lock()
-	if !CanDispatchNow(actor.state) {
-		actor.mu.Unlock()
-		return "", model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "session is busy; flush is only allowed when IDLE")
-	}
 	idx := -1
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
@@ -1892,48 +2400,92 @@ func (k *Kernel) FlushQueueItem(sessionID, itemID string) (string, model.QueueSt
 	}
 	if idx < 0 {
 		actor.mu.Unlock()
-		return "", model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
-	// Move item to head and dispatch immediately
+	// #520 N4: Strictly require State == QUEUED to prevent double-dispatch of DISPATCHING/NEEDS_CONFIRM items!
+	if actor.state.Queue.Items[idx].State != model.QueueItemStateQueued {
+		actor.mu.Unlock()
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
+	}
 	it := actor.state.Queue.Items[idx]
-	turnID := ids.NewPrefixed("trn")
-	it.State = model.QueueItemStateDispatching
-	it.TurnID = turnID
-	it.UpdatedAtMs = now
-	actor.state.Queue.Items[idx] = it
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
 
-	actor.state.Foreground = ForegroundSlot{
-		Kind:        FGDispatching,
-		Provenance:  ProvenanceOurs,
-		TurnID:      turnID,
-		AccountID:   actor.state.Record.AccountID,
-		QueueItemID: it.ItemID,
-		StartedAtMs: now,
-		DeadlineMs:  StartingDeadlineFor(actor.state.Record.Capabilities, now),
-		Reason:      "正在启动",
-	}
-	var flushPhRes ReduceResult
-	updatePhase(actor.state, now, &flushPhRes)
-	sendReq := driver.SendTurnReq{
-		SessionID:     sessionID,
-		NativeID:      actor.state.Record.NativeID,
-		TurnID:        turnID,
-		Text:          it.Text,
-		Attachments:   it.Attachments,
-		Config:        actor.state.Record.ActiveConfig,
-		WorkspaceRoot: actor.state.Record.WorkspaceRoot,
-	}
-	accID := actor.state.Record.AccountID
-	qCopy := actor.state.Queue
-	row := BuildSessionRow(actor.state)
-	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
+	switch mode {
+	case model.SubmitInputModeSteer:
+		if !CanSteer(actor.state) {
+			reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法插话")
+			actor.mu.Unlock()
+			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
+		}
+		accID := actor.state.Record.AccountID
+		nativeID := actor.state.Record.NativeID
+		nativeTurnID := actor.state.Foreground.NativeTurnID
+		turnID := actor.state.Foreground.TurnID
+		actor.mu.Unlock()
+		if ok, qCopy, rev := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, it.ItemID, nil, false, now); ok {
+			return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
+		}
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "插话失败，请稍后重试")
 
-	rev := k.proj.UpsertSessionRow(row, canSend, true)
-	go k.dispatchTurnEffect(actor, accID, sendReq)
-	return turnID, qCopy, rev, nil
+	case model.SubmitInputModeInterruptAndSend:
+		// #526 P1-GW-2(a): Strictly guard HardGate & PendingApprovals/PendingInputs BEFORE FGCancelling!
+		if !HardGate(actor.state) || len(actor.state.PendingApprovals) > 0 || len(actor.state.PendingInputs) > 0 {
+			reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法中断并立即发送")
+			actor.mu.Unlock()
+			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
+		}
+		if CanAcceptForegroundTurn(actor.state) {
+			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID}, now)
+			actor.mu.Unlock()
+			if err != nil {
+				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
+			}
+			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
+		}
+		if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
+			_, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
+			qCopy := actor.state.Queue
+			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			row := BuildSessionRow(actor.state)
+			canSend := actor.state.Record.Capabilities.SendMessage
+			actor.mu.Unlock()
+			rev := k.proj.UpsertSessionRow(row, canSend, true)
+			if needCancel {
+				go k.startCancelEffectAsync(actor, accID, nativeID, nativeTurnID, true)
+			}
+			return "", model.SubmitDispositionQueued, qCopy, rev, nil
+		}
+		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法中断并立即发送")
+		actor.mu.Unlock()
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
+
+	default: // Unspecified / Auto / DispatchNow
+		if CanAcceptForegroundTurn(actor.state) {
+			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID}, now)
+			actor.mu.Unlock()
+			if err != nil {
+				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
+			}
+			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
+		}
+		if mode != model.SubmitInputModeDispatchNow && CanSteer(actor.state) {
+			accID := actor.state.Record.AccountID
+			nativeID := actor.state.Record.NativeID
+			nativeTurnID := actor.state.Foreground.NativeTurnID
+			turnID := actor.state.Foreground.TurnID
+			actor.mu.Unlock()
+			if ok, qCopy, rev := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, it.ItemID, nil, false, now); ok {
+				return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
+			}
+			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "插话失败，请稍后重试")
+		}
+		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "主对话正在回复中，请确认中断当前回复并立即发送")
+		actor.mu.Unlock()
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
+	}
 }
 
 func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (model.QueueState, uint64, error) {
@@ -1952,6 +2504,7 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 	}
 	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	RefreshDerivedFlags(actor.state)
 	actor.ensureDequeueScheduledLocked(now)
 	actor.appendEventsLocked([]model.SessionEvent{{
@@ -1961,9 +2514,13 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
+	shouldSwitch := actor.state.PendingAccountSwitch != nil && CanSwitchAccountNow(actor.state)
 	actor.mu.Unlock()
 
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	if shouldSwitch {
+		go k.executePendingAccountSwitch(actor)
+	}
 	return qCopy, rev, nil
 }
 
@@ -1976,26 +2533,80 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	actor.mu.Lock()
 	if action == model.DispatchConfirmActionDiscard {
 		removeQueueItemByID(&actor.state.Queue, itemID)
-	} else {
-		for i := range actor.state.Queue.Items {
-			if actor.state.Queue.Items[i].ItemID == itemID {
-				actor.state.Queue.Items[i].State = model.QueueItemStateQueued
-				actor.state.Queue.Items[i].UpdatedAtMs = now
-				actor.state.Queue.Version++
-				break
-			}
+		_ = k.st.SaveQueueState(actor.state.Queue)
+		qCopy := actor.state.Queue
+		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+		RefreshDerivedFlags(actor.state)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
+		}})
+		row := BuildSessionRow(actor.state)
+		canSend := actor.state.Record.Capabilities.SendMessage
+		actor.mu.Unlock()
+		rev := k.proj.UpsertSessionRow(row, canSend, true)
+		return qCopy, rev, nil
+	}
+
+	// #520 N5 (RESEND): Lift system pause, clear AttentionError, move item to head, and dispatch immediately
+	// if CanAcceptForegroundTurn is true (otherwise leave QUEUED at head and schedule dequeue).
+	if actor.state.QueuePausedBySystem {
+		actor.state.Queue.Paused = false
+		actor.state.QueuePausedBySystem = false
+		actor.state.Queue.PausedReason = ""
+	}
+	actor.state.AttentionFlags &^= model.AttentionError
+	actor.state.AttentionSummary = ""
+
+	idx := -1
+	for i := range actor.state.Queue.Items {
+		if actor.state.Queue.Items[i].ItemID == itemID {
+			idx = i
+			break
 		}
 	}
+	if idx >= 0 {
+		it := actor.state.Queue.Items[idx]
+		it.State = model.QueueItemStateQueued
+		it.UpdatedAtMs = now
+		if idx > 0 {
+			actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
+			actor.state.Queue.Items = append([]model.QueueItem{it}, actor.state.Queue.Items...)
+		} else {
+			actor.state.Queue.Items[0] = it
+		}
+		for i := range actor.state.Queue.Items {
+			actor.state.Queue.Items[i].Position = int64(i)
+		}
+		actor.state.Queue.Version++
+	}
 	_ = k.st.SaveQueueState(actor.state.Queue)
+
+	if idx >= 0 && CanAcceptForegroundTurn(actor.state) {
+		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID}, now)
+		actor.mu.Unlock()
+		if err != nil {
+			return model.QueueState{}, 0, err
+		}
+		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+		go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+		return dr.Queue, rev, nil
+	}
+
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	RefreshDerivedFlags(actor.state)
+	actor.ensureDequeueScheduledLocked(now)
+	actor.appendEventsLocked([]model.SessionEvent{{
+		TsMs:        now,
+		Kind:        model.EventDetailPatch,
+		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
+	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
-	if action == model.DispatchConfirmActionResend {
-		go k.tryDequeue(sessionID)
-	}
 	return qCopy, rev, nil
 }
 
@@ -2029,47 +2640,59 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent is host-managed and does not support in-session account switching")
 	}
-	if !CanDispatchNow(actor.state) && mode != model.SwitchAccountModeInterrupt {
-		// Schedule for next turn boundary (AFTER_CURRENT)
+	// #516/#520: CanSwitchAccountNow ONLY requires SlotFree(s) — allows switching away from
+	// AccountBlocked or DriverUnhealthy accounts immediately!
+	if !CanSwitchAccountNow(actor.state) {
 		pas := &model.PendingAccountSwitch{
 			TargetAccountID:            targetAcc.AccountID,
 			TargetAccountLabel:         targetAcc.Label,
-			Mode:                       model.SwitchAccountModeAfterCurrent,
+			Mode:                       mode,
 			AutoResumeQueue:            autoResumeQueue,
 			AutoContinueAfterInterrupt: autoContinue,
 			RequestedAtMs:              now,
 		}
+		if pas.Mode == model.SwitchAccountModeUnspecified {
+			pas.Mode = model.SwitchAccountModeAfterCurrent
+		}
 		actor.state.PendingAccountSwitch = pas
+
+		var needCancel bool
+		var cancelAccID, cancelNativeID, cancelTurnID string
+		if mode == model.SwitchAccountModeInterrupt && CanInterruptForeground(actor.state) {
+			cancelAccID = actor.state.Record.AccountID
+			cancelNativeID = actor.state.Record.NativeID
+			cancelTurnID = actor.state.Foreground.NativeTurnID
+			BeginCancel(actor.state, now)
+			needCancel = true
+		}
+
 		detail := actor.DetailLocked()
+		row := BuildSessionRow(actor.state)
+		canSend := actor.state.Record.Capabilities.SendMessage
 		actor.appendEventsLocked([]model.SessionEvent{{
 			TsMs:        now,
 			Kind:        model.EventDetailPatch,
 			DetailPatch: &model.SessionDetailPatch{PendingAccountSwitch: pas},
 		}})
 		actor.mu.Unlock()
+
+		rev := k.proj.UpsertSessionRow(row, canSend, true)
+		if needCancel {
+			go k.startCancelEffectAsync(actor, cancelAccID, cancelNativeID, cancelTurnID, false)
+		}
+		notice := fmt.Sprintf("已预约在本轮结束后切换至「%s」", targetAcc.Label)
+		if needCancel {
+			notice = fmt.Sprintf("正在停止当前轮次，随后切换至「%s」", targetAcc.Label)
+		}
 		return &SwitchAccountResult{
 			ResolvedMode:      targetAcc.SwitchMode,
 			EffectiveNextTurn: true,
 			Detail:            detail,
-			Notice:            fmt.Sprintf("已预约在本轮结束后切换至「%s」", targetAcc.Label),
-			AppliedRev:        k.proj.CurrentRev(),
+			Notice:            notice,
+			AppliedRev:        rev,
 		}, nil
 	}
-
-	// If INTERRUPT while busy, cancel active turn first.
-	var cancelNativeID, cancelTurnID, cancelAccID string
-	if actor.state.Foreground.Kind != FGNone {
-		cancelNativeID = actor.state.Record.NativeID
-		cancelTurnID = actor.state.Foreground.NativeTurnID
-		cancelAccID = actor.state.Record.AccountID
-	}
 	actor.mu.Unlock()
-
-	if cancelNativeID != "" {
-		if rt, err := k.accounts.AcquireRuntime(ctx, cancelAccID); err == nil {
-			_ = rt.CancelTurn(ctx, cancelNativeID, cancelTurnID)
-		}
-	}
 	return k.performAccountSwitchNow(ctx, actor, targetAcc, autoResumeQueue)
 }
 
@@ -2386,9 +3009,23 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 	}
 	now := k.clk.NowMs()
 	actor.mu.Lock()
+	// #520: Idempotent no-op when already idle or already cancelling (prevents double-click rollback bug!).
+	if actor.state.Foreground.Kind == FGNone {
+		actor.mu.Unlock()
+		return true, "会话当前空闲", nil
+	}
+	if actor.state.Foreground.Kind == FGCancelling {
+		actor.mu.Unlock()
+		return true, "正在停止当前轮次", nil
+	}
+	if !CanInterruptForeground(actor.state) {
+		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法停止")
+		actor.mu.Unlock()
+		return false, reason, model.NewError(model.ErrorCodeConflict, reason)
+	}
 	accID := actor.state.Record.AccountID
 	nativeID := actor.state.Record.NativeID
-	if turnID == "" && actor.state.Foreground.Kind != FGNone {
+	if turnID == "" {
 		turnID = actor.state.Foreground.NativeTurnID
 	}
 	res := BeginCancel(actor.state, now)
@@ -2399,6 +3036,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
 	rollbackCancel := func() {
+		cbNow := k.clk.NowMs()
 		actor.mu.Lock()
 		if actor.state.Foreground.Kind == FGCancelling {
 			if actor.state.Foreground.Saved != nil {
@@ -2406,8 +3044,18 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 			} else {
 				actor.state.Foreground = ForegroundSlot{Kind: FGNone}
 			}
+			if clearFlushOnIdle(&actor.state.Queue, cbNow) {
+				_ = k.st.SaveQueueState(actor.state.Queue)
+				qCopy := actor.state.Queue
+				qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+				actor.appendEventsLocked([]model.SessionEvent{{
+					TsMs:        cbNow,
+					Kind:        model.EventDetailPatch,
+					DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
+				}})
+			}
 			var r ReduceResult
-			updatePhase(actor.state, k.clk.NowMs(), &r)
+			updatePhase(actor.state, cbNow, &r)
 			row = BuildSessionRow(actor.state)
 			canSend = actor.state.Record.Capabilities.SendMessage
 			actor.mu.Unlock()

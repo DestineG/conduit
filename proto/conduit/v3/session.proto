@@ -31,7 +31,14 @@ enum SessionActionFlag {
   SESSION_ACTION_FLAG_UNSPECIFIED = 0;
   SESSION_ACTION_FLAG_INTERRUPT = 1;
   SESSION_ACTION_FLAG_STEER = 2;
+  // Normal AUTO tap will dispatch immediately (false => AUTO will enqueue; show queue badge on ↑).
   SESSION_ACTION_FLAG_SEND_NOW = 4;
+  // Foreground slot is physically free & unblocked: explicit user override (Queue ➤ / long-press "立即发送") can dispatch immediately.
+  SESSION_ACTION_FLAG_DISPATCH_NOW = 8;
+  // Active foreground turn is interruptible & unblocked: allows atomic Cancel-Then-Dispatch.
+  SESSION_ACTION_FLAG_INTERRUPT_AND_SEND = 16;
+  // Session accepts user input / queueing (0 on read-only sessions).
+  SESSION_ACTION_FLAG_ENQUEUE = 32;
 }
 
 // AttentionFlag defines bitmask values carried in SessionRow.attention_flags,
@@ -283,6 +290,8 @@ message SessionRow {
   string phase_reason = 33;
   // Bitmask of SessionActionFlag values currently permitted on this session.
   uint32 action_mask = 34;
+  // Human-readable reason explaining why immediate dispatch/flush is currently unavailable.
+  string action_block_reason = 35;
 }
 
 // SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,

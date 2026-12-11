@@ -216,6 +216,9 @@ func (b *Bridge) handleCommand(ctx context.Context, conn *access.Conn, cmd *cond
 func isIdempotentWrite(cmd *conduitv3.Command) bool {
 	switch cmd.Body.(type) {
 	case *conduitv3.Command_SubmitInput,
+		*conduitv3.Command_FlushQueueItem,
+		*conduitv3.Command_ResolveDispatchConfirmation,
+		*conduitv3.Command_RespondInput,
 		*conduitv3.Command_DecideApproval,
 		*conduitv3.Command_AddAccount,
 		*conduitv3.Command_SwitchSessionAccount,
@@ -277,6 +280,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 					AppliedRev:    out.AppliedRev,
 					Queue:         toProtoQueueState(out.Queue),
 					Draft:         toProtoDraft(out.Draft),
+					Downgraded:    out.Downgraded,
 				},
 			},
 		}
@@ -353,7 +357,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 
 	case *conduitv3.Command_FlushQueueItem:
 		r := req.FlushQueueItem
-		tid, qs, rev, err := b.kernel.FlushQueueItem(r.SessionId, r.ItemId)
+		tid, disp, qs, rev, err := b.kernel.FlushQueueItem(ctx, r.SessionId, r.ItemId, model.SubmitInputMode(r.Mode))
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}
@@ -361,7 +365,31 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 			Ok:         true,
 			AppliedRev: rev,
 			Body: &conduitv3.CommandResult_FlushQueueItem{
-				FlushQueueItem: &conduitv3.FlushQueueItemResponse{TurnId: tid, Queue: toProtoQueueState(qs), AppliedRev: rev},
+				FlushQueueItem: &conduitv3.FlushQueueItemResponse{
+					TurnId:      tid,
+					Queue:       toProtoQueueState(qs),
+					AppliedRev:  rev,
+					Disposition: conduitv3.SubmitDisposition(disp),
+				},
+			},
+		}
+
+	case *conduitv3.Command_RespondInput:
+		r := req.RespondInput
+		resolvedReqID, rev, err := b.kernel.RespondInput(ctx, r.SessionId, r.RequestId, r.Text)
+		if err != nil {
+			return errResult(cmd.CmdId, err)
+		}
+		return &conduitv3.CommandResult{
+			Ok:         true,
+			AppliedRev: rev,
+			Body: &conduitv3.CommandResult_RespondInput{
+				RespondInput: &conduitv3.RespondInputResponse{
+					SessionId:  r.SessionId,
+					RequestId:  resolvedReqID,
+					Resolved:   true,
+					AppliedRev: rev,
+				},
 			},
 		}
 

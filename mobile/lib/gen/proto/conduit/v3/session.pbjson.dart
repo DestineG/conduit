@@ -49,6 +49,9 @@ const SessionActionFlag$json = {
     {'1': 'SESSION_ACTION_FLAG_INTERRUPT', '2': 1},
     {'1': 'SESSION_ACTION_FLAG_STEER', '2': 2},
     {'1': 'SESSION_ACTION_FLAG_SEND_NOW', '2': 4},
+    {'1': 'SESSION_ACTION_FLAG_DISPATCH_NOW', '2': 8},
+    {'1': 'SESSION_ACTION_FLAG_INTERRUPT_AND_SEND', '2': 16},
+    {'1': 'SESSION_ACTION_FLAG_ENQUEUE', '2': 32},
   ],
 };
 
@@ -56,7 +59,9 @@ const SessionActionFlag$json = {
 final $typed_data.Uint8List sessionActionFlagDescriptor = $convert.base64Decode(
     'ChFTZXNzaW9uQWN0aW9uRmxhZxIjCh9TRVNTSU9OX0FDVElPTl9GTEFHX1VOU1BFQ0lGSUVEEA'
     'ASIQodU0VTU0lPTl9BQ1RJT05fRkxBR19JTlRFUlJVUFQQARIdChlTRVNTSU9OX0FDVElPTl9G'
-    'TEFHX1NURUVSEAISIAocU0VTU0lPTl9BQ1RJT05fRkxBR19TRU5EX05PVxAE');
+    'TEFHX1NURUVSEAISIAocU0VTU0lPTl9BQ1RJT05fRkxBR19TRU5EX05PVxAEEiQKIFNFU1NJT0'
+    '5fQUNUSU9OX0ZMQUdfRElTUEFUQ0hfTk9XEAgSKgomU0VTU0lPTl9BQ1RJT05fRkxBR19JTlRF'
+    'UlJVUFRfQU5EX1NFTkQQEBIfChtTRVNTSU9OX0FDVElPTl9GTEFHX0VOUVVFVUUQIA==');
 
 @$core.Deprecated('Use attentionFlagDescriptor instead')
 const AttentionFlag$json = {
@@ -765,6 +770,13 @@ const SessionRow$json = {
     },
     {'1': 'phase_reason', '3': 33, '4': 1, '5': 9, '10': 'phaseReason'},
     {'1': 'action_mask', '3': 34, '4': 1, '5': 13, '10': 'actionMask'},
+    {
+      '1': 'action_block_reason',
+      '3': 35,
+      '4': 1,
+      '5': 9,
+      '10': 'actionBlockReason'
+    },
   ],
 };
 
@@ -792,7 +804,8 @@ final $typed_data.Uint8List sessionRowDescriptor = $convert.base64Decode(
     '5NYWluEhkKCHNvcnRfa2V5GB0gASgJUgdzb3J0S2V5EiIKDWNyZWF0ZWRfYXRfbXMYHiABKANS'
     'C2NyZWF0ZWRBdE1zEiIKDXVwZGF0ZWRfYXRfbXMYHyABKANSC3VwZGF0ZWRBdE1zEi4KE3Blbm'
     'RpbmdfaW5wdXRfY291bnQYICABKAVSEXBlbmRpbmdJbnB1dENvdW50EiEKDHBoYXNlX3JlYXNv'
-    'bhghIAEoCVILcGhhc2VSZWFzb24SHwoLYWN0aW9uX21hc2sYIiABKA1SCmFjdGlvbk1hc2s=');
+    'bhghIAEoCVILcGhhc2VSZWFzb24SHwoLYWN0aW9uX21hc2sYIiABKA1SCmFjdGlvbk1hc2sSLg'
+    'oTYWN0aW9uX2Jsb2NrX3JlYXNvbhgjIAEoCVIRYWN0aW9uQmxvY2tSZWFzb24=');
 
 @$core.Deprecated('Use sessionDetailDescriptor instead')
 const SessionDetail$json = {

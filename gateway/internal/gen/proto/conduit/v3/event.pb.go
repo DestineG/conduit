@@ -490,8 +490,10 @@ type QueueItem struct {
 	CreatedByDevice string                 `protobuf:"bytes,11,opt,name=created_by_device,json=createdByDevice,proto3" json:"created_by_device,omitempty"`
 	CreatedAtMs     int64                  `protobuf:"varint,12,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`
 	UpdatedAtMs     int64                  `protobuf:"varint,13,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Durable marker for atomic Cancel-Then-Dispatch: dispatches immediately upon foreground cancellation/completion.
+	FlushOnIdle   bool `protobuf:"varint,14,opt,name=flush_on_idle,json=flushOnIdle,proto3" json:"flush_on_idle,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QueueItem) Reset() {
@@ -613,6 +615,13 @@ func (x *QueueItem) GetUpdatedAtMs() int64 {
 		return x.UpdatedAtMs
 	}
 	return 0
+}
+
+func (x *QueueItem) GetFlushOnIdle() bool {
+	if x != nil {
+		return x.FlushOnIdle
+	}
+	return false
 }
 
 // QueueState is the authoritative, monotonically versioned snapshot of a session's message queue.
@@ -3814,7 +3823,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"sha256_hex\x18\x05 \x01(\tR\tsha256Hex\x12\x1b\n" +
 	"\tfile_path\x18\x06 \x01(\tR\bfilePath\x12\x19\n" +
-	"\bis_image\x18\a \x01(\bR\aisImage\"\x9d\x04\n" +
+	"\bis_image\x18\a \x01(\bR\aisImage\"\xc1\x04\n" +
 	"\tQueueItem\x12\x17\n" +
 	"\aitem_id\x18\x01 \x01(\tR\x06itemId\x12\x1d\n" +
 	"\n" +
@@ -3831,7 +3840,8 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	" \x01(\tR\x06turnId\x12*\n" +
 	"\x11created_by_device\x18\v \x01(\tR\x0fcreatedByDevice\x12\"\n" +
 	"\rcreated_at_ms\x18\f \x01(\x03R\vcreatedAtMs\x12\"\n" +
-	"\rupdated_at_ms\x18\r \x01(\x03R\vupdatedAtMs\"\xaf\x01\n" +
+	"\rupdated_at_ms\x18\r \x01(\x03R\vupdatedAtMs\x12\"\n" +
+	"\rflush_on_idle\x18\x0e \x01(\bR\vflushOnIdle\"\xaf\x01\n" +
 	"\n" +
 	"QueueState\x12\x1d\n" +
 	"\n" +

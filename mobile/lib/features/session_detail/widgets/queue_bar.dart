@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../gen/proto/conduit/v3/event.pb.dart';
+import '../../../gen/proto/conduit/v3/session.pbenum.dart';
 import '../../../theme/conduit_theme.dart';
 
 /// Collapsible gateway message queue bar above the composer.
@@ -23,6 +24,8 @@ class MessageQueueBar extends StatelessWidget {
     required this.onRemove,
     required this.onConfirmResend,
     required this.onConfirmDiscard,
+    this.actionMask = 0,
+    this.actionBlockReason = '',
     this.onPreviewAttachments,
   });
 
@@ -39,6 +42,8 @@ class MessageQueueBar extends StatelessWidget {
   final ValueChanged<QueueItem> onRemove;
   final ValueChanged<QueueItem> onConfirmResend;
   final ValueChanged<QueueItem> onConfirmDiscard;
+  final int actionMask;
+  final String actionBlockReason;
   final void Function(List<AttachmentRef> attachments, int initialIndex)?
       onPreviewAttachments;
 
@@ -52,6 +57,37 @@ class MessageQueueBar extends StatelessWidget {
     final accent = needsConfirmCount > 0 || paused
         ? ConduitColors.amber
         : ConduitColors.cyan;
+
+    final canDispatchNow = (actionMask &
+            SessionActionFlag.SESSION_ACTION_FLAG_DISPATCH_NOW.value) !=
+        0;
+    final canSteer =
+        (actionMask & SessionActionFlag.SESSION_ACTION_FLAG_STEER.value) != 0;
+    final canInterruptAndSend = (actionMask &
+            SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT_AND_SEND.value) !=
+        0;
+    final IconData flushIcon;
+    final Color flushColor;
+    final String flushTooltip;
+    if (canDispatchNow) {
+      flushIcon = Icons.send_rounded;
+      flushColor = ConduitColors.cyan;
+      flushTooltip = '立即发送';
+    } else if (canSteer) {
+      flushIcon = Icons.bolt_rounded;
+      flushColor = ConduitColors.emerald;
+      flushTooltip = '插话发送';
+    } else if (canInterruptAndSend) {
+      flushIcon = Icons.flash_on_rounded;
+      flushColor = ConduitColors.amber;
+      flushTooltip = '中断当前并立即发送';
+    } else {
+      flushIcon = Icons.send_rounded;
+      flushColor = ConduitColors.textMuted.withValues(alpha: 0.45);
+      flushTooltip = actionBlockReason.isNotEmpty
+          ? actionBlockReason
+          : '当前暂无法立即发送';
+    }
 
     return Container(
       key: const Key('message_queue_bar'),
@@ -244,11 +280,12 @@ class MessageQueueBar extends StatelessWidget {
                                   onPressed: () => onMoveDown(item),
                                 ),
                               IconButton(
-                                tooltip: '立即发送',
-                                icon: const Icon(
-                                  Icons.send_rounded,
+                                key: Key('queue_flush_${item.itemId}'),
+                                tooltip: flushTooltip,
+                                icon: Icon(
+                                  flushIcon,
                                   size: 15,
-                                  color: ConduitColors.cyan,
+                                  color: flushColor,
                                 ),
                                 visualDensity: VisualDensity.compact,
                                 constraints: const BoxConstraints(),
@@ -270,6 +307,28 @@ class MessageQueueBar extends StatelessWidget {
                             ],
                           ],
                         ),
+                        if (item.flushOnIdle && !needsConfirm && !dispatching) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            key: Key('queue_flush_on_idle_${item.itemId}'),
+                            children: const [
+                              Icon(
+                                Icons.hourglass_top_rounded,
+                                size: 12,
+                                color: ConduitColors.amber,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                '等待当前停止后即刻发送…',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: ConduitColors.amber,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         if (needsConfirm) ...[
                           const SizedBox(height: 6),
                           Row(

@@ -331,6 +331,7 @@ type QueueItem struct {
 	CreatedByDevice string
 	CreatedAtMs     int64
 	UpdatedAtMs     int64
+	FlushOnIdle     bool
 }
 
 type QueueState struct {
@@ -606,6 +607,7 @@ type SessionRow struct {
 	UpdatedAtMs          int64
 	PhaseReason          string
 	ActionMask           uint32
+	ActionBlockReason    string
 }
 
 type SessionDetail struct {

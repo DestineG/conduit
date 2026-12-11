@@ -210,6 +210,7 @@ const QueueItem$json = {
     },
     {'1': 'created_at_ms', '3': 12, '4': 1, '5': 3, '10': 'createdAtMs'},
     {'1': 'updated_at_ms', '3': 13, '4': 1, '5': 3, '10': 'updatedAtMs'},
+    {'1': 'flush_on_idle', '3': 14, '4': 1, '5': 8, '10': 'flushOnIdle'},
   ],
 };
 
@@ -224,7 +225,8 @@ final $typed_data.Uint8List queueItemDescriptor = $convert.base64Decode(
     'Ug9waW5uZWRBY2NvdW50SWQSMAoFc3RhdGUYCSABKA4yGi5jb25kdWl0LnYzLlF1ZXVlSXRlbV'
     'N0YXRlUgVzdGF0ZRIXCgd0dXJuX2lkGAogASgJUgZ0dXJuSWQSKgoRY3JlYXRlZF9ieV9kZXZp'
     'Y2UYCyABKAlSD2NyZWF0ZWRCeURldmljZRIiCg1jcmVhdGVkX2F0X21zGAwgASgDUgtjcmVhdG'
-    'VkQXRNcxIiCg11cGRhdGVkX2F0X21zGA0gASgDUgt1cGRhdGVkQXRNcw==');
+    'VkQXRNcxIiCg11cGRhdGVkX2F0X21zGA0gASgDUgt1cGRhdGVkQXRNcxIiCg1mbHVzaF9vbl9p'
+    'ZGxlGA4gASgIUgtmbHVzaE9uSWRsZQ==');
 
 @$core.Deprecated('Use queueStateDescriptor instead')
 const QueueState$json = {

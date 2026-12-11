@@ -343,8 +343,9 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	if taskRow.Phase != model.SessionPhaseRunning || taskRow.PhaseLabel != "定时任务待触发" || taskRow.PhaseReason != wantReason {
 		t.Fatalf("v3.1.1 display mismatch: got phase=%v label=%q reason=%q (want %q)", taskRow.Phase, taskRow.PhaseLabel, taskRow.PhaseReason, wantReason)
 	}
-	if taskRow.ActionMask&uint32(model.ActionSendNow) == 0 || taskRow.ActionMask&uint32(model.ActionInterrupt) != 0 {
-		t.Fatalf("v3.1.1 CONTROL-PLANE VIOLATION: timer task MUST keep ActionSendNow ON and ActionInterrupt OFF, got mask=%d", taskRow.ActionMask)
+	// With a queued item present, ActionSendNow (AUTO) is 0 (will enqueue behind head) while ActionDispatchNow is ON!
+	if taskRow.ActionMask&uint32(model.ActionDispatchNow) == 0 || taskRow.ActionMask&uint32(model.ActionInterrupt) != 0 {
+		t.Fatalf("v3.1.3 CONTROL-PLANE VIOLATION: timer task MUST keep ActionDispatchNow ON and ActionInterrupt OFF, got mask=%d", taskRow.ActionMask)
 	}
 	if !canDeqWithTask || !deqPredWithTask {
 		t.Fatalf("v3.1.1 CONTROL-PLANE VIOLATION: timer task MUST NOT block dequeue! canDeq=%v deqPred=%v", canDeqWithTask, deqPredWithTask)

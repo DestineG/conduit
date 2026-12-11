@@ -60,6 +60,26 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 			}
 		}
 
+		// Rule 8 (#520): In internal/kernel/*.go (non-test), constructing Kind: FGDispatching is strictly
+		// allowed ONLY inside beginDispatchLocked (single dispatch primitive)!
+		if pkgDir == "internal/kernel" {
+			if raw, rErr := os.ReadFile(path); rErr == nil {
+				content := string(raw)
+				lines := strings.Split(content, "\n")
+				inBeginDispatch := false
+				for idx, line := range lines {
+					if strings.HasPrefix(line, "func (k *Kernel) beginDispatchLocked(") {
+						inBeginDispatch = true
+					} else if inBeginDispatch && strings.HasPrefix(line, "func ") {
+						inBeginDispatch = false
+					}
+					if !inBeginDispatch && strings.Contains(line, "Kind:") && strings.Contains(line, "FGDispatching") {
+						t.Errorf("ARCH VIOLATION [single-dispatch-primitive]: %s:%d constructs FGDispatching outside beginDispatchLocked", relSlash, idx+1)
+					}
+				}
+			}
+		}
+
 		for _, imp := range file.Imports {
 			impPath := strings.Trim(imp.Path.Value, `"`)
 

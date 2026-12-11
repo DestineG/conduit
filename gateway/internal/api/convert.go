@@ -211,6 +211,7 @@ func toProtoSessionRow(r model.SessionRow) *conduitv3.SessionRow {
 		UpdatedAtMs:          r.UpdatedAtMs,
 		PhaseReason:          r.PhaseReason,
 		ActionMask:           r.ActionMask,
+		ActionBlockReason:    r.ActionBlockReason,
 	}
 }
 
@@ -373,6 +374,7 @@ func toProtoQueueState(q model.QueueState) *conduitv3.QueueState {
 			CreatedByDevice: it.CreatedByDevice,
 			CreatedAtMs:     it.CreatedAtMs,
 			UpdatedAtMs:     it.UpdatedAtMs,
+			FlushOnIdle:     it.FlushOnIdle,
 		}
 		if it.ConfigSnapshot != nil {
 			qi.ConfigSnapshot = toProtoSessionConfig(*it.ConfigSnapshot)

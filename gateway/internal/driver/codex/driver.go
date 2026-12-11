@@ -104,6 +104,7 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		homeDir: home,
 		binary:  bin,
 		pendingApprovals: make(map[string]json.RawMessage),
+		pendingInputs:    make(map[string]json.RawMessage),
 		loginSessions:    make(map[string]*codexLoginSession),
 		threadToSession:  make(map[string]string),
 		threadModels:     make(map[string]string),
@@ -216,6 +217,7 @@ type Runtime struct {
 	rpc              *RPCClient
 	sink             driver.FactSink
 	pendingApprovals map[string]json.RawMessage
+	pendingInputs    map[string]json.RawMessage
 	loginSessions    map[string]*codexLoginSession
 	threadToSession  map[string]string
 	threadModels     map[string]string
@@ -407,6 +409,9 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 		}
 		for k := range r.activeRPCTurns {
 			delete(r.activeRPCTurns, k)
+		}
+		for k := range r.pendingInputs {
+			delete(r.pendingInputs, k)
 		}
 		stopped := r.stopped
 		r.mu.Unlock()
@@ -742,6 +747,39 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 		decStr = "decline"
 	}
 	return rpc.Respond(reqID, map[string]any{"decision": decStr}, nil)
+}
+
+// RespondInput answers a pending item/tool/requestUserInput JSON-RPC server request (#520 N1, #526 P1-GW-3).
+func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer string) error {
+	r.mu.Lock()
+	rpcID, ok := r.pendingInputs[requestID]
+	rpc := r.rpc
+	if ok && rpc != nil {
+		delete(r.pendingInputs, requestID)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return model.NewError(model.ErrorCodeNotFound, "待回答请求已失效或不存在")
+	}
+	if rpc == nil {
+		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 进程未连接，无法提交回答")
+	}
+	if err := rpc.Respond(rpcID, map[string]any{
+		"answers": map[string]any{"answer": answer},
+		"text":    answer,
+	}, nil); err != nil {
+		r.mu.Lock()
+		if r.pendingInputs != nil {
+			r.pendingInputs[requestID] = rpcID
+		}
+		r.mu.Unlock()
+		return err
+	}
+	r.emitFact(model.FactInputResolved{
+		FactMeta:  model.FactMeta{SID: r.resolveSessionID(nativeID), TsMs: time.Now().UnixMilli()},
+		RequestID: requestID,
+	})
+	return nil
 }
 
 func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
@@ -1424,9 +1462,16 @@ func (r *Runtime) handleServerRequest(id json.RawMessage, method string, params 
 			ItemID   string `json:"itemId"`
 		}
 		_ = json.Unmarshal(params, &p)
+		reqID := firstNonEmpty(p.ItemID, ids.NewPrefixed("inp"))
+		r.mu.Lock()
+		if r.pendingInputs == nil {
+			r.pendingInputs = make(map[string]json.RawMessage)
+		}
+		r.pendingInputs[reqID] = id
+		r.mu.Unlock()
 		r.emitFact(model.FactInputRequested{
 			FactMeta:  model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
-			RequestID: firstNonEmpty(p.ItemID, ids.NewPrefixed("inp")),
+			RequestID: reqID,
 			TurnID:    p.TurnID,
 		})
 	}

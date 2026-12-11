@@ -74,21 +74,40 @@ class SessionActionFlag extends $pb.ProtobufEnum {
           1, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_INTERRUPT');
   static const SessionActionFlag SESSION_ACTION_FLAG_STEER =
       SessionActionFlag._(2, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_STEER');
+
+  /// Normal AUTO tap will dispatch immediately (false => AUTO will enqueue; show queue badge on ↑).
   static const SessionActionFlag SESSION_ACTION_FLAG_SEND_NOW =
       SessionActionFlag._(
           4, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_SEND_NOW');
+
+  /// Foreground slot is physically free & unblocked: explicit user override (Queue ➤ / long-press "立即发送") can dispatch immediately.
+  static const SessionActionFlag SESSION_ACTION_FLAG_DISPATCH_NOW =
+      SessionActionFlag._(
+          8, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_DISPATCH_NOW');
+
+  /// Active foreground turn is interruptible & unblocked: allows atomic Cancel-Then-Dispatch.
+  static const SessionActionFlag SESSION_ACTION_FLAG_INTERRUPT_AND_SEND =
+      SessionActionFlag._(
+          16, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_INTERRUPT_AND_SEND');
+
+  /// Session accepts user input / queueing (0 on read-only sessions).
+  static const SessionActionFlag SESSION_ACTION_FLAG_ENQUEUE =
+      SessionActionFlag._(
+          32, _omitEnumNames ? '' : 'SESSION_ACTION_FLAG_ENQUEUE');
 
   static const $core.List<SessionActionFlag> values = <SessionActionFlag>[
     SESSION_ACTION_FLAG_UNSPECIFIED,
     SESSION_ACTION_FLAG_INTERRUPT,
     SESSION_ACTION_FLAG_STEER,
     SESSION_ACTION_FLAG_SEND_NOW,
+    SESSION_ACTION_FLAG_DISPATCH_NOW,
+    SESSION_ACTION_FLAG_INTERRUPT_AND_SEND,
+    SESSION_ACTION_FLAG_ENQUEUE,
   ];
 
-  static final $core.List<SessionActionFlag?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 4);
-  static SessionActionFlag? valueOf($core.int value) =>
-      value < 0 || value >= _byValue.length ? null : _byValue[value];
+  static final $core.Map<$core.int, SessionActionFlag> _byValue =
+      $pb.ProtobufEnum.initByValue(values);
+  static SessionActionFlag? valueOf($core.int value) => _byValue[value];
 
   const SessionActionFlag._(super.value, super.name);
 }

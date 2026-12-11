@@ -157,6 +157,12 @@ type UsageBackfiller interface {
 	BackfillUsage(ctx context.Context, env AccountEnv, sinceMs int64) []model.UsageLedgerEntry
 }
 
+// InputResponder is an optional interface implemented by runtimes that support answering
+// pending interactive user input requests (SESSION_PHASE_WAITING_INPUT; #520 N1).
+type InputResponder interface {
+	RespondInput(ctx context.Context, nativeID, requestID, answer string) error
+}
+
 // SessionAnnotator is an optional interface implemented by runtimes that support syncing
 // user annotations (title/pinned/starred/archived) back to the desktop host (#400 #1).
 type SessionAnnotator interface {

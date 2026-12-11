@@ -23,6 +23,8 @@ enum SubmitInputMode {
   SUBMIT_INPUT_MODE_STEER = 3;
   // Interrupt active turn and dispatch this input next.
   SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND = 4;
+  // Explicit user override bypassing polite subagent/queue-paused waits when foreground slot is free.
+  SUBMIT_INPUT_MODE_DISPATCH_NOW = 5;
 }
 
 // SubmitDisposition reports the authoritative atomic outcome of SubmitInput.
@@ -32,6 +34,7 @@ enum SubmitDisposition {
   SUBMIT_DISPOSITION_QUEUED = 2;
   SUBMIT_DISPOSITION_STEERED = 3;
   SUBMIT_DISPOSITION_REJECTED = 4;
+  SUBMIT_DISPOSITION_INPUT_ANSWERED = 5;
 }
 
 // DispatchConfirmAction resolves a QueueItem stuck in NEEDS_CONFIRM after an unclean gateway crash.
@@ -79,6 +82,7 @@ message SubmitInputResponse {
   uint64 applied_rev = 6;
   QueueState queue = 7;
   SessionDraft draft = 8;
+  bool downgraded = 9;
 }
 
 // PutDraftRequest syncs the cross-device composer draft (800ms client debounce, non-destructive CAS).
@@ -155,18 +159,19 @@ message PullQueueItemToDraftResponse {
   uint64 applied_rev = 3;
 }
 
-// FlushQueueItemRequest immediately dispatches a queued turn ONLY when session phase is IDLE;
-// returns ERROR_CODE_CONFLICT when busy (use SubmitInput INTERRUPT_AND_SEND for interruption).
+// FlushQueueItemRequest explicitly dispatches, steers, or atomically interrupt-and-dispatches a queued turn.
 message FlushQueueItemRequest {
   string session_id = 1;
   string item_id = 2;
+  SubmitInputMode mode = 3;
 }
 
-// FlushQueueItemResponse returns the newly dispatched turn_id and updated QueueState.
+// FlushQueueItemResponse returns the authoritative outcome, turn_id (if dispatched/steered), and updated QueueState.
 message FlushQueueItemResponse {
   string turn_id = 1;
   QueueState queue = 2;
   uint64 applied_rev = 3;
+  SubmitDisposition disposition = 4;
 }
 
 // SetQueuePausedRequest pauses or resumes automatic queue draining for a session.
@@ -715,6 +720,7 @@ message Command {
     FetchBlobRequest fetch_blob = 48;
     UploadBlobChunkRequest upload_blob_chunk = 49;
     InvokeExtensionRequest invoke_extension = 50;
+    RespondInputRequest respond_input = 51;
   }
 }
 
@@ -769,5 +775,21 @@ message CommandResult {
     FetchBlobResponse fetch_blob = 48;
     UploadBlobChunkResponse upload_blob_chunk = 49;
     InvokeExtensionResponse invoke_extension = 50;
+    RespondInputResponse respond_input = 51;
   }
+}
+
+// RespondInputRequest delivers the user's answer to a pending interactive input request (WAITING_INPUT).
+message RespondInputRequest {
+  string session_id = 1;
+  string request_id = 2;
+  string text = 3;
+}
+
+// RespondInputResponse confirms resolution of a pending interactive input request.
+message RespondInputResponse {
+  string session_id = 1;
+  string request_id = 2;
+  bool resolved = 3;
+  uint64 applied_rev = 4;
 }

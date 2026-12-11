@@ -172,6 +172,7 @@ class QueueItem extends $pb.GeneratedMessage {
     $core.String? createdByDevice,
     $fixnum.Int64? createdAtMs,
     $fixnum.Int64? updatedAtMs,
+    $core.bool? flushOnIdle,
   }) {
     final result = QueueItem._();
     if (itemId != null) result.itemId = itemId;
@@ -187,6 +188,7 @@ class QueueItem extends $pb.GeneratedMessage {
     if (createdByDevice != null) result.createdByDevice = createdByDevice;
     if (createdAtMs != null) result.createdAtMs = createdAtMs;
     if (updatedAtMs != null) result.updatedAtMs = updatedAtMs;
+    if (flushOnIdle != null) result.flushOnIdle = flushOnIdle;
     return result;
   }
 
@@ -220,6 +222,7 @@ class QueueItem extends $pb.GeneratedMessage {
     ..aOS(11, _omitFieldNames ? '' : 'createdByDevice')
     ..aInt64(12, _omitFieldNames ? '' : 'createdAtMs')
     ..aInt64(13, _omitFieldNames ? '' : 'updatedAtMs')
+    ..aOB(14, _omitFieldNames ? '' : 'flushOnIdle')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -354,6 +357,16 @@ class QueueItem extends $pb.GeneratedMessage {
   $core.bool hasUpdatedAtMs() => $_has(12);
   @$pb.TagNumber(13)
   void clearUpdatedAtMs() => $_clearField(13);
+
+  /// Durable marker for atomic Cancel-Then-Dispatch: dispatches immediately upon foreground cancellation/completion.
+  @$pb.TagNumber(14)
+  $core.bool get flushOnIdle => $_getBF(13);
+  @$pb.TagNumber(14)
+  set flushOnIdle($core.bool value) => $_setBool(13, value);
+  @$pb.TagNumber(14)
+  $core.bool hasFlushOnIdle() => $_has(13);
+  @$pb.TagNumber(14)
+  void clearFlushOnIdle() => $_clearField(14);
 }
 
 /// QueueState is the authoritative, monotonically versioned snapshot of a session's message queue.

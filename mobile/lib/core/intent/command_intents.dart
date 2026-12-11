@@ -243,6 +243,7 @@ class CommandIntents {
   Future<FlushQueueItemResponse> flushQueueItem({
     required String sessionId,
     required String itemId,
+    SubmitInputMode mode = SubmitInputMode.SUBMIT_INPUT_MODE_DISPATCH_NOW,
   }) async {
     final conn = _requireConn();
     final res = await conn.sendCommandOrThrow(
@@ -250,6 +251,7 @@ class CommandIntents {
         flushQueueItem: FlushQueueItemRequest(
           sessionId: sessionId,
           itemId: itemId,
+          mode: mode,
         ),
       ),
       fallbackError: '立即派发队列项失败',
@@ -259,6 +261,25 @@ class CommandIntents {
       sessions.existingFor(sessionId)?.applyQueueState(resp.queue);
     }
     return resp;
+  }
+
+  Future<RespondInputResponse> respondInput({
+    required String sessionId,
+    required String requestId,
+    required String text,
+  }) async {
+    final conn = _requireConn();
+    final res = await conn.sendCommandOrThrow(
+      Command(
+        respondInput: RespondInputRequest(
+          sessionId: sessionId,
+          requestId: requestId,
+          text: text,
+        ),
+      ),
+      fallbackError: '提交回复失败',
+    );
+    return res.respondInput;
   }
 
   Future<QueueState> setQueuePaused({

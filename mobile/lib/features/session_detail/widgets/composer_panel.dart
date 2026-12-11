@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../core/conduit_scope.dart';
 import '../../../core/intent/composer_local.dart';
+import '../../../core/link/rpc_exception.dart';
 import '../../../core/mirror/session_mirror.dart';
 import '../../../gen/proto/conduit/v3/account.pb.dart';
 import '../../../gen/proto/conduit/v3/approval.pbenum.dart';
@@ -68,6 +69,30 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
   bool _submitting = false;
   bool _cancellingRequest = false;
   bool _switchingSuggestedAccount = false;
+  final Set<String> _busyCommands = <String>{};
+
+  Future<void> _runCommand(
+    String lockKey,
+    Future<void> Function() action, {
+    String? errorPrefix,
+  }) async {
+    if (_busyCommands.contains(lockKey)) return;
+    _busyCommands.add(lockKey);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        final detailMsg = e is ConduitRpcException ? e.message : '$e';
+        showConduitSnackBar(
+          messenger,
+          errorPrefix != null ? '$errorPrefix: $detailMsg' : detailMsg,
+        );
+      }
+    } finally {
+      _busyCommands.remove(lockKey);
+    }
+  }
 
   @override
   void initState() {
@@ -256,8 +281,15 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     }
   }
 
-  Future<void> _uploadStagedAttachment(LocalPendingAttachment att) async {
-    if (att.file == null || att.isUploaded || att.uploading) return;
+  Future<void> _uploadStagedAttachment(LocalPendingAttachment att) {
+    if (att.file == null || att.isUploaded) return Future<void>.value();
+    if (att.uploadFuture != null) return att.uploadFuture!;
+    final future = _doUploadStagedAttachment(att);
+    att.uploadFuture = future;
+    return future;
+  }
+
+  Future<void> _doUploadStagedAttachment(LocalPendingAttachment att) async {
     att.uploading = true;
     att.uploadError = null;
     widget.scope.composer.notifyAttachmentProgress();
@@ -283,6 +315,8 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
       att.uploading = false;
       att.uploadError = e.toString();
       widget.scope.composer.notifyAttachmentProgress();
+    } finally {
+      att.uploadFuture = null;
     }
   }
 
@@ -295,10 +329,15 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     setState(() => _submitting = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      // Ensure all pending files are uploaded before submitting
+      // Ensure all pending files are uploaded before submitting (awaiting any in-flight uploadFuture).
       for (final att in atts) {
-        if (!att.isUploaded && att.file != null) {
-          await _uploadStagedAttachment(att);
+        if (!att.isUploaded) {
+          if (att.uploadFuture != null) {
+            await att.uploadFuture;
+          }
+          if (!att.isUploaded && att.file != null) {
+            await _uploadStagedAttachment(att);
+          }
           if (!att.isUploaded) {
             throw StateError('附件「${att.filename}」上传失败，请重试');
           }
@@ -321,19 +360,48 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         baseDraftRev: baseRev,
         clearDraft: true,
       );
-      if (mounted &&
-          resp.disposition == SubmitDisposition.SUBMIT_DISPOSITION_QUEUED) {
-        showConduitSnackBar(
-          messenger,
-          '已排入队列第 #${resp.queuePosition > 0 ? resp.queuePosition : 1} 位',
-        );
-      } else if (mounted &&
-          resp.disposition == SubmitDisposition.SUBMIT_DISPOSITION_STEERED) {
-        showConduitSnackBar(messenger, '已向当前运行轮次插话');
+      if (mounted) {
+        if (resp.downgraded) {
+          if (resp.disposition == SubmitDisposition.SUBMIT_DISPOSITION_QUEUED) {
+            showConduitSnackBar(
+              messenger,
+              '原轮次已变更，已转为排入队列第 #${resp.queuePosition + 1} 位',
+            );
+          } else if (resp.disposition ==
+              SubmitDisposition.SUBMIT_DISPOSITION_DISPATCHING) {
+            showConduitSnackBar(messenger, '原轮次已结束，已转为直接发送');
+          }
+        } else if (resp.disposition ==
+            SubmitDisposition.SUBMIT_DISPOSITION_QUEUED) {
+          if (mode == SubmitInputMode.SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND) {
+            final headFlush = resp.hasQueue() &&
+                resp.queue.items.isNotEmpty &&
+                resp.queue.items.first.flushOnIdle &&
+                resp.queuePosition == 0;
+            showConduitSnackBar(
+              messenger,
+              headFlush
+                  ? '正在中断当前回复，停止后将立即发出'
+                  : '正在中断上一轮，本条已排在第 #${resp.queuePosition + 1} 位',
+            );
+          } else {
+            showConduitSnackBar(
+              messenger,
+              '已排入队列第 #${resp.queuePosition + 1} 位',
+            );
+          }
+        } else if (resp.disposition ==
+            SubmitDisposition.SUBMIT_DISPOSITION_STEERED) {
+          showConduitSnackBar(messenger, '已向当前运行轮次插话');
+        } else if (resp.disposition ==
+            SubmitDisposition.SUBMIT_DISPOSITION_INPUT_ANSWERED) {
+          showConduitSnackBar(messenger, '已提交回复');
+        }
       }
     } catch (e) {
       if (mounted) {
-        showConduitSnackBar(messenger, '发送失败: $e');
+        final msg = e is ConduitRpcException ? e.message : '$e';
+        showConduitSnackBar(messenger, '发送失败: $msg');
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -397,8 +465,9 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
   }
 
   Future<void> _showExplicitSubmitModeSheet({
+    required bool canDispatchNow,
     required bool canSteer,
-    required bool canInterrupt,
+    required bool canInterruptAndSend,
   }) async {
     FocusManager.instance.primaryFocus?.unfocus();
 
@@ -426,20 +495,21 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                   borderRadius: BorderRadius.circular(999),
                 ),
               ),
-              ListTile(
-                key: const Key('submit_mode_enqueue'),
-                leading: const Icon(
-                  Icons.playlist_add_rounded,
-                  color: ConduitColors.cyan,
+              if (canDispatchNow)
+                ListTile(
+                  key: const Key('submit_mode_dispatch_now'),
+                  leading: const Icon(
+                    Icons.send_rounded,
+                    color: ConduitColors.accent,
+                  ),
+                  title: const Text('立即发送（跳过排队 / 不等子代理）'),
+                  subtitle: const Text(
+                    '主对话当前空闲，直接向主会话发出本条指令',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  onTap: () => Navigator.of(ctx)
+                      .pop(SubmitInputMode.SUBMIT_INPUT_MODE_DISPATCH_NOW),
                 ),
-                title: const Text('加入排队'),
-                subtitle: const Text(
-                  '固定排入待发队列，按顺序执行',
-                  style: TextStyle(fontSize: 12),
-                ),
-                onTap: () => Navigator.of(ctx)
-                    .pop(SubmitInputMode.SUBMIT_INPUT_MODE_ENQUEUE),
-              ),
               if (canSteer)
                 ListTile(
                   key: const Key('submit_mode_steer'),
@@ -455,7 +525,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                   onTap: () => Navigator.of(ctx)
                       .pop(SubmitInputMode.SUBMIT_INPUT_MODE_STEER),
                 ),
-              if (canInterrupt)
+              if (canInterruptAndSend)
                 ListTile(
                   key: const Key('submit_mode_interrupt'),
                   leading: const Icon(
@@ -470,6 +540,20 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                   onTap: () => Navigator.of(ctx)
                       .pop(SubmitInputMode.SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND),
                 ),
+              ListTile(
+                key: const Key('submit_mode_enqueue'),
+                leading: const Icon(
+                  Icons.playlist_add_rounded,
+                  color: ConduitColors.cyan,
+                ),
+                title: const Text('加入排队'),
+                subtitle: const Text(
+                  '固定排入待发队列，按顺序执行',
+                  style: TextStyle(fontSize: 12),
+                ),
+                onTap: () => Navigator.of(ctx)
+                    .pop(SubmitInputMode.SUBMIT_INPUT_MODE_ENQUEUE),
+              ),
             ],
           ),
         ),
@@ -478,6 +562,158 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     FocusManager.instance.primaryFocus?.unfocus();
     if (!mounted || mode == null) return;
     await _submitWithMode(mode);
+  }
+
+  Future<void> _handleFlushQueueItem(
+    QueueItem item, {
+    required bool canDispatchNow,
+    required bool canSteer,
+    required bool canInterruptAndSend,
+    required String actionBlockReason,
+  }) async {
+    if (canDispatchNow) {
+      await _runCommand(
+        'flush_${item.itemId}',
+        () async {
+          await widget.scope.commands.flushQueueItem(
+            sessionId: widget.sessionId,
+            itemId: item.itemId,
+            mode: SubmitInputMode.SUBMIT_INPUT_MODE_DISPATCH_NOW,
+          );
+        },
+        errorPrefix: '立即发送失败',
+      );
+      return;
+    }
+
+    if (canSteer) {
+      await _runCommand(
+        'flush_${item.itemId}',
+        () async {
+          final messenger = ScaffoldMessenger.of(context);
+          await widget.scope.commands.flushQueueItem(
+            sessionId: widget.sessionId,
+            itemId: item.itemId,
+            mode: SubmitInputMode.SUBMIT_INPUT_MODE_STEER,
+          );
+          if (mounted) {
+            showConduitSnackBar(messenger, '已向当前运行轮次插话');
+          }
+        },
+        errorPrefix: '插话失败',
+      );
+      return;
+    }
+
+    if (canInterruptAndSend) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      final confirmed = await showModalBottomSheet<bool>(
+        context: context,
+        backgroundColor: ConduitColors.surface,
+        barrierColor: Colors.black.withValues(alpha: 0.65),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          side: BorderSide(color: ConduitColors.borderStrong),
+        ),
+        builder: (ctx) => SafeArea(
+          top: false,
+          child: Padding(
+            key: const Key('confirm_interrupt_flush_sheet'),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: ConduitColors.borderStrong,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+                const Text(
+                  '主对话正在回复中',
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: ConduitColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  '是否中断当前回复并在停止后立即发送这条排队消息？队列中的附件与顺序不会丢失。',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: ConduitColors.textSecondary,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('继续排队'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        key: const Key('confirm_interrupt_flush_button'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: ConduitColors.amber,
+                          foregroundColor: Colors.black,
+                        ),
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text(
+                          '中断当前回复并立即发送',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await _runCommand(
+        'flush_${item.itemId}',
+        () async {
+          final messenger = ScaffoldMessenger.of(context);
+          final resp = await widget.scope.commands.flushQueueItem(
+            sessionId: widget.sessionId,
+            itemId: item.itemId,
+            mode: SubmitInputMode.SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND,
+          );
+          if (mounted) {
+            showConduitSnackBar(
+              messenger,
+              resp.disposition ==
+                      SubmitDisposition.SUBMIT_DISPOSITION_DISPATCHING
+                  ? '已立即发送'
+                  : '正在中断当前回复，停止后将立即发出',
+            );
+          }
+        },
+        errorPrefix: '中断并发送失败',
+      );
+      return;
+    }
+
+    showConduitSnackBar(
+      ScaffoldMessenger.of(context),
+      actionBlockReason.isNotEmpty
+          ? actionBlockReason
+          : '当前状态暂无法立即发送，恢复后将自动按序发出',
+    );
   }
 
   Future<void> _handleCancelTurn() async {
@@ -634,7 +870,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         : (modelScope == ControlScope.CONTROL_SCOPE_CREATE_ONLY
             ? '当前适配器仅支持在新建会话时选择模型'
             : '当前会话的模型设置仅支持只读查看');
-    final picked = await showModelPickerSheet(
+    await showModelPickerSheet(
       context: context,
       models: cat?.models ?? const [],
       current: activeModel,
@@ -671,22 +907,6 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
               ),
     );
     FocusManager.instance.primaryFocus?.unfocus();
-    if (picked != null && mounted) {
-      final messenger = ScaffoldMessenger.of(context);
-      final resp = await widget.scope.commands.setSessionConfig(
-        sessionId: widget.sessionId,
-        model: picked,
-        expectedConfigRev: detail?.config.configRev,
-      );
-      if (mounted) {
-        showConduitSnackBar(
-          messenger,
-          resp.notice.isNotEmpty
-              ? resp.notice
-              : '已更新模型：${picked.displayLabel}',
-        );
-      }
-    }
   }
 
   @override
@@ -714,14 +934,30 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         final hasContent = widget.promptController.text.trim().isNotEmpty ||
             stagedAtts.isNotEmpty;
 
-        // Authoritative server-computed action_mask: zero phase== business branching!
+        // Authoritative server-computed 6-bit action_mask: zero phase== business branching!
         final actionMask = row?.actionMask ?? 0;
+        final actionBlockReason = row?.actionBlockReason ?? '';
         final canInterrupt = (actionMask &
                 SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT.value) !=
             0;
         final canSteer = (actionMask &
                 SessionActionFlag.SESSION_ACTION_FLAG_STEER.value) !=
             0;
+        final canSendNow = row == null ||
+            (actionMask &
+                    SessionActionFlag.SESSION_ACTION_FLAG_SEND_NOW.value) !=
+                0;
+        final canDispatchNow = (actionMask &
+                SessionActionFlag.SESSION_ACTION_FLAG_DISPATCH_NOW.value) !=
+            0;
+        final canInterruptAndSend = (actionMask &
+                SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT_AND_SEND.value) !=
+            0;
+        final isReadOnlySession = (caps != null && !caps.sendMessage) ||
+            (row != null &&
+                row.section == DirectorySection.DIRECTORY_SECTION_READONLY) ||
+            actionBlockReason.contains('只读');
+        final hasPendingInput = (row?.pendingInputCount ?? 0) > 0;
         final isCancelling =
             row?.phase == SessionPhase.SESSION_PHASE_CANCELLING;
         final isUnknown = row?.phase == SessionPhase.SESSION_PHASE_UNKNOWN;
@@ -791,8 +1027,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
             ? detail!.pendingAccountSwitch
             : null;
         final currentAccountLabel = row?.accountLabel ?? '';
-        final sessionBusyForSwitch =
-            canInterrupt || canSteer || (row?.activeChildren ?? 0) > 0;
+        final sessionBusyForSwitch = canInterrupt || canSteer;
 
         final slashCandidates =
             _slashMenuOpen ? _filteredSlashCommands() : const <SlashCommand>[];
@@ -831,27 +1066,58 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                         paused: queue?.paused ?? false,
                         pausedReason: queue?.pausedReason ?? '',
                         expanded: _queueExpanded,
+                        actionMask: actionMask,
+                        actionBlockReason: actionBlockReason,
                         onToggleExpand: () =>
                             setState(() => _queueExpanded = !_queueExpanded),
-                        onTogglePause: () => widget.scope.commands
-                            .setQueuePaused(
-                              sessionId: widget.sessionId,
-                              paused: !(queue?.paused ?? false),
+                        onTogglePause: () {
+                          unawaited(
+                            _runCommand(
+                              'queue_pause',
+                              () async {
+                                await widget.scope.commands.setQueuePaused(
+                                  sessionId: widget.sessionId,
+                                  paused: !(queue?.paused ?? false),
+                                );
+                              },
+                              errorPrefix: (queue?.paused ?? false)
+                                  ? '恢复队列失败'
+                                  : '暂停队列失败',
                             ),
-                        onPullToDraft: (item) => widget.scope.commands
-                            .pullQueueItemToDraft(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
+                          );
+                        },
+                        onPullToDraft: (item) {
+                          unawaited(
+                            _runCommand(
+                              'pull_${item.itemId}',
+                              () async {
+                                await widget.scope.commands
+                                    .pullQueueItemToDraft(
+                                  sessionId: widget.sessionId,
+                                  itemId: item.itemId,
+                                );
+                              },
+                              errorPrefix: '拉回编辑失败',
                             ),
+                          );
+                        },
                         onMoveUp: (item) {
                           final idx = queueItems
                               .indexWhere((e) => e.itemId == item.itemId);
                           if (idx > 0 && queue != null) {
-                            widget.scope.commands.moveQueueItem(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
-                              targetIndex: idx - 1,
-                              expectedQueueVersion: queue.version,
+                            unawaited(
+                              _runCommand(
+                                'move_${item.itemId}',
+                                () async {
+                                  await widget.scope.commands.moveQueueItem(
+                                    sessionId: widget.sessionId,
+                                    itemId: item.itemId,
+                                    targetIndex: idx - 1,
+                                    expectedQueueVersion: queue.version,
+                                  );
+                                },
+                                errorPrefix: '调整顺序失败',
+                              ),
                             );
                           }
                         },
@@ -861,42 +1127,84 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                           if (idx >= 0 &&
                               idx < queueItems.length - 1 &&
                               queue != null) {
-                            widget.scope.commands.moveQueueItem(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
-                              targetIndex: idx + 1,
-                              expectedQueueVersion: queue.version,
+                            unawaited(
+                              _runCommand(
+                                'move_${item.itemId}',
+                                () async {
+                                  await widget.scope.commands.moveQueueItem(
+                                    sessionId: widget.sessionId,
+                                    itemId: item.itemId,
+                                    targetIndex: idx + 1,
+                                    expectedQueueVersion: queue.version,
+                                  );
+                                },
+                                errorPrefix: '调整顺序失败',
+                              ),
                             );
                           }
                         },
-                        onFlushNow: (item) => widget.scope.commands
-                            .flushQueueItem(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
+                        onFlushNow: (item) {
+                          unawaited(
+                            _handleFlushQueueItem(
+                              item,
+                              canDispatchNow: canDispatchNow,
+                              canSteer: canSteer,
+                              canInterruptAndSend: canInterruptAndSend,
+                              actionBlockReason: actionBlockReason,
                             ),
+                          );
+                        },
                         onRemove: (item) {
                           if (queue != null) {
-                            widget.scope.commands.removeQueueItem(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
-                              expectedQueueVersion: queue.version,
+                            unawaited(
+                              _runCommand(
+                                'remove_${item.itemId}',
+                                () async {
+                                  await widget.scope.commands.removeQueueItem(
+                                    sessionId: widget.sessionId,
+                                    itemId: item.itemId,
+                                    expectedQueueVersion: queue.version,
+                                  );
+                                },
+                                errorPrefix: '删除队列项失败',
+                              ),
                             );
                           }
                         },
-                        onConfirmResend: (item) => widget.scope.commands
-                            .resolveDispatchConfirmation(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
-                              action: DispatchConfirmAction
-                                  .DISPATCH_CONFIRM_ACTION_RESEND,
+                        onConfirmResend: (item) {
+                          unawaited(
+                            _runCommand(
+                              'confirm_${item.itemId}',
+                              () async {
+                                await widget.scope.commands
+                                    .resolveDispatchConfirmation(
+                                  sessionId: widget.sessionId,
+                                  itemId: item.itemId,
+                                  action: DispatchConfirmAction
+                                      .DISPATCH_CONFIRM_ACTION_RESEND,
+                                );
+                              },
+                              errorPrefix: '重发失败',
                             ),
-                        onConfirmDiscard: (item) => widget.scope.commands
-                            .resolveDispatchConfirmation(
-                              sessionId: widget.sessionId,
-                              itemId: item.itemId,
-                              action: DispatchConfirmAction
-                                  .DISPATCH_CONFIRM_ACTION_DISCARD,
+                          );
+                        },
+                        onConfirmDiscard: (item) {
+                          unawaited(
+                            _runCommand(
+                              'confirm_${item.itemId}',
+                              () async {
+                                await widget.scope.commands
+                                    .resolveDispatchConfirmation(
+                                  sessionId: widget.sessionId,
+                                  itemId: item.itemId,
+                                  action: DispatchConfirmAction
+                                      .DISPATCH_CONFIRM_ACTION_DISCARD,
+                                );
+                              },
+                              errorPrefix: '丢弃失败',
                             ),
+                          );
+                        },
                         onPreviewAttachments: (atts, initialIndex) {
                           final imgs = atts.where((a) => a.isImage).toList();
                           if (imgs.isNotEmpty) {
@@ -994,6 +1302,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                               key: const Key('prompt_input_field'),
                               controller: widget.promptController,
                               focusNode: widget.promptFocusNode,
+                              enabled: !isReadOnlySession,
                               maxLines: 6,
                               minLines: 1,
                               textInputAction: TextInputAction.newline,
@@ -1003,14 +1312,22 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                                 height: 1.4,
                               ),
                               decoration: InputDecoration(
-                                hintText: isUnknown
-                                    ? '桌面端未连接，消息将自动排队…'
-                                    : '输入指令，或输入 / 查看命令...',
+                                hintText: isReadOnlySession
+                                    ? (actionBlockReason.isNotEmpty
+                                        ? actionBlockReason
+                                        : '当前会话仅支持只读查看')
+                                    : (hasPendingInput
+                                        ? '正在等待你的回答，点击直接回复…'
+                                        : (isUnknown
+                                            ? '桌面端未连接，消息将自动排队…'
+                                            : '输入指令，或输入 / 查看命令...')),
                                 hintStyle: TextStyle(
-                                  color: isUnknown
-                                      ? ConduitColors.amber
-                                          .withValues(alpha: 0.75)
-                                      : ConduitColors.textMuted,
+                                  color: hasPendingInput
+                                      ? ConduitColors.cyan
+                                      : (isUnknown
+                                          ? ConduitColors.amber
+                                              .withValues(alpha: 0.75)
+                                          : ConduitColors.textMuted),
                                   fontSize: 14,
                                 ),
                                 filled: false,
@@ -1040,12 +1357,16 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                                       key: const Key('composer_attach_button'),
                                       padding: EdgeInsets.zero,
                                       tooltip: '添加图片或文件',
-                                      icon: const Icon(
+                                      icon: Icon(
                                         Icons.add_circle_outline_rounded,
                                         size: 22,
-                                        color: ConduitColors.textSecondary,
+                                        color: isReadOnlySession
+                                            ? ConduitColors.textMuted
+                                            : ConduitColors.textSecondary,
                                       ),
-                                      onPressed: _showAttachPickerSheet,
+                                      onPressed: isReadOnlySession
+                                          ? null
+                                          : _showAttachPickerSheet,
                                     ),
                                   ),
                                   Expanded(
@@ -1201,25 +1522,33 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                                               val, {
                                               required confirmed,
                                             }) async {
-                                              final messenger =
-                                                  ScaffoldMessenger.of(context);
-                                              final resp = await widget
-                                                  .scope.commands
-                                                  .setSessionConfig(
-                                                sessionId: widget.sessionId,
-                                                settings: [val],
-                                                expectedConfigRev:
-                                                    detail?.config.configRev,
-                                                confirmed: confirmed,
+                                              await _runCommand(
+                                                'setting_${val.key}',
+                                                () async {
+                                                  final messenger =
+                                                      ScaffoldMessenger.of(
+                                                    context,
+                                                  );
+                                                  final resp = await widget
+                                                      .scope.commands
+                                                      .setSessionConfig(
+                                                    sessionId: widget.sessionId,
+                                                    settings: [val],
+                                                    expectedConfigRev: detail
+                                                        ?.config.configRev,
+                                                    confirmed: confirmed,
+                                                  );
+                                                  if (mounted) {
+                                                    showConduitSnackBar(
+                                                      messenger,
+                                                      resp.notice.isNotEmpty
+                                                          ? resp.notice
+                                                          : '已更新策略设置',
+                                                    );
+                                                  }
+                                                },
+                                                errorPrefix: '更新策略失败',
                                               );
-                                              if (mounted) {
-                                                showConduitSnackBar(
-                                                  messenger,
-                                                  resp.notice.isNotEmpty
-                                                      ? resp.notice
-                                                      : '已更新策略设置',
-                                                );
-                                              }
                                             },
                                           );
                                           FocusManager.instance.primaryFocus
@@ -1232,8 +1561,12 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
                                     isCancelling: isCancelling,
                                     showStopBtn: showStopBtn,
                                     hasContent: hasContent,
+                                    isReadOnly: isReadOnlySession,
+                                    hasPendingInput: hasPendingInput,
+                                    canSendNow: canSendNow,
+                                    canDispatchNow: canDispatchNow,
                                     canSteer: canSteer,
-                                    canInterrupt: canInterrupt,
+                                    canInterruptAndSend: canInterruptAndSend,
                                   ),
                                 ],
                               ),
@@ -1256,8 +1589,12 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     required bool isCancelling,
     required bool showStopBtn,
     required bool hasContent,
+    required bool isReadOnly,
+    required bool hasPendingInput,
+    required bool canSendNow,
+    required bool canDispatchNow,
     required bool canSteer,
-    required bool canInterrupt,
+    required bool canInterruptAndSend,
   }) {
     if (isCancelling) {
       return SizedBox(
@@ -1325,49 +1662,87 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
       );
     }
 
-    final enabled = !_submitting && hasContent;
+    final enabled = !isReadOnly && !_submitting && hasContent;
+    final willEnqueueOnAuto = enabled && !hasPendingInput && !canSendNow;
+    final bgColor = !enabled
+        ? ConduitColors.border.withValues(alpha: 0.7)
+        : (willEnqueueOnAuto ? ConduitColors.cyan : ConduitColors.accent);
+
     return SizedBox(
       width: 36,
       height: 36,
       child: Center(
-        child: SizedBox(
-          width: 34,
-          height: 34,
-          child: Material(
-            color: enabled
-                ? ConduitColors.accent
-                : ConduitColors.border.withValues(alpha: 0.7),
-            shape: const CircleBorder(),
-            child: InkWell(
-              key: const Key('prompt_send_button'),
-              customBorder: const CircleBorder(),
-              onTap: enabled
-                  ? () => _submitWithMode(SubmitInputMode.SUBMIT_INPUT_MODE_AUTO)
-                  : null,
-              onLongPress: enabled
-                  ? () => _showExplicitSubmitModeSheet(
-                        canSteer: canSteer,
-                        canInterrupt: canInterrupt,
-                      )
-                  : null,
-              child: Center(
-                child: _submitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(
-                        Icons.arrow_upward_rounded,
-                        size: 19,
-                        color: enabled ? Colors.white : ConduitColors.textMuted,
-                      ),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            SizedBox(
+              width: 34,
+              height: 34,
+              child: Material(
+                color: bgColor,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  key: const Key('prompt_send_button'),
+                  customBorder: const CircleBorder(),
+                  onTap: enabled
+                      ? () =>
+                          _submitWithMode(SubmitInputMode.SUBMIT_INPUT_MODE_AUTO)
+                      : null,
+                  onLongPress: enabled
+                      ? () => _showExplicitSubmitModeSheet(
+                            canDispatchNow: canDispatchNow,
+                            canSteer: canSteer,
+                            canInterruptAndSend: canInterruptAndSend,
+                          )
+                      : null,
+                  child: Center(
+                    child: _submitting
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : Icon(
+                            willEnqueueOnAuto
+                                ? Icons.schedule_send_rounded
+                                : Icons.arrow_upward_rounded,
+                            size: willEnqueueOnAuto ? 17 : 19,
+                            color: enabled
+                                ? (willEnqueueOnAuto
+                                    ? Colors.black
+                                    : Colors.white)
+                                : ConduitColors.textMuted,
+                          ),
+                  ),
+                ),
               ),
             ),
-          ),
+            if (willEnqueueOnAuto)
+              Positioned(
+                key: const Key('prompt_send_queue_badge'),
+                right: -2,
+                bottom: -2,
+                child: Container(
+                  width: 13,
+                  height: 13,
+                  decoration: BoxDecoration(
+                    color: ConduitColors.surfaceElevated,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: ConduitColors.cyan, width: 1.2),
+                  ),
+                  child: const Center(
+                    child: Icon(
+                      Icons.queue_rounded,
+                      size: 8,
+                      color: ConduitColors.cyan,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

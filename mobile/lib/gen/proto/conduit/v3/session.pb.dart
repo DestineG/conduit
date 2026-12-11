@@ -1303,6 +1303,7 @@ class SessionRow extends $pb.GeneratedMessage {
     $core.int? pendingInputCount,
     $core.String? phaseReason,
     $core.int? actionMask,
+    $core.String? actionBlockReason,
   }) {
     final result = SessionRow._();
     if (sessionId != null) result.sessionId = sessionId;
@@ -1340,6 +1341,7 @@ class SessionRow extends $pb.GeneratedMessage {
     if (pendingInputCount != null) result.pendingInputCount = pendingInputCount;
     if (phaseReason != null) result.phaseReason = phaseReason;
     if (actionMask != null) result.actionMask = actionMask;
+    if (actionBlockReason != null) result.actionBlockReason = actionBlockReason;
     return result;
   }
 
@@ -1396,6 +1398,7 @@ class SessionRow extends $pb.GeneratedMessage {
     ..aOS(33, _omitFieldNames ? '' : 'phaseReason')
     ..aI(34, _omitFieldNames ? '' : 'actionMask',
         fieldType: $pb.PbFieldType.OU3)
+    ..aOS(35, _omitFieldNames ? '' : 'actionBlockReason')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1726,6 +1729,16 @@ class SessionRow extends $pb.GeneratedMessage {
   $core.bool hasActionMask() => $_has(33);
   @$pb.TagNumber(34)
   void clearActionMask() => $_clearField(34);
+
+  /// Human-readable reason explaining why immediate dispatch/flush is currently unavailable.
+  @$pb.TagNumber(35)
+  $core.String get actionBlockReason => $_getSZ(34);
+  @$pb.TagNumber(35)
+  set actionBlockReason($core.String value) => $_setString(34, value);
+  @$pb.TagNumber(35)
+  $core.bool hasActionBlockReason() => $_has(34);
+  @$pb.TagNumber(35)
+  void clearActionBlockReason() => $_clearField(35);
 }
 
 /// SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,

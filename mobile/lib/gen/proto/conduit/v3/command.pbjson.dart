@@ -24,6 +24,7 @@ const SubmitInputMode$json = {
     {'1': 'SUBMIT_INPUT_MODE_ENQUEUE', '2': 2},
     {'1': 'SUBMIT_INPUT_MODE_STEER', '2': 3},
     {'1': 'SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND', '2': 4},
+    {'1': 'SUBMIT_INPUT_MODE_DISPATCH_NOW', '2': 5},
   ],
 };
 
@@ -32,7 +33,7 @@ final $typed_data.Uint8List submitInputModeDescriptor = $convert.base64Decode(
     'Cg9TdWJtaXRJbnB1dE1vZGUSIQodU1VCTUlUX0lOUFVUX01PREVfVU5TUEVDSUZJRUQQABIaCh'
     'ZTVUJNSVRfSU5QVVRfTU9ERV9BVVRPEAESHQoZU1VCTUlUX0lOUFVUX01PREVfRU5RVUVVRRAC'
     'EhsKF1NVQk1JVF9JTlBVVF9NT0RFX1NURUVSEAMSKAokU1VCTUlUX0lOUFVUX01PREVfSU5URV'
-    'JSVVBUX0FORF9TRU5EEAQ=');
+    'JSVVBUX0FORF9TRU5EEAQSIgoeU1VCTUlUX0lOUFVUX01PREVfRElTUEFUQ0hfTk9XEAU=');
 
 @$core.Deprecated('Use submitDispositionDescriptor instead')
 const SubmitDisposition$json = {
@@ -43,6 +44,7 @@ const SubmitDisposition$json = {
     {'1': 'SUBMIT_DISPOSITION_QUEUED', '2': 2},
     {'1': 'SUBMIT_DISPOSITION_STEERED', '2': 3},
     {'1': 'SUBMIT_DISPOSITION_REJECTED', '2': 4},
+    {'1': 'SUBMIT_DISPOSITION_INPUT_ANSWERED', '2': 5},
   ],
 };
 
@@ -51,7 +53,8 @@ final $typed_data.Uint8List submitDispositionDescriptor = $convert.base64Decode(
     'ChFTdWJtaXREaXNwb3NpdGlvbhIiCh5TVUJNSVRfRElTUE9TSVRJT05fVU5TUEVDSUZJRUQQAB'
     'IiCh5TVUJNSVRfRElTUE9TSVRJT05fRElTUEFUQ0hJTkcQARIdChlTVUJNSVRfRElTUE9TSVRJ'
     'T05fUVVFVUVEEAISHgoaU1VCTUlUX0RJU1BPU0lUSU9OX1NURUVSRUQQAxIfChtTVUJNSVRfRE'
-    'lTUE9TSVRJT05fUkVKRUNURUQQBA==');
+    'lTUE9TSVRJT05fUkVKRUNURUQQBBIlCiFTVUJNSVRfRElTUE9TSVRJT05fSU5QVVRfQU5TV0VS'
+    'RUQQBQ==');
 
 @$core.Deprecated('Use dispatchConfirmActionDescriptor instead')
 const DispatchConfirmAction$json = {
@@ -171,6 +174,7 @@ const SubmitInputResponse$json = {
       '6': '.conduit.v3.SessionDraft',
       '10': 'draft'
     },
+    {'1': 'downgraded', '3': 9, '4': 1, '5': 8, '10': 'downgraded'},
   ],
 };
 
@@ -182,7 +186,7 @@ final $typed_data.Uint8List submitInputResponseDescriptor = $convert.base64Decod
     'txdWV1ZUl0ZW1JZBIlCg5xdWV1ZV9wb3NpdGlvbhgFIAEoBVINcXVldWVQb3NpdGlvbhIfCgth'
     'cHBsaWVkX3JldhgGIAEoBFIKYXBwbGllZFJldhIsCgVxdWV1ZRgHIAEoCzIWLmNvbmR1aXQudj'
     'MuUXVldWVTdGF0ZVIFcXVldWUSLgoFZHJhZnQYCCABKAsyGC5jb25kdWl0LnYzLlNlc3Npb25E'
-    'cmFmdFIFZHJhZnQ=');
+    'cmFmdFIFZHJhZnQSHgoKZG93bmdyYWRlZBgJIAEoCFIKZG93bmdyYWRlZA==');
 
 @$core.Deprecated('Use putDraftRequestDescriptor instead')
 const PutDraftRequest$json = {
@@ -443,13 +447,22 @@ const FlushQueueItemRequest$json = {
   '2': [
     {'1': 'session_id', '3': 1, '4': 1, '5': 9, '10': 'sessionId'},
     {'1': 'item_id', '3': 2, '4': 1, '5': 9, '10': 'itemId'},
+    {
+      '1': 'mode',
+      '3': 3,
+      '4': 1,
+      '5': 14,
+      '6': '.conduit.v3.SubmitInputMode',
+      '10': 'mode'
+    },
   ],
 };
 
 /// Descriptor for `FlushQueueItemRequest`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List flushQueueItemRequestDescriptor = $convert.base64Decode(
     'ChVGbHVzaFF1ZXVlSXRlbVJlcXVlc3QSHQoKc2Vzc2lvbl9pZBgBIAEoCVIJc2Vzc2lvbklkEh'
-    'cKB2l0ZW1faWQYAiABKAlSBml0ZW1JZA==');
+    'cKB2l0ZW1faWQYAiABKAlSBml0ZW1JZBIvCgRtb2RlGAMgASgOMhsuY29uZHVpdC52My5TdWJt'
+    'aXRJbnB1dE1vZGVSBG1vZGU=');
 
 @$core.Deprecated('Use flushQueueItemResponseDescriptor instead')
 const FlushQueueItemResponse$json = {
@@ -465,6 +478,14 @@ const FlushQueueItemResponse$json = {
       '10': 'queue'
     },
     {'1': 'applied_rev', '3': 3, '4': 1, '5': 4, '10': 'appliedRev'},
+    {
+      '1': 'disposition',
+      '3': 4,
+      '4': 1,
+      '5': 14,
+      '6': '.conduit.v3.SubmitDisposition',
+      '10': 'disposition'
+    },
   ],
 };
 
@@ -472,7 +493,8 @@ const FlushQueueItemResponse$json = {
 final $typed_data.Uint8List flushQueueItemResponseDescriptor = $convert.base64Decode(
     'ChZGbHVzaFF1ZXVlSXRlbVJlc3BvbnNlEhcKB3R1cm5faWQYASABKAlSBnR1cm5JZBIsCgVxdW'
     'V1ZRgCIAEoCzIWLmNvbmR1aXQudjMuUXVldWVTdGF0ZVIFcXVldWUSHwoLYXBwbGllZF9yZXYY'
-    'AyABKARSCmFwcGxpZWRSZXY=');
+    'AyABKARSCmFwcGxpZWRSZXYSPwoLZGlzcG9zaXRpb24YBCABKA4yHS5jb25kdWl0LnYzLlN1Ym'
+    '1pdERpc3Bvc2l0aW9uUgtkaXNwb3NpdGlvbg==');
 
 @$core.Deprecated('Use setQueuePausedRequestDescriptor instead')
 const SetQueuePausedRequest$json = {
@@ -2300,6 +2322,15 @@ const Command$json = {
       '9': 0,
       '10': 'invokeExtension'
     },
+    {
+      '1': 'respond_input',
+      '3': 51,
+      '4': 1,
+      '5': 11,
+      '6': '.conduit.v3.RespondInputRequest',
+      '9': 0,
+      '10': 'respondInput'
+    },
   ],
   '8': [
     {'1': 'body'},
@@ -2369,7 +2400,9 @@ final $typed_data.Uint8List commandDescriptor = $convert.base64Decode(
     'KAsyHC5jb25kdWl0LnYzLkZldGNoQmxvYlJlcXVlc3RIAFIJZmV0Y2hCbG9iElAKEXVwbG9hZF'
     '9ibG9iX2NodW5rGDEgASgLMiIuY29uZHVpdC52My5VcGxvYWRCbG9iQ2h1bmtSZXF1ZXN0SABS'
     'D3VwbG9hZEJsb2JDaHVuaxJPChBpbnZva2VfZXh0ZW5zaW9uGDIgASgLMiIuY29uZHVpdC52My'
-    '5JbnZva2VFeHRlbnNpb25SZXF1ZXN0SABSD2ludm9rZUV4dGVuc2lvbkIGCgRib2R5');
+    '5JbnZva2VFeHRlbnNpb25SZXF1ZXN0SABSD2ludm9rZUV4dGVuc2lvbhJGCg1yZXNwb25kX2lu'
+    'cHV0GDMgASgLMh8uY29uZHVpdC52My5SZXNwb25kSW5wdXRSZXF1ZXN0SABSDHJlc3BvbmRJbn'
+    'B1dEIGCgRib2R5');
 
 @$core.Deprecated('Use commandResultDescriptor instead')
 const CommandResult$json = {
@@ -2755,6 +2788,15 @@ const CommandResult$json = {
       '9': 0,
       '10': 'invokeExtension'
     },
+    {
+      '1': 'respond_input',
+      '3': 51,
+      '4': 1,
+      '5': 11,
+      '6': '.conduit.v3.RespondInputResponse',
+      '9': 0,
+      '10': 'respondInput'
+    },
   ],
   '8': [
     {'1': 'body'},
@@ -2826,5 +2868,38 @@ final $typed_data.Uint8List commandResultDescriptor = $convert.base64Decode(
     'b2IYMCABKAsyHS5jb25kdWl0LnYzLkZldGNoQmxvYlJlc3BvbnNlSABSCWZldGNoQmxvYhJRCh'
     'F1cGxvYWRfYmxvYl9jaHVuaxgxIAEoCzIjLmNvbmR1aXQudjMuVXBsb2FkQmxvYkNodW5rUmVz'
     'cG9uc2VIAFIPdXBsb2FkQmxvYkNodW5rElAKEGludm9rZV9leHRlbnNpb24YMiABKAsyIy5jb2'
-    '5kdWl0LnYzLkludm9rZUV4dGVuc2lvblJlc3BvbnNlSABSD2ludm9rZUV4dGVuc2lvbkIGCgRi'
-    'b2R5');
+    '5kdWl0LnYzLkludm9rZUV4dGVuc2lvblJlc3BvbnNlSABSD2ludm9rZUV4dGVuc2lvbhJHCg1y'
+    'ZXNwb25kX2lucHV0GDMgASgLMiAuY29uZHVpdC52My5SZXNwb25kSW5wdXRSZXNwb25zZUgAUg'
+    'xyZXNwb25kSW5wdXRCBgoEYm9keQ==');
+
+@$core.Deprecated('Use respondInputRequestDescriptor instead')
+const RespondInputRequest$json = {
+  '1': 'RespondInputRequest',
+  '2': [
+    {'1': 'session_id', '3': 1, '4': 1, '5': 9, '10': 'sessionId'},
+    {'1': 'request_id', '3': 2, '4': 1, '5': 9, '10': 'requestId'},
+    {'1': 'text', '3': 3, '4': 1, '5': 9, '10': 'text'},
+  ],
+};
+
+/// Descriptor for `RespondInputRequest`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List respondInputRequestDescriptor = $convert.base64Decode(
+    'ChNSZXNwb25kSW5wdXRSZXF1ZXN0Eh0KCnNlc3Npb25faWQYASABKAlSCXNlc3Npb25JZBIdCg'
+    'pyZXF1ZXN0X2lkGAIgASgJUglyZXF1ZXN0SWQSEgoEdGV4dBgDIAEoCVIEdGV4dA==');
+
+@$core.Deprecated('Use respondInputResponseDescriptor instead')
+const RespondInputResponse$json = {
+  '1': 'RespondInputResponse',
+  '2': [
+    {'1': 'session_id', '3': 1, '4': 1, '5': 9, '10': 'sessionId'},
+    {'1': 'request_id', '3': 2, '4': 1, '5': 9, '10': 'requestId'},
+    {'1': 'resolved', '3': 3, '4': 1, '5': 8, '10': 'resolved'},
+    {'1': 'applied_rev', '3': 4, '4': 1, '5': 4, '10': 'appliedRev'},
+  ],
+};
+
+/// Descriptor for `RespondInputResponse`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List respondInputResponseDescriptor = $convert.base64Decode(
+    'ChRSZXNwb25kSW5wdXRSZXNwb25zZRIdCgpzZXNzaW9uX2lkGAEgASgJUglzZXNzaW9uSWQSHQ'
+    'oKcmVxdWVzdF9pZBgCIAEoCVIJcmVxdWVzdElkEhoKCHJlc29sdmVkGAMgASgIUghyZXNvbHZl'
+    'ZBIfCgthcHBsaWVkX3JldhgEIAEoBFIKYXBwbGllZFJldg==');

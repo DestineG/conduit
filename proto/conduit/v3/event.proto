@@ -53,6 +53,8 @@ message QueueItem {
   string created_by_device = 11;
   int64 created_at_ms = 12;
   int64 updated_at_ms = 13;
+  // Durable marker for atomic Cancel-Then-Dispatch: dispatches immediately upon foreground cancellation/completion.
+  bool flush_on_idle = 14;
 }
 
 // QueueState is the authoritative, monotonically versioned snapshot of a session's message queue.

@@ -339,8 +339,8 @@ func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 	defer s4.Close()
 
 	ver, _ := s4.SchemaVersion()
-	if ver != 4 {
-		t.Fatalf("expected user_version=4, got %d", ver)
+	if ver != CurrentSchemaVersion {
+		t.Fatalf("expected user_version=%d, got %d", CurrentSchemaVersion, ver)
 	}
 	newEpoch, _ := s4.HostEpoch()
 	if newEpoch == "" || newEpoch == oldEpoch {

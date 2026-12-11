@@ -39,6 +39,7 @@ class LocalPendingAttachment {
   bool uploading;
   double uploadProgress;
   String? uploadError;
+  Future<void>? uploadFuture;
 
   bool get isUploaded => uploadedBlobId != null && uploadedBlobId!.isNotEmpty;
 
