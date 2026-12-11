@@ -169,7 +169,8 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 			_ = k.st.SaveQueueState(actor.state.Queue)
 		}
 		RefreshDerivedFlags(actor.state)
-		actor.state.Phase = DerivePhase(actor.state)
+		var initPhRes ReduceResult
+		updatePhase(actor.state, k.clk.NowMs(), &initPhRes)
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
 		actor.mu.Unlock()
@@ -288,12 +289,14 @@ func (k *Kernel) leaseReaperLoop() {
 			}
 			k.mu.RUnlock()
 			var changedBusy []string
+			var changedTasks []string
 			for _, a := range list {
 				a.mu.Lock()
 				wasExtBusy := a.state.IsExternallyBusy()
 				res1 := CheckStartingTimeout(a.state, now)
 				res2 := CheckCancellingTimeout(a.state, now)
 				res3 := CheckExternalTurnNoEvidenceTimeout(a.state, now)
+				res4 := CheckExpiredTasks(a.state, now)
 				for _, r := range []ReduceResult{res1, res2, res3} {
 					if len(r.Events) > 0 {
 						a.appendEventsLocked(r.Events)
@@ -311,8 +314,11 @@ func (k *Kernel) leaseReaperLoop() {
 				if wasExtBusy != nowExtBusy {
 					changedBusy = append(changedBusy, sid)
 				}
-				if res1.DirectoryDirty || res2.DirectoryDirty || res3.DirectoryDirty {
-					k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate || res3.DirectoryImmediate)
+				if res4.DirectoryDirty {
+					changedTasks = append(changedTasks, sid)
+				}
+				if res1.DirectoryDirty || res2.DirectoryDirty || res3.DirectoryDirty || res4.DirectoryDirty {
+					k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate || res3.DirectoryImmediate || res4.DirectoryImmediate)
 				}
 				for _, r := range []ReduceResult{res1, res2, res3} {
 					if r.Notification != nil {
@@ -323,6 +329,9 @@ func (k *Kernel) leaseReaperLoop() {
 			}
 			for _, sid := range changedBusy {
 				k.propagateChildBusy(sid)
+			}
+			for _, sid := range changedTasks {
+				k.propagateChildTasks(sid)
 			}
 			k.syncHotSessions()
 		}
@@ -346,7 +355,11 @@ func (k *Kernel) syncHotSessions() {
 	byAccount := make(map[string][]string, len(activeRTs))
 	for _, a := range list {
 		a.mu.Lock()
-		isHot := a.state.Foreground.Kind != FGNone || len(a.state.ChildrenBusy) > 0 || len(a.subs) > 0
+		isHot := a.state.Foreground.Kind != FGNone ||
+			len(a.state.ChildrenBusy) > 0 ||
+			len(a.state.LiveTasks) > 0 ||
+			len(a.state.ChildrenTasks) > 0 ||
+			len(a.subs) > 0
 		accID := a.state.Record.AccountID
 		nativeID := a.state.Record.NativeID
 		a.mu.Unlock()
@@ -555,6 +568,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 
 	actor.mu.Lock()
 	wasExtBusy := actor.state.IsExternallyBusy()
+	wasTasks := collectDisplayTasks(actor.state)
 	res := Reduce(actor.state, fact, now)
 	if len(res.Events) > 0 {
 		actor.appendEventsLocked(res.Events)
@@ -570,12 +584,16 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		_ = k.st.UpsertApproval(&apRes.Approval)
 	}
 	nowExtBusy := actor.state.IsExternallyBusy()
+	nowTasks := collectDisplayTasks(actor.state)
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 
 	if wasExtBusy != nowExtBusy {
 		k.propagateChildBusy(sid)
+	}
+	if !liveTaskSliceEqual(wasTasks, nowTasks) {
+		k.propagateChildTasks(sid)
 	}
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, res.DirectoryImmediate)
@@ -876,6 +894,87 @@ func (k *Kernel) propagateChildBusy(childSID string) {
 	}
 }
 
+// propagateChildTasks recursively aggregates display-only LiveTasks + ChildrenTasks along ParentSessionID
+// up to 5 hops with cycle protection (#476/#478). Display-only: NEVER touches control-plane or dequeue!
+func (k *Kernel) propagateChildTasks(childSID string) {
+	now := k.clk.NowMs()
+	visited := map[string]bool{childSID: true}
+	curSID := childSID
+
+	for hop := 0; hop < 5; hop++ {
+		curActor, ok := k.getActor(curSID)
+		if !ok {
+			return
+		}
+		curActor.mu.Lock()
+		curTasks := collectDisplayTasks(curActor.state)
+		curTitle := effectiveTitle(curActor.state)
+		for i := range curTasks {
+			if curTasks[i].OwnerTitle == "" {
+				curTasks[i].OwnerTitle = curTitle
+			}
+		}
+		agentID := curActor.state.Record.AgentID
+		parentRef := strings.TrimSpace(curActor.state.Lineage.ParentSessionID)
+		curActor.mu.Unlock()
+
+		if parentRef == "" || parentRef == "swarm" {
+			return
+		}
+		parentActor, ok := k.getActor(parentRef)
+		if !ok {
+			parentActor, ok = k.findActorByNative(agentID, parentRef)
+		}
+		if !ok {
+			return
+		}
+		parentActor.mu.Lock()
+		parentSID := parentActor.state.Record.SessionID
+		if visited[parentSID] {
+			parentActor.mu.Unlock()
+			return
+		}
+		visited[parentSID] = true
+
+		wasParentTasks := collectDisplayTasks(parentActor.state)
+		if parentActor.state.ChildrenTasks == nil {
+			parentActor.state.ChildrenTasks = make(map[string][]model.LiveTask)
+		}
+		changed := false
+		if len(curTasks) > 0 {
+			if prev, exists := parentActor.state.ChildrenTasks[curSID]; !exists || !liveTaskSliceEqual(prev, curTasks) {
+				cp := make([]model.LiveTask, len(curTasks))
+				copy(cp, curTasks)
+				parentActor.state.ChildrenTasks[curSID] = cp
+				changed = true
+			}
+		} else {
+			if _, exists := parentActor.state.ChildrenTasks[curSID]; exists {
+				delete(parentActor.state.ChildrenTasks, curSID)
+				changed = true
+			}
+		}
+		var res ReduceResult
+		if changed {
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+			updatePhase(parentActor.state, now, &res)
+		}
+		nowParentTasks := collectDisplayTasks(parentActor.state)
+		row := BuildSessionRow(parentActor.state)
+		canSend := parentActor.state.Record.Capabilities.SendMessage
+		parentActor.mu.Unlock()
+
+		if changed {
+			k.proj.UpsertSessionRow(row, canSend, true)
+		}
+		if liveTaskSliceEqual(wasParentTasks, nowParentTasks) {
+			return
+		}
+		curSID = parentSID
+	}
+}
+
 func (k *Kernel) findActorByNative(agentID, nativeID string) (*SessionActor, bool) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
@@ -895,6 +994,24 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 		return
 	}
 	_ = k.st.MarkSessionDeleted(sessionID, now)
+	// #484 P1-GW-2: Clear busy/task state and propagate up to parent BEFORE removing actor
+	// so deleted child sessions never leave orphaned ChildrenBusy or ChildrenTasks on parents.
+	if actor, ok := k.getActor(sessionID); ok && actor != nil {
+		actor.mu.Lock()
+		hadBusy := actor.state.IsExternallyBusy()
+		hadTasks := hasDisplayTasks(actor.state)
+		actor.state.Foreground = ForegroundSlot{Kind: FGNone}
+		actor.state.ChildrenBusy = nil
+		actor.state.LiveTasks = nil
+		actor.state.ChildrenTasks = nil
+		actor.mu.Unlock()
+		if hadBusy {
+			k.propagateChildBusy(sessionID)
+		}
+		if hadTasks {
+			k.propagateChildTasks(sessionID)
+		}
+	}
 	k.mu.Lock()
 	actor, ok := k.actors[sessionID]
 	if ok {
@@ -1084,8 +1201,6 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		_ = k.st.SaveDraft(&nextDraft)
 	}
 	draftCopy := actor.state.Draft
-
-	phase := DerivePhase(actor.state)
 	caps := actor.state.Record.Capabilities
 
 	// Clear dismissible error attention when user actively submits.
@@ -1176,9 +1291,10 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}
 	}
 
-	// Decide whether to enqueue or dispatch immediately.
+	// Decide whether to enqueue or dispatch immediately (#484 P1-GW-1: strictly use control-plane CanDispatchNow,
+	// NEVER display phase != Idle, so timer-only sessions dispatch directly and DriverUnhealthy sessions queue safely).
 	shouldEnqueue := mode == model.SubmitInputModeEnqueue ||
-		(mode == model.SubmitInputModeAuto && (phase != model.SessionPhaseIdle || actor.state.Queue.Paused || len(actor.state.Queue.Items) > 0))
+		(mode == model.SubmitInputModeAuto && (!CanDispatchNow(actor.state) || actor.state.Queue.Paused || len(actor.state.Queue.Items) > 0))
 
 	if shouldEnqueue {
 		item := model.QueueItem{
@@ -1244,8 +1360,8 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		actor.state.AttentionFlags &^= model.AttentionError
 		actor.state.AttentionSummary = ""
 	}
-	actor.state.Phase = DerivePhase(actor.state)
-	actor.state.PhaseSinceMs = now
+	var subPhRes ReduceResult
+	updatePhase(actor.state, now, &subPhRes)
 	actor.state.Record.UpdatedAtMs = now
 
 	if !p.SkipUserItem {
@@ -1437,8 +1553,8 @@ func (k *Kernel) tryDequeue(sessionID string) {
 		DeadlineMs:      StartingDeadlineFor(actor.state.Record.Capabilities, now),
 		Reason:          "正在启动",
 	}
-	actor.state.Phase = DerivePhase(actor.state)
-	actor.state.PhaseSinceMs = now
+	var deqPhRes ReduceResult
+	updatePhase(actor.state, now, &deqPhRes)
 
 	sendReq := driver.SendTurnReq{
 		SessionID:       actor.state.Record.SessionID,
@@ -1763,7 +1879,7 @@ func (k *Kernel) FlushQueueItem(sessionID, itemID string) (string, model.QueueSt
 	}
 	now := k.clk.NowMs()
 	actor.mu.Lock()
-	if DerivePhase(actor.state) != model.SessionPhaseIdle {
+	if !CanDispatchNow(actor.state) {
 		actor.mu.Unlock()
 		return "", model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "session is busy; flush is only allowed when IDLE")
 	}
@@ -1798,8 +1914,8 @@ func (k *Kernel) FlushQueueItem(sessionID, itemID string) (string, model.QueueSt
 		DeadlineMs:  StartingDeadlineFor(actor.state.Record.Capabilities, now),
 		Reason:      "正在启动",
 	}
-	actor.state.Phase = DerivePhase(actor.state)
-	actor.state.PhaseSinceMs = now
+	var flushPhRes ReduceResult
+	updatePhase(actor.state, now, &flushPhRes)
 	sendReq := driver.SendTurnReq{
 		SessionID:     sessionID,
 		NativeID:      actor.state.Record.NativeID,
@@ -1913,8 +2029,7 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent is host-managed and does not support in-session account switching")
 	}
-	phase := DerivePhase(actor.state)
-	if phase != model.SessionPhaseIdle && mode != model.SwitchAccountModeInterrupt {
+	if !CanDispatchNow(actor.state) && mode != model.SwitchAccountModeInterrupt {
 		// Schedule for next turn boundary (AFTER_CURRENT)
 		pas := &model.PendingAccountSwitch{
 			TargetAccountID:            targetAcc.AccountID,
@@ -1943,7 +2058,7 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 
 	// If INTERRUPT while busy, cancel active turn first.
 	var cancelNativeID, cancelTurnID, cancelAccID string
-	if phase != model.SessionPhaseIdle && actor.state.Foreground.Kind != FGNone {
+	if actor.state.Foreground.Kind != FGNone {
 		cancelNativeID = actor.state.Record.NativeID
 		cancelTurnID = actor.state.Foreground.NativeTurnID
 		cancelAccID = actor.state.Record.AccountID
@@ -2077,7 +2192,8 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		actor.state.Queue.Version++
 		_ = k.st.SaveQueueState(actor.state.Queue)
 	}
-	actor.state.Phase = DerivePhase(actor.state)
+	var swPhRes ReduceResult
+	updatePhase(actor.state, now, &swPhRes)
 	actor.ensureDequeueScheduledLocked(now)
 	_ = k.st.UpsertSession(&actor.state.Record)
 
@@ -2537,6 +2653,22 @@ func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly 
 			}
 		}
 	}
+	// Clear busy/task state and propagate up to parent before removing actor (#478).
+	actor.mu.Lock()
+	hadBusy := actor.state.IsExternallyBusy()
+	hadTasks := hasDisplayTasks(actor.state)
+	actor.state.Foreground = ForegroundSlot{Kind: FGNone}
+	actor.state.ChildrenBusy = make(map[string]string)
+	actor.state.LiveTasks = make(map[string]model.LiveTask)
+	actor.state.ChildrenTasks = make(map[string][]model.LiveTask)
+	actor.mu.Unlock()
+	if hadBusy {
+		k.propagateChildBusy(sessionID)
+	}
+	if hadTasks {
+		k.propagateChildTasks(sessionID)
+	}
+
 	k.mu.Lock()
 	delete(k.actors, sessionID)
 	k.mu.Unlock()

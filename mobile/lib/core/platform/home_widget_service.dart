@@ -15,10 +15,23 @@ class HomeWidgetService {
   Timer? _debounce;
   String? _lastJson;
 
-  /// Schedules a 500ms-debounced widget update, skipping redundant payloads.
-  void scheduleUpdate(Map<String, dynamic> snapshot) {
+  /// Pushes the very first snapshot (or any snapshot with `immediate: true`,
+  /// such as the first real gateway `HostSummary`) immediately at 0ms so home
+  /// widgets update before the user backgrounds the app; subsequent rapid
+  /// updates are debounced by 500ms while skipping identical payloads.
+  void scheduleUpdate(
+    Map<String, dynamic> snapshot, {
+    bool immediate = false,
+  }) {
     final encoded = jsonEncode(snapshot);
     if (encoded == _lastJson) return;
+    if (immediate || _lastJson == null) {
+      _debounce?.cancel();
+      _debounce = null;
+      _lastJson = encoded;
+      unawaited(pushNow(encoded));
+      return;
+    }
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 500), () {
       _lastJson = encoded;

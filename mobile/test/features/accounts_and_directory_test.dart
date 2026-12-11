@@ -1,5 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:conduit_mobile/app.dart';
 import 'package:conduit_mobile/core/conduit_scope.dart';
+import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/features/accounts/account_switch_sheet.dart';
 import 'package:conduit_mobile/features/accounts/accounts_page.dart';
@@ -10,6 +13,7 @@ import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/control.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'package:conduit_mobile/theme/conduit_theme.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -237,6 +241,63 @@ void main() {
     expect(find.text('桌面端未连接'), findsOneWidget);
     expect(find.text('正在停止…'), findsOneWidget);
     expect(find.text('已发送停止信号'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    scope.dispose();
+  });
+
+  testWidgets('SessionsPage shows initial sync loading during cold-start reconnect, renders snapshot immediately, and never hangs offline', (WidgetTester tester) async {
+    final host = PairedHost(
+      hostId: 'h1',
+      displayName: 'DevPC',
+      hostEd25519Pub: Uint8List(32),
+      endpoints: [HostEndpoint(url: 'ws://127.0.0.1:18420/ws', priority: 1)],
+      pairedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    final scope = _createTestScope();
+
+    // 1. Cold-start handshake window (activeHost != null, !hasSnapshot, connecting)
+    scope.link.debugSetConnectionState(
+      activeHost: host,
+      status: ConnectionStatus.connecting,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: SessionsPage(scope: scope, onOpenPairing: () {}),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('sessions_initial_sync_loading')), findsOneWidget);
+    expect(find.text('正在同步会话列表…'), findsOneWidget);
+    expect(find.text('前往配对 / 连接'), findsNothing);
+
+    // 2. Disconnected -> immediately exits loading state into offline/pairing prompt (never stuck!)
+    scope.link.debugSetConnectionState(status: ConnectionStatus.disconnected);
+    await tester.pump();
+    expect(find.byKey(const Key('sessions_initial_sync_loading')), findsNothing);
+    expect(find.text('前往配对 / 连接'), findsOneWidget);
+
+    // 3. Snapshot arrives -> immediately renders session cards
+    scope.directory.applySnapshot(
+      DirectorySnapshot(
+        hostEpoch: 'e1',
+        rev: Int64(1),
+        sessions: [
+          SessionRow(
+            sessionId: 's_live',
+            agentId: 'a1',
+            title: 'Live Synced Task',
+            section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
+            visibleInMain: true,
+            sortKey: '001',
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Live Synced Task'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     scope.dispose();

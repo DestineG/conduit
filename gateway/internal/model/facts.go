@@ -283,3 +283,35 @@ type FactExtensionEvent struct {
 }
 
 func (FactExtensionEvent) factMarker() {}
+
+// TaskKind classifies non-daemon background tasks observed in a session (#476/#478).
+// Display-only layer: NEVER enters control-plane (IsExternallyBusy / ShouldScheduleDequeue / ComputeActionMask).
+type TaskKind string
+
+const (
+	TaskKindTimer   TaskKind = "timer"
+	TaskKindCommand TaskKind = "command"
+	TaskKindCron    TaskKind = "cron"
+)
+
+// LiveTask represents a deterministic non-daemon background task (timer, async shell command, or non-daemon cron).
+type LiveTask struct {
+	TaskID       string
+	Kind         TaskKind
+	Label        string
+	OwnerTitle   string
+	CreatedAtMs  int64
+	TriggerAtMs  int64 // For Timer: CreatedAtMs + DurMs (0 if unknown/not applicable)
+	DeadlineAtMs int64 // For Timer: TriggerAtMs + 30_000; Command: safety TTL; non-daemon Cron without MaxIterations: 0
+}
+
+// FactTasksObserved is a level-triggered full-table replacement of live non-daemon background tasks for SID.
+// Emitting an empty Tasks slice clears all tasks for SID.
+type FactTasksObserved struct {
+	FactMeta
+	AgentID   string
+	AccountID string
+	Tasks     []LiveTask
+}
+
+func (FactTasksObserved) factMarker() {}

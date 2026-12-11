@@ -167,6 +167,22 @@ class ConduitAppScope {
     }
   }
 
+  /// Computes the `(hostEpoch, afterRev)` cursor for `HostResume`.
+  /// On cold start (`!directory.hasSnapshot`), always requests a full baseline
+  /// `DirectorySnapshot` (`hostEpoch: '', afterRev: 0`) so the in-memory
+  /// [DirectoryMirror] is never left blank even when [LinkStore] holds a
+  /// persisted cursor from a previous app launch.
+  ({String hostEpoch, Int64 afterRev}) computeResumeCursor() {
+    final canIncremental = directory.hasSnapshot &&
+        directory.hostEpoch.isNotEmpty &&
+        directory.hostEpoch == link.hostEpoch &&
+        link.lastHostRev > Int64.ZERO;
+    if (canIncremental) {
+      return (hostEpoch: link.hostEpoch, afterRev: link.lastHostRev);
+    }
+    return (hostEpoch: '', afterRev: Int64.ZERO);
+  }
+
   void _handleConnected(ConduitConnection conn, HandshakeResult result) {
     for (final s in _connSubs) {
       unawaited(s.cancel());
@@ -178,11 +194,13 @@ class ConduitAppScope {
     _connSubs.add(conn.sessionEvents.listen(_handleSessionEvent));
     _connSubs.add(conn.replayCompletes.listen(_handleReplayComplete));
 
-    // Resume durable (host_epoch, after_rev) projection stream.
+    // Resume durable (host_epoch, after_rev) projection stream, forcing a full
+    // baseline DirectorySnapshot whenever the in-memory mirror is empty.
+    final resume = computeResumeCursor();
     unawaited(
       conn.sendHostResume(
-        hostEpoch: link.hostEpoch,
-        afterRev: link.lastHostRev,
+        hostEpoch: resume.hostEpoch,
+        afterRev: resume.afterRev,
         includeArchived: true,
       ),
     );

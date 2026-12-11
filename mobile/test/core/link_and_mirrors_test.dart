@@ -1,15 +1,18 @@
+import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/crypto/short_code.dart';
 import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/mirror/accounts_and_agents_mirror.dart';
 import 'package:conduit_mobile/core/mirror/directory_mirror.dart';
 import 'package:conduit_mobile/core/mirror/notification_inbox.dart';
 import 'package:conduit_mobile/core/mirror/summary_mirror.dart';
+import 'package:conduit_mobile/core/platform/home_widget_service.dart';
 import 'package:conduit_mobile/core/platform/notification_service.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
 import 'package:fixnum/fixnum.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _SpyNotificationService extends NotificationService {
@@ -336,5 +339,144 @@ void main() {
       equals(['s_unscoped_recent', 's_ws_recent']),
     );
     dir.dispose();
+  });
+
+  test('ConduitAppScope.computeResumeCursor forces full snapshot on cold start and resumes incrementally in-process', () {
+    final scope = ConduitAppScope(
+      store: InMemoryDeviceStore(),
+      lanDiscoverer: ({
+        Duration timeout = const Duration(milliseconds: 500),
+      }) async =>
+          const [],
+    );
+
+    // Simulate persisted cursor loaded from disk on cold start, while in-memory DirectoryMirror is empty
+    scope.link.updateHostCursor('epoch_42', Int64(99));
+    expect(scope.directory.hasSnapshot, isFalse);
+
+    final coldCursor = scope.computeResumeCursor();
+    expect(coldCursor.hostEpoch, equals(''));
+    expect(coldCursor.afterRev, equals(Int64.ZERO));
+
+    // Once DirectorySnapshot is applied for the same epoch, in-process reconnect uses incremental cursor
+    scope.directory.applySnapshot(
+      DirectorySnapshot(
+        hostEpoch: 'epoch_42',
+        rev: Int64(99),
+        sessions: [
+          SessionRow(
+            sessionId: 's1',
+            title: 'Loaded',
+            visibleInMain: true,
+            section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
+          ),
+        ],
+      ),
+    );
+    final warmCursor = scope.computeResumeCursor();
+    expect(warmCursor.hostEpoch, equals('epoch_42'));
+    expect(warmCursor.afterRev, equals(Int64(99)));
+
+    // Different epoch in LinkStore -> forces full snapshot again
+    scope.link.updateHostCursor('epoch_43', Int64(10));
+    final mismatchCursor = scope.computeResumeCursor();
+    expect(mismatchCursor.hostEpoch, equals(''));
+    expect(mismatchCursor.afterRev, equals(Int64.ZERO));
+
+    scope.dispose();
+  });
+
+  test('HomeWidgetService pushes first cold-start snapshot at 0ms and debounces subsequent rapid updates', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final pushed = <String>[];
+    const channel = MethodChannel('dev.conduit/home_widget_test');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'updateSnapshot') {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        pushed.add(args['snapshot_json'] as String);
+      }
+      return null;
+    });
+
+    final svc = HomeWidgetService(channel: channel);
+    // 1. First snapshot after cold start -> immediate 0ms push!
+    svc.scheduleUpdate({'running_count': 1, 'status_label': '已连接'});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(pushed.length, equals(1));
+    expect(pushed.first, contains('"running_count":1'));
+
+    // 2. Rapid subsequent updates -> debounced by 500ms, only latest payload sent
+    svc.scheduleUpdate({'running_count': 2, 'status_label': '已连接'});
+    svc.scheduleUpdate({'running_count': 3, 'status_label': '已连接'});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(pushed.length, equals(1));
+
+    await Future<void>.delayed(const Duration(milliseconds: 520));
+    expect(pushed.length, equals(2));
+    expect(pushed.last, contains('"running_count":3'));
+
+    svc.dispose();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
+  test('SummaryMirror.applySummary pushes first real gateway summary at 0ms even after an initial offline push', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final pushed = <String>[];
+    const channel = MethodChannel('dev.conduit/home_widget_real_summary_test');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'updateSnapshot') {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        pushed.add(args['snapshot_json'] as String);
+      }
+      return null;
+    });
+
+    final summary = SummaryMirror(
+      homeWidgetService: HomeWidgetService(channel: channel),
+    );
+
+    // 1. Offline initialize() push occupies _lastJson first
+    await summary.pushToHomeWidgets(
+      isPaired: true,
+      isConnected: false,
+      status: ConnectionStatus.connecting,
+      hostName: 'DevPC',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(pushed.length, equals(1));
+
+    // 2. First real gateway HostSummary -> MUST still push immediately at 0ms!
+    summary.applySummary(
+      HostSummary(runningCount: 1, updatedAtMs: Int64(1000)),
+      isPaired: true,
+      isConnected: true,
+      status: ConnectionStatus.connected,
+      hostName: 'DevPC',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(pushed.length, equals(2));
+    expect(pushed.last, contains('"running_count":1'));
+
+    // 3. Subsequent real summary -> debounced by 500ms
+    summary.applySummary(
+      HostSummary(runningCount: 2, updatedAtMs: Int64(2000)),
+      isPaired: true,
+      isConnected: true,
+      status: ConnectionStatus.connected,
+      hostName: 'DevPC',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(pushed.length, equals(2));
+
+    await Future<void>.delayed(const Duration(milliseconds: 520));
+    expect(pushed.length, equals(3));
+    expect(pushed.last, contains('"running_count":2'));
+
+    summary.dispose();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
   });
 }

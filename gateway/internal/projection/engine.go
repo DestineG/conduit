@@ -181,11 +181,30 @@ func ComputeSection(row *model.SessionRow, canSend bool) {
 	}
 
 	// SortKey: descending updated_at_ms within section (lexicographically sortable).
+	// #476 #3 + #478: Within DirectorySectionAttention, sub-rank by attTier so
+	// 等你处理 (0) > 前台/子代理活跃推理 (1, ActionSendNow==0) > 定时/后台任务待触发 (2, ActionSendNow!=0).
 	invTs := int64(9999999999999) - row.UpdatedAtMs
 	if invTs < 0 {
 		invTs = 0
 	}
-	row.SortKey = fmt.Sprintf("%d:%013d:%s", int32(row.Section), invTs, row.SessionID)
+	if row.Section == model.DirectorySectionAttention {
+		attTier := 2
+		if row.PendingApprovalCount > 0 ||
+			row.PendingInputCount > 0 ||
+			row.Phase == model.SessionPhaseWaitingApproval ||
+			row.Phase == model.SessionPhaseWaitingInput ||
+			row.Phase == model.SessionPhaseBlocked ||
+			row.AttentionFlags != model.AttentionNone {
+			attTier = 0
+		} else if row.Phase == model.SessionPhaseStarting ||
+			row.Phase == model.SessionPhaseCancelling ||
+			row.ActiveRuns > 0 {
+			attTier = 1
+		}
+		row.SortKey = fmt.Sprintf("%d:%d:%013d:%s", int32(row.Section), attTier, invTs, row.SessionID)
+	} else {
+		row.SortKey = fmt.Sprintf("%d:%013d:%s", int32(row.Section), invTs, row.SessionID)
+	}
 }
 
 func (e *Engine) SetWorkspace(w model.Workspace) {

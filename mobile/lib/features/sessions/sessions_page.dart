@@ -239,6 +239,41 @@ class _SessionsPageState extends State<SessionsPage> {
     DirectoryMirror dir,
     bool showAccountBadge,
   ) {
+    final isSyncingInitial = !dir.hasSnapshot &&
+        link.activeHost != null &&
+        (link.isConnected ||
+            link.status == ConnectionStatus.connecting ||
+            link.status == ConnectionStatus.handshaking ||
+            link.status == ConnectionStatus.reconnecting);
+    if (isSyncingInitial) {
+      return ListView(
+        key: const Key('sessions_initial_sync_loading'),
+        padding: const EdgeInsets.all(28),
+        children: const [
+          SizedBox(height: 88),
+          Center(
+            child: SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: ConduitColors.cyan,
+              ),
+            ),
+          ),
+          SizedBox(height: 14),
+          Text(
+            '正在同步会话列表…',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13.5,
+              color: ConduitColors.textSecondary,
+            ),
+          ),
+        ],
+      );
+    }
+
     if (!link.isConnected && !dir.hasSnapshot) {
       return ListView(
         padding: const EdgeInsets.all(28),

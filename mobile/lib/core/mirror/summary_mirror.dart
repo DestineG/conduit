@@ -16,6 +16,7 @@ class SummaryMirror extends ChangeNotifier {
 
   final HomeWidgetService _homeWidgetService;
   HostSummary? _summary;
+  bool _hasPushedRealSummary = false;
   bool _disposed = false;
 
   HostSummary? get summary => _summary;
@@ -29,6 +30,8 @@ class SummaryMirror extends ChangeNotifier {
     List<SessionRow> fallbackSessions = const [],
   }) {
     _summary = summary.deepCopy();
+    final isFirstRealSummary = !_hasPushedRealSummary;
+    _hasPushedRealSummary = true;
     _notify();
     unawaited(
       pushToHomeWidgets(
@@ -37,6 +40,7 @@ class SummaryMirror extends ChangeNotifier {
         status: status,
         hostName: hostName,
         fallbackSessions: fallbackSessions,
+        immediate: isFirstRealSummary,
       ),
     );
   }
@@ -86,6 +90,7 @@ class SummaryMirror extends ChangeNotifier {
     required ConnectionStatus status,
     required String hostName,
     List<SessionRow> fallbackSessions = const [],
+    bool immediate = false,
   }) async {
     final payload = buildWidgetPayload(
       isPaired: isPaired,
@@ -94,7 +99,7 @@ class SummaryMirror extends ChangeNotifier {
       hostName: hostName,
       fallbackSessions: fallbackSessions,
     );
-    _homeWidgetService.scheduleUpdate(payload);
+    _homeWidgetService.scheduleUpdate(payload, immediate: immediate);
   }
 
   static String _connectionStatusLabel(
@@ -162,6 +167,7 @@ class SummaryMirror extends ChangeNotifier {
 
   void clear() {
     _summary = null;
+    _hasPushedRealSummary = false;
     _notify();
   }
 

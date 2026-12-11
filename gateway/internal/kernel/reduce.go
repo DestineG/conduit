@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -86,8 +87,10 @@ type SessionState struct {
 	Annotation           *model.SessionAnnotation
 	Lineage              model.SessionLineage
 	Foreground           ForegroundSlot
-	ChildrenBusy         map[string]string // childSessionID -> childDisplayName (recursively aggregated; #459)
-	DriverUnhealthy      bool              // true while backing driver/LS is unreachable (freezes dequeue)
+	ChildrenBusy         map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
+	LiveTasks            map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
+	ChildrenTasks        map[string][]model.LiveTask // childSessionID -> aggregated display-only tasks (5-hop; #476/#478)
+	DriverUnhealthy      bool                        // true while backing driver/LS is unreachable (freezes dequeue)
 	PendingApprovals     map[string]model.Approval
 	PendingInputs        map[string]string
 	Queue                model.QueueState
@@ -124,6 +127,8 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 	return &SessionState{
 		Record:            rec,
 		ChildrenBusy:      make(map[string]string),
+		LiveTasks:         make(map[string]model.LiveTask),
+		ChildrenTasks:     make(map[string][]model.LiveTask),
 		PendingApprovals:  make(map[string]model.Approval),
 		PendingInputs:     make(map[string]string),
 		Queue:             model.QueueState{SessionID: rec.SessionID},
@@ -187,7 +192,22 @@ func DerivePhase(s *SessionState) model.SessionPhase {
 	if len(s.ChildrenBusy) > 0 {
 		return model.SessionPhaseRunning
 	}
+	if hasDisplayTasks(s) {
+		return model.SessionPhaseRunning
+	}
 	return model.SessionPhaseIdle
+}
+
+// CanDispatchNow is the single authoritative control-plane predicate shared by ComputeActionMask(ActionSendNow),
+// ShouldScheduleDequeue, and Kernel.SubmitInput(AUTO) (#476 (e), #484 P1-GW-1, #485).
+// Strictly reads ONLY T1 control-plane state (NEVER LiveTasks / ChildrenTasks).
+func CanDispatchNow(s *SessionState) bool {
+	return !s.AccountBlocked &&
+		!s.DriverUnhealthy &&
+		len(s.PendingApprovals) == 0 &&
+		len(s.PendingInputs) == 0 &&
+		s.Foreground.Kind == FGNone &&
+		len(s.ChildrenBusy) == 0
 }
 
 // ComputeActionMask computes the server-authoritative action bitmask for clients (#459).
@@ -225,13 +245,7 @@ func ComputeActionMask(s *SessionState) uint32 {
 	}
 
 	// ActionSendNow: immediate dispatch allowed only when completely idle & healthy.
-	if caps.SendMessage &&
-		s.Foreground.Kind == FGNone &&
-		len(s.ChildrenBusy) == 0 &&
-		!s.DriverUnhealthy &&
-		!s.AccountBlocked &&
-		len(s.PendingApprovals) == 0 &&
-		len(s.PendingInputs) == 0 {
+	if caps.SendMessage && CanDispatchNow(s) {
 		mask |= model.ActionSendNow
 	}
 	return uint32(mask)
@@ -240,12 +254,7 @@ func ComputeActionMask(s *SessionState) uint32 {
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459):
 // foreground==None && children_busy==0 && no approvals/inputs && !paused && driver healthy.
 func ShouldScheduleDequeue(s *SessionState) bool {
-	if s.AccountBlocked ||
-		s.DriverUnhealthy ||
-		len(s.PendingApprovals) > 0 ||
-		len(s.PendingInputs) > 0 ||
-		s.Foreground.Kind != FGNone ||
-		len(s.ChildrenBusy) > 0 {
+	if !CanDispatchNow(s) {
 		return false
 	}
 	return !s.Queue.Paused &&
@@ -296,7 +305,15 @@ func updatePhase(s *SessionState, nowMs int64, res *ReduceResult) {
 		res.OldPhase = s.Phase
 		res.NewPhase = next
 		s.Phase = next
-		s.PhaseSinceMs = nowMs
+		if next == model.SessionPhaseRunning && s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && hasDisplayTasks(s) {
+			if earliest := earliestDisplayTaskCreatedAt(s); earliest > 0 {
+				s.PhaseSinceMs = earliest
+			} else {
+				s.PhaseSinceMs = nowMs
+			}
+		} else {
+			s.PhaseSinceMs = nowMs
+		}
 		res.DirectoryDirty = true
 		res.DirectoryImmediate = true
 	}
@@ -507,6 +524,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	case model.FactActivityObserved:
 		applyActivityObserved(s, f, nowMs, &res)
 
+	case model.FactTasksObserved:
+		applyTasksObserved(s, f, nowMs, &res)
+
 	case model.FactRuntimeLost:
 		// #459 M4: Only fail Dispatching / Active(Ours) / Cancelling(Ours); NEVER touch Active(Observed)!
 		failOurs := false
@@ -630,7 +650,15 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		} else {
 			s.ItemIndex[item.ItemID] = len(s.Items)
 			s.Items = append(s.Items, item)
-			s.Record.UpdatedAtMs = nowMs
+			// #476 #4 + #477 #3: Advance UpdatedAtMs monotonically from item's real timestamp,
+			// never blindly clobbering with nowMs (prevents old artifacts from bumping recency).
+			itemTs := item.UpdatedAtMs
+			if item.StartedAtMs > itemTs {
+				itemTs = item.StartedAtMs
+			}
+			if itemTs > s.Record.UpdatedAtMs {
+				s.Record.UpdatedAtMs = itemTs
+			}
 			res.DirectoryDirty = true
 		}
 
@@ -1108,6 +1136,196 @@ func CheckExternalTurnNoEvidenceTimeout(s *SessionState, nowMs int64) ReduceResu
 	return res
 }
 
+func hasDisplayTasks(s *SessionState) bool {
+	if len(s.LiveTasks) > 0 {
+		return true
+	}
+	for _, list := range s.ChildrenTasks {
+		if len(list) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func collectDisplayTasks(s *SessionState) []model.LiveTask {
+	total := len(s.LiveTasks)
+	for _, list := range s.ChildrenTasks {
+		total += len(list)
+	}
+	if total == 0 {
+		return nil
+	}
+	out := make([]model.LiveTask, 0, total)
+	seen := make(map[string]bool, total)
+	for _, t := range s.LiveTasks {
+		if t.TaskID != "" && !seen[t.TaskID] {
+			seen[t.TaskID] = true
+			out = append(out, t)
+		}
+	}
+	for _, list := range s.ChildrenTasks {
+		for _, t := range list {
+			if t.TaskID != "" && !seen[t.TaskID] {
+				seen[t.TaskID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAtMs != out[j].CreatedAtMs {
+			return out[i].CreatedAtMs < out[j].CreatedAtMs
+		}
+		return out[i].TaskID < out[j].TaskID
+	})
+	return out
+}
+
+func earliestDisplayTaskCreatedAt(s *SessionState) int64 {
+	var minTs int64
+	for _, t := range s.LiveTasks {
+		if t.CreatedAtMs > 0 && (minTs == 0 || t.CreatedAtMs < minTs) {
+			minTs = t.CreatedAtMs
+		}
+	}
+	for _, list := range s.ChildrenTasks {
+		for _, t := range list {
+			if t.CreatedAtMs > 0 && (minTs == 0 || t.CreatedAtMs < minTs) {
+				minTs = t.CreatedAtMs
+			}
+		}
+	}
+	return minTs
+}
+
+func liveTaskMapEqual(a, b map[string]model.LiveTask) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func liveTaskSliceEqual(a, b []model.LiveTask) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func pruneExpiredTasks(s *SessionState, nowMs int64) bool {
+	changed := false
+	for id, t := range s.LiveTasks {
+		if t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
+			delete(s.LiveTasks, id)
+			changed = true
+		}
+	}
+	for cid, list := range s.ChildrenTasks {
+		kept := list[:0]
+		for _, t := range list {
+			if t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
+				changed = true
+				continue
+			}
+			kept = append(kept, t)
+		}
+		if len(kept) == 0 {
+			delete(s.ChildrenTasks, cid)
+		} else if len(kept) != len(list) {
+			s.ChildrenTasks[cid] = kept
+		}
+	}
+	return changed
+}
+
+// applyTasksObserved replaces s.LiveTasks with the full level-triggered task table (#476/#478).
+// Display-only: NEVER emits TurnCompleted or HostNotification, NEVER touches control-plane!
+func applyTasksObserved(s *SessionState, f model.FactTasksObserved, nowMs int64, res *ReduceResult) {
+	pruned := pruneExpiredTasks(s, nowMs)
+	next := make(map[string]model.LiveTask, len(f.Tasks))
+	ownTitle := effectiveTitle(s)
+	for _, t := range f.Tasks {
+		if t.TaskID == "" {
+			continue
+		}
+		if t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
+			continue
+		}
+		if t.OwnerTitle == "" {
+			t.OwnerTitle = ownTitle
+		}
+		next[t.TaskID] = t
+	}
+	if !liveTaskMapEqual(s.LiveTasks, next) || pruned {
+		s.LiveTasks = next
+		res.DirectoryDirty = true
+		res.DirectoryImmediate = true
+	}
+}
+
+// CheckExpiredTasks deterministically prunes tasks whose DeadlineAtMs has passed (#476/#478).
+// Display-only: NEVER emits TurnCompleted or HostNotification!
+func CheckExpiredTasks(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if !pruneExpiredTasks(s, nowMs) {
+		return res
+	}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
+func formatDisplayTasksPhase(tasks []model.LiveTask, sessionTitle string) (string, string) {
+	if len(tasks) == 0 {
+		return model.SessionPhaseRunning.Label(), ""
+	}
+	var firstCmd *model.LiveTask
+	for i := range tasks {
+		if tasks[i].Kind == model.TaskKindCommand {
+			if firstCmd == nil {
+				firstCmd = &tasks[i]
+			}
+		}
+	}
+	if firstCmd != nil {
+		label := "后台任务运行中"
+		if len(tasks) > 1 {
+			label = fmt.Sprintf("后台任务运行中 (%d)", len(tasks))
+		}
+		prefix := ""
+		if firstCmd.OwnerTitle != "" && firstCmd.OwnerTitle != sessionTitle {
+			prefix = firstCmd.OwnerTitle + " · "
+		}
+		return label, prefix + "后台命令执行中"
+	}
+	// All tasks are Timer / Cron: pick earliest TriggerAtMs > 0 (or first task).
+	chosen := tasks[0]
+	for _, t := range tasks {
+		if t.TriggerAtMs > 0 && (chosen.TriggerAtMs == 0 || t.TriggerAtMs < chosen.TriggerAtMs) {
+			chosen = t
+		}
+	}
+	prefix := ""
+	if chosen.OwnerTitle != "" && chosen.OwnerTitle != sessionTitle {
+		prefix = chosen.OwnerTitle + " · "
+	}
+	if chosen.TriggerAtMs > 0 {
+		return "定时任务待触发", fmt.Sprintf("%s%s 触发", prefix, time.UnixMilli(chosen.TriggerAtMs).Local().Format("15:04"))
+	}
+	return "定时任务待触发", prefix + "周期任务"
+}
+
 // MergeDraftCAS implements lockless non-destructive CAS draft merging.
 func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.AttachmentRef, baseRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
 	next := cur
@@ -1173,9 +1391,10 @@ func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev ui
 	}, true
 }
 
-// DeriveRunsFromChildrenBusy synthesizes display-only RunInfo entries from ChildrenBusy (#459).
+// DeriveRunsFromChildrenBusy synthesizes display-only RunInfo entries from ChildrenBusy and display tasks (#459, #478).
 func DeriveRunsFromChildrenBusy(s *SessionState) []model.RunInfo {
-	if len(s.ChildrenBusy) == 0 {
+	tasks := collectDisplayTasks(s)
+	if len(s.ChildrenBusy) == 0 && len(tasks) == 0 {
 		return nil
 	}
 	ids := make([]string, 0, len(s.ChildrenBusy))
@@ -1183,7 +1402,7 @@ func DeriveRunsFromChildrenBusy(s *SessionState) []model.RunInfo {
 		ids = append(ids, cid)
 	}
 	sort.Strings(ids)
-	out := make([]model.RunInfo, 0, len(ids))
+	out := make([]model.RunInfo, 0, len(ids)+len(tasks))
 	for _, cid := range ids {
 		out = append(out, model.RunInfo{
 			RunID:          cid,
@@ -1193,6 +1412,24 @@ func DeriveRunsFromChildrenBusy(s *SessionState) []model.RunInfo {
 			Source:         model.RunSourceSnapshot,
 			Label:          s.ChildrenBusy[cid],
 			ChildSessionID: cid,
+		})
+	}
+	for _, t := range tasks {
+		lbl := t.Label
+		if lbl == "" {
+			lbl = string(t.Kind)
+		}
+		if t.OwnerTitle != "" && t.OwnerTitle != effectiveTitle(s) {
+			lbl = t.OwnerTitle + " · " + lbl
+		}
+		out = append(out, model.RunInfo{
+			RunID:      t.TaskID,
+			SessionID:  s.Record.SessionID,
+			Kind:       model.RunKindBackgroundTask,
+			State:      model.RunStateOpen,
+			Source:     model.RunSourceSnapshot,
+			Label:      lbl,
+			OpenedAtMs: t.CreatedAtMs,
 		})
 	}
 	return out
@@ -1237,6 +1474,9 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 	}
 
 	activeChildren := int32(len(s.ChildrenBusy))
+	displayTasks := collectDisplayTasks(s)
+	// #485 P2-GW-1: ActiveRuns counts ONLY active foreground + subagent reasoning (never display-only tasks)
+	// so projection.ComputeSection can distinguish tier-1 active reasoning from tier-2 pending tasks cleanly.
 	activeRuns := activeChildren
 	if s.Foreground.Kind == FGActive || s.Foreground.Kind == FGDispatching || s.Foreground.Kind == FGCancelling {
 		activeRuns++
@@ -1246,15 +1486,23 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 	phaseReason := ""
 	switch s.Phase {
 	case model.SessionPhaseRunning:
-		if s.Foreground.Kind == FGNone && activeChildren > 0 {
+		if s.Foreground.Kind == FGNone && activeChildren == 0 && len(displayTasks) > 0 {
+			phaseLabel, phaseReason = formatDisplayTasksPhase(displayTasks, title)
+		} else if s.Foreground.Kind == FGNone && activeChildren > 0 {
 			phaseLabel = fmt.Sprintf("子代理运行中 (%d)", activeChildren)
 			phaseReason = formatChildrenReason(s.ChildrenBusy)
+			if len(displayTasks) > 0 {
+				phaseReason = fmt.Sprintf("%s · %d 项待触发任务", phaseReason, len(displayTasks))
+			}
 		} else {
 			base := firstNonEmpty(s.Foreground.Reason, "正在回复")
 			if activeChildren > 0 {
 				phaseReason = fmt.Sprintf("%s · %d 个子代理工作中", base, activeChildren)
 			} else {
 				phaseReason = base
+			}
+			if len(displayTasks) > 0 {
+				phaseReason = fmt.Sprintf("%s · %d 项任务", phaseReason, len(displayTasks))
 			}
 		}
 	case model.SessionPhaseStarting:

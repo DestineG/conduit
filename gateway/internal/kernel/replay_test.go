@@ -309,4 +309,135 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	if !rolledBack {
 		t.Fatalf("P2-G1 VIOLATION: CancelTurn error did not roll back FGCancelling to Saved FGActive(t_ghost)")
 	}
+
+	// 5. #476/#478 v3.1.1: cloud-ops Timer task-1061 (1h 15m) rolls up to 课题:
+	//    - Display layer: RUNNING + "定时任务待触发" + "cloud-ops · HH:MM 触发", Attention section
+	//    - Control plane: ActionSendNow ON, ActionInterrupt OFF, ShouldScheduleDequeue==true, DequeuePredicate==true!
+	//    - Expiration past DeadlineAtMs returns to IDLE with 0 TurnCompleted / 0 Notification!
+	triggerAt := clk.NowMs() + 4500*1000
+	deadlineAt := triggerAt + 30_000
+	k.IngestFact(model.FactTasksObserved{
+		FactMeta:  model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
+		AgentID:   antigravity.AgentID,
+		AccountID: "antigravity/default",
+		Tasks: []model.LiveTask{{
+			TaskID:       cloudOpsID + "/task-1061",
+			Kind:         model.TaskKindTimer,
+			Label:        "Timer: 1h 15m",
+			OwnerTitle:   "cloud-ops",
+			CreatedAtMs:  clk.NowMs(),
+			TriggerAtMs:  triggerAt,
+			DeadlineAtMs: deadlineAt,
+		}},
+	})
+	ketiiAct.mu.Lock()
+	ketiiAct.state.SettleUntilMs = 0
+	ketiiAct.state.Queue.Items = []model.QueueItem{{ItemID: "q_timer_ok", State: model.QueueItemStateQueued, Text: "进度到哪儿了"}}
+	ketiiAct.state.Queue.Paused = false
+	taskRow := BuildSessionRow(ketiiAct.state)
+	canDeqWithTask := ShouldScheduleDequeue(ketiiAct.state)
+	deqPredWithTask := DequeuePredicate(ketiiAct.state, clk.NowMs())
+	ketiiAct.mu.Unlock()
+
+	wantReason := "cloud-ops · " + time.UnixMilli(triggerAt).Local().Format("15:04") + " 触发"
+	if taskRow.Phase != model.SessionPhaseRunning || taskRow.PhaseLabel != "定时任务待触发" || taskRow.PhaseReason != wantReason {
+		t.Fatalf("v3.1.1 display mismatch: got phase=%v label=%q reason=%q (want %q)", taskRow.Phase, taskRow.PhaseLabel, taskRow.PhaseReason, wantReason)
+	}
+	if taskRow.ActionMask&uint32(model.ActionSendNow) == 0 || taskRow.ActionMask&uint32(model.ActionInterrupt) != 0 {
+		t.Fatalf("v3.1.1 CONTROL-PLANE VIOLATION: timer task MUST keep ActionSendNow ON and ActionInterrupt OFF, got mask=%d", taskRow.ActionMask)
+	}
+	if !canDeqWithTask || !deqPredWithTask {
+		t.Fatalf("v3.1.1 CONTROL-PLANE VIOLATION: timer task MUST NOT block dequeue! canDeq=%v deqPred=%v", canDeqWithTask, deqPredWithTask)
+	}
+
+	// Verify DirectorySectionAttention sub-tier sorting: 等你处理 (0) < 前台运行 (1) < 定时任务待触发 (2)
+	rowWait := model.SessionRow{SessionID: "s_wait", Phase: model.SessionPhaseWaitingApproval, PendingApprovalCount: 1, UpdatedAtMs: 1000}
+	rowActive := model.SessionRow{SessionID: "s_active", Phase: model.SessionPhaseRunning, ActiveRuns: 1, ActionMask: uint32(model.ActionInterrupt), UpdatedAtMs: 1000}
+	rowTimer := taskRow
+	rowTimer.UpdatedAtMs = 9999999999 // even with newer timestamp, timer tier (2) MUST rank below waiting (0) and active (1)!
+	projection.ComputeSection(&rowWait, true)
+	projection.ComputeSection(&rowActive, true)
+	projection.ComputeSection(&rowTimer, true)
+	if !(rowWait.SortKey < rowActive.SortKey && rowActive.SortKey < rowTimer.SortKey) {
+		t.Fatalf("attTier sort violation: wait=%q active=%q timer=%q", rowWait.SortKey, rowActive.SortKey, rowTimer.SortKey)
+	}
+
+	// #484 P1-GW-1: SubmitInput(AUTO) on 课题 while ONLY cloud-ops Timer is active MUST dispatch directly
+	// (SubmitDispositionDispatching), NOT enqueue!
+	ketiiAct.mu.Lock()
+	ketiiAct.state.Queue.Items = nil
+	ketiiAct.state.Queue.Paused = false
+	ketiiAct.mu.Unlock()
+	subRes, subErr := k.SubmitInput(ctx, SubmitInputParams{
+		SessionID: "agy:" + ketiiID,
+		Text:      "进度到哪儿了",
+		Mode:      model.SubmitInputModeAuto,
+	})
+	if subErr != nil || subRes.Disposition != model.SubmitDispositionDispatching {
+		t.Fatalf("P1-GW-1 VIOLATION: expected SubmitDispositionDispatching when only timer task active, got res=%+v err=%v", subRes, subErr)
+	}
+	// Reset foreground to FGNone for subsequent expiration & deletion checks
+	ketiiAct.mu.Lock()
+	ketiiAct.state.Foreground = ForegroundSlot{Kind: FGNone}
+	var resetRes ReduceResult
+	updatePhase(ketiiAct.state, clk.NowMs(), &resetRes)
+	ketiiAct.mu.Unlock()
+
+	// Expire past DeadlineAtMs -> returns to IDLE with 0 TurnCompleted events and 0 Notification!
+	cloudAct, _ := k.getActor("agy:" + cloudOpsID)
+	cloudAct.mu.Lock()
+	expRes := CheckExpiredTasks(cloudAct.state, deadlineAt+1)
+	cloudAct.mu.Unlock()
+	if !expRes.DirectoryDirty || len(expRes.Events) != 0 || expRes.Notification != nil {
+		t.Fatalf("task expiration must be dirty with 0 events and 0 notifications, got %+v", expRes)
+	}
+	k.propagateChildTasks("agy:" + cloudOpsID)
+	ketiiAct.mu.Lock()
+	phaseAfterExp := ketiiAct.state.Phase
+	ketiiAct.mu.Unlock()
+	if phaseAfterExp != model.SessionPhaseIdle {
+		t.Fatalf("expected 课题 IDLE after child timer expired, got %v", phaseAfterExp)
+	}
+
+	// #484 P1-GW-2: handleSessionDeleted on child holding unbounded non-daemon Cron clears parent ChildrenTasks!
+	k.IngestFact(model.FactTasksObserved{
+		FactMeta:  model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
+		AgentID:   antigravity.AgentID,
+		AccountID: "antigravity/default",
+		Tasks: []model.LiveTask{{
+			TaskID:      cloudOpsID + "/cron-1",
+			Kind:        model.TaskKindCron,
+			Label:       "Cron: */5 * * * *",
+			OwnerTitle:  "cloud-ops",
+			CreatedAtMs: clk.NowMs(),
+		}},
+	})
+	k.handleSessionDeleted("agy:"+cloudOpsID, clk.NowMs())
+	ketiiAct.mu.Lock()
+	phaseAfterDel := ketiiAct.state.Phase
+	childrenTasksAfterDel := len(ketiiAct.state.ChildrenTasks)
+	ketiiAct.mu.Unlock()
+	if phaseAfterDel != model.SessionPhaseIdle || childrenTasksAfterDel != 0 {
+		t.Fatalf("P1-GW-2 VIOLATION: handleSessionDeleted did not clear parent ChildrenTasks! phase=%v tasks=%d", phaseAfterDel, childrenTasksAfterDel)
+	}
+
+	// 6. #476 #4: Old FactItemUpsert MUST NOT clobber newer Record.UpdatedAtMs!
+	ketiiAct.mu.Lock()
+	ketiiAct.state.Record.UpdatedAtMs = 5_000_000
+	Reduce(ketiiAct.state, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:" + ketiiID, TsMs: 1_000_000},
+		Item: model.Item{
+			ItemID:      "art:old_blog",
+			Kind:        model.ItemKindArtifact,
+			Status:      model.ItemStatusCompleted,
+			Text:        "Old Artifact",
+			StartedAtMs: 1_000_000,
+			UpdatedAtMs: 1_000_000,
+		},
+	}, 9_999_999)
+	gotUpd := ketiiAct.state.Record.UpdatedAtMs
+	ketiiAct.mu.Unlock()
+	if gotUpd != 5_000_000 {
+		t.Fatalf("old artifact clobbered UpdatedAtMs! expected 5000000, got %d", gotUpd)
+	}
 }

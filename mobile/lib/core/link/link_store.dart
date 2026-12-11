@@ -114,6 +114,24 @@ class LinkStore extends ChangeNotifier {
   String get hostEpoch => _hostEpoch;
   Int64 get lastHostRev => _lastHostRev;
 
+  /// Test-only helper to deterministically drive connection state in widget tests.
+  @visibleForTesting
+  void debugSetConnectionState({
+    PairedHost? activeHost,
+    bool clearActiveHost = false,
+    ConnectionStatus? status,
+  }) {
+    if (clearActiveHost) {
+      _activeHost = null;
+    } else if (activeHost != null) {
+      _activeHost = activeHost;
+    }
+    if (status != null) {
+      _status = status;
+    }
+    _notify();
+  }
+
   /// Authoritative current timestamp adjusted by gateway `server_now_ms`.
   int serverNowMs() =>
       DateTime.now().millisecondsSinceEpoch + _serverClockOffsetMs;

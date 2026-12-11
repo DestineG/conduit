@@ -50,6 +50,16 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 			return nil
 		}
 
+		// Rule 7 (#486): In internal/kernel/*.go (non-test), DerivePhase( is strictly forbidden outside
+		// reduce.go (updatePhase / BuildSessionRow) so control-plane logic NEVER branches on display phase!
+		if pkgDir == "internal/kernel" && filepath.Base(path) != "reduce.go" {
+			if raw, rErr := os.ReadFile(path); rErr == nil {
+				if strings.Contains(string(raw), "DerivePhase(") {
+					t.Errorf("ARCH VIOLATION [display-control-isolation]: %s calls DerivePhase( directly; use CanDispatchNow / control-plane predicates instead", relSlash)
+				}
+			}
+		}
+
 		for _, imp := range file.Imports {
 			impPath := strings.Trim(imp.Path.Value, `"`)
 

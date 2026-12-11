@@ -142,6 +142,9 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		transcriptOffsets: make(map[string]int64),
 		seenArtifacts:     make(map[string]bool),
 		hotSessions:       make(map[string]bool),
+		taskCache:         make(map[string]taskCacheEntry),
+		activeTaskConvs:   make(map[string]bool),
+		lsStartTimeFn:     QueryLSProcessStartTimeMs,
 	}
 	d.hookMu.Lock()
 	d.activeRuntime = rt
@@ -518,6 +521,12 @@ type Runtime struct {
 	hotSessions       map[string]bool
 	lastFullList      time.Time
 	lsFailStreak      int // #459: consecutive LS failure counter (>=2 -> ActivityUnknown)
+	taskCache         map[string]taskCacheEntry
+	activeTaskConvs   map[string]bool
+	lsStartTimeMs     int64
+	lsStartQueried    bool
+	lsStartAddr       string
+	lsStartTimeFn     func() int64
 }
 
 // SetHotSessions accepts kernel hot-session hints (attached or open-run native IDs)
@@ -649,7 +658,13 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	for id := range r.hotSessions {
 		hotHintCopy = append(hotHintCopy, id)
 	}
+	activeTaskCopy := make([]string, 0, len(r.activeTaskConvs))
+	for id := range r.activeTaskConvs {
+		activeTaskCopy = append(activeTaskCopy, id)
+	}
 	r.mu.Unlock()
+
+	lsStartMs := r.getLSStartTimeMs(wasDown)
 
 	// #466 P0(c): On first successful poll after LS outage, emit account-level ActivityHealthy
 	// to clear DriverUnhealthy for idle off-page sessions without touching FGUnknown slots.
@@ -719,6 +734,25 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	var hotChildQueryIDs []string
 	coldFullChildCount := 0
 	missingWorkerIDs := make(map[string]bool)
+	var taskScanMu sync.Mutex
+	taskScanTargets := make(map[string]string, len(hotHintCopy)+len(activeTaskCopy)+16)
+	killedWorkerIDs := make(map[string]bool)
+	addTaskTarget := func(convID, ownerTitle string) {
+		if convID == "" {
+			return
+		}
+		taskScanMu.Lock()
+		if prev, ok := taskScanTargets[convID]; !ok || (prev == "" && ownerTitle != "") {
+			taskScanTargets[convID] = ownerTitle
+		}
+		taskScanMu.Unlock()
+	}
+	for _, id := range hotHintCopy {
+		addTaskTarget(id, "")
+	}
+	for _, id := range activeTaskCopy {
+		addTaskTarget(id, "")
+	}
 
 	for _, c := range convs {
 		if c.ID == "" {
@@ -733,22 +767,56 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 
 		pNat := strings.TrimSpace(c.Metadata.ParentConversationID)
 		isTopLevel := pNat == "" || strings.EqualFold(pNat, "swarm")
+		cTitle := firstNonEmptyStr(c.Annotations.Title, c.State.Summary, c.ID)
 
 		if !r.isHotConv(brainDir, c.ID, isRunning, nowTime) {
-			// #466 P1-4: On 60s full poll, also check ListChildConversations for up to 20 cold top-level
-			// sessions whose transcript mtime <= 2h so long-running subagents survive restarts!
-			if needFull && isTopLevel && !c.Annotations.Archived && coldFullChildCount < 20 {
-				if tInfo, tErr := os.Stat(TranscriptPath(brainDir, c.ID)); tErr == nil && nowTime.Sub(tInfo.ModTime()) <= SwarmHotMtimeWindow {
-					if !hotChildQuerySet[c.ID] {
-						hotChildQuerySet[c.ID] = true
-						hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
-						coldFullChildCount++
+			// #466 P1-4 + #476 (c): On initial/60s full poll, cover non-archived top-level sessions
+			// updated within 24h (plus their non-killed swarm workers & children) for deterministic task scanning
+			// so long-running timers/commands survive restarts even when transcripts stay quiet >15m!
+			if needFull && isTopLevel && !c.Annotations.Archived && isConvWithinWindow(c, brainDir, nowTime, 24*time.Hour) {
+				addTaskTarget(c.ID, cTitle)
+				if HasSwarmDir(brainDir, c.ID) {
+					if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 0); err == nil {
+						for _, node := range g.Nodes {
+							if node.IsCoordinator {
+								continue
+							}
+							workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
+							if workerConvID == "" || workerConvID == c.ID {
+								continue
+							}
+							if node.Status == model.SubagentStatusKilled {
+								killedWorkerIDs[workerConvID] = true
+								continue
+							}
+							wTitle := firstNonEmptyStr(node.Name, workerConvID)
+							sink(model.FactSessionDiscovered{
+								FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
+								AgentID:        AgentID,
+								AccountID:      r.env.AccountID,
+								NativeID:       workerConvID,
+								Title:          wTitle,
+								Origin:         model.SessionOriginAttached,
+								Kind:           model.SessionKindSubagent,
+								ParentNativeID: c.ID,
+								ParentTitle:    c.Annotations.Title,
+								CreatedAtMs:    now,
+								UpdatedAtMs:    now,
+							})
+							addTaskTarget(workerConvID, wTitle)
+						}
 					}
+				}
+				if coldFullChildCount < 20 && !hotChildQuerySet[c.ID] {
+					hotChildQuerySet[c.ID] = true
+					hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
+					coldFullChildCount++
 				}
 			}
 			continue
 		}
 
+		addTaskTarget(c.ID, cTitle)
 		if isTopLevel && !c.Annotations.Archived && !hotChildQuerySet[c.ID] {
 			hotChildQuerySet[c.ID] = true
 			hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
@@ -759,19 +827,24 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		if HasSwarmDir(brainDir, c.ID) {
 			if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 0); err == nil {
 				for _, node := range g.Nodes {
-					if node.IsCoordinator || node.Status == model.SubagentStatusKilled {
+					if node.IsCoordinator {
 						continue
 					}
 					workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
 					if workerConvID == "" || workerConvID == c.ID {
 						continue
 					}
+					if node.Status == model.SubagentStatusKilled {
+						killedWorkerIDs[workerConvID] = true
+						continue
+					}
+					wTitle := firstNonEmptyStr(node.Name, workerConvID)
 					sink(model.FactSessionDiscovered{
 						FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
 						AgentID:        AgentID,
 						AccountID:      r.env.AccountID,
 						NativeID:       workerConvID,
-						Title:          firstNonEmptyStr(node.Name, workerConvID),
+						Title:          wTitle,
 						Origin:         model.SessionOriginAttached,
 						Kind:           model.SessionKindSubagent,
 						ParentNativeID: c.ID,
@@ -779,6 +852,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 						CreatedAtMs:    now,
 						UpdatedAtMs:    now,
 					})
+					addTaskTarget(workerConvID, wTitle)
 					if wRS, inMap := convStateMap[workerConvID]; inMap {
 						emitLSActivity(workerConvID, wRS)
 					} else {
@@ -813,18 +887,20 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 				if child.ID == "" || child.ID == pid {
 					continue
 				}
+				childTitle := firstNonEmptyStr(child.Annotations.Title, child.State.Summary, child.ID)
 				sink(model.FactSessionDiscovered{
 					FactMeta:       model.FactMeta{SID: CanonicalSessionID(child.ID), TsMs: now},
 					AgentID:        AgentID,
 					AccountID:      r.env.AccountID,
 					NativeID:       child.ID,
-					Title:          firstNonEmptyStr(child.Annotations.Title, child.State.Summary, child.ID),
+					Title:          childTitle,
 					Origin:         model.SessionOriginAttached,
 					Kind:           model.SessionKindSubagent,
 					ParentNativeID: pid,
 					CreatedAtMs:    now,
 					UpdatedAtMs:    now,
 				})
+				addTaskTarget(child.ID, childTitle)
 				emitLSActivity(child.ID, strings.ToUpper(strings.TrimSpace(child.State.RunState)))
 			}
 		}(parentID)
@@ -891,6 +967,140 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		}
 		wg2.Wait()
 	}
+
+	// #476/#478: Deterministic non-daemon background task scan (stat-cached, 0 disk IO when unchanged).
+	// Rule 5: Killed workers immediately clear any previously reported tasks.
+	for kwID := range killedWorkerIDs {
+		r.clearActiveTasksIfPresent(sink, kwID, now)
+	}
+	taskScanMu.Lock()
+	scanSnapshot := make(map[string]string, len(taskScanTargets))
+	for cid, title := range taskScanTargets {
+		if !killedWorkerIDs[cid] {
+			scanSnapshot[cid] = title
+		}
+	}
+	taskScanMu.Unlock()
+	for cid, ownerTitle := range scanSnapshot {
+		r.scanAndEmitTasks(sink, brainDir, cid, ownerTitle, lsStartMs, now)
+	}
+}
+
+func (r *Runtime) getLSStartTimeMs(forceRefresh bool) int64 {
+	addr := r.client.lsAddr
+	r.mu.Lock()
+	if !forceRefresh && r.lsStartQueried && r.lsStartAddr == addr {
+		val := r.lsStartTimeMs
+		r.mu.Unlock()
+		return val
+	}
+	fn := r.lsStartTimeFn
+	r.mu.Unlock()
+
+	var ts int64
+	if fn != nil {
+		ts = fn()
+	}
+	r.mu.Lock()
+	r.lsStartTimeMs = ts
+	r.lsStartQueried = true
+	r.lsStartAddr = addr
+	r.mu.Unlock()
+	return ts
+}
+
+func (r *Runtime) clearActiveTasksIfPresent(sink driver.FactSink, convID string, nowMs int64) {
+	r.mu.Lock()
+	wasActive := r.activeTaskConvs[convID]
+	if wasActive {
+		delete(r.activeTaskConvs, convID)
+	}
+	r.mu.Unlock()
+	if wasActive {
+		sink(model.FactTasksObserved{
+			FactMeta:  model.FactMeta{SID: CanonicalSessionID(convID), TsMs: nowMs},
+			AgentID:   AgentID,
+			AccountID: r.env.AccountID,
+			Tasks:     nil,
+		})
+	}
+}
+
+func (r *Runtime) scanAndEmitTasks(sink driver.FactSink, brainDir, convID, ownerTitle string, lsStartMs, nowMs int64) {
+	tPath := TranscriptPath(brainDir, convID)
+	tasks := r.scanLiveTasksCached(tPath, ownerTitle, lsStartMs, nowMs)
+	if len(tasks) > 0 {
+		r.mu.Lock()
+		r.activeTaskConvs[convID] = true
+		r.mu.Unlock()
+		sink(model.FactTasksObserved{
+			FactMeta:  model.FactMeta{SID: CanonicalSessionID(convID), TsMs: nowMs},
+			AgentID:   AgentID,
+			AccountID: r.env.AccountID,
+			Tasks:     tasks,
+		})
+		return
+	}
+	r.clearActiveTasksIfPresent(sink, convID, nowMs)
+}
+
+func (r *Runtime) scanLiveTasksCached(tPath, ownerTitle string, lsStartMs, nowMs int64) []model.LiveTask {
+	info, err := os.Stat(tPath)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return nil
+	}
+	size := info.Size()
+	mtimeNs := info.ModTime().UnixNano()
+
+	r.mu.Lock()
+	cached, ok := r.taskCache[tPath]
+	r.mu.Unlock()
+
+	var raw []model.LiveTask
+	if ok && cached.fileSize == size && cached.mtimeNs == mtimeNs && cached.lsStartMs == lsStartMs {
+		raw = cached.tasks
+	} else {
+		// Parse without nowMs deadline pruning so the cache stays pure until file or LS epoch changes.
+		raw = ScanLiveBackgroundTasks(tPath, ownerTitle, lsStartMs, 0)
+		r.mu.Lock()
+		r.taskCache[tPath] = taskCacheEntry{
+			fileSize:  size,
+			mtimeNs:   mtimeNs,
+			lsStartMs: lsStartMs,
+			tasks:     raw,
+		}
+		r.mu.Unlock()
+	}
+
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]model.LiveTask, 0, len(raw))
+	for _, t := range raw {
+		if nowMs > 0 && t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
+			continue
+		}
+		if t.OwnerTitle == "" && ownerTitle != "" {
+			t.OwnerTitle = ownerTitle
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func isConvWithinWindow(c Conversation, brainDir string, now time.Time, window time.Duration) bool {
+	if t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(c.State.UpdateTime)); err == nil {
+		if now.Sub(t) <= window {
+			return true
+		}
+	}
+	if tInfo, err := os.Stat(TranscriptPath(brainDir, c.ID)); err == nil && now.Sub(tInfo.ModTime()) <= window {
+		return true
+	}
+	if sInfo, err := os.Stat(filepath.Join(swarmDirForConv(brainDir, c.ID), "members.json")); err == nil && now.Sub(sInfo.ModTime()) <= window {
+		return true
+	}
+	return false
 }
 
 func (r *Runtime) isHotConv(brainDir, convID string, isRunning bool, now time.Time) bool {
@@ -921,11 +1131,13 @@ func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, s
 	off, initialized := r.transcriptOffsets[convID]
 	r.mu.Unlock()
 	if !initialized {
+		var initOff int64
 		if info, err := os.Stat(tPath); err == nil {
-			r.mu.Lock()
-			r.transcriptOffsets[convID] = info.Size()
-			r.mu.Unlock()
+			initOff = info.Size()
 		}
+		r.mu.Lock()
+		r.transcriptOffsets[convID] = initOff
+		r.mu.Unlock()
 	} else {
 		parsed, newOff := TailTranscriptFromOffset(tPath, sid, r.env.AccountID, convID, off)
 		if newOff != off {
@@ -957,17 +1169,37 @@ func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, s
 		}
 		r.mu.Unlock()
 		if !seen {
+			// #476 #4 + #477 #3: On initial tail seed (!initialized), only record existing disk artifacts
+			// in seenArtifacts without emitting synthetic FactItemUpsert (prevents old artifacts from
+			// clobbering session UpdatedAtMs on gateway restart). For newly created artifacts after init,
+			// preserve the artifact's real file mtime (art.CreatedAtMs).
+			if !initialized {
+				continue
+			}
+			var artTs int64
+			if art.RelativePath != "" {
+				statPath := art.RelativePath
+				if !filepath.IsAbs(statPath) {
+					statPath = filepath.Join(r.client.BrainDir(), convID, filepath.FromSlash(statPath))
+				}
+				if info, err := os.Stat(statPath); err == nil {
+					artTs = info.ModTime().UnixMilli()
+				}
+			}
+			if artTs <= 0 {
+				artTs = now
+			}
 			artCopy := art
 			sink(model.FactItemUpsert{
-				FactMeta: model.FactMeta{SID: sid, TsMs: now},
+				FactMeta: model.FactMeta{SID: sid, TsMs: artTs},
 				Item: model.Item{
 					ItemID:      "art:" + art.ArtifactID,
 					Kind:        model.ItemKindArtifact,
 					Status:      model.ItemStatusCompleted,
 					Text:        art.Title,
 					Artifact:    &artCopy,
-					StartedAtMs: now,
-					UpdatedAtMs: now,
+					StartedAtMs: artTs,
+					UpdatedAtMs: artTs,
 				},
 			})
 		}
