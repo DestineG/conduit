@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"os"
@@ -17,11 +18,11 @@ import (
 )
 
 var (
-	apiErrorAttemptRe   = regexp.MustCompile(`(?i)API\s+error\s*\(\s*attempt\s+(\d+)\s*/\s*(\d+)\s*\)`)
-	userReqTagRe        = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
-	metaBlockRe         = regexp.MustCompile(`(?s)<ADDITIONAL_METADATA>(.*?)</ADDITIONAL_METADATA>`)
-	attachedLineRe      = regexp.MustCompile(`^-\s+(.+?)\s+\(([^)]+)\):\s+(.+)$`)
-	uploadedPathLineRe  = regexp.MustCompile(`^-\s+([A-Za-z]:[\\/].+|/.+)$`)
+	apiErrorAttemptRe  = regexp.MustCompile(`(?i)API\s+error\s*\(\s*attempt\s+(\d+)(?:\s*/\s*(\d+))?\s*\)`)
+	userReqTagRe       = regexp.MustCompile(`(?s)<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>`)
+	metaBlockRe        = regexp.MustCompile(`(?s)<ADDITIONAL_METADATA>(.*?)</ADDITIONAL_METADATA>`)
+	attachedLineRe     = regexp.MustCompile(`^-\s+(.+?)\s+\(([^)]+)\):\s+(.+)$`)
+	uploadedPathLineRe = regexp.MustCompile(`^-\s+([A-Za-z]:[\\/].+|/.+)$`)
 )
 
 // IsInternalArtifactSidecar returns true for vendor-internal metadata/resolved sidecars
@@ -43,18 +44,47 @@ func IsInternalArtifactSidecar(name string) bool {
 	return false
 }
 
-// ParseRetryAttempt checks if a system/error text represents a transient "API error (attempt n/m)".
+// ParseRetryAttempt checks if a system/error text represents a transient "API error (attempt n)" or "API error (attempt n/m)".
 func ParseRetryAttempt(text string) (attempt, maxAttempts int32, ok bool) {
 	m := apiErrorAttemptRe.FindStringSubmatch(text)
 	if len(m) != 3 {
 		return 0, 0, false
 	}
 	a, err1 := strconv.Atoi(m[1])
-	b, err2 := strconv.Atoi(m[2])
-	if err1 != nil || err2 != nil || a <= 0 || b <= 0 {
+	if err1 != nil || a <= 0 {
 		return 0, 0, false
 	}
+	var b int
+	if m[2] != "" {
+		var err2 error
+		b, err2 = strconv.Atoi(m[2])
+		if err2 != nil || b <= 0 {
+			return 0, 0, false
+		}
+	}
 	return int32(a), int32(b), true
+}
+
+func formatTranscriptRetryText(attempt, maxAttempts int32) string {
+	if maxAttempts > 0 {
+		return fmt.Sprintf("正在自动重试 (%d/%d)...", attempt, maxAttempts)
+	}
+	return fmt.Sprintf("正在自动重试（第 %d 次）...", attempt)
+}
+
+func isTranscriptAgentOutputKind(k model.ItemKind) bool {
+	switch k {
+	case model.ItemKindMarkdown,
+		model.ItemKindThinking,
+		model.ItemKindToolCall,
+		model.ItemKindFileDiff,
+		model.ItemKindTerminalOutput,
+		model.ItemKindArtifact,
+		model.ItemKindSubagentSpawn:
+		return true
+	default:
+		return false
+	}
 }
 
 func isInternalSystemWakeup(raw string) bool {
@@ -211,6 +241,142 @@ func extractDesktopMediaAttachments(raw map[string]any, rawContent string) []mod
 // TranscriptPath returns the compact transcript.jsonl path for an Antigravity conversation.
 func TranscriptPath(brainDir, convID string) string {
 	return filepath.Join(brainDir, convID, ".system_generated", "logs", "transcript.jsonl")
+}
+
+// FullTranscriptPath returns the sibling transcript_full.jsonl path for a compact transcript.jsonl path.
+func FullTranscriptPath(compactPath string) string {
+	return filepath.Join(filepath.Dir(compactPath), "transcript_full.jsonl")
+}
+
+const fullTranscriptTailWindowBytes int64 = 512 * 1024
+
+type compactTruncProbe struct {
+	Type            string          `json:"type"`
+	StepIndex       *int64          `json:"step_index"`
+	TruncatedFields json.RawMessage `json:"truncated_fields"`
+}
+
+type stepIndexProbe struct {
+	StepIndex *int64 `json:"step_index"`
+}
+
+func isHydratableTruncatedField(field string) bool {
+	f := strings.ToLower(strings.TrimSpace(field))
+	if f == "" {
+		return false
+	}
+	// Handle both top-level names ("content", "thinking") and dotted paths ("plannerResponse.response").
+	if dot := strings.LastIndex(f, "."); dot >= 0 {
+		f = f[dot+1:]
+	}
+	switch f {
+	case "content", "response", "text", "thinking", "thought", "modifiedresponse":
+		return true
+	default:
+		return false
+	}
+}
+
+func truncatedFieldsHitText(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return false
+	}
+	var arr []string
+	if json.Unmarshal(raw, &arr) == nil {
+		for _, f := range arr {
+			if isHydratableTruncatedField(f) {
+				return true
+			}
+		}
+		return false
+	}
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) == nil {
+		for k := range obj {
+			if isHydratableTruncatedField(k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// needsFullHydration returns (stepIndex, true) iff the compact JSONL line is a PLANNER_RESPONSE or USER_INPUT
+// carrying a step_index whose user-visible text/thinking content was truncated in transcript.jsonl.
+func needsFullHydration(line string) (int64, bool) {
+	if !strings.Contains(line, `"step_index"`) {
+		return 0, false
+	}
+	var probe compactTruncProbe
+	if json.Unmarshal([]byte(line), &probe) != nil || probe.StepIndex == nil {
+		return 0, false
+	}
+	typ := strings.ToUpper(strings.TrimSpace(probe.Type))
+	if typ != "PLANNER_RESPONSE" && typ != "USER_INPUT" {
+		return 0, false
+	}
+	if truncatedFieldsHitText(probe.TruncatedFields) || strings.Contains(line, "<truncated ") {
+		return *probe.StepIndex, true
+	}
+	return 0, false
+}
+
+// lookupFullTranscriptLines resolves only the requested step_index entries from transcript_full.jsonl.
+// When preferTail is true, it scans the last 512KB tail window first (reverse order) and falls back
+// to a single early-stopping streaming scan only for any steps not found in the tail window.
+func lookupFullTranscriptLines(fullPath string, wanted map[int64]bool, preferTail bool) map[int64]string {
+	if len(wanted) == 0 {
+		return nil
+	}
+	found := make(map[int64]string, len(wanted))
+	if preferTail {
+		if tailLines, err := readTranscriptTailLines(fullPath, fullTranscriptTailWindowBytes); err == nil {
+			for i := len(tailLines) - 1; i >= 0; i-- {
+				var p stepIndexProbe
+				if json.Unmarshal(tailLines[i], &p) == nil && p.StepIndex != nil {
+					si := *p.StepIndex
+					if wanted[si] {
+						if _, exists := found[si]; !exists {
+							found[si] = string(tailLines[i])
+							if len(found) == len(wanted) {
+								return found
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return found
+	}
+	defer f.Close()
+	reader := bufio.NewReaderSize(f, 128*1024)
+	for {
+		b, rErr := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(b)
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			var p stepIndexProbe
+			if json.Unmarshal(trimmed, &p) == nil && p.StepIndex != nil {
+				si := *p.StepIndex
+				if wanted[si] {
+					if _, exists := found[si]; !exists {
+						found[si] = string(trimmed)
+						if len(found) == len(wanted) {
+							return found
+						}
+					}
+				}
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	return found
 }
 
 // ParsedTranscriptLine holds items and facts extracted from a single Antigravity transcript.jsonl line.
@@ -516,6 +682,8 @@ func readTranscriptTailLines(path string, maxTailBytes int64) ([][]byte, error) 
 }
 
 // TailTranscriptFromOffset reads newly appended lines starting at byte offset using ReadBytes (unlimited line size).
+// Truncated PLANNER_RESPONSE/USER_INPUT lines are hydrated on demand from sibling transcript_full.jsonl
+// while preserving compact lineNum for stable ItemIDs.
 func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64) (parsed []ParsedTranscriptLine, newOffset int64) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -529,6 +697,15 @@ func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64)
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
 		return nil, offset
 	}
+	type rawTailLine struct {
+		lineNum   int
+		trimmed   string
+		stepIdx   int64
+		needsFull bool
+	}
+	var batch []rawTailLine
+	var wantedSteps map[int64]bool
+
 	reader := bufio.NewReaderSize(f, 128*1024)
 	cur := offset
 	lineNum := int(offset / 64)
@@ -539,14 +716,41 @@ func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64)
 			lineNum++
 			trimmed := strings.TrimSpace(string(line))
 			if trimmed != "" {
-				p := ParseTranscriptLine(sid, accountID, convID, lineNum, trimmed)
-				if len(p.Items) > 0 || p.RetryFact != nil || p.UsageFact != nil || p.ContextFact != nil {
-					parsed = append(parsed, p)
+				si, need := needsFullHydration(trimmed)
+				if need {
+					if wantedSteps == nil {
+						wantedSteps = make(map[int64]bool)
+					}
+					wantedSteps[si] = true
 				}
+				batch = append(batch, rawTailLine{
+					lineNum:   lineNum,
+					trimmed:   trimmed,
+					stepIdx:   si,
+					needsFull: need,
+				})
 			}
 		}
 		if rErr != nil {
 			break
+		}
+	}
+
+	var fullLines map[int64]string
+	if len(wantedSteps) > 0 {
+		fullLines = lookupFullTranscriptLines(FullTranscriptPath(path), wantedSteps, true)
+	}
+
+	for _, entry := range batch {
+		src := entry.trimmed
+		if entry.needsFull {
+			if fl, ok := fullLines[entry.stepIdx]; ok && fl != "" {
+				src = fl
+			}
+		}
+		p := ParseTranscriptLine(sid, accountID, convID, entry.lineNum, src)
+		if len(p.Items) > 0 || p.RetryFact != nil || p.UsageFact != nil || p.ContextFact != nil {
+			parsed = append(parsed, p)
 		}
 	}
 	return parsed, cur
@@ -554,6 +758,8 @@ func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64)
 
 // ReadTranscriptPage reads a reverse-paginated slice of Items from transcript.jsonl
 // using bufio.Reader.ReadBytes (safe for >4 MiB tool output lines; #400 #3).
+// Only truncated PLANNER_RESPONSE/USER_INPUT items falling inside the requested page are
+// hydrated on demand from sibling transcript_full.jsonl, preserving compact ItemIDs.
 func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items []model.Item, hasMore bool, nextCursor string) {
 	if limit <= 0 {
 		limit = 40
@@ -565,8 +771,34 @@ func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items
 	}
 	defer f.Close()
 
+	type itemHydrateMeta struct {
+		lineNum int
+		stepIdx int64
+	}
 	sid := CanonicalSessionID(convID)
 	var all []model.Item
+	var pendingRetry *model.Item
+	hydrateByItemIdx := make(map[int]itemHydrateMeta)
+
+	flushPendingRetry := func(recovered bool) {
+		if pendingRetry == nil {
+			return
+		}
+		ri := *pendingRetry.RetryInfo
+		ri.IsRetrying = false
+		if recovered {
+			ri.RecoveredAttempts = ri.RetryingAttempt
+			pendingRetry.Status = model.ItemStatusCompleted
+			pendingRetry.Text = fmt.Sprintf("已自动重试恢复（%d 次）", ri.RetryingAttempt)
+		} else {
+			pendingRetry.Status = model.ItemStatusFailed
+			pendingRetry.Text = fmt.Sprintf("自动重试失败（共 %d 次）", ri.RetryingAttempt)
+		}
+		pendingRetry.RetryInfo = &ri
+		all = append(all, *pendingRetry)
+		pendingRetry = nil
+	}
+
 	reader := bufio.NewReaderSize(f, 128*1024)
 	idx := 0
 	for {
@@ -575,11 +807,56 @@ func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items
 		if trimmed != "" {
 			idx++
 			p := ParseTranscriptLine(sid, "antigravity/default", convID, idx, trimmed)
-			all = append(all, p.Items...)
+			if p.RetryFact != nil {
+				ri := &model.StepRetryInfo{
+					RetryingAttempt: p.RetryFact.Attempt,
+					MaxAttempts:     p.RetryFact.MaxAttempts,
+					LastError:       p.RetryFact.ErrorMessage,
+					IsRetrying:      true,
+				}
+				txt := formatTranscriptRetryText(p.RetryFact.Attempt, p.RetryFact.MaxAttempts)
+				if pendingRetry != nil {
+					pendingRetry.RetryInfo = ri
+					pendingRetry.Text = txt
+					pendingRetry.UpdatedAtMs = p.RetryFact.TsMs
+				} else {
+					pendingRetry = &model.Item{
+						ItemID:      p.RetryFact.ItemID,
+						Kind:        model.ItemKindRetryNotice,
+						Status:      model.ItemStatusInProgress,
+						Text:        txt,
+						RetryInfo:   ri,
+						StartedAtMs: p.RetryFact.TsMs,
+						UpdatedAtMs: p.RetryFact.TsMs,
+					}
+				}
+			}
+			if len(p.Items) > 0 {
+				si, need := needsFullHydration(trimmed)
+				for _, it := range p.Items {
+					if pendingRetry != nil {
+						if isTranscriptAgentOutputKind(it.Kind) {
+							flushPendingRetry(true)
+						} else if it.Kind == model.ItemKindUserMessage ||
+							(it.Kind == model.ItemKindSystemNotice && it.Status == model.ItemStatusFailed) {
+							flushPendingRetry(false)
+						}
+					}
+					itemIdx := len(all)
+					all = append(all, it)
+					if need {
+						hydrateByItemIdx[itemIdx] = itemHydrateMeta{lineNum: idx, stepIdx: si}
+					}
+				}
+			}
 		}
 		if rErr != nil {
 			break
 		}
+	}
+	if pendingRetry != nil {
+		all = append(all, *pendingRetry)
+		pendingRetry = nil
 	}
 
 	end := len(all)
@@ -593,6 +870,44 @@ func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items
 		start = 0
 	}
 	items = append(items, all[start:end]...)
+
+	// Hydrate ONLY truncated entries that landed in the sliced page [start:end].
+	var wantedSteps map[int64]bool
+	var pageMetas []itemHydrateMeta
+	seenLine := make(map[int]bool)
+	for i := start; i < end; i++ {
+		if meta, ok := hydrateByItemIdx[i]; ok {
+			if wantedSteps == nil {
+				wantedSteps = make(map[int64]bool)
+			}
+			wantedSteps[meta.stepIdx] = true
+			if !seenLine[meta.lineNum] {
+				seenLine[meta.lineNum] = true
+				pageMetas = append(pageMetas, meta)
+			}
+		}
+	}
+	if len(wantedSteps) > 0 {
+		preferTail := beforeCursor == ""
+		fullLines := lookupFullTranscriptLines(FullTranscriptPath(path), wantedSteps, preferTail)
+		if len(fullLines) > 0 {
+			replacements := make(map[string]model.Item, len(pageMetas)*2)
+			for _, meta := range pageMetas {
+				if fl, ok := fullLines[meta.stepIdx]; ok && fl != "" {
+					hp := ParseTranscriptLine(sid, "antigravity/default", convID, meta.lineNum, fl)
+					for _, hit := range hp.Items {
+						replacements[hit.ItemID] = hit
+					}
+				}
+			}
+			for i := range items {
+				if rep, ok := replacements[items[i].ItemID]; ok {
+					items[i] = rep
+				}
+			}
+		}
+	}
+
 	if start > 0 {
 		hasMore = true
 		nextCursor = strconv.Itoa(start)

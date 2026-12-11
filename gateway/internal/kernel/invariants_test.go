@@ -244,9 +244,13 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 				tc.setup(act.state)
 				var r ReduceResult
 				updatePhase(act.state, clk.NowMs(), &r)
+				row := BuildSessionRow(act.state)
 				mask := ComputeActionMask(act.state)
 				blockReason := ComputeActionBlockReason(act.state)
 				act.mu.Unlock()
+				if row.Section == model.DirectorySectionUnspecified || row.SortKey == "" {
+					t.Fatalf("BuildSessionRow must always populate authoritative Section & SortKey, got section=%v sortKey=%q", row.Section, row.SortKey)
+				}
 				// Block reason invariant: non-empty iff DISPATCH_NOW==0 && STEER==0 && INTERRUPT_AND_SEND==0
 				anyPrimary := mask&(uint32(model.ActionDispatchNow)|uint32(model.ActionSteer)|uint32(model.ActionInterruptAndSend)) != 0
 				if anyPrimary && blockReason != "" {
@@ -795,5 +799,80 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 	rt.failCancel.Store(false)
 	if raceErr != nil || raceRes == nil || len(raceRes.Queue.Items) != 1 {
 		t.Fatalf("P1-GW4-2 VIOLATION: cancelTurnSync must succeed and preserve item when old turn already ended, got res=%+v err=%v", raceRes, raceErr)
+	}
+}
+
+func TestV315SessionRowAuthoritativeOnAllRPCsAndNoWriteAmplification(t *testing.T) {
+	caps := model.Capabilities{
+		SendMessage:         true,
+		Steer:               true,
+		Interrupt:           model.InterruptCapabilityGracefulRPC,
+		TurnLifecycleEvents: true,
+		AccountSwitchMode:   model.AccountSwitchModeRebind,
+	}
+	k, _, clk, _ := newInvariantKernel(t, caps)
+	ctx := context.Background()
+
+	// 1. Discover session with zero CreatedAtMs/UpdatedAtMs (kernel fills now for !exists)
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta:     model.FactMeta{SID: "inv:s_row", TsMs: clk.NowMs()},
+		AgentID:      "inv",
+		AccountID:    "inv/acc1",
+		NativeID:     "s_row",
+		Title:        "Row Test",
+		Kind:         model.SessionKindUser,
+		Capabilities: &caps,
+	})
+	// Wait for initial coalesced flush
+	time.Sleep(30 * time.Millisecond)
+	revAfterInit := k.proj.CurrentRev()
+
+	// 2. Repeated identical discovery (with 0 timestamps) MUST NOT bump projection_log rev!
+	for i := 0; i < 3; i++ {
+		clk.Advance(2 * time.Second)
+		k.IngestFact(model.FactSessionDiscovered{
+			FactMeta:     model.FactMeta{SID: "inv:s_row", TsMs: clk.NowMs()},
+			AgentID:      "inv",
+			AccountID:    "inv/acc1",
+			NativeID:     "s_row",
+			Title:        "Row Test",
+			Kind:         model.SessionKindUser,
+			Capabilities: &caps,
+		})
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := k.proj.CurrentRev(); got != revAfterInit {
+		t.Fatalf("repeated identical FactSessionDiscovered bumped projection rev from %d to %d", revAfterInit, got)
+	}
+
+	// 3. AttachSession -> Detail.Row & Snapshot.Detail.Row must have authoritative Section & SortKey
+	attachRes, err := k.AttachSession("sub_v315", "inv:s_row", 0, true, 20)
+	if err != nil {
+		t.Fatalf("AttachSession: %v", err)
+	}
+	if attachRes.Detail.Row.Section == model.DirectorySectionUnspecified || attachRes.Detail.Row.SortKey == "" {
+		t.Fatalf("AttachSession Detail.Row missing Section/SortKey: %+v", attachRes.Detail.Row)
+	}
+	if attachRes.Snapshot == nil || attachRes.Snapshot.Detail.Row.Section == model.DirectorySectionUnspecified || attachRes.Snapshot.Detail.Row.SortKey == "" {
+		t.Fatalf("AttachSession Snapshot.Detail.Row missing Section/SortKey: %+v", attachRes.Snapshot)
+	}
+
+	// 4. AnnotateSession -> returned SessionRow must have authoritative Section (Pinned!) & SortKey
+	pinned := true
+	annRow, _, err := k.AnnotateSession("inv:s_row", nil, &pinned, nil, nil)
+	if err != nil {
+		t.Fatalf("AnnotateSession: %v", err)
+	}
+	if annRow.Section != model.DirectorySectionPinned || annRow.SortKey == "" {
+		t.Fatalf("AnnotateSession row expected Section=Pinned & non-empty SortKey, got %+v", annRow)
+	}
+
+	// 5. SwitchSessionAccount -> Detail.Row must have authoritative Section & SortKey
+	swRes, err := k.SwitchSessionAccount(ctx, "inv:s_row", "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false)
+	if err != nil {
+		t.Fatalf("SwitchSessionAccount: %v", err)
+	}
+	if swRes.Detail.Row.Section == model.DirectorySectionUnspecified || swRes.Detail.Row.SortKey == "" {
+		t.Fatalf("SwitchSessionAccount Detail.Row missing Section/SortKey: %+v", swRes.Detail.Row)
 	}
 }

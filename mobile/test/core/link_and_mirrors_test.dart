@@ -585,4 +585,51 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
+
+  test('DirectoryMirror.upsertSessionRow preserves section/visibility/sortKey when receiving UNSPECIFIED and ignores unknown UNSPECIFIED rows', () {
+    final dir = DirectoryMirror();
+    dir.applySnapshot(
+      DirectorySnapshot(
+        hostEpoch: 'e1',
+        rev: Int64(1),
+        sessions: [
+          SessionRow(
+            sessionId: 's_blog',
+            title: 'Blog',
+            phase: SessionPhase.SESSION_PHASE_RUNNING,
+            section: DirectorySection.DIRECTORY_SECTION_ATTENTION,
+            visibleInMain: true,
+            sortKey: '001',
+          ),
+        ],
+      ),
+    );
+
+    // Incoming bare row from old gateway with UNSPECIFIED section -> preserves ATTENTION/visibleInMain/sortKey!
+    dir.upsertSessionRow(
+      SessionRow(
+        sessionId: 's_blog',
+        title: 'Blog Updated',
+        phase: SessionPhase.SESSION_PHASE_RUNNING,
+        section: DirectorySection.DIRECTORY_SECTION_UNSPECIFIED,
+        visibleInMain: false,
+        sortKey: '',
+      ),
+    );
+    expect(dir.attentionSessions.length, equals(1));
+    expect(dir.attentionSessions.first.title, equals('Blog Updated'));
+    expect(dir.attentionSessions.first.visibleInMain, isTrue);
+    expect(dir.attentionSessions.first.sortKey, equals('001'));
+
+    // Unknown new row with UNSPECIFIED section -> ignored until authoritative HostDeltaDirectory
+    dir.upsertSessionRow(
+      SessionRow(
+        sessionId: 's_unknown',
+        title: 'Ghost',
+        section: DirectorySection.DIRECTORY_SECTION_UNSPECIFIED,
+      ),
+    );
+    expect(dir.sessionById('s_unknown'), isNull);
+    dir.dispose();
+  });
 }

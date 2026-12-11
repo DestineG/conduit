@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fixnum/fixnum.dart';
 import 'package:uuid/uuid.dart';
 
@@ -61,6 +63,7 @@ class CommandIntents {
     required String sessionId,
     required String text,
     required List<AttachmentRef> attachments,
+    Map<String, File> localPreviewFiles = const {},
     SubmitInputMode mode = SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
     Int64? baseDraftRev,
     bool clearDraft = true,
@@ -77,6 +80,7 @@ class CommandIntents {
         mode: mode,
         createdAtMs: DateTime.now().millisecondsSinceEpoch,
         attachments: attachments,
+        localPreviewFiles: localPreviewFiles,
       ),
     );
     try {

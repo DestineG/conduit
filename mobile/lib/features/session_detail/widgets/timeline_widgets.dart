@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -180,6 +183,7 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
     var thinking = 0;
     var tools = 0;
     var terminal = 0;
+    var retries = 0;
     for (final it in widget.items) {
       switch (it.kind) {
         case ItemKind.ITEM_KIND_THINKING:
@@ -188,6 +192,8 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
           tools++;
         case ItemKind.ITEM_KIND_TERMINAL_OUTPUT:
           terminal++;
+        case ItemKind.ITEM_KIND_RETRY_NOTICE:
+          retries++;
         default:
           break;
       }
@@ -196,6 +202,7 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
     if (thinking > 0) parts.add('思考 $thinking');
     if (tools > 0) parts.add('工具 $tools');
     if (terminal > 0) parts.add('终端 $terminal');
+    if (retries > 0) parts.add('重试 $retries');
     return parts.join(' · ');
   }
 
@@ -428,95 +435,21 @@ class _UserMessageBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bodyText = item.text;
-    final imageAttachments =
-        item.attachments.where((a) => a.isImage).toList();
-    final fileAttachments =
-        item.attachments.where((a) => !a.isImage).toList();
     final isFailed = item.status == ItemStatus.ITEM_STATUS_FAILED;
 
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Container(
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.85,
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: isFailed
-              ? ConduitColors.rose.withValues(alpha: 0.14)
-              : ConduitColors.accent.withValues(alpha: 0.18),
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(14),
-            topRight: Radius.circular(14),
-            bottomLeft: Radius.circular(14),
-            bottomRight: Radius.circular(4),
-          ),
-          border: Border.all(
-            color: isFailed
-                ? ConduitColors.rose.withValues(alpha: 0.55)
-                : ConduitColors.accent.withValues(alpha: 0.4),
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (imageAttachments.isNotEmpty)
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (var i = 0; i < imageAttachments.length; i++)
-                    _UserImageThumbCard(
-                      key: Key('user_msg_image_$i'),
-                      attachment: imageAttachments[i],
-                      isSingle: imageAttachments.length == 1,
-                      onFetchThumbnail: onFetchThumbnail,
-                      onTap: () {
-                        final att = imageAttachments[i];
-                        if (onPreviewImageGallery != null) {
-                          onPreviewImageGallery!(imageAttachments, i);
-                        } else if (onPreviewImagePath != null) {
-                          onPreviewImagePath!(att.filePath);
-                        } else if (onOpenFileLink != null) {
-                          onOpenFileLink!(att.filePath);
-                        }
-                      },
-                    ),
-                ],
-              ),
-            if (fileAttachments.isNotEmpty) ...[
-              if (imageAttachments.isNotEmpty) const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (var i = 0; i < fileAttachments.length; i++)
-                    _UserAttachmentChip(
-                      key: Key('user_msg_attachment_$i'),
-                      attachment: fileAttachments[i],
-                      onTap: () {
-                        final att = fileAttachments[i];
-                        if (onOpenFileLink != null) {
-                          onOpenFileLink!(att.filePath);
-                        }
-                      },
-                    ),
-                ],
-              ),
-            ],
-            if (bodyText.isNotEmpty) ...[
-              if (imageAttachments.isNotEmpty || fileAttachments.isNotEmpty)
-                const SizedBox(height: 8),
-              SelectionArea(
-                child: Text.rich(
-                  TextSpan(children: _buildSpans(bodyText)),
-                ),
-              ),
-            ],
-            if (isFailed) ...[
-              const SizedBox(height: 6),
-              const Row(
+    return _UserMessageContentStack(
+      bodyText: bodyText,
+      textSpans: bodyText.trim().isNotEmpty ? _buildSpans(bodyText) : const [],
+      attachments: item.attachments,
+      isFailed: isFailed,
+      onOpenFileLink: onOpenFileLink,
+      onPreviewImagePath: onPreviewImagePath,
+      onPreviewImageGallery: onPreviewImageGallery,
+      onFetchThumbnail: onFetchThumbnail,
+      footer: isFailed
+          ? const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Row(
                 key: Key('user_msg_failed_badge'),
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -536,7 +469,254 @@ class _UserMessageBlock extends StatelessWidget {
                   ),
                 ],
               ),
+            )
+          : null,
+    );
+  }
+}
+
+/// Shared right-aligned 3-layer separated stack used by both committed
+/// `_UserMessageBlock` and in-flight/failed `GhostSubmitBubble` (zero layout jump):
+/// 1. Bare image grid/card (no blue container wrapper)
+/// 2. Independent dark file attachment cards
+/// 3. Pure text bubble (omitted completely when text is empty)
+class _UserMessageContentStack extends StatelessWidget {
+  const _UserMessageContentStack({
+    required this.bodyText,
+    required this.textSpans,
+    required this.attachments,
+    required this.isFailed,
+    this.localPreviewFiles = const {},
+    this.onOpenFileLink,
+    this.onPreviewImagePath,
+    this.onPreviewImageGallery,
+    this.onFetchThumbnail,
+    this.footer,
+    this.contentOpacity = 1.0,
+  });
+
+  final String bodyText;
+  final List<InlineSpan> textSpans;
+  final List<AttachmentRef> attachments;
+  final bool isFailed;
+  final Map<String, File> localPreviewFiles;
+  final FileLinkTapCallback? onOpenFileLink;
+  final ImagePreviewCallback? onPreviewImagePath;
+  final ImageGalleryCallback? onPreviewImageGallery;
+  final ThumbnailFetchCallback? onFetchThumbnail;
+  final Widget? footer;
+  final double contentOpacity;
+
+  File? _resolveLocalFile(AttachmentRef att) {
+    if (localPreviewFiles.isEmpty) return null;
+    if (att.blobId.isNotEmpty && localPreviewFiles.containsKey(att.blobId)) {
+      return localPreviewFiles[att.blobId];
+    }
+    if (att.filePath.isNotEmpty &&
+        localPreviewFiles.containsKey(att.filePath)) {
+      return localPreviewFiles[att.filePath];
+    }
+    if (att.filename.isNotEmpty &&
+        localPreviewFiles.containsKey(att.filename)) {
+      return localPreviewFiles[att.filename];
+    }
+    return null;
+  }
+
+  Widget _buildImageGroup(
+    BuildContext context,
+    List<AttachmentRef> images,
+    bool highlightErrorBorder,
+  ) {
+    final screenW = MediaQuery.of(context).size.width;
+    final mediaMaxW = math.min(screenW * 0.78, 296.0);
+    final borderColor = highlightErrorBorder
+        ? ConduitColors.rose.withValues(alpha: 0.75)
+        : ConduitColors.borderStrong;
+
+    void openGalleryAt(int idx) {
+      final att = images[idx];
+      if (onPreviewImageGallery != null) {
+        onPreviewImageGallery!(images, idx);
+      } else if (onPreviewImagePath != null) {
+        onPreviewImagePath!(att.filePath);
+      } else if (onOpenFileLink != null) {
+        onOpenFileLink!(att.filePath);
+      }
+    }
+
+    if (images.length == 1) {
+      return _UserImageThumbCard(
+        key: const Key('user_msg_image_0'),
+        attachment: images.first,
+        localFile: _resolveLocalFile(images.first),
+        isSingle: true,
+        radius: 14,
+        borderColor: borderColor,
+        cacheWidth: 640,
+        onFetchThumbnail: onFetchThumbnail,
+        onTap: () => openGalleryAt(0),
+      );
+    }
+
+    if (images.length == 2) {
+      final tileW = math.min((mediaMaxW - 6.0) / 2.0, 136.0);
+      final tileH = tileW * 1.25;
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < 2; i++) ...[
+            if (i > 0) const SizedBox(width: 6),
+            _UserImageThumbCard(
+              key: Key('user_msg_image_$i'),
+              attachment: images[i],
+              localFile: _resolveLocalFile(images[i]),
+              isSingle: false,
+              fixedWidth: tileW,
+              fixedHeight: tileH,
+              radius: 12,
+              borderColor: borderColor,
+              cacheWidth: 360,
+              onFetchThumbnail: onFetchThumbnail,
+              onTap: () => openGalleryAt(i),
+            ),
+          ],
+        ],
+      );
+    }
+
+    final isThreeOnly = images.length == 3;
+    final visibleCount = math.min(images.length, 9);
+    final overflowCount = images.length - visibleCount;
+    final tileW = math.min((mediaMaxW - 8.0) / 3.0, 96.0);
+    final tileH = isThreeOnly ? tileW * 1.25 : tileW;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: tileW * 3 + 8.0),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (var i = 0; i < visibleCount; i++)
+            _UserImageThumbCard(
+              key: Key('user_msg_image_$i'),
+              attachment: images[i],
+              localFile: _resolveLocalFile(images[i]),
+              isSingle: false,
+              fixedWidth: tileW,
+              fixedHeight: tileH,
+              radius: 10,
+              borderColor: borderColor,
+              cacheWidth: 300,
+              overflowBadge:
+                  (i == visibleCount - 1 && overflowCount > 0)
+                      ? '+$overflowCount'
+                      : null,
+              onFetchThumbnail: onFetchThumbnail,
+              onTap: () => openGalleryAt(i),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screenW = MediaQuery.of(context).size.width;
+    final maxStackW = math.min(screenW * 0.85, 340.0);
+    final imageAttachments = attachments.where((a) => a.isImage).toList();
+    final fileAttachments = attachments.where((a) => !a.isImage).toList();
+    final hasText = bodyText.trim().isNotEmpty;
+    final hasMedia = imageAttachments.isNotEmpty || fileAttachments.isNotEmpty;
+    final highlightMediaError = isFailed && !hasText;
+
+    Widget content = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        if (imageAttachments.isNotEmpty)
+          _buildImageGroup(context, imageAttachments, highlightMediaError),
+        if (fileAttachments.isNotEmpty) ...[
+          if (imageAttachments.isNotEmpty) const SizedBox(height: 6),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (var i = 0; i < fileAttachments.length; i++)
+                _UserAttachmentChip(
+                  key: Key('user_msg_attachment_$i'),
+                  attachment: fileAttachments[i],
+                  errorBorder: highlightMediaError,
+                  onTap: () {
+                    final att = fileAttachments[i];
+                    if (onOpenFileLink != null) {
+                      onOpenFileLink!(att.filePath);
+                    }
+                  },
+                ),
             ],
+          ),
+        ],
+        if (hasText) ...[
+          if (hasMedia) const SizedBox(height: 6),
+          Container(
+            key: const Key('user_msg_text_bubble'),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: isFailed
+                  ? ConduitColors.rose.withValues(alpha: 0.14)
+                  : ConduitColors.accent.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(16),
+                topRight: Radius.circular(hasMedia ? 8 : 16),
+                bottomLeft: const Radius.circular(16),
+                bottomRight: const Radius.circular(4),
+              ),
+              border: Border.all(
+                color: isFailed
+                    ? ConduitColors.rose.withValues(alpha: 0.55)
+                    : ConduitColors.accent.withValues(alpha: 0.4),
+              ),
+            ),
+            child: SelectionArea(
+              child: Text.rich(
+                TextSpan(
+                  children: textSpans.isNotEmpty
+                      ? textSpans
+                      : [
+                          TextSpan(
+                            text: bodyText,
+                            style: const TextStyle(
+                              color: ConduitColors.textPrimary,
+                              fontSize: 14.5,
+                              height: 1.45,
+                            ),
+                          ),
+                        ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+
+    if (contentOpacity < 1.0) {
+      content = Opacity(opacity: contentOpacity, child: content);
+    }
+
+    return Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxStackW),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            content,
+            ?footer,
           ],
         ),
       ),
@@ -550,12 +730,26 @@ class _UserImageThumbCard extends StatefulWidget {
     required this.attachment,
     required this.isSingle,
     required this.onTap,
+    this.localFile,
+    this.fixedWidth,
+    this.fixedHeight,
+    this.radius = 12,
+    this.borderColor = ConduitColors.borderStrong,
+    this.cacheWidth = 360,
+    this.overflowBadge,
     this.onFetchThumbnail,
   });
 
   final AttachmentRef attachment;
   final bool isSingle;
   final VoidCallback onTap;
+  final File? localFile;
+  final double? fixedWidth;
+  final double? fixedHeight;
+  final double radius;
+  final Color borderColor;
+  final int cacheWidth;
+  final String? overflowBadge;
   final ThumbnailFetchCallback? onFetchThumbnail;
 
   @override
@@ -577,6 +771,7 @@ class _UserImageThumbCardState extends State<_UserImageThumbCard> {
   void didUpdateWidget(covariant _UserImageThumbCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.attachment.filePath != widget.attachment.filePath ||
+        oldWidget.localFile?.path != widget.localFile?.path ||
         (oldWidget.onFetchThumbnail == null &&
             widget.onFetchThumbnail != null)) {
       _bytes = null;
@@ -585,6 +780,10 @@ class _UserImageThumbCardState extends State<_UserImageThumbCard> {
   }
 
   void _kickoff() {
+    if (widget.localFile != null) {
+      _loading = false;
+      return;
+    }
     final fetch = widget.onFetchThumbnail;
     if (fetch == null || widget.attachment.filePath.isEmpty) {
       _loading = false;
@@ -607,8 +806,73 @@ class _UserImageThumbCardState extends State<_UserImageThumbCard> {
     });
   }
 
+  Widget _wrapImageWidget(Widget imgWidget) {
+    final constraints = widget.isSingle
+        ? const BoxConstraints(
+            minWidth: 120,
+            minHeight: 96,
+            maxWidth: 220,
+            maxHeight: 260,
+          )
+        : BoxConstraints.tightFor(
+            width: widget.fixedWidth ?? 96,
+            height: widget.fixedHeight ?? 96,
+          );
+    return InkWell(
+      borderRadius: BorderRadius.circular(widget.radius),
+      onTap: widget.onTap,
+      child: Container(
+        constraints: constraints,
+        decoration: BoxDecoration(
+          color: Colors.black,
+          borderRadius: BorderRadius.circular(widget.radius),
+          border: Border.all(color: widget.borderColor, width: 1),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(widget.radius - 1),
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              imgWidget,
+              if (widget.overflowBadge != null)
+                Positioned.fill(
+                  child: Container(
+                    color: Colors.black.withValues(alpha: 0.58),
+                    child: Center(
+                      child: Text(
+                        widget.overflowBadge!,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.localFile != null) {
+      return _wrapImageWidget(
+        Image.file(
+          widget.localFile!,
+          cacheWidth: widget.cacheWidth,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _UserAttachmentChip(
+            attachment: widget.attachment,
+            onTap: widget.onTap,
+          ),
+        ),
+      );
+    }
+
     if (widget.onFetchThumbnail == null) {
       return _UserAttachmentChip(
         attachment: widget.attachment,
@@ -616,52 +880,33 @@ class _UserImageThumbCardState extends State<_UserImageThumbCard> {
       );
     }
 
-    final boxSize = widget.isSingle ? 156.0 : 84.0;
     if (_bytes != null) {
-      return InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: widget.onTap,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            constraints: widget.isSingle
-                ? const BoxConstraints(
-                    minWidth: 100,
-                    minHeight: 80,
-                    maxWidth: 180,
-                    maxHeight: 180,
-                  )
-                : const BoxConstraints.tightFor(width: 84, height: 84),
-            decoration: BoxDecoration(
-              color: Colors.black,
-              border: Border.all(color: ConduitColors.borderStrong),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Image.memory(
-              _bytes!,
-              cacheWidth: 360,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => _UserAttachmentChip(
-                attachment: widget.attachment,
-                onTap: widget.onTap,
-              ),
-            ),
+      return _wrapImageWidget(
+        Image.memory(
+          _bytes!,
+          cacheWidth: widget.cacheWidth,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _UserAttachmentChip(
+            attachment: widget.attachment,
+            onTap: widget.onTap,
           ),
         ),
       );
     }
 
     if (_loading) {
+      final w = widget.isSingle ? 156.0 : (widget.fixedWidth ?? 96.0);
+      final h = widget.isSingle ? 196.0 : (widget.fixedHeight ?? 96.0);
       return InkWell(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(widget.radius),
         onTap: widget.onTap,
         child: Container(
-          width: boxSize,
-          height: widget.isSingle ? 116.0 : 84.0,
+          width: w,
+          height: h,
           decoration: BoxDecoration(
-            color: ConduitColors.surface.withValues(alpha: 0.72),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: ConduitColors.borderStrong),
+            color: ConduitColors.surfaceElevated.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(widget.radius),
+            border: Border.all(color: widget.borderColor),
           ),
           child: const Center(
             child: SizedBox(
@@ -689,22 +934,28 @@ class _UserAttachmentChip extends StatelessWidget {
     super.key,
     required this.attachment,
     required this.onTap,
+    this.errorBorder = false,
   });
 
   final AttachmentRef attachment;
   final VoidCallback onTap;
+  final bool errorBorder;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         decoration: BoxDecoration(
-          color: ConduitColors.surface.withValues(alpha: 0.72),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: ConduitColors.borderStrong),
+          color: ConduitColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: errorBorder
+                ? ConduitColors.rose.withValues(alpha: 0.7)
+                : ConduitColors.borderStrong,
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -713,29 +964,29 @@ class _UserAttachmentChip extends StatelessWidget {
               attachment.isImage
                   ? Icons.image_outlined
                   : Icons.insert_drive_file_outlined,
-              size: 15,
+              size: 16,
               color: attachment.isImage
                   ? ConduitColors.emerald
                   : ConduitColors.cyan,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 7),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 180),
+              constraints: const BoxConstraints(maxWidth: 190),
               child: Text(
                 attachment.filename.isNotEmpty ? attachment.filename : '附件',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   color: ConduitColors.textPrimary,
                   fontWeight: FontWeight.w500,
                 ),
               ),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 5),
             const Icon(
-              Icons.open_in_new_rounded,
-              size: 12,
+              Icons.chevron_right_rounded,
+              size: 15,
               color: ConduitColors.textMuted,
             ),
           ],
@@ -1779,12 +2030,35 @@ class _RetryNoticeBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final info = item.hasRetryInfo() ? item.retryInfo : null;
     final isRetrying = info?.isRetrying == true;
-    final color = isRetrying ? ConduitColors.amber : ConduitColors.emerald;
-    final text = isRetrying
-        ? '重试中 ${info!.retryingAttempt}/${info.maxAttempts > 0 ? info.maxAttempts : "?"}'
-        : (info != null && info.recoveredAttempts > 0
-            ? '已自动重试恢复（${info.recoveredAttempts} 次）'
-            : (item.text.isNotEmpty ? item.text : '已自动重试恢复'));
+    final isFailed =
+        !isRetrying && item.status == ItemStatus.ITEM_STATUS_FAILED;
+    final color = isRetrying
+        ? ConduitColors.amber
+        : (isFailed ? ConduitColors.rose : ConduitColors.emerald);
+    final icon = isRetrying
+        ? Icons.sync_rounded
+        : (isFailed
+            ? Icons.error_outline_rounded
+            : Icons.check_circle_outline_rounded);
+
+    final String text;
+    if (isRetrying) {
+      final attempt = info!.retryingAttempt > 0 ? info.retryingAttempt : 1;
+      text = info.maxAttempts > 0
+          ? '重试中（$attempt/${info.maxAttempts}）...'
+          : '重试中（第 $attempt 次）...';
+    } else if (isFailed) {
+      final count = info != null && info.retryingAttempt > 0
+          ? info.retryingAttempt
+          : (info?.recoveredAttempts ?? 0);
+      text = count > 0
+          ? '自动重试失败（共 $count 次）'
+          : (item.text.isNotEmpty ? item.text : '自动重试失败');
+    } else {
+      text = info != null && info.recoveredAttempts > 0
+          ? '已自动重试恢复（${info.recoveredAttempts} 次）'
+          : (item.text.isNotEmpty ? item.text : '已自动重试恢复');
+    }
 
     return Container(
       key: Key('retry_notice_${item.itemId}'),
@@ -1796,11 +2070,7 @@ class _RetryNoticeBlock extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(
-            isRetrying ? Icons.sync_rounded : Icons.check_circle_outline_rounded,
-            size: 14,
-            color: color,
-          ),
+          Icon(icon, size: 14, color: color),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
@@ -1820,6 +2090,7 @@ class _RetryNoticeBlock extends StatelessWidget {
 
 /// Ghost bubble overlay rendered from L3 [IntentLedger] while a `SubmitInput`
 /// command is in-flight or failed (never mutating L2 mirrors optimistically).
+/// Shares `_UserMessageContentStack` with `_UserMessageBlock` for zero layout jump.
 class GhostSubmitBubble extends StatelessWidget {
   const GhostSubmitBubble({
     super.key,
@@ -1827,12 +2098,16 @@ class GhostSubmitBubble extends StatelessWidget {
     required this.onRetry,
     required this.onRestoreToDraft,
     this.onPreviewImageGallery,
+    this.onOpenFileLink,
+    this.onFetchThumbnail,
   });
 
   final PendingSubmitIntent intent;
   final VoidCallback onRetry;
   final VoidCallback onRestoreToDraft;
   final ImageGalleryCallback? onPreviewImageGallery;
+  final FileLinkTapCallback? onOpenFileLink;
+  final ThumbnailFetchCallback? onFetchThumbnail;
 
   @override
   Widget build(BuildContext context) {
@@ -1843,58 +2118,23 @@ class GhostSubmitBubble extends StatelessWidget {
             ? '入队中...'
             : '发送中...');
 
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Container(
-        key: Key('ghost_submit_${intent.cmdId}'),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.84,
-        ),
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-        decoration: BoxDecoration(
-          color: isFailed
-              ? ConduitColors.rose.withValues(alpha: 0.14)
-              : ConduitColors.accent.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: isFailed
-                ? ConduitColors.rose.withValues(alpha: 0.5)
-                : ConduitColors.accent.withValues(alpha: 0.4),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (intent.attachments.isNotEmpty) ...[
-              InkWell(
-                onTap: () {
-                  final imgs =
-                      intent.attachments.where((a) => a.isImage).toList();
-                  if (imgs.isNotEmpty && onPreviewImageGallery != null) {
-                    onPreviewImageGallery!(imgs, 0);
-                  }
-                },
-                child: Text(
-                  '📎 ${intent.attachments.length} 个附件',
-                  key: Key('ghost_attachments_${intent.cmdId}'),
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: ConduitColors.cyan,
-                  ),
-                ),
-              ),
-              if (intent.text.trim().isNotEmpty) const SizedBox(height: 8),
-            ],
-            if (intent.text.trim().isNotEmpty)
-              Text(
-                intent.text,
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: ConduitColors.textPrimary,
-                ),
-              ),
-            const SizedBox(height: 5),
-            Row(
+    return KeyedSubtree(
+      key: Key('ghost_submit_${intent.cmdId}'),
+      child: _UserMessageContentStack(
+        bodyText: intent.text,
+        textSpans: const [],
+        attachments: intent.attachments,
+        localPreviewFiles: intent.localPreviewFiles,
+        isFailed: isFailed,
+        contentOpacity: isFailed ? 1.0 : 0.72,
+        onPreviewImageGallery: onPreviewImageGallery,
+        onOpenFileLink: onOpenFileLink,
+        onFetchThumbnail: onFetchThumbnail,
+        footer: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: SizedBox(
+            height: 18,
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!isFailed)
@@ -1908,10 +2148,21 @@ class GhostSubmitBubble extends StatelessWidget {
                         color: ConduitColors.accent,
                       ),
                     ),
+                  )
+                else
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      size: 13,
+                      color: ConduitColors.rose,
+                    ),
                   ),
                 Flexible(
                   child: Text(
                     statusLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11,
                       color: isFailed
@@ -1948,7 +2199,7 @@ class GhostSubmitBubble extends StatelessWidget {
                 ],
               ],
             ),
-          ],
+          ),
         ),
       ),
     );

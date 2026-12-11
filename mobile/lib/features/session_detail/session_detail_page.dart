@@ -135,6 +135,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         sessionId: widget.sessionId,
         text: intent.text,
         attachments: intent.attachments,
+        localPreviewFiles: intent.localPreviewFiles,
         mode: intent.mode,
         clearDraft: false,
         cmdId: intent.cmdId,
@@ -148,7 +149,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   void _handleRestoreIntentToDraft(PendingSubmitIntent intent) {
     widget.scope.intents.dismiss(intent.cmdId);
-    if (intent.text.trim().isNotEmpty) {
+    if (intent.text.trim().isNotEmpty &&
+        _promptController.text.trim() != intent.text.trim()) {
       final cur = _promptController.text;
       final next = cur.isEmpty ? intent.text : '$cur\n${intent.text}';
       _promptController.value = TextEditingValue(

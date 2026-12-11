@@ -726,6 +726,121 @@ void main() {
     scope.dispose();
   });
 
+  testWidgets('v3.1.5 separated user message stack omits empty text bubble, separates media/files from text, and formats RetryNotice + StepGroupBlock', (WidgetTester tester) async {
+    final samplePng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+    );
+
+    // 1. Image-only user message -> NO text bubble rendered!
+    final imageOnlyItem = Item(
+      itemId: 'u_img_only',
+      kind: ItemKind.ITEM_KIND_USER_MESSAGE,
+      text: '',
+      attachments: [
+        AttachmentRef(
+          blobId: 'b1',
+          filename: 'p1.png',
+          filePath: '/inbox/p1.png',
+          isImage: true,
+        ),
+        AttachmentRef(
+          blobId: 'b2',
+          filename: 'p2.png',
+          filePath: '/inbox/p2.png',
+          isImage: true,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                TimelineItemView(
+                  item: imageOnlyItem,
+                  onFetchThumbnail: (_) async => samplePng,
+                ),
+                // 2. RetryNotice with maxAttempts == 0 (no "1/?") and failed retry notice
+                TimelineItemView(
+                  item: Item(
+                    itemId: 'r_open',
+                    kind: ItemKind.ITEM_KIND_RETRY_NOTICE,
+                    status: ItemStatus.ITEM_STATUS_IN_PROGRESS,
+                    retryInfo: StepRetryInfo(
+                      isRetrying: true,
+                      retryingAttempt: 1,
+                      maxAttempts: 0,
+                    ),
+                  ),
+                ),
+                TimelineItemView(
+                  item: Item(
+                    itemId: 'r_fail',
+                    kind: ItemKind.ITEM_KIND_RETRY_NOTICE,
+                    status: ItemStatus.ITEM_STATUS_FAILED,
+                    retryInfo: StepRetryInfo(
+                      isRetrying: false,
+                      retryingAttempt: 2,
+                      maxAttempts: 0,
+                    ),
+                  ),
+                ),
+                // 3. StepGroupBlock summary includes retry count
+                StepGroupBlock(
+                  items: [
+                    Item(
+                      itemId: 'tc_1',
+                      kind: ItemKind.ITEM_KIND_TOOL_CALL,
+                      status: ItemStatus.ITEM_STATUS_COMPLETED,
+                    ),
+                    Item(
+                      itemId: 'r_ok',
+                      kind: ItemKind.ITEM_KIND_RETRY_NOTICE,
+                      status: ItemStatus.ITEM_STATUS_COMPLETED,
+                      retryInfo: StepRetryInfo(
+                        isRetrying: false,
+                        recoveredAttempts: 1,
+                      ),
+                    ),
+                  ],
+                ),
+                // 4. GhostSubmitBubble shares separated stack for failed state
+                GhostSubmitBubble(
+                  intent: PendingSubmitIntent(
+                    cmdId: 'g_fail',
+                    sessionId: 's1',
+                    text: 'retry me',
+                    mode: SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
+                    createdAtMs: 1000,
+                    state: PendingIntentState.failed,
+                    errorMessage: '网络超时',
+                  ),
+                  onRetry: () {},
+                  onRestoreToDraft: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('user_msg_image_0')), findsOneWidget);
+    expect(find.byKey(const Key('user_msg_image_1')), findsOneWidget);
+    // Only the GhostSubmitBubble has a text bubble; imageOnlyItem has NO text bubble!
+    expect(find.byKey(const Key('user_msg_text_bubble')), findsOneWidget);
+    expect(find.text('重试中（第 1 次）...'), findsOneWidget);
+    expect(find.textContaining('1/?'), findsNothing);
+    expect(find.text('自动重试失败（共 2 次）'), findsOneWidget);
+    expect(find.textContaining('重试 1'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.text('回填'), findsOneWidget);
+  });
+
   testWidgets('ReverseTimelineView anchors at bottom, renders GhostSubmitBubble, and formats >=1h LiveActivityBar', (WidgetTester tester) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final startedAtMs =

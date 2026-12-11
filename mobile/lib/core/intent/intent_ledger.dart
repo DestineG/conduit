@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
 
@@ -20,6 +22,7 @@ class PendingSubmitIntent {
     required this.mode,
     required this.createdAtMs,
     this.attachments = const [],
+    this.localPreviewFiles = const {},
     this.state = PendingIntentState.inFlight,
     this.appliedRev = Int64.ZERO,
     this.turnId = '',
@@ -33,6 +36,7 @@ class PendingSubmitIntent {
   final SubmitInputMode mode;
   final int createdAtMs;
   final List<AttachmentRef> attachments;
+  final Map<String, File> localPreviewFiles;
   PendingIntentState state;
   Int64 appliedRev;
   String turnId;

@@ -800,8 +800,8 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 								Kind:           model.SessionKindSubagent,
 								ParentNativeID: c.ID,
 								ParentTitle:    c.Annotations.Title,
-								CreatedAtMs:    now,
-								UpdatedAtMs:    now,
+								CreatedAtMs:    0,
+								UpdatedAtMs:    0,
 							})
 							addTaskTarget(workerConvID, wTitle)
 						}
@@ -849,8 +849,8 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 						Kind:           model.SessionKindSubagent,
 						ParentNativeID: c.ID,
 						ParentTitle:    c.Annotations.Title,
-						CreatedAtMs:    now,
-						UpdatedAtMs:    now,
+						CreatedAtMs:    0,
+						UpdatedAtMs:    0,
 					})
 					addTaskTarget(workerConvID, wTitle)
 					if wRS, inMap := convStateMap[workerConvID]; inMap {
@@ -888,6 +888,8 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 					continue
 				}
 				childTitle := firstNonEmptyStr(child.Annotations.Title, child.State.Summary, child.ID)
+				childCreated := parseRFC3339Ms(child.Metadata.CreateTime)
+				childUpdated := parseRFC3339Ms(child.State.UpdateTime)
 				sink(model.FactSessionDiscovered{
 					FactMeta:       model.FactMeta{SID: CanonicalSessionID(child.ID), TsMs: now},
 					AgentID:        AgentID,
@@ -897,8 +899,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 					Origin:         model.SessionOriginAttached,
 					Kind:           model.SessionKindSubagent,
 					ParentNativeID: pid,
-					CreatedAtMs:    now,
-					UpdatedAtMs:    now,
+					Pinned:         child.Annotations.Pinned,
+					Starred:        child.Annotations.Starred,
+					Archived:       child.Annotations.Archived,
+					CreatedAtMs:    childCreated,
+					UpdatedAtMs:    childUpdated,
 				})
 				addTaskTarget(child.ID, childTitle)
 				emitLSActivity(child.ID, strings.ToUpper(strings.TrimSpace(child.State.RunState)))

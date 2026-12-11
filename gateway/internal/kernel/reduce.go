@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/projection"
 )
 
 const (
@@ -467,6 +468,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 
 	switch outcome {
 	case "quota_exhausted":
+		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AccountBlocked = true
 		s.AccountBlockReason = firstNonEmpty(errMsg, "当前账号额度已耗尽")
 		s.AttentionFlags |= model.AttentionQuota
@@ -489,6 +491,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			CreatedAtMs:             nowMs,
 		}
 	case "auth_required":
+		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AccountBlocked = true
 		s.AccountBlockReason = firstNonEmpty(errMsg, "账号需要重新认证")
 		s.AttentionFlags |= model.AttentionAuthRequired
@@ -510,6 +513,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			CreatedAtMs:  nowMs,
 		}
 	case "failed":
+		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AttentionFlags |= model.AttentionError
 		s.AttentionSummary = firstNonEmpty(errMsg, "本轮执行出错")
 		if len(s.Queue.Items) > 0 {
@@ -529,6 +533,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			CreatedAtMs:  nowMs,
 		}
 	case "completed":
+		resolveActiveRetryNotices(s, true, nowMs, res)
 		s.PortPendingCheck = false
 		if s.Record.Kind == model.SessionKindUser || s.Record.Kind == model.SessionKindUnspecified {
 			res.Notification = &model.HostNotification{
@@ -759,8 +764,10 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			res.DirectoryDirty = true
 		}
 
-		// Genuine agent output clears stale latched AttentionError (never SystemNotice/RetryNotice/UserMessage).
+		// Genuine agent output clears stale latched AttentionError (never SystemNotice/RetryNotice/UserMessage)
+		// and resolves any active transient API retry notices as recovered.
 		if isAgentOutputItemKind(item.Kind) {
+			resolveActiveRetryNotices(s, true, nowMs, &res)
 			if s.AttentionFlags&model.AttentionError != 0 {
 				s.AttentionFlags &^= model.AttentionError
 				s.AttentionSummary = ""
@@ -788,6 +795,8 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 				s.Foreground.IdleConfirmCount = 0
 				s.Foreground.LastEvidenceMs = nowMs
 			}
+		} else if item.Kind == model.ItemKindSystemNotice && item.Status == model.ItemStatusFailed {
+			resolveActiveRetryNotices(s, false, nowMs, &res)
 		}
 
 		res.Events = append(res.Events, model.SessionEvent{
@@ -804,6 +813,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	case model.FactItemDelta:
 		// D10: ItemDelta NEVER marks DirectoryDirty unless clearing stale AttentionError or changing phase!
 		if isAgentOutputItemKind(f.Kind) {
+			resolveActiveRetryNotices(s, true, nowMs, &res)
 			if s.AttentionFlags&model.AttentionError != 0 {
 				s.AttentionFlags &^= model.AttentionError
 				s.AttentionSummary = ""
@@ -884,11 +894,21 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			LastError:       f.ErrorMessage,
 			IsRetrying:      true,
 		}
+		retryText := formatRetryInProgressText(f.Attempt, f.MaxAttempts)
 		var item model.Item
 		if idx, ok := s.ItemIndex[itemID]; ok {
+			s.Items[idx].Status = model.ItemStatusInProgress
+			s.Items[idx].Text = retryText
 			s.Items[idx].RetryInfo = ri
 			s.Items[idx].UpdatedAtMs = nowMs
 			item = s.Items[idx]
+		} else if activeIdx := findActiveRetryNoticeIndex(s); activeIdx >= 0 {
+			s.Items[activeIdx].Status = model.ItemStatusInProgress
+			s.Items[activeIdx].Text = retryText
+			s.Items[activeIdx].RetryInfo = ri
+			s.Items[activeIdx].UpdatedAtMs = nowMs
+			s.ItemIndex[itemID] = activeIdx
+			item = s.Items[activeIdx]
 		} else {
 			item = model.Item{
 				ItemID:      itemID,
@@ -896,7 +916,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 				StepID:      f.StepID,
 				Kind:        model.ItemKindRetryNotice,
 				Status:      model.ItemStatusInProgress,
-				Text:        fmt.Sprintf("正在自动重试 (%d/%d)...", f.Attempt, f.MaxAttempts),
+				Text:        retryText,
 				RetryInfo:   ri,
 				StartedAtMs: nowMs,
 				UpdatedAtMs: nowMs,
@@ -910,7 +930,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			TsMs:          nowMs,
 			TurnID:        f.TurnID,
 			StepID:        f.StepID,
-			ItemID:        itemID,
+			ItemID:        item.ItemID,
 			Kind:          model.EventItemUpsert,
 			ItemUpsert:    &item,
 		})
@@ -1078,6 +1098,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 	case model.ActivityIdle:
 		switch s.Foreground.Kind {
 		case FGNone:
+			resolveActiveRetryNotices(s, true, nowMs, res)
 			// #520 N1 safety net for snapshot drivers (e.g. Antigravity): clear stale PendingInputs on Idle.
 			if !s.Record.Capabilities.TurnLifecycleEvents && len(s.PendingInputs) > 0 {
 				s.PendingInputs = make(map[string]string)
@@ -1638,7 +1659,7 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 	if s.Record.ActiveConfig.Model != nil {
 		modelLabel = firstNonEmpty(s.Record.ActiveConfig.Model.DisplayLabel, s.Record.ActiveConfig.Model.ModelID)
 	}
-	return model.SessionRow{
+	row := model.SessionRow{
 		SessionID:            s.Record.SessionID,
 		WorkspaceID:          s.Record.WorkspaceID,
 		WorkspaceName:        s.WorkspaceName,
@@ -1672,6 +1693,8 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 		CreatedAtMs:          s.Record.CreatedAtMs,
 		UpdatedAtMs:          s.Record.UpdatedAtMs,
 	}
+	projection.ComputeSection(&row, s.Record.Capabilities.SendMessage)
+	return row
 }
 
 func effectiveTitle(s *SessionState) string {
@@ -1708,6 +1731,58 @@ func restoreQueueItemQueued(q *model.QueueState, itemID string, nowMs int64) boo
 	return false
 }
 
+func formatRetryInProgressText(attempt, maxAttempts int32) string {
+	if maxAttempts > 0 {
+		return fmt.Sprintf("正在自动重试 (%d/%d)...", attempt, maxAttempts)
+	}
+	return fmt.Sprintf("正在自动重试（第 %d 次）...", attempt)
+}
+
+func findActiveRetryNoticeIndex(s *SessionState) int {
+	for i := len(s.Items) - 1; i >= 0; i-- {
+		it := s.Items[i]
+		if it.Kind == model.ItemKindRetryNotice && it.RetryInfo != nil && it.RetryInfo.IsRetrying {
+			return i
+		}
+		if it.Kind == model.ItemKindUserMessage {
+			break
+		}
+	}
+	return -1
+}
+
+func resolveActiveRetryNotices(s *SessionState, recovered bool, nowMs int64, res *ReduceResult) {
+	for i := range s.Items {
+		it := &s.Items[i]
+		if it.Kind != model.ItemKindRetryNotice || it.RetryInfo == nil || !it.RetryInfo.IsRetrying {
+			continue
+		}
+		ri := *it.RetryInfo
+		ri.IsRetrying = false
+		if recovered {
+			ri.RecoveredAttempts = ri.RetryingAttempt
+			it.Status = model.ItemStatusCompleted
+			it.Text = fmt.Sprintf("已自动重试恢复（%d 次）", ri.RetryingAttempt)
+		} else {
+			it.Status = model.ItemStatusFailed
+			it.Text = fmt.Sprintf("自动重试失败（共 %d 次）", ri.RetryingAttempt)
+		}
+		it.RetryInfo = &ri
+		it.UpdatedAtMs = nowMs
+		cp := *it
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			TurnID:        cp.TurnID,
+			StepID:        cp.StepID,
+			ItemID:        cp.ItemID,
+			Kind:          model.EventItemUpsert,
+			ItemUpsert:    &cp,
+		})
+	}
+}
+
 func isAgentOutputItemKind(k model.ItemKind) bool {
 	switch k {
 	case model.ItemKindMarkdown,
@@ -1715,7 +1790,8 @@ func isAgentOutputItemKind(k model.ItemKind) bool {
 		model.ItemKindToolCall,
 		model.ItemKindTerminalOutput,
 		model.ItemKindFileDiff,
-		model.ItemKindArtifact:
+		model.ItemKindArtifact,
+		model.ItemKindSubagentSpawn:
 		return true
 	default:
 		return false

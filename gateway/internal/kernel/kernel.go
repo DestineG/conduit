@@ -670,6 +670,14 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		if accID == "" {
 			accID = k.accounts.DefaultAccountID(f.AgentID)
 		}
+		createdAt := f.CreatedAtMs
+		if createdAt == 0 {
+			createdAt = now
+		}
+		updatedAt := f.UpdatedAtMs
+		if updatedAt == 0 {
+			updatedAt = createdAt
+		}
 		rec := model.SessionRecord{
 			SessionID:       f.SID,
 			AgentID:         f.AgentID,
@@ -683,8 +691,8 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			Kind:            f.Kind,
 			Capabilities:    caps,
 			ReadonlyHint:    f.ReadonlyHint,
-			CreatedAtMs:     f.CreatedAtMs,
-			UpdatedAtMs:     f.UpdatedAtMs,
+			CreatedAtMs:     createdAt,
+			UpdatedAtMs:     updatedAt,
 		}
 		if f.Model != nil {
 			rec.ActiveConfig.Model = f.Model
@@ -771,10 +779,15 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.state.Record.ActiveConfig.Model = f.Model
 		recordChanged = true
 	}
+	updatedChanged := false
 	if f.UpdatedAtMs > actor.state.Record.UpdatedAtMs {
 		actor.state.Record.UpdatedAtMs = f.UpdatedAtMs
+		updatedChanged = true
 	}
 	// #405 P0-3: Sync remote Pinned/Starred/Archived as baseline (user session_annotations override wins).
+	remoteAnnChanged := actor.state.RemotePinned != f.Pinned ||
+		actor.state.RemoteStarred != f.Starred ||
+		actor.state.RemoteArchived != f.Archived
 	actor.state.RemotePinned = f.Pinned
 	actor.state.RemoteStarred = f.Starred
 	actor.state.RemoteArchived = f.Archived
@@ -782,8 +795,13 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	if recordChanged {
 		recToSave = actor.state.Record
 	}
-	row := BuildSessionRow(actor.state)
-	canSend := actor.state.Record.Capabilities.SendMessage
+	projDirty := recordChanged || linToSave != nil || updatedChanged || remoteAnnChanged
+	var row model.SessionRow
+	var canSend bool
+	if projDirty {
+		row = BuildSessionRow(actor.state)
+		canSend = actor.state.Record.Capabilities.SendMessage
+	}
 	actor.mu.Unlock()
 	if recordChanged {
 		_ = k.st.UpsertSession(&recToSave)
@@ -791,7 +809,9 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	if linToSave != nil {
 		_ = k.st.UpsertSessionLineage(linToSave)
 	}
-	k.proj.UpsertSessionRow(row, canSend, false)
+	if projDirty {
+		k.proj.UpsertSessionRow(row, canSend, false)
+	}
 }
 
 // handleAccountScopedFact fans out an account-level fact (FactRuntimeLost or account-level

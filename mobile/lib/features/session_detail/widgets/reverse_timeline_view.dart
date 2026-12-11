@@ -210,6 +210,8 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                       onRetry: () => widget.onRetryIntent(g),
                       onRestoreToDraft: () => widget.onRestoreIntentToDraft(g),
                       onPreviewImageGallery: widget.onPreviewImageGallery,
+                      onOpenFileLink: widget.onOpenFileLink,
+                      onFetchThumbnail: widget.onFetchThumbnail,
                     ),
                   );
                 },

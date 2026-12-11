@@ -276,7 +276,16 @@ class DirectoryMirror extends ChangeNotifier {
 
   void upsertSessionRow(SessionRow row) {
     if (row.sessionId.isEmpty) return;
-    _sessions[row.sessionId] = row.deepCopy();
+    final copy = row.deepCopy();
+    if (copy.section == DirectorySection.DIRECTORY_SECTION_UNSPECIFIED) {
+      final existing = _sessions[copy.sessionId];
+      if (existing == null) return;
+      copy
+        ..section = existing.section
+        ..visibleInMain = existing.visibleInMain
+        ..sortKey = existing.sortKey;
+    }
+    _sessions[copy.sessionId] = copy;
     _notify();
   }
 

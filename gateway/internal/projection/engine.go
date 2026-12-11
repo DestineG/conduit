@@ -306,6 +306,11 @@ func (e *Engine) SetAutomations(jobs []model.AutomationJob) {
 func (e *Engine) UpsertSessionRow(row model.SessionRow, canSend bool, immediate bool) uint64 {
 	ComputeSection(&row, canSend)
 	e.mu.Lock()
+	if prev, ok := e.sessions[row.SessionID]; ok && prev == row && !e.pendingRemoves[row.SessionID] {
+		rev := e.rev
+		e.mu.Unlock()
+		return rev
+	}
 	e.sessions[row.SessionID] = row
 	delete(e.pendingRemoves, row.SessionID)
 	e.pendingUpserts[row.SessionID] = row

@@ -91,3 +91,46 @@ func TestComputeSectionRunningBackgroundAndSummaryTop5(t *testing.T) {
 		t.Fatalf("unexpected QuotaSummaryLine: %q", snap.Summary.QuotaSummaryLine)
 	}
 }
+
+func TestUpsertSessionRowIdempotentNoRevBump(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	eng, err := NewEngine(st, 10*time.Millisecond, nil)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	row := model.SessionRow{
+		SessionID:   "agy:idem1",
+		Kind:        model.SessionKindUser,
+		Title:       "Same Row",
+		Phase:       model.SessionPhaseIdle,
+		UpdatedAtMs: 5000,
+	}
+	rev1 := eng.UpsertSessionRow(row, true, true)
+	if rev1 == 0 {
+		t.Fatalf("expected non-zero rev after first upsert")
+	}
+
+	// Repeating identical upsert (immediate=true and immediate=false) MUST NOT bump rev!
+	rev2 := eng.UpsertSessionRow(row, true, true)
+	if rev2 != rev1 {
+		t.Fatalf("identical immediate upsert bumped rev from %d to %d", rev1, rev2)
+	}
+	rev3 := eng.UpsertSessionRow(row, true, false)
+	time.Sleep(30 * time.Millisecond)
+	if cur := eng.CurrentRev(); cur != rev1 || rev3 != rev1 {
+		t.Fatalf("identical coalesced upsert bumped rev from %d to %d (ret=%d)", rev1, cur, rev3)
+	}
+
+	// Real change MUST bump rev
+	row.Title = "Changed Row"
+	rev4 := eng.UpsertSessionRow(row, true, true)
+	if rev4 <= rev1 {
+		t.Fatalf("expected rev bump on real row change, got %d <= %d", rev4, rev1)
+	}
+}

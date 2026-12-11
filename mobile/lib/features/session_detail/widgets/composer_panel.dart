@@ -349,6 +349,20 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
       }
 
       final refs = atts.map((a) => a.toAttachmentRef()).toList();
+      final localPreviewFiles = <String, File>{};
+      for (final a in atts) {
+        final f = a.file;
+        if (f == null) continue;
+        if (a.uploadedBlobId != null && a.uploadedBlobId!.isNotEmpty) {
+          localPreviewFiles[a.uploadedBlobId!] = f;
+        }
+        if (a.remoteFilePath != null && a.remoteFilePath!.isNotEmpty) {
+          localPreviewFiles[a.remoteFilePath!] = f;
+        }
+        if (a.filename.isNotEmpty) {
+          localPreviewFiles.putIfAbsent(a.filename, () => f);
+        }
+      }
       final baseRev = widget.scope.composer.draftRevFor(widget.sessionId);
 
       // Clear local composer immediately so user feels instant responsiveness;
@@ -361,6 +375,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         sessionId: widget.sessionId,
         text: text,
         attachments: refs,
+        localPreviewFiles: localPreviewFiles,
         mode: mode,
         baseDraftRev: baseRev,
         clearDraft: true,

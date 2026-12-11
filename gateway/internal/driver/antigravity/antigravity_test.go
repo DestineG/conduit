@@ -389,3 +389,135 @@ func TestUnverifiedConversationServiceMethodRejected(t *testing.T) {
 		t.Fatalf("expected 0 HTTP requests for unverified method, got %d", httpCalls)
 	}
 }
+
+func TestV315ParseRetryAttemptOptionalMax(t *testing.T) {
+	if a, m, ok := ParseRetryAttempt("API error (attempt 2): 503 Service Unavailable"); !ok || a != 2 || m != 0 {
+		t.Fatalf("expected (2, 0, true), got (%d, %d, %v)", a, m, ok)
+	}
+	if a, m, ok := ParseRetryAttempt("API error (attempt 3/5): timeout"); !ok || a != 3 || m != 5 {
+		t.Fatalf("expected (3, 5, true), got (%d, %d, %v)", a, m, ok)
+	}
+	if _, _, ok := ParseRetryAttempt("unrelated error message"); ok {
+		t.Fatalf("expected false for unrelated message")
+	}
+}
+
+func TestV315OnDemandFullTranscriptHydration(t *testing.T) {
+	brainDir := t.TempDir()
+	convID := "conv-full-1"
+	compactPath := TranscriptPath(brainDir, convID)
+	fullPath := FullTranscriptPath(compactPath)
+	if err := os.MkdirAll(filepath.Dir(compactPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	compactLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"truncated_fields":["content"],"content":"short user <truncated 500 chars>"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"truncated_fields":["thinking","response"],"thinking":"short think <truncated>","response":"short reply <truncated>"}`,
+		`{"type":"TOOL_RESULT","step_index":2,"toolCallId":"tc-2","toolName":"run","truncated_fields":["output"],"output":"compact tool out <truncated>"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"response":"plain non-truncated reply"}`,
+	}, "\n") + "\n"
+	fullLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"content":"FULL USER PROMPT CONTENT WITHOUT TRUNCATION"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"thinking":"FULL THINKING CHAIN","response":"FULL PLANNER RESPONSE MARKDOWN"}`,
+		`{"type":"TOOL_RESULT","step_index":2,"toolCallId":"tc-2","toolName":"run","output":"HUGE FULL TOOL OUTPUT THAT MUST NOT BE HYDRATED"}`,
+	}, "\n") + "\n"
+
+	if err := os.WriteFile(compactPath, []byte(compactLines), 0o644); err != nil {
+		t.Fatalf("write compact: %v", err)
+	}
+	if err := os.WriteFile(fullPath, []byte(fullLines), 0o644); err != nil {
+		t.Fatalf("write full: %v", err)
+	}
+
+	// 1. TailTranscriptFromOffset hydrates step_index 0 & 1, preserves compact lineNum ItemIDs, skips TOOL_RESULT
+	parsed, newOff := TailTranscriptFromOffset(compactPath, CanonicalSessionID(convID), "antigravity/default", convID, 0)
+	if newOff <= 0 || len(parsed) != 4 {
+		t.Fatalf("expected 4 parsed entries, got %d (off=%d)", len(parsed), newOff)
+	}
+	if parsed[0].Items[0].ItemID != convID+"-L1" || parsed[0].Items[0].Text != "FULL USER PROMPT CONTENT WITHOUT TRUNCATION" {
+		t.Fatalf("step 0 USER_INPUT not hydrated or bad ID: %+v", parsed[0].Items[0])
+	}
+	if len(parsed[1].Items) != 2 ||
+		parsed[1].Items[0].ItemID != convID+"-L2-think" || parsed[1].Items[0].Text != "FULL THINKING CHAIN" ||
+		parsed[1].Items[1].ItemID != convID+"-L2" || parsed[1].Items[1].Text != "FULL PLANNER RESPONSE MARKDOWN" {
+		t.Fatalf("step 1 PLANNER_RESPONSE not hydrated or bad IDs: %+v", parsed[1].Items)
+	}
+	if parsed[2].Items[0].ToolCall == nil || parsed[2].Items[0].ToolCall.ResultPreview != "compact tool out <truncated>" {
+		t.Fatalf("TOOL_RESULT must NOT be hydrated from full transcript: %+v", parsed[2].Items[0])
+	}
+	if parsed[3].Items[0].Text != "plain non-truncated reply" {
+		t.Fatalf("non-truncated line changed unexpectedly: %+v", parsed[3].Items[0])
+	}
+
+	// 2. ReadTranscriptPage slices first and hydrates only page items with preserved ItemIDs
+	page1, hasMore, nextCur := ReadTranscriptPage(brainDir, convID, "", 2)
+	if !hasMore || nextCur == "" || len(page1) != 2 {
+		t.Fatalf("unexpected page1: len=%d hasMore=%v nextCur=%q", len(page1), hasMore, nextCur)
+	}
+	page2, _, _ := ReadTranscriptPage(brainDir, convID, nextCur, 3)
+	foundFullResp := false
+	foundFullUser := false
+	for _, it := range page2 {
+		if it.ItemID == convID+"-L2" && it.Text == "FULL PLANNER RESPONSE MARKDOWN" {
+			foundFullResp = true
+		}
+		if it.ItemID == convID+"-L1" && it.Text == "FULL USER PROMPT CONTENT WITHOUT TRUNCATION" {
+			foundFullUser = true
+		}
+	}
+	if !foundFullResp || !foundFullUser {
+		t.Fatalf("page2 did not hydrate step 0/1 with preserved compact IDs: %+v", page2)
+	}
+
+	// 3. Missing transcript_full.jsonl gracefully falls back to compact lines
+	_ = os.Remove(fullPath)
+	fallbackParsed, _ := TailTranscriptFromOffset(compactPath, CanonicalSessionID(convID), "antigravity/default", convID, 0)
+	if len(fallbackParsed) != 4 || !strings.Contains(fallbackParsed[0].Items[0].Text, "short user") {
+		t.Fatalf("expected smooth compact fallback when transcript_full.jsonl is absent, got %+v", fallbackParsed)
+	}
+}
+
+func TestV315ColdPaginationRetryLifecycle(t *testing.T) {
+	brainDir := t.TempDir()
+	convID := "conv-retry-1"
+	compactPath := TranscriptPath(brainDir, convID)
+	if err := os.MkdirAll(filepath.Dir(compactPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	lines := strings.Join([]string{
+		`{"type":"ERROR_MESSAGE","message":"API error (attempt 1): 503"}`,
+		`{"type":"ERROR_MESSAGE","message":"API error (attempt 2): 503"}`,
+		`{"type":"PLANNER_RESPONSE","response":"Recovered answer"}`,
+		`{"type":"ERROR_MESSAGE","message":"API error (attempt 1): 500"}`,
+		`{"type":"USER_INPUT","content":"new prompt"}`,
+		`{"type":"ERROR_MESSAGE","message":"API error (attempt 1): 429"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(compactPath, []byte(lines), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	items, _, _ := ReadTranscriptPage(brainDir, convID, "", 20)
+	// Expected items:
+	// 0: RetryNotice (Completed, RecoveredAttempts=2, IsRetrying=false)
+	// 1: Markdown ("Recovered answer")
+	// 2: RetryNotice (Failed, RetryingAttempt=1, IsRetrying=false)
+	// 3: UserMessage ("new prompt")
+	// 4: RetryNotice (InProgress, RetryingAttempt=1, IsRetrying=true)
+	if len(items) != 5 {
+		t.Fatalf("expected 5 items, got %d: %+v", len(items), items)
+	}
+	if items[0].Kind != model.ItemKindRetryNotice || items[0].Status != model.ItemStatusCompleted ||
+		items[0].RetryInfo == nil || items[0].RetryInfo.IsRetrying || items[0].RetryInfo.RecoveredAttempts != 2 {
+		t.Fatalf("item[0] expected recovered RetryNotice(2), got %+v (ri=%+v)", items[0], items[0].RetryInfo)
+	}
+	if items[2].Kind != model.ItemKindRetryNotice || items[2].Status != model.ItemStatusFailed ||
+		items[2].RetryInfo == nil || items[2].RetryInfo.IsRetrying {
+		t.Fatalf("item[2] expected failed RetryNotice, got %+v (ri=%+v)", items[2], items[2].RetryInfo)
+	}
+	if items[4].Kind != model.ItemKindRetryNotice || items[4].Status != model.ItemStatusInProgress ||
+		items[4].RetryInfo == nil || !items[4].RetryInfo.IsRetrying {
+		t.Fatalf("item[4] expected trailing InProgress RetryNotice, got %+v (ri=%+v)", items[4], items[4].RetryInfo)
+	}
+}

@@ -250,3 +250,73 @@ func TestReduceUserMessageAbsorptionAndAttentionErrorSelfHeal(t *testing.T) {
 		t.Fatalf("expected 2nd identical user message NOT swallowed, got %d", len(s.Items))
 	}
 }
+
+func TestV315RetryNoticeMergeAndLifecycle(t *testing.T) {
+	// 1. Consecutive FactAttemptFailed (attempt 1 -> 2 -> 3, maxAttempts=0) merge in-place into one RetryNotice
+	s := NewSessionState(model.SessionRecord{SessionID: "agy:r1", AgentID: "antigravity"})
+	Reduce(s, model.FactAttemptFailed{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 1000}, ItemID: "conv-L1", Attempt: 1, MaxAttempts: 0, ErrorMessage: "API error (attempt 1)",
+	}, 1000)
+	Reduce(s, model.FactAttemptFailed{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 2000}, ItemID: "conv-L2", Attempt: 2, MaxAttempts: 0, ErrorMessage: "API error (attempt 2)",
+	}, 2000)
+	res3 := Reduce(s, model.FactAttemptFailed{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 3000}, ItemID: "conv-L3", Attempt: 3, MaxAttempts: 0, ErrorMessage: "API error (attempt 3)",
+	}, 3000)
+
+	if len(s.Items) != 1 {
+		t.Fatalf("expected 3 consecutive retries merged into 1 item, got %d", len(s.Items))
+	}
+	it := s.Items[0]
+	if it.ItemID != "conv-L1" || it.Status != model.ItemStatusInProgress || it.RetryInfo == nil ||
+		it.RetryInfo.RetryingAttempt != 3 || it.RetryInfo.MaxAttempts != 0 || !it.RetryInfo.IsRetrying {
+		t.Fatalf("unexpected merged retry item: %+v (ri=%+v)", it, it.RetryInfo)
+	}
+	if it.Text != "正在自动重试（第 3 次）..." {
+		t.Fatalf("expected no-max retry text, got %q", it.Text)
+	}
+	if len(res3.Events) != 1 || res3.Events[0].ItemID != "conv-L1" {
+		t.Fatalf("expected EventItemUpsert targeting original ItemID conv-L1, got %+v", res3.Events)
+	}
+
+	// 2. Subsequent agent output (Markdown) resolves active retry notice to Completed + RecoveredAttempts=3
+	resOk := Reduce(s, model.FactItemUpsert{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 4000},
+		Item:     model.Item{ItemID: "conv-L4", Kind: model.ItemKindMarkdown, Status: model.ItemStatusCompleted, Text: "Recovered!"},
+	}, 4000)
+	it = s.Items[0]
+	if it.Status != model.ItemStatusCompleted || it.RetryInfo.IsRetrying || it.RetryInfo.RecoveredAttempts != 3 || it.Text != "已自动重试恢复（3 次）" {
+		t.Fatalf("expected recovered retry item, got %+v (ri=%+v)", it, it.RetryInfo)
+	}
+	if len(resOk.Events) != 2 || resOk.Events[0].ItemID != "conv-L1" || resOk.Events[1].ItemID != "conv-L4" {
+		t.Fatalf("expected retry resolution event followed by markdown event, got %+v", resOk.Events)
+	}
+
+	// 3. New retry followed by terminal turn failure marks Failed (IsRetrying=false)
+	s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t1", StartedAtMs: 5000}
+	Reduce(s, model.FactAttemptFailed{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 5100}, ItemID: "conv-L5", Attempt: 1, MaxAttempts: 5, ErrorMessage: "API error (attempt 1/5)",
+	}, 5100)
+	if s.Items[len(s.Items)-1].Text != "正在自动重试 (1/5)..." {
+		t.Fatalf("expected with-max retry text, got %q", s.Items[len(s.Items)-1].Text)
+	}
+	Reduce(s, model.FactTurnCompleted{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 5200}, TurnID: "t1", Outcome: "failed", ErrorMessage: "fatal",
+	}, 5200)
+	failedIt := s.Items[len(s.Items)-1]
+	if failedIt.Status != model.ItemStatusFailed || failedIt.RetryInfo.IsRetrying || failedIt.RetryInfo.RecoveredAttempts != 0 {
+		t.Fatalf("expected failed retry item after TurnCompleted(failed), got %+v (ri=%+v)", failedIt, failedIt.RetryInfo)
+	}
+
+	// 4. New retry followed by ActivityIdle (while FGNone) resolves as Completed
+	Reduce(s, model.FactAttemptFailed{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 6000}, ItemID: "conv-L6", Attempt: 1, MaxAttempts: 0, ErrorMessage: "API error (attempt 1)",
+	}, 6000)
+	Reduce(s, model.FactActivityObserved{
+		FactMeta: model.FactMeta{SID: "agy:r1", TsMs: 6100}, State: model.ActivityIdle, SourceQuality: model.ActivityQualitySnapshot,
+	}, 6100)
+	idleIt := s.Items[len(s.Items)-1]
+	if idleIt.Status != model.ItemStatusCompleted || idleIt.RetryInfo.IsRetrying || idleIt.RetryInfo.RecoveredAttempts != 1 {
+		t.Fatalf("expected retry resolved on ActivityIdle, got %+v (ri=%+v)", idleIt, idleIt.RetryInfo)
+	}
+}
