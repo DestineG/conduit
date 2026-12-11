@@ -224,3 +224,46 @@ func TestV3E2EEHandshakeAndAppPayloadRoundTrip(t *testing.T) {
 		t.Fatalf("expected pong:hello-v3, got %q", string(replyInner.GetAppPayload()))
 	}
 }
+
+func TestWidgetSecretHMACAndAESGCMRoundTrip(t *testing.T) {
+	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
+	devPub1, _, _ := ed25519.GenerateKey(rand.Reader)
+	devPub2, _, _ := ed25519.GenerateKey(rand.Reader)
+
+	s1, err := DeriveWidgetSecret(hostPriv, "dev_1", devPub1)
+	if err != nil || len(s1) != 32 {
+		t.Fatalf("DeriveWidgetSecret: err=%v len=%d", err, len(s1))
+	}
+	s1Again, _ := DeriveWidgetSecret(hostPriv, "dev_1", devPub1)
+	if string(s1) != string(s1Again) {
+		t.Fatalf("DeriveWidgetSecret must be deterministic")
+	}
+	s2, _ := DeriveWidgetSecret(hostPriv, "dev_2", devPub2)
+	if string(s1) == string(s2) {
+		t.Fatalf("different devices must derive different widget secrets")
+	}
+
+	sig := ComputeWidgetHMAC(s1, "dev_1", "1796950000000", "abcdef0123456789", "25000")
+	if len(sig) != 64 || !VerifyWidgetHMAC(s1, "dev_1", "1796950000000", "abcdef0123456789", "25000", sig) {
+		t.Fatalf("expected valid HMAC verification")
+	}
+	if VerifyWidgetHMAC(s1, "dev_1", "1796950000000", "tampered", "25000", sig) {
+		t.Fatalf("expected tampered after_digest to fail HMAC")
+	}
+	if VerifyWidgetHMAC(s2, "dev_1", "1796950000000", "abcdef0123456789", "25000", sig) {
+		t.Fatalf("expected wrong secret to fail HMAC")
+	}
+
+	plain := []byte(`{"digest":"0123456789abcdef","running_count":1,"sessions":[{"title":"课题"}]}`)
+	env, err := EncryptWidgetGCM(s1, plain)
+	if err != nil || env.Enc != "aes-256-gcm" || env.Nonce == "" || env.CT == "" {
+		t.Fatalf("EncryptWidgetGCM failed: env=%+v err=%v", env, err)
+	}
+	dec, err := DecryptWidgetGCM(s1, env)
+	if err != nil || string(dec) != string(plain) {
+		t.Fatalf("DecryptWidgetGCM mismatch: got %q err=%v", string(dec), err)
+	}
+	if _, err := DecryptWidgetGCM(s2, env); err == nil {
+		t.Fatalf("expected DecryptWidgetGCM to fail with wrong secret")
+	}
+}

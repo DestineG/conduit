@@ -42,11 +42,16 @@
                 <data android:scheme="conduit" android:host="open"/>
             </intent-filter>
         </activity>
-        <!-- Optional ForegroundService for instant lock-screen notifications -->
+        <!-- Optional ForegroundService for instant lock-screen widget & notifications -->
         <service
             android:name=".ConduitKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Zero-dependency JobScheduler follow-up chain for running tasks when KeepAlive is OFF -->
+        <service
+            android:name=".ConduitWidgetSyncJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
         <!-- Native Android Home Screen Widgets (2x2 / 4x2 / 4x4) -->
         <receiver
             android:name=".ConduitWidgetSmallProvider"
@@ -65,6 +70,7 @@
             android:label="Conduit 快捷会话">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="dev.conduit.action.WIDGET_REFRESH" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

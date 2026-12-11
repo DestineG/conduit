@@ -2698,8 +2698,10 @@ type DirectorySnapshot struct {
 	UnreadNotifications []*HostNotification    `protobuf:"bytes,8,rep,name=unread_notifications,json=unreadNotifications,proto3" json:"unread_notifications,omitempty"`
 	Automations         []*AutomationJob       `protobuf:"bytes,9,rep,name=automations,proto3" json:"automations,omitempty"`
 	GeneratedAtMs       int64                  `protobuf:"varint,10,opt,name=generated_at_ms,json=generatedAtMs,proto3" json:"generated_at_ms,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Per-device HKDF-derived 32-byte read-only widget secret populated per E2EE connection (never broadcast globally).
+	WidgetSecret  []byte `protobuf:"bytes,11,opt,name=widget_secret,json=widgetSecret,proto3" json:"widget_secret,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DirectorySnapshot) Reset() {
@@ -2800,6 +2802,13 @@ func (x *DirectorySnapshot) GetGeneratedAtMs() int64 {
 		return x.GeneratedAtMs
 	}
 	return 0
+}
+
+func (x *DirectorySnapshot) GetWidgetSecret() []byte {
+	if x != nil {
+		return x.WidgetSecret
+	}
+	return nil
 }
 
 // DirectoryPatch carries incremental row-level directory mutations (thin ~200B SessionRows).
@@ -4024,7 +4033,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x1b\n" +
 	"\tafter_rev\x18\x02 \x01(\x04R\bafterRev\x12)\n" +
-	"\x10include_archived\x18\x03 \x01(\bR\x0fincludeArchived\"\xfd\x03\n" +
+	"\x10include_archived\x18\x03 \x01(\bR\x0fincludeArchived\"\xa2\x04\n" +
 	"\x11DirectorySnapshot\x12\x1d\n" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x10\n" +
@@ -4039,7 +4048,8 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x14unread_notifications\x18\b \x03(\v2\x1c.conduit.v3.HostNotificationR\x13unreadNotifications\x12;\n" +
 	"\vautomations\x18\t \x03(\v2\x19.conduit.v3.AutomationJobR\vautomations\x12&\n" +
 	"\x0fgenerated_at_ms\x18\n" +
-	" \x01(\x03R\rgeneratedAtMs\"\x84\x02\n" +
+	" \x01(\x03R\rgeneratedAtMs\x12#\n" +
+	"\rwidget_secret\x18\v \x01(\fR\fwidgetSecret\"\x84\x02\n" +
 	"\x0eDirectoryPatch\x12C\n" +
 	"\x11upserted_sessions\x18\x01 \x03(\v2\x16.conduit.v3.SessionRowR\x10upsertedSessions\x12.\n" +
 	"\x13removed_session_ids\x18\x02 \x03(\tR\x11removedSessionIds\x12I\n" +

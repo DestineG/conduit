@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
@@ -152,6 +153,34 @@ class SettingsPage extends StatelessWidget {
                         await scope.link.syncKeepAlive(val);
                       },
                     ),
+                    if (!kIsWeb &&
+                        defaultTargetPlatform == TargetPlatform.android &&
+                        prefs.keepAliveEnabled) ...[
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                      ListTile(
+                        key: const Key('settings_battery_whitelist_tile'),
+                        dense: true,
+                        leading: const Icon(
+                          Icons.battery_saver_rounded,
+                          size: 19,
+                          color: ConduitColors.amber,
+                        ),
+                        title: const Text(
+                          '配置系统省电白名单（防止锁屏断连）',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: ConduitColors.textPrimary,
+                          ),
+                        ),
+                        trailing: const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: ConduitColors.textMuted,
+                        ),
+                        onTap: () => scope.openBatterySettings(),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -172,7 +201,7 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                   subtitle: Text(
-                    '${statusMeta.label} · Conduit v3.0.0',
+                    '${statusMeta.label} · Conduit v3.1.2',
                     style: const TextStyle(
                       fontSize: 12,
                       color: ConduitColors.textSecondary,

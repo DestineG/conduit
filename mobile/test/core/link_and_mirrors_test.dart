@@ -479,4 +479,110 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
+
+  test('HomeWidgetService.flushPending flushes debounced snapshot at 0ms and syncNativeConfig encodes config & secret accurately', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('dev.conduit/home_widget_v312_test');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+
+    final svc = HomeWidgetService(channel: channel);
+
+    // First push goes immediately; second enters 500ms debounce
+    svc.scheduleUpdate({'running_count': 1});
+    svc.scheduleUpdate({'running_count': 0});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(calls.where((c) => c.method == 'updateSnapshot').length, equals(1));
+
+    // App goes to background -> flushPending pushes running_count=0 at 0ms!
+    await svc.flushPending();
+    final snapCalls = calls.where((c) => c.method == 'updateSnapshot').toList();
+    expect(snapCalls.length, equals(2));
+    expect(
+      (snapCalls.last.arguments as Map<dynamic, dynamic>)['snapshot_json'],
+      contains('"running_count":0'),
+    );
+
+    // syncNativeConfig with secret
+    await svc.syncNativeConfig(
+      hostId: 'h1',
+      hostName: 'DevPC',
+      deviceId: 'dev_1',
+      widgetSecretB64: 'c2VjcmV0',
+      endpoints: const ['http://192.168.1.10:18420', 'http://127.0.0.1:18420'],
+      clockOffsetMs: -1200,
+      notificationsEnabled: true,
+      keepAliveEnabled: true,
+    );
+    final cfg1 = calls
+        .where((c) => c.method == 'updateConfig')
+        .last
+        .arguments as Map<dynamic, dynamic>;
+    expect(cfg1['widget_secret_b64'], equals('c2VjcmV0'));
+    expect(cfg1['clock_offset_ms'], equals(-1200));
+    expect(cfg1['keep_alive_enabled'], isTrue);
+
+    // syncNativeConfig without secret omits widget_secret_b64 so native secret is preserved
+    await svc.syncNativeConfig(
+      hostId: 'h1',
+      hostName: 'DevPC',
+      deviceId: 'dev_1',
+      endpoints: const ['http://192.168.1.10:18420'],
+      clockOffsetMs: 0,
+      notificationsEnabled: true,
+      keepAliveEnabled: false,
+    );
+    final cfg2 = calls
+        .where((c) => c.method == 'updateConfig')
+        .last
+        .arguments as Map<dynamic, dynamic>;
+    expect(cfg2.containsKey('widget_secret_b64'), isFalse);
+
+    // clearSecret explicitly sends empty string to wipe native secret on unpair
+    await svc.syncNativeConfig(
+      hostId: '',
+      hostName: 'Conduit',
+      deviceId: 'dev_1',
+      clearSecret: true,
+      endpoints: const [],
+      clockOffsetMs: 0,
+      notificationsEnabled: true,
+      keepAliveEnabled: false,
+    );
+    final cfg3 = calls
+        .where((c) => c.method == 'updateConfig')
+        .last
+        .arguments as Map<dynamic, dynamic>;
+    expect(cfg3['widget_secret_b64'], equals(''));
+
+    // wsToHttpBaseUrl normalization
+    expect(
+      LinkStore.wsToHttpBaseUrl('ws://172.27.0.80:18420/ws'),
+      equals('http://172.27.0.80:18420'),
+    );
+    expect(
+      LinkStore.wsToHttpBaseUrl('wss://gw.example.com:8443/ws?x=1'),
+      equals('https://gw.example.com:8443'),
+    );
+
+    // markNotificationsSeen forwards non-empty IDs, skips empty unless forceInit=true
+    await svc.markNotificationsSeen(const ['', '  ']);
+    expect(calls.where((c) => c.method == 'markNotificationsSeen'), isEmpty);
+    await svc.markNotificationsSeen(const [], forceInit: true);
+    expect(calls.where((c) => c.method == 'markNotificationsSeen').length, equals(1));
+    await svc.markNotificationsSeen(const ['ntf_1', 'ntf_2']);
+    final seenCall = calls
+        .where((c) => c.method == 'markNotificationsSeen')
+        .last
+        .arguments as Map<dynamic, dynamic>;
+    expect(seenCall['notif_ids'], equals(['ntf_1', 'ntf_2']));
+
+    svc.dispose();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
 }

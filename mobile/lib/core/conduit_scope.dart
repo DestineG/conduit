@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
@@ -45,12 +46,13 @@ class ConduitAppScope {
     LanDiscoverer? lanDiscoverer,
     HostProber? hostProber,
     Subnet24Discoverer? subnet24Discoverer,
-  }) : deepLinkService = deepLinkService ?? DeepLinkService() {
+  })  : deepLinkService = deepLinkService ?? DeepLinkService(),
+        _keepAliveService = keepAliveService ?? KeepAliveService() {
     prefs = DevicePrefs(notificationService: notificationService);
     link = LinkStore(
       store: store ?? LocalDeviceStore(),
       connector: connector,
-      keepAliveService: keepAliveService,
+      keepAliveService: _keepAliveService,
       lanDiscoverer: lanDiscoverer,
       hostProber: hostProber,
       subnet24Discoverer: subnet24Discoverer,
@@ -87,11 +89,13 @@ class ConduitAppScope {
     );
 
     link.addListener(_syncHomeWidgets);
+    prefs.addListener(_onPrefsChanged);
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
   }
 
   final DeepLinkService deepLinkService;
+  final KeepAliveService _keepAliveService;
 
   // L1 Link
   late final LinkStore link;
@@ -119,12 +123,17 @@ class ConduitAppScope {
   final List<StreamSubscription<dynamic>> _connSubs = [];
   StreamSubscription<String>? _deepLinkSub;
   Timer? _hostAckTimer;
+  String? _latestWidgetSecretB64;
   bool _disposed = false;
+
+  Future<bool> openBatterySettings() => _keepAliveService.openBatterySettings();
 
   Future<void> initialize() async {
     await prefs.load();
     await link.loadStoredState();
     unawaited(vfs.pruneStaleTempCache());
+    unawaited(summary.widgetService.setAppInForeground(true));
+    _syncNativeWidgetConfig();
     unawaited(link.syncKeepAlive(prefs.keepAliveEnabled));
 
     _deepLinkSub = deepLinkService.links.listen(_handleIncomingDeepLink);
@@ -135,6 +144,28 @@ class ConduitAppScope {
     if (active != null) {
       unawaited(link.connectToHost(active));
     }
+  }
+
+  void _onPrefsChanged() {
+    _syncNativeWidgetConfig();
+  }
+
+  void _syncNativeWidgetConfig({bool clearSecret = false}) {
+    if (_disposed) return;
+    final active = link.activeHost;
+    unawaited(
+      summary.widgetService.syncNativeConfig(
+        hostId: active?.hostId ?? '',
+        hostName: active?.displayName ?? 'Conduit',
+        deviceId: link.identity?.deviceId ?? '',
+        widgetSecretB64: clearSecret ? null : _latestWidgetSecretB64,
+        clearSecret: clearSecret,
+        endpoints: link.candidateHttpBaseUrls(),
+        clockOffsetMs: link.serverClockOffsetMs,
+        notificationsEnabled: prefs.notificationsEnabled,
+        keepAliveEnabled: prefs.keepAliveEnabled,
+      ),
+    );
   }
 
   void _syncHomeWidgets() {
@@ -196,6 +227,7 @@ class ConduitAppScope {
 
     // Resume durable (host_epoch, after_rev) projection stream, forcing a full
     // baseline DirectorySnapshot whenever the in-memory mirror is empty.
+    _syncNativeWidgetConfig();
     final resume = computeResumeCursor();
     unawaited(
       conn.sendHostResume(
@@ -254,6 +286,13 @@ class ConduitAppScope {
         );
       case HostDelta_Body.notification:
         notifications.applyNotification(delta.notification);
+        if (delta.notification.notifId.isNotEmpty) {
+          unawaited(
+            summary.widgetService.markNotificationsSeen([
+              delta.notification.notifId,
+            ]),
+          );
+        }
       case HostDelta_Body.notificationAcked:
         notifications.applyAcked(delta.notificationAcked);
       case HostDelta_Body.accountLoginUpdated:
@@ -273,10 +312,20 @@ class ConduitAppScope {
   }
 
   void _applyDirectorySnapshot(DirectorySnapshot snap) {
+    if (snap.widgetSecret.isNotEmpty) {
+      _latestWidgetSecretB64 = base64Encode(snap.widgetSecret);
+      _syncNativeWidgetConfig();
+    }
     directory.applySnapshot(snap);
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
     notifications.applySnapshot(snap.unreadNotifications);
+    unawaited(
+      summary.widgetService.markNotificationsSeen(
+        snap.unreadNotifications.map((n) => n.notifId).toList(),
+        forceInit: true,
+      ),
+    );
     if (snap.hasSummary()) {
       summary.applySummary(
         snap.summary,
@@ -385,19 +434,24 @@ class ConduitAppScope {
   }
 
   void _handleHostCleared() {
+    _latestWidgetSecretB64 = null;
     _clearAllMirrors();
     sessions.clearAll();
     intents.clear();
     composer.clearAll();
     vfs.clearCache();
+    _syncNativeWidgetConfig(clearSecret: true);
     _syncHomeWidgets();
   }
 
   void onAppLifecycleChanged(bool resumed) {
     notifications.setAppInForeground(resumed);
     if (resumed) {
+      unawaited(summary.widgetService.setAppInForeground(true));
       unawaited(link.onAppResumed());
     } else {
+      unawaited(summary.widgetService.flushPending());
+      unawaited(summary.widgetService.setAppInForeground(false));
       unawaited(composer.flushAllDirty());
     }
   }
@@ -405,6 +459,7 @@ class ConduitAppScope {
   void dispose() {
     _disposed = true;
     link.removeListener(_syncHomeWidgets);
+    prefs.removeListener(_onPrefsChanged);
     _hostAckTimer?.cancel();
     unawaited(_deepLinkSub?.cancel());
     for (final s in _connSubs) {

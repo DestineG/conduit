@@ -113,6 +113,46 @@ class LinkStore extends ChangeNotifier {
   bool get scanningLan => _scanningLan;
   String get hostEpoch => _hostEpoch;
   Int64 get lastHostRev => _lastHostRev;
+  int get serverClockOffsetMs => _serverClockOffsetMs;
+
+  /// Converts a WebSocket endpoint (`ws://...` or `wss://...`) into its HTTP(S)
+  /// origin (`http://host:port` or `https://host:port`) for native widget sync.
+  static String wsToHttpBaseUrl(String rawWsUrl) {
+    final trimmed = rawWsUrl.trim();
+    if (trimmed.isEmpty) return '';
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.host.isEmpty) return '';
+    final scheme = switch (uri.scheme.toLowerCase()) {
+      'wss' || 'https' => 'https',
+      'ws' || 'http' => 'http',
+      _ => 'http',
+    };
+    final hostPart = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    final portPart = uri.hasPort ? ':${uri.port}' : '';
+    return '$scheme://$hostPart$portPart';
+  }
+
+  /// Ordered, deduplicated HTTP base URLs for native Android widget polling,
+  /// placing the currently connected endpoint first.
+  List<String> candidateHttpBaseUrls() {
+    final result = <String>[];
+    void addWs(String? raw) {
+      if (raw == null || raw.isEmpty) return;
+      final base = wsToHttpBaseUrl(raw);
+      if (base.isNotEmpty && !result.contains(base)) {
+        result.add(base);
+      }
+    }
+
+    addWs(_connectedUrl);
+    final host = _activeHost;
+    if (host != null) {
+      for (final u in host.candidateUrls()) {
+        addWs(u);
+      }
+    }
+    return result;
+  }
 
   /// Test-only helper to deterministically drive connection state in widget tests.
   @visibleForTesting

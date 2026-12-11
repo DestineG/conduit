@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -48,6 +49,22 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         initialLink = extractConduitLink(intent)
         ensureNotificationChannels()
+        ConduitWidgetSyncer.setAppInForeground(applicationContext, true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ConduitWidgetSyncer.setAppInForeground(applicationContext, true)
+    }
+
+    override fun onPause() {
+        ConduitWidgetSyncer.setAppInForeground(applicationContext, false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        ConduitWidgetSyncer.setAppInForeground(applicationContext, false)
+        super.onDestroy()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -88,7 +105,46 @@ class MainActivity : FlutterActivity() {
                         prefs.edit()
                             .putString(ConduitWidgetProvider.KEY_SNAPSHOT_JSON, snapshotJson)
                             .apply()
+                        ConduitWidgetSyncer.recordForegroundSync(applicationContext)
                         ConduitWidgetProvider.updateAllWidgets(applicationContext)
+                        result.success(null)
+                    }
+                    "markNotificationsSeen" -> {
+                        val ids = call.argument<List<*>>("notif_ids")
+                            ?.mapNotNull { it as? String }
+                            ?: emptyList()
+                        ConduitWidgetSyncer.markNotificationsSeen(applicationContext, ids)
+                        result.success(null)
+                    }
+                    "updateConfig" -> {
+                        val hostId = call.argument<String>("host_id") ?: ""
+                        val hostName = call.argument<String>("host_name") ?: "Conduit"
+                        val deviceId = call.argument<String>("device_id") ?: ""
+                        val secretB64 = if (call.hasArgument("widget_secret_b64")) {
+                            call.argument<String>("widget_secret_b64") ?: ""
+                        } else {
+                            null
+                        }
+                        val endpointsJson = call.argument<String>("endpoints_json") ?: "[]"
+                        val clockOffsetMs = (call.argument<Number>("clock_offset_ms") ?: 0L).toLong()
+                        val notifEnabled = call.argument<Boolean>("notifications_enabled") ?: true
+                        val keepAliveEnabled = call.argument<Boolean>("keep_alive_enabled") ?: false
+                        ConduitWidgetSyncer.updateConfig(
+                            context = applicationContext,
+                            hostId = hostId,
+                            hostName = hostName,
+                            deviceId = deviceId,
+                            widgetSecretB64 = secretB64,
+                            endpointsJson = endpointsJson,
+                            clockOffsetMs = clockOffsetMs,
+                            notificationsEnabled = notifEnabled,
+                            keepAliveEnabled = keepAliveEnabled
+                        )
+                        result.success(null)
+                    }
+                    "setAppInForeground" -> {
+                        val inFg = call.argument<Boolean>("in_foreground") ?: false
+                        ConduitWidgetSyncer.setAppInForeground(applicationContext, inFg)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -200,6 +256,10 @@ class MainActivity : FlutterActivity() {
                         } catch (_: Exception) {
                             result.success(false)
                         }
+                    }
+                    "openBatterySettings" -> {
+                        val opened = openAppBatterySettings()
+                        result.success(opened)
                     }
                     else -> result.notImplemented()
                 }
@@ -369,6 +429,30 @@ class MainActivity : FlutterActivity() {
         } else {
             initialLink = link
         }
+    }
+
+    private fun openAppBatterySettings(): Boolean {
+        val candidates = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            candidates.add(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            )
+        }
+        candidates.add(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
     }
 
     private fun extractConduitLink(intent: Intent?): String? {

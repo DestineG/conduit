@@ -245,6 +245,7 @@ func runServe(args []string) error {
 		HeartbeatInterval:     15 * time.Second,
 		Logger:                logger,
 	}, st, hostID, bridge)
+	bridge.RegisterHTTP(srv)
 
 	if agyDrv != nil {
 		agyDrv.RegisterHooks(srv, k.IngestFact)

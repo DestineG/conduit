@@ -3271,6 +3271,7 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
     $core.Iterable<HostNotification>? unreadNotifications,
     $core.Iterable<$1.AutomationJob>? automations,
     $fixnum.Int64? generatedAtMs,
+    $core.List<$core.int>? widgetSecret,
   }) {
     final result = DirectorySnapshot._();
     if (hostEpoch != null) result.hostEpoch = hostEpoch;
@@ -3284,6 +3285,7 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
       result.unreadNotifications.addAll(unreadNotifications);
     if (automations != null) result.automations.addAll(automations);
     if (generatedAtMs != null) result.generatedAtMs = generatedAtMs;
+    if (widgetSecret != null) result.widgetSecret = widgetSecret;
     return result;
   }
 
@@ -3318,6 +3320,8 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
     ..pPM<$1.AutomationJob>(9, _omitFieldNames ? '' : 'automations',
         subBuilder: $1.AutomationJob.$_createMessage)
     ..aInt64(10, _omitFieldNames ? '' : 'generatedAtMs')
+    ..a<$core.List<$core.int>>(
+        11, _omitFieldNames ? '' : 'widgetSecret', $pb.PbFieldType.OY)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -3397,6 +3401,16 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
   $core.bool hasGeneratedAtMs() => $_has(9);
   @$pb.TagNumber(10)
   void clearGeneratedAtMs() => $_clearField(10);
+
+  /// Per-device HKDF-derived 32-byte read-only widget secret populated per E2EE connection (never broadcast globally).
+  @$pb.TagNumber(11)
+  $core.List<$core.int> get widgetSecret => $_getN(10);
+  @$pb.TagNumber(11)
+  set widgetSecret($core.List<$core.int> value) => $_setBytes(10, value);
+  @$pb.TagNumber(11)
+  $core.bool hasWidgetSecret() => $_has(10);
+  @$pb.TagNumber(11)
+  void clearWidgetSecret() => $_clearField(11);
 }
 
 /// DirectoryPatch carries incremental row-level directory mutations (thin ~200B SessionRows).

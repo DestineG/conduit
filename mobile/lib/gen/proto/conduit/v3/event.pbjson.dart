@@ -1138,6 +1138,7 @@ const DirectorySnapshot$json = {
       '10': 'automations'
     },
     {'1': 'generated_at_ms', '3': 10, '4': 1, '5': 3, '10': 'generatedAtMs'},
+    {'1': 'widget_secret', '3': 11, '4': 1, '5': 12, '10': 'widgetSecret'},
   ],
 };
 
@@ -1152,7 +1153,7 @@ final $typed_data.Uint8List directorySnapshotDescriptor = $convert.base64Decode(
     'cmVhZF9ub3RpZmljYXRpb25zGAggAygLMhwuY29uZHVpdC52My5Ib3N0Tm90aWZpY2F0aW9uUh'
     'N1bnJlYWROb3RpZmljYXRpb25zEjsKC2F1dG9tYXRpb25zGAkgAygLMhkuY29uZHVpdC52My5B'
     'dXRvbWF0aW9uSm9iUgthdXRvbWF0aW9ucxImCg9nZW5lcmF0ZWRfYXRfbXMYCiABKANSDWdlbm'
-    'VyYXRlZEF0TXM=');
+    'VyYXRlZEF0TXMSIwoNd2lkZ2V0X3NlY3JldBgLIAEoDFIMd2lkZ2V0U2VjcmV0');
 
 @$core.Deprecated('Use directoryPatchDescriptor instead')
 const DirectoryPatch$json = {

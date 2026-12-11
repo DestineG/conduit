@@ -342,6 +342,8 @@ message DirectorySnapshot {
   repeated HostNotification unread_notifications = 8;
   repeated AutomationJob automations = 9;
   int64 generated_at_ms = 10;
+  // Per-device HKDF-derived 32-byte read-only widget secret populated per E2EE connection (never broadcast globally).
+  bytes widget_secret = 11;
 }
 
 // DirectoryPatch carries incremental row-level directory mutations (thin ~200B SessionRows).

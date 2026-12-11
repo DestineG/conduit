@@ -20,6 +20,7 @@ class SummaryMirror extends ChangeNotifier {
   bool _disposed = false;
 
   HostSummary? get summary => _summary;
+  HomeWidgetService get widgetService => _homeWidgetService;
 
   void applySummary(
     HostSummary summary, {

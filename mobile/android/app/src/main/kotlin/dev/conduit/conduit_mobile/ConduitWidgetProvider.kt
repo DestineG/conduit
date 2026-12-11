@@ -23,6 +23,43 @@ enum class ConduitWidgetSize {
 abstract class BaseConduitWidgetProvider : AppWidgetProvider() {
     abstract val defaultSize: ConduitWidgetSize
 
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ConduitWidgetProvider.ACTION_WIDGET_REFRESH) {
+            val appCtx = context.applicationContext
+            ConduitWidgetProvider.updateAllWidgets(appCtx, refreshing = true)
+            val pending = goAsync()
+            Thread({
+                var updatedWidgets = false
+                try {
+                    val res = ConduitWidgetSyncer.fetchOnce(
+                        context = appCtx,
+                        afterDigest = "",
+                        waitMs = 0
+                    )
+                    updatedWidgets = !res.unconfigured && !res.cancelled
+                    if (res.ok &&
+                        res.runningCount > 0 &&
+                        !ConduitWidgetSyncer.isKeepAliveEnabled(appCtx) &&
+                        !ConduitWidgetSyncer.isAppInForeground(appCtx)
+                    ) {
+                        ConduitWidgetSyncJobService.scheduleNext(appCtx, step = 0)
+                    } else if (!res.ok || res.runningCount == 0) {
+                        ConduitWidgetSyncJobService.cancel(appCtx)
+                    }
+                } catch (_: Exception) {
+                    updatedWidgets = false
+                } finally {
+                    if (!updatedWidgets) {
+                        ConduitWidgetProvider.updateAllWidgets(appCtx, refreshing = false)
+                    }
+                    pending.finish()
+                }
+            }, "ConduitWidgetRefresh").start()
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -35,6 +72,23 @@ abstract class BaseConduitWidgetProvider : AppWidgetProvider() {
                 appWidgetId = appWidgetId,
                 defaultSize = defaultSize
             )
+        }
+        val appCtx = context.applicationContext
+        if (!ConduitWidgetSyncer.isAppInForeground(appCtx) &&
+            ConduitWidgetSyncer.isConfigured(appCtx)
+        ) {
+            val pending = goAsync()
+            Thread({
+                try {
+                    ConduitWidgetSyncer.fetchOnce(
+                        context = appCtx,
+                        afterDigest = "",
+                        waitMs = 0
+                    )
+                } finally {
+                    pending.finish()
+                }
+            }, "ConduitWidgetOnUpdateSync").start()
         }
     }
 
@@ -72,6 +126,7 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
     companion object {
         const val PREFS_NAME = "conduit_widget_prefs"
         const val KEY_SNAPSHOT_JSON = "snapshot_json"
+        const val ACTION_WIDGET_REFRESH = "dev.conduit.action.WIDGET_REFRESH"
 
         private val ALL_ROW_IDS = intArrayOf(
             R.id.row_0,
@@ -107,7 +162,7 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
 
-        fun updateAllWidgets(context: Context) {
+        fun updateAllWidgets(context: Context, refreshing: Boolean = false) {
             val manager = AppWidgetManager.getInstance(context)
             val providers = listOf(
                 ConduitWidgetSmallProvider::class.java to ConduitWidgetSize.SMALL,
@@ -118,7 +173,7 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
                 val component = ComponentName(context, cls)
                 val ids = manager.getAppWidgetIds(component)
                 for (id in ids) {
-                    updateSingleWidget(context, manager, id, size)
+                    updateSingleWidget(context, manager, id, size, refreshing = refreshing)
                 }
             }
         }
@@ -144,7 +199,8 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
             context: Context,
             manager: AppWidgetManager,
             appWidgetId: Int,
-            defaultSize: ConduitWidgetSize
+            defaultSize: ConduitWidgetSize,
+            refreshing: Boolean = false
         ) {
             val options = manager.getAppWidgetOptions(appWidgetId)
             val minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
@@ -184,6 +240,18 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_header, openPending)
             views.setOnClickPendingIntent(R.id.widget_empty_text, openPending)
 
+            // Refresh button -> explicit broadcast to ConduitWidgetProvider (never launches MainActivity!)
+            val refreshIntent = Intent(context, ConduitWidgetProvider::class.java).apply {
+                action = ACTION_WIDGET_REFRESH
+            }
+            val refreshPending = PendingIntent.getBroadcast(
+                context,
+                appWidgetId * 16 + 15,
+                refreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPending)
+
             val json = try {
                 if (rawJson.isNullOrBlank()) null else JSONObject(rawJson)
             } catch (_: Exception) {
@@ -193,6 +261,7 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
             if (json == null || !json.optBoolean("paired", false)) {
                 views.setTextViewText(R.id.widget_host_name, "Conduit")
                 views.setTextViewText(R.id.widget_status_label, "未配对 ↗")
+                views.setViewVisibility(R.id.widget_refresh_btn, View.GONE)
                 views.setTextColor(R.id.widget_status_dot, Color.parseColor("#64748B"))
                 if (effectiveSize == ConduitWidgetSize.LARGE) {
                     views.setViewVisibility(R.id.widget_quota_line, View.GONE)
@@ -217,18 +286,21 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
             val waitingCount = json.optInt("waiting_approval_count", 0)
 
             val headerStatus = when {
-                effectiveSize == ConduitWidgetSize.SMALL && waitingCount > 0 -> "待审 $waitingCount ↗"
-                effectiveSize == ConduitWidgetSize.SMALL && runningCount > 0 -> "运行 $runningCount ↗"
-                effectiveSize == ConduitWidgetSize.MEDIUM && waitingCount > 0 -> "$baseStatusLabel · $waitingCount 待审 ↗"
-                effectiveSize == ConduitWidgetSize.MEDIUM && runningCount > 0 -> "$baseStatusLabel · $runningCount 运行 ↗"
-                else -> "$baseStatusLabel ↗"
+                refreshing -> "刷新中…"
+                !connected -> "未连接"
+                effectiveSize == ConduitWidgetSize.SMALL && waitingCount > 0 -> "待审 $waitingCount"
+                effectiveSize == ConduitWidgetSize.SMALL && runningCount > 0 -> "运行 $runningCount"
+                effectiveSize == ConduitWidgetSize.MEDIUM && waitingCount > 0 -> "$baseStatusLabel · $waitingCount 待审"
+                effectiveSize == ConduitWidgetSize.MEDIUM && runningCount > 0 -> "$baseStatusLabel · $runningCount 运行"
+                else -> baseStatusLabel
             }
 
+            views.setViewVisibility(R.id.widget_refresh_btn, View.VISIBLE)
             views.setTextViewText(R.id.widget_host_name, hostName)
             views.setTextViewText(R.id.widget_status_label, headerStatus)
             views.setTextColor(
                 R.id.widget_status_dot,
-                Color.parseColor(if (connected) "#10B981" else "#F59E0B")
+                Color.parseColor(if (connected) "#10B981" else "#64748B")
             )
 
             var hasQuotaLine = false
@@ -267,12 +339,15 @@ class ConduitWidgetProvider : BaseConduitWidgetProvider() {
                     val sid = item?.optString("session_id", "") ?: ""
                     val title = item?.optString("title", sid) ?: ""
                     val status = item?.optString("status", "idle") ?: "idle"
-                    val badge = item?.optString("badge", "") ?: ""
+                    val rawBadge = item?.optString("badge", "") ?: ""
+                    val isOfflineStaleRunning = !connected && status == "running"
+                    val badge = if (isOfflineStaleRunning) "离线前运行" else rawBadge
 
-                    val (dotColor, badgeColor) = when (status) {
-                        "waiting_approval" -> "#F59E0B" to "#F59E0B"
-                        "running" -> "#22D3EE" to "#22D3EE"
-                        "error" -> "#F43F5E" to "#F43F5E"
+                    val (dotColor, badgeColor) = when {
+                        isOfflineStaleRunning -> "#64748B" to "#64748B"
+                        status == "waiting_approval" -> "#F59E0B" to "#F59E0B"
+                        status == "running" -> "#22D3EE" to "#22D3EE"
+                        status == "error" -> "#F43F5E" to "#F43F5E"
                         else -> "#64748B" to "#94A3B8"
                     }
 

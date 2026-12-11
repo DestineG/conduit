@@ -1,6 +1,7 @@
 package projection
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"sync"
@@ -64,8 +65,9 @@ type Engine struct {
 	pendingRemoves map[string]bool
 	flushTimer     *time.Timer
 
-	subs   map[string]*HostSubscriber
-	stopCh chan struct{}
+	subs      map[string]*HostSubscriber
+	summaryCh chan struct{}
+	stopCh    chan struct{}
 }
 
 func NewEngine(st *store.Store, coalesce time.Duration, briefsFn func([]model.Account) []model.AccountBrief) (*Engine, error) {
@@ -93,6 +95,7 @@ func NewEngine(st *store.Store, coalesce time.Duration, briefsFn func([]model.Ac
 		pendingUpserts:  make(map[string]model.SessionRow),
 		pendingRemoves:  make(map[string]bool),
 		subs:            make(map[string]*HostSubscriber),
+		summaryCh:       make(chan struct{}),
 		stopCh:          make(chan struct{}),
 	}
 	return e, nil
@@ -107,7 +110,47 @@ func (e *Engine) Close() {
 		sub.Close()
 		delete(e.subs, id)
 	}
+	select {
+	case <-e.stopCh:
+	default:
+		close(e.stopCh)
+	}
+	e.notifySummaryWaitersLocked()
 	e.mu.Unlock()
+}
+
+func (e *Engine) notifySummaryWaitersLocked() {
+	if e.summaryCh != nil {
+		close(e.summaryCh)
+		e.summaryCh = make(chan struct{})
+	}
+}
+
+// CurrentSummary returns a fresh point-in-time HostSummary snapshot (#498).
+func (e *Engine) CurrentSummary() model.HostSummary {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return *e.buildSummaryLocked()
+}
+
+// WaitSummaryChange blocks until checkFn() returns true, ctx is cancelled, or Engine closes.
+// Awakened immediately whenever directory, accounts, or notifications change (#498).
+func (e *Engine) WaitSummaryChange(ctx context.Context, checkFn func() bool) bool {
+	for {
+		e.mu.Lock()
+		ch := e.summaryCh
+		e.mu.Unlock()
+		if checkFn != nil && checkFn() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-e.stopCh:
+			return false
+		case <-ch:
+		}
+	}
 }
 
 func (e *Engine) HostEpoch() string { return e.hostEpoch }
@@ -244,6 +287,7 @@ func (e *Engine) SetAccounts(upserted []model.Account, removed []string) uint64 
 		Kind:    model.HostDeltaSummary,
 		Summary: e.buildSummaryLocked(),
 	})
+	e.notifySummaryWaitersLocked()
 	e.mu.Unlock()
 	e.broadcast(delta)
 	e.broadcast(sumDelta)
@@ -334,6 +378,7 @@ func (e *Engine) flushDirectoryLocked() []model.HostDelta {
 		Kind:    model.HostDeltaSummary,
 		Summary: e.buildSummaryLocked(),
 	})
+	e.notifySummaryWaitersLocked()
 	return []model.HostDelta{dirDelta, sumDelta}
 }
 
@@ -344,6 +389,7 @@ func (e *Engine) PublishNotification(n model.HostNotification) uint64 {
 		Kind:         model.HostDeltaNotification,
 		Notification: &n,
 	})
+	e.notifySummaryWaitersLocked()
 	e.mu.Unlock()
 	e.broadcast(delta)
 	return delta.Rev
@@ -355,6 +401,7 @@ func (e *Engine) PublishNotificationAcked(ack model.NotificationAcked) uint64 {
 		Kind:              model.HostDeltaNotificationAcked,
 		NotificationAcked: &ack,
 	})
+	e.notifySummaryWaitersLocked()
 	e.mu.Unlock()
 	e.broadcast(delta)
 	return delta.Rev

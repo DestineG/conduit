@@ -22,4 +22,15 @@ class KeepAliveService {
       return false;
     }
   }
+
+  Future<bool> openBatterySettings() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('openBatterySettings');
+      return res ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 }
