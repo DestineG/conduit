@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -16,24 +17,40 @@ import (
 )
 
 const (
-	taskTimerGraceMs       int64 = 30_000
-	taskCommandTTLWithLS   int64 = 6 * 3600 * 1000
-	taskCommandTTLNoLS     int64 = 2 * 3600 * 1000
-	taskLSEpochSkewGuardMs int64 = 2_000
+	taskTimerGraceMs           int64 = 30_000
+	taskCommandIdleTTLWithLS   int64 = 12 * 3600 * 1000
+	taskCommandHardCapWithLS   int64 = 72 * 3600 * 1000
+	taskCommandIdleTTLNoLS     int64 = 2 * 3600 * 1000
+	taskCommandHardCapNoLS     int64 = 24 * 3600 * 1000
+	taskCommandQuantBucketMs   int64 = 15 * 60 * 1000
+	taskCommandLogStatThrottle int64 = 60 * 1000
+	taskCommandFutureClockSkew int64 = 60 * 1000
+	taskLSEpochSkewGuardMs     int64 = 2_000
 )
 
 var (
-	reBgTaskID     = regexp.MustCompile(`(?i)background task with task id:\s*([^\s"'<>]+)`)
-	reTaskDesc     = regexp.MustCompile(`(?i)Task Description:\s*([^\r\n]+)`)
-	reSenderTaskID = regexp.MustCompile(`sender=([^\s"'<>]+)`)
-	reHumanDurPart = regexp.MustCompile(`(?i)(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)`)
+	reBgTaskID            = regexp.MustCompile(`(?i)background task with task id:\s*([^\s"'<>]+)`)
+	reTaskDesc            = regexp.MustCompile(`(?i)Task Description:\s*([^\r\n]+)`)
+	reSenderTaskID        = regexp.MustCompile(`sender=([^\s"'<>]+)`)
+	reHumanDurPart        = regexp.MustCompile(`(?i)(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)`)
+	reTaskLeafSafe        = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	reGenericTaskCanceled = regexp.MustCompile(`(?i)^Task\s+"?([^\s"]+)"?\s+(?:has\s+been\s+)?(cancelled|canceled|killed|stopped)\b`)
+	reStatusTaskLine      = regexp.MustCompile(`(?i)^Task:\s*"?([^\s"]+)"?\s*$`)
+	reStatusStateLine     = regexp.MustCompile(`(?i)^Status:\s*([A-Z_]+)\b`)
 )
+
+type cachedLiveTask struct {
+	task            model.LiveTask
+	lastHeartbeatMs int64
+	lastLogStatMs   int64
+	lastLogMtimeMs  int64
+}
 
 type taskCacheEntry struct {
 	fileSize  int64
 	mtimeNs   int64
 	lsStartMs int64
-	tasks     []model.LiveTask
+	tasks     []cachedLiveTask
 }
 
 type pendingToolMeta struct {
@@ -46,9 +63,72 @@ type pendingToolMeta struct {
 }
 
 type trackedLiveTask struct {
-	task          model.LiveTask
-	maxIterations int
-	fireCount     int
+	task            model.LiveTask
+	maxIterations   int
+	fireCount       int
+	lastHeartbeatMs int64
+}
+
+// computeCommandDeadlineMs computes the sliding-activity, 15m-quantized, hard-capped deadline
+// for a background TaskKindCommand (#563/#564).
+func computeCommandDeadlineMs(createdAtMs, lastActivityMs, lsStartTimeMs, nowMs int64) int64 {
+	if createdAtMs <= 0 {
+		return 0
+	}
+	idleTTL := taskCommandIdleTTLNoLS
+	hardCap := taskCommandHardCapNoLS
+	if lsStartTimeMs > 0 {
+		idleTTL = taskCommandIdleTTLWithLS
+		hardCap = taskCommandHardCapWithLS
+	}
+	if nowMs > 0 && lastActivityMs > nowMs+taskCommandFutureClockSkew {
+		lastActivityMs = nowMs
+	}
+	if lastActivityMs < createdAtMs {
+		lastActivityMs = createdAtMs
+	}
+	var deadline int64
+	if lastActivityMs <= createdAtMs {
+		deadline = createdAtMs + idleTTL
+	} else {
+		ext := ((lastActivityMs / taskCommandQuantBucketMs) + 1) * taskCommandQuantBucketMs
+		deadline = ext + idleTTL
+	}
+	hardDeadline := createdAtMs + hardCap
+	if deadline > hardDeadline {
+		deadline = hardDeadline
+	}
+	return deadline
+}
+
+// taskLogPathFromTranscript maps <brain>/<conv>/.system_generated/logs/transcript.jsonl + <conv>/<taskLeaf>
+// to <brain>/<conv>/.system_generated/tasks/<taskLeaf>.log with strict directory & leaf validation (#563).
+func taskLogPathFromTranscript(tPath, taskID string) (string, bool) {
+	dir := filepath.Clean(filepath.Dir(tPath))
+	dirSlash := strings.ToLower(filepath.ToSlash(dir))
+	if !strings.HasSuffix(dirSlash, "/.system_generated/logs") && dirSlash != ".system_generated/logs" {
+		return "", false
+	}
+	leaf := strings.TrimSpace(taskID)
+	if idx := strings.LastIndexByte(leaf, '/'); idx >= 0 {
+		leaf = leaf[idx+1:]
+	}
+	if leaf == "" || leaf == "." || leaf == ".." || !reTaskLeafSafe.MatchString(leaf) {
+		return "", false
+	}
+	return filepath.Join(filepath.Dir(dir), "tasks", leaf+".log"), true
+}
+
+func statTaskLogMtimeMs(tPath, taskID string) int64 {
+	logPath, ok := taskLogPathFromTranscript(tPath, taskID)
+	if !ok {
+		return 0
+	}
+	info, err := os.Stat(logPath)
+	if err != nil || info.IsDir() {
+		return 0
+	}
+	return info.ModTime().UnixMilli()
 }
 
 // ParseHumanDurationMs parses Antigravity Timer descriptions such as "1h 15m", "2h 30m", "45s", "90m".
@@ -86,6 +166,41 @@ func ParseHumanDurationMs(desc string) int64 {
 //
 // Returns tasks still alive at nowMs (with DeadlineAtMs checked if nowMs > 0).
 func ScanLiveBackgroundTasks(transcriptPath, ownerTitle string, lsStartTimeMs, nowMs int64) []model.LiveTask {
+	entries := scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle, lsStartTimeMs)
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]model.LiveTask, 0, len(entries))
+	for _, entry := range entries {
+		t := entry.task
+		if lsStartTimeMs > 0 && t.CreatedAtMs > 0 && t.CreatedAtMs < lsStartTimeMs-taskLSEpochSkewGuardMs {
+			continue
+		}
+		if t.Kind == model.TaskKindCommand {
+			lastAct := t.CreatedAtMs
+			if entry.lastHeartbeatMs > lastAct {
+				lastAct = entry.lastHeartbeatMs
+			}
+			if logMtime := statTaskLogMtimeMs(transcriptPath, t.TaskID); logMtime > lastAct {
+				lastAct = logMtime
+			}
+			t.DeadlineAtMs = computeCommandDeadlineMs(t.CreatedAtMs, lastAct, lsStartTimeMs, nowMs)
+		}
+		if nowMs > 0 && t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
+			continue
+		}
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAtMs != out[j].CreatedAtMs {
+			return out[i].CreatedAtMs < out[j].CreatedAtMs
+		}
+		return out[i].TaskID < out[j].TaskID
+	})
+	return out
+}
+
+func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartTimeMs int64) []cachedLiveTask {
 	f, err := os.Open(transcriptPath)
 	if err != nil {
 		return nil
@@ -115,22 +230,22 @@ func ScanLiveBackgroundTasks(transcriptPath, ownerTitle string, lsStartTimeMs, n
 	if len(live) == 0 {
 		return nil
 	}
-	out := make([]model.LiveTask, 0, len(live))
+	out := make([]cachedLiveTask, 0, len(live))
 	for _, entry := range live {
 		t := entry.task
 		if lsStartTimeMs > 0 && t.CreatedAtMs > 0 && t.CreatedAtMs < lsStartTimeMs-taskLSEpochSkewGuardMs {
 			continue
 		}
-		if nowMs > 0 && t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
-			continue
-		}
-		out = append(out, t)
+		out = append(out, cachedLiveTask{
+			task:            t,
+			lastHeartbeatMs: entry.lastHeartbeatMs,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAtMs != out[j].CreatedAtMs {
-			return out[i].CreatedAtMs < out[j].CreatedAtMs
+		if out[i].task.CreatedAtMs != out[j].task.CreatedAtMs {
+			return out[i].task.CreatedAtMs < out[j].task.CreatedAtMs
 		}
-		return out[i].TaskID < out[j].TaskID
+		return out[i].task.TaskID < out[j].task.TaskID
 	})
 	return out
 }
@@ -142,10 +257,37 @@ func isTaskRelevantLine(line []byte) bool {
 		bytes.Contains(line, []byte("server restart")) ||
 		bytes.Contains(line, []byte("cancelled")) ||
 		bytes.Contains(line, []byte("Cancelled")) ||
+		bytes.Contains(line, []byte("canceled")) ||
+		bytes.Contains(line, []byte("Canceled")) ||
 		bytes.Contains(line, []byte("killed")) ||
 		bytes.Contains(line, []byte("Killed")) ||
 		bytes.Contains(line, []byte("stopped")) ||
-		bytes.Contains(line, []byte("Stopped"))
+		bytes.Contains(line, []byte("Stopped")) ||
+		bytes.Contains(line, []byte("Status:"))
+}
+
+func extractMessageContentHeaderLine(block string) string {
+	low := strings.ToLower(block)
+	idx := strings.Index(low, "content=")
+	var rest string
+	if idx >= 0 {
+		rest = block[idx+len("content="):]
+	} else {
+		rest = block
+	}
+	if nl := strings.IndexAny(rest, "\r\n"); nl >= 0 {
+		rest = rest[:nl]
+	}
+	return strings.TrimSpace(rest)
+}
+
+func isTerminalTaskStatus(st string) bool {
+	switch strings.ToUpper(strings.TrimSpace(st)) {
+	case "DONE", "COMPLETED", "CANCELLED", "CANCELED", "FAILED", "KILLED", "STOPPED", "EXITED", "ERROR":
+		return true
+	default:
+		return false
+	}
 }
 
 func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live map[string]*trackedLiveTask, pendingCalls *[]pendingToolMeta) {
@@ -166,11 +308,9 @@ func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live m
 	tsMs := parseStepTimestampMs(step)
 
 	// Collect tool_calls metadata from PLANNER_RESPONSE (IsDaemon, DurationSeconds, CronExpression, MaxIterations).
+	// Unconditionally reset *pendingCalls so stale IsDaemon=true flags never leak across turns (#563).
 	if strings.Contains(stepType, "PLANNER_RESPONSE") {
-		calls := extractPendingToolCalls(step)
-		if len(calls) > 0 {
-			*pendingCalls = calls
-		}
+		*pendingCalls = extractPendingToolCalls(step)
 		return
 	}
 
@@ -189,9 +329,27 @@ func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live m
 		return
 	}
 
-	// Rule 3: SYSTEM_MESSAGE (or USER_INPUT wrapper) with sender=<taskID>.
-	if strings.Contains(text, "sender=") && len(live) > 0 {
-		for _, m := range reSenderTaskID.FindAllStringSubmatch(text, -1) {
+	// Rule 3: SYSTEM_MESSAGE (or USER_INPUT wrapper) isolated per [Message] block (#563, #566 P1-1).
+	// Strictly gated to SYSTEM_MESSAGE / USER_INPUT so GENERIC tool output (e.g. Select-String/read_file)
+	// mentioning sender=<tid> + exited/failed can NEVER false-kill a live task.
+	if (strings.Contains(stepType, "SYSTEM_MESSAGE") || strings.Contains(stepType, "USER_INPUT")) &&
+		strings.Contains(text, "sender=") && len(live) > 0 {
+		var blocks []string
+		if strings.Contains(text, "[Message]") {
+			parts := strings.Split(text, "[Message]")
+			for _, p := range parts[1:] {
+				if strings.TrimSpace(p) != "" {
+					blocks = append(blocks, p)
+				}
+			}
+		} else {
+			blocks = []string{text}
+		}
+		for _, block := range blocks {
+			m := reSenderTaskID.FindStringSubmatch(block)
+			if len(m) < 2 {
+				continue
+			}
 			senderID := strings.TrimSpace(m[1])
 			entry, ok := live[senderID]
 			if !ok {
@@ -206,23 +364,66 @@ func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live m
 					delete(live, senderID)
 				}
 			case model.TaskKindCommand:
-				if strings.Contains(lowerText, "finished with result:") ||
-					strings.Contains(lowerText, "failed") ||
-					strings.Contains(lowerText, "terminated") ||
-					strings.Contains(lowerText, "exited") ||
-					strings.Contains(lowerText, "completed") {
+				headerLower := strings.ToLower(extractMessageContentHeaderLine(block))
+				// Priority 1: Heartbeat ("Background command is still running...") NEVER terminates; advances heartbeat!
+				if strings.HasPrefix(headerLower, "background command is still running") {
+					if tsMs > entry.lastHeartbeatMs {
+						entry.lastHeartbeatMs = tsMs
+					}
+					continue
+				}
+				// Priority 2: Terminal status on content= headerLine only (never scans command args/stdout).
+				if strings.Contains(headerLower, "finished with result:") ||
+					strings.Contains(headerLower, "was canceled with result:") ||
+					strings.Contains(headerLower, "was cancelled with result:") ||
+					strings.Contains(headerLower, "failed") ||
+					strings.Contains(headerLower, "terminated") ||
+					strings.Contains(headerLower, "exited") ||
+					strings.Contains(headerLower, "completed") ||
+					strings.Contains(headerLower, "killed") ||
+					strings.Contains(headerLower, "timed out") {
 					delete(live, senderID)
 				}
 			}
 		}
 	}
 
-	// Rule 4: GENERIC(DONE) mentioning <taskID> + cancelled/killed/stopped.
+	// Rule 4: GENERIC(DONE) structured line-start matching for cancellation & manage_task(status) blocks (#563).
 	if strings.Contains(stepType, "GENERIC") && (strings.Contains(status, "DONE") || strings.Contains(status, "COMPLETED")) && len(live) > 0 {
-		if strings.Contains(lowerText, "cancelled") || strings.Contains(lowerText, "killed") || strings.Contains(lowerText, "stopped") {
-			for tid := range live {
-				if strings.Contains(text, tid) {
+		var curStatusTaskID string
+		for _, rawLine := range strings.Split(text, "\n") {
+			ln := strings.TrimSpace(rawLine)
+			if ln == "" {
+				continue
+			}
+			if m := reGenericTaskCanceled.FindStringSubmatch(ln); len(m) >= 2 {
+				tid := strings.TrimSpace(m[1])
+				if _, ok := live[tid]; ok {
 					delete(live, tid)
+				}
+				curStatusTaskID = ""
+				continue
+			}
+			if m := reStatusTaskLine.FindStringSubmatch(ln); len(m) >= 2 {
+				curStatusTaskID = strings.TrimSpace(m[1])
+				continue
+			}
+			if curStatusTaskID != "" {
+				if m := reStatusStateLine.FindStringSubmatch(ln); len(m) >= 2 {
+					st := strings.ToUpper(strings.TrimSpace(m[1]))
+					if entry, ok := live[curStatusTaskID]; ok {
+						if st == "RUNNING" {
+							if tsMs > entry.lastHeartbeatMs {
+								entry.lastHeartbeatMs = tsMs
+							}
+						} else if isTerminalTaskStatus(st) {
+							delete(live, curStatusTaskID)
+						}
+					}
+					curStatusTaskID = ""
+				} else {
+					// Require Task: and Status: to be adjacent non-empty lines (#566 P2).
+					curStatusTaskID = ""
 				}
 			}
 		}
@@ -275,7 +476,7 @@ func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live m
 				triggerAtMs = tsMs + durMs
 				deadlineAtMs = triggerAtMs + taskTimerGraceMs
 			} else if tsMs > 0 {
-				deadlineAtMs = tsMs + taskCommandTTLNoLS
+				deadlineAtMs = tsMs + taskCommandIdleTTLNoLS
 			}
 			if label == "" {
 				label = "Timer"
@@ -292,11 +493,7 @@ func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live m
 		default:
 			kind = model.TaskKindCommand
 			if tsMs > 0 {
-				if lsStartTimeMs > 0 {
-					deadlineAtMs = tsMs + taskCommandTTLWithLS
-				} else {
-					deadlineAtMs = tsMs + taskCommandTTLNoLS
-				}
+				deadlineAtMs = computeCommandDeadlineMs(tsMs, tsMs, lsStartTimeMs, 0)
 			}
 			if label == "" && hasMeta && meta.label != "" {
 				label = meta.label
@@ -316,7 +513,8 @@ func processTaskLine(line []byte, ownerTitle string, lsStartTimeMs int64, live m
 				TriggerAtMs:  triggerAtMs,
 				DeadlineAtMs: deadlineAtMs,
 			},
-			maxIterations: maxIter,
+			maxIterations:   maxIter,
+			lastHeartbeatMs: tsMs,
 		}
 	}
 }
@@ -371,7 +569,7 @@ func extractPendingToolCalls(step map[string]any) []pendingToolMeta {
 			durationSeconds: parseInt64Loose(args["DurationSeconds"]),
 			cronExpression:  strings.TrimSpace(strAny(args["CronExpression"])),
 			maxIterations:   int(parseInt64Loose(args["MaxIterations"])),
-			label:           strings.TrimSpace(strAny(args["toolSummary"])),
+			label:           strings.Trim(strings.TrimSpace(strAny(args["toolSummary"])), `"`),
 		}
 		if meta.durationSeconds == 0 {
 			meta.durationSeconds = parseInt64Loose(args["duration_seconds"])

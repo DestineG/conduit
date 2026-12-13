@@ -144,7 +144,7 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		hotSessions:       make(map[string]bool),
 		taskCache:         make(map[string]taskCacheEntry),
 		activeTaskConvs:   make(map[string]bool),
-		lsStartTimeFn:     QueryLSProcessStartTimeMs,
+		lsStartTimeFn:     QueryLSProcessStartTimeMsForAddr,
 	}
 	d.hookMu.Lock()
 	d.activeRuntime = rt
@@ -526,7 +526,7 @@ type Runtime struct {
 	lsStartTimeMs     int64
 	lsStartQueried    bool
 	lsStartAddr       string
-	lsStartTimeFn     func() int64
+	lsStartTimeFn     func(lsAddr string) int64
 }
 
 // SetHotSessions accepts kernel hot-session hints (attached or open-run native IDs)
@@ -649,7 +649,8 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 
 	r.mu.Lock()
-	wasDown := r.lsFailStreak >= 2
+	prevFailStreak := r.lsFailStreak
+	wasDown := prevFailStreak >= 2
 	r.lsFailStreak = 0
 	if needFull {
 		r.lastFullList = nowTime
@@ -664,7 +665,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 	r.mu.Unlock()
 
-	lsStartMs := r.getLSStartTimeMs(wasDown)
+	lsStartMs := r.getLSStartTimeMs(wasDown || prevFailStreak > 0 || needFull)
 
 	// #466 P0(c): On first successful poll after LS outage, emit account-level ActivityHealthy
 	// to clear DriverUnhealthy for idle off-page sessions without touching FGUnknown slots.
@@ -770,47 +771,49 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		cTitle := firstNonEmptyStr(c.Annotations.Title, c.State.Summary, c.ID)
 
 		if !r.isHotConv(brainDir, c.ID, isRunning, nowTime) {
-			// #466 P1-4 + #476 (c): On initial/60s full poll, cover non-archived top-level sessions
-			// updated within 24h (plus their non-killed swarm workers & children) for deterministic task scanning
-			// so long-running timers/commands survive restarts even when transcripts stay quiet >15m!
-			if needFull && isTopLevel && !c.Annotations.Archived && isConvWithinWindow(c, brainDir, nowTime, 24*time.Hour) {
+			// #466 P1-4 + #476 (c) + #563: On initial/60s full poll, cover non-archived sessions
+			// updated within 72h (aligned with hardCap) plus their non-killed swarm workers & children
+			// for deterministic task scanning so silent 12h+ commands survive gateway restarts!
+			if needFull && !c.Annotations.Archived && isConvWithinWindow(c, brainDir, nowTime, 72*time.Hour) {
 				addTaskTarget(c.ID, cTitle)
-				if HasSwarmDir(brainDir, c.ID) {
-					if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 0); err == nil {
-						for _, node := range g.Nodes {
-							if node.IsCoordinator {
-								continue
+				if isTopLevel {
+					if HasSwarmDir(brainDir, c.ID) {
+						if g, err := ParseSwarmFromDir(sid, swarmDirForConv(brainDir, c.ID), 0); err == nil {
+							for _, node := range g.Nodes {
+								if node.IsCoordinator {
+									continue
+								}
+								workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
+								if workerConvID == "" || workerConvID == c.ID {
+									continue
+								}
+								if node.Status == model.SubagentStatusKilled {
+									killedWorkerIDs[workerConvID] = true
+									continue
+								}
+								wTitle := firstNonEmptyStr(node.Name, workerConvID)
+								sink(model.FactSessionDiscovered{
+									FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
+									AgentID:        AgentID,
+									AccountID:      r.env.AccountID,
+									NativeID:       workerConvID,
+									Title:          wTitle,
+									Origin:         model.SessionOriginAttached,
+									Kind:           model.SessionKindSubagent,
+									ParentNativeID: c.ID,
+									ParentTitle:    c.Annotations.Title,
+									CreatedAtMs:    0,
+									UpdatedAtMs:    0,
+								})
+								addTaskTarget(workerConvID, wTitle)
 							}
-							workerConvID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
-							if workerConvID == "" || workerConvID == c.ID {
-								continue
-							}
-							if node.Status == model.SubagentStatusKilled {
-								killedWorkerIDs[workerConvID] = true
-								continue
-							}
-							wTitle := firstNonEmptyStr(node.Name, workerConvID)
-							sink(model.FactSessionDiscovered{
-								FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
-								AgentID:        AgentID,
-								AccountID:      r.env.AccountID,
-								NativeID:       workerConvID,
-								Title:          wTitle,
-								Origin:         model.SessionOriginAttached,
-								Kind:           model.SessionKindSubagent,
-								ParentNativeID: c.ID,
-								ParentTitle:    c.Annotations.Title,
-								CreatedAtMs:    0,
-								UpdatedAtMs:    0,
-							})
-							addTaskTarget(workerConvID, wTitle)
 						}
 					}
-				}
-				if coldFullChildCount < 20 && !hotChildQuerySet[c.ID] {
-					hotChildQuerySet[c.ID] = true
-					hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
-					coldFullChildCount++
+					if coldFullChildCount < 20 && !hotChildQuerySet[c.ID] {
+						hotChildQuerySet[c.ID] = true
+						hotChildQueryIDs = append(hotChildQueryIDs, c.ID)
+						coldFullChildCount++
+					}
 				}
 			}
 			continue
@@ -1004,10 +1007,16 @@ func (r *Runtime) getLSStartTimeMs(forceRefresh bool) int64 {
 
 	var ts int64
 	if fn != nil {
-		ts = fn()
+		ts = fn(addr)
 	}
 	r.mu.Lock()
-	r.lsStartTimeMs = ts
+	// #563: If LS HTTP RPC succeeded and addr is unchanged, preserve existing valid lsStartTimeMs
+	// on transient Win32 0 return so silent long commands are never downgraded to 2h TTL.
+	if ts == 0 && r.lsStartQueried && r.lsStartAddr == addr && r.lsStartTimeMs > 0 {
+		ts = r.lsStartTimeMs
+	} else {
+		r.lsStartTimeMs = ts
+	}
 	r.lsStartQueried = true
 	r.lsStartAddr = addr
 	r.mu.Unlock()
@@ -1061,34 +1070,75 @@ func (r *Runtime) scanLiveTasksCached(tPath, ownerTitle string, lsStartMs, nowMs
 	cached, ok := r.taskCache[tPath]
 	r.mu.Unlock()
 
-	var raw []model.LiveTask
-	if ok && cached.fileSize == size && cached.mtimeNs == mtimeNs && cached.lsStartMs == lsStartMs {
-		raw = cached.tasks
-	} else {
+	var entries []cachedLiveTask
+	cacheMiss := !(ok && cached.fileSize == size && cached.mtimeNs == mtimeNs && cached.lsStartMs == lsStartMs)
+	if cacheMiss {
 		// Parse without nowMs deadline pruning so the cache stays pure until file or LS epoch changes.
-		raw = ScanLiveBackgroundTasks(tPath, ownerTitle, lsStartMs, 0)
+		entries = scanLiveBackgroundTasksDetailed(tPath, ownerTitle, lsStartMs)
+	} else {
+		entries = append([]cachedLiveTask(nil), cached.tasks...)
+	}
+
+	cacheDirty := cacheMiss
+	var out []model.LiveTask
+	if len(entries) > 0 {
+		out = make([]model.LiveTask, 0, len(entries))
+		for i := range entries {
+			e := &entries[i]
+			t := e.task
+			if t.Kind == model.TaskKindCommand {
+				lastAct := t.CreatedAtMs
+				if e.lastHeartbeatMs > lastAct {
+					lastAct = e.lastHeartbeatMs
+				}
+				if e.lastLogMtimeMs > lastAct {
+					lastAct = e.lastLogMtimeMs
+				}
+				curDeadline := computeCommandDeadlineMs(t.CreatedAtMs, lastAct, lsStartMs, nowMs)
+
+				// Zero stat IO for non-command tasks; for active commands, throttle stat to 60s
+				// EXCEPT when crossing curDeadline without having checked at/after curDeadline yet.
+				needStat := e.lastLogStatMs == 0 ||
+					(nowMs > 0 && nowMs-e.lastLogStatMs >= taskCommandLogStatThrottle) ||
+					(nowMs > 0 && curDeadline > 0 && nowMs >= curDeadline && e.lastLogStatMs < curDeadline)
+				if needStat {
+					logMtime := statTaskLogMtimeMs(tPath, t.TaskID)
+					if logMtime > e.lastLogMtimeMs {
+						e.lastLogMtimeMs = logMtime
+					}
+					if nowMs > 0 {
+						e.lastLogStatMs = nowMs
+					} else {
+						e.lastLogStatMs = 1
+					}
+					cacheDirty = true
+					if e.lastLogMtimeMs > lastAct {
+						lastAct = e.lastLogMtimeMs
+					}
+					curDeadline = computeCommandDeadlineMs(t.CreatedAtMs, lastAct, lsStartMs, nowMs)
+				}
+				t.DeadlineAtMs = curDeadline
+				e.task.DeadlineAtMs = curDeadline
+			}
+			if nowMs > 0 && t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
+				continue
+			}
+			if t.OwnerTitle == "" && ownerTitle != "" {
+				t.OwnerTitle = ownerTitle
+			}
+			out = append(out, t)
+		}
+	}
+
+	if cacheDirty {
 		r.mu.Lock()
 		r.taskCache[tPath] = taskCacheEntry{
 			fileSize:  size,
 			mtimeNs:   mtimeNs,
 			lsStartMs: lsStartMs,
-			tasks:     raw,
+			tasks:     entries,
 		}
 		r.mu.Unlock()
-	}
-
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]model.LiveTask, 0, len(raw))
-	for _, t := range raw {
-		if nowMs > 0 && t.DeadlineAtMs > 0 && nowMs >= t.DeadlineAtMs {
-			continue
-		}
-		if t.OwnerTitle == "" && ownerTitle != "" {
-			t.OwnerTitle = ownerTitle
-		}
-		out = append(out, t)
 	}
 	return out
 }
@@ -1102,7 +1152,11 @@ func isConvWithinWindow(c Conversation, brainDir string, now time.Time, window t
 	if tInfo, err := os.Stat(TranscriptPath(brainDir, c.ID)); err == nil && now.Sub(tInfo.ModTime()) <= window {
 		return true
 	}
-	if sInfo, err := os.Stat(filepath.Join(swarmDirForConv(brainDir, c.ID), "members.json")); err == nil && now.Sub(sInfo.ModTime()) <= window {
+	swarmDir := swarmDirForConv(brainDir, c.ID)
+	if sInfo, err := os.Stat(filepath.Join(swarmDir, "members.json")); err == nil && now.Sub(sInfo.ModTime()) <= window {
+		return true
+	}
+	if bInfo, err := os.Stat(filepath.Join(swarmDir, "board.jsonl")); err == nil && now.Sub(bInfo.ModTime()) <= window {
 		return true
 	}
 	return false
