@@ -207,6 +207,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                     padding: EdgeInsets.only(bottom: revIdx == 0 ? 0 : 8),
                     child: GhostSubmitBubble(
                       intent: g,
+                      validSlashCommands: widget.validSlashCommands,
                       onRetry: () => widget.onRetryIntent(g),
                       onRestoreToDraft: () => widget.onRestoreIntentToDraft(g),
                       onPreviewImageGallery: widget.onPreviewImageGallery,

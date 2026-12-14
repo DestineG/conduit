@@ -160,6 +160,7 @@ class LinkStore extends ChangeNotifier {
     PairedHost? activeHost,
     bool clearActiveHost = false,
     ConnectionStatus? status,
+    ConduitConnection? connection,
   }) {
     if (clearActiveHost) {
       _activeHost = null;
@@ -168,6 +169,9 @@ class LinkStore extends ChangeNotifier {
     }
     if (status != null) {
       _status = status;
+    }
+    if (connection != null) {
+      _conn = connection;
     }
     _notify();
   }

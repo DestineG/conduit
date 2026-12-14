@@ -1139,6 +1139,49 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
   });
+
+  test('validSlashTokenRegex matches CJK/punctuation adjacent commands and ignores paths/URLs', () {
+    const valid = {'goal', 'plan', 'swarm', 'env'};
+    expect(
+      extractValidSlashTokens('继续做吧/goal，然后/plan，分三步（/swarm）', valid),
+      equals(['goal', 'plan', 'swarm']),
+    );
+    expect(
+      extractValidSlashTokens(
+        '/usr/bin/env https://a.com/plan file:///C:/plan D:/plan ./plan ~/plan foo/goal',
+        valid,
+      ),
+      isEmpty,
+    );
+  });
+
+  testWidgets('GhostSubmitBubble renders cyan slash pill identical to persisted UserMessageBlock', (WidgetTester tester) async {
+    final intent = PendingSubmitIntent(
+      cmdId: 'cmd_slash_ghost',
+      sessionId: 's_ghost',
+      text: '继续做吧/goal，完成后汇报',
+      mode: SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.dark(),
+        home: Scaffold(
+          body: GhostSubmitBubble(
+            intent: intent,
+            validSlashCommands: const {'goal'},
+            onRetry: () {},
+            onRestoreToDraft: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('ghost_submit_cmd_slash_ghost')), findsOneWidget);
+    expect(find.byKey(const Key('user_slash_pill_goal')), findsOneWidget);
+  });
 }
 
 class _LegacyFileFallbackVfsClient extends VfsClient {

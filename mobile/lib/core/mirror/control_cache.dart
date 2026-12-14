@@ -7,16 +7,24 @@ import '../link/conduit_connection.dart';
 /// Lightweight L2 read-through cache for `ControlCatalog`, `SubagentGraph`,
 /// and `UsageStatsReport`. Zero client-side heuristics or mutations.
 class ControlCache extends ChangeNotifier {
-  ControlCache({required ConduitConnection? Function() connectionGetter})
-      : _getConn = connectionGetter;
+  ControlCache({
+    required ConduitConnection? Function() connectionGetter,
+    DateTime Function()? now,
+  })  : _getConn = connectionGetter,
+        _now = now ?? DateTime.now;
 
   static const int _maxCatalogs = 32;
   static const int _maxGraphs = 24;
+  static const Duration failureCooldown = Duration(seconds: 3);
 
   final ConduitConnection? Function() _getConn;
+  final DateTime Function() _now;
   final Map<String, ControlCatalog> _catalogs = {};
+  final Map<String, Future<ControlCatalog?>> _inFlightCatalogs = {};
+  final Map<String, DateTime> _failedCatalogAt = {};
   final Map<String, SubagentGraph> _graphs = {};
   final Map<String, UsageStatsReport> _usageReports = {};
+  int _generation = 0;
   bool _disposed = false;
 
   String _catalogKey(
@@ -40,13 +48,71 @@ class ControlCache extends ChangeNotifier {
         workspaceId: workspaceId,
       )];
 
+  /// 3-level fallback lookup so account switches, workspaceId hydration, or
+  /// freshly opened sessions of the same agent never flash missing slash menus
+  /// or lose slash command pills while the exact key refreshes in background:
+  ///   1. Exact 4-tuple `agentId|sessionId|accountId|workspaceId`
+  ///   2. Latest cached entry for `agentId|sessionId|*`
+  ///   3. Latest cached entry for `agentId|*`
+  ControlCatalog? cachedCatalogWithFallback(
+    String agentId, {
+    String sessionId = '',
+    String accountId = '',
+    String workspaceId = '',
+  }) {
+    if (agentId.isEmpty) return null;
+    final exact = cachedCatalog(
+      agentId,
+      sessionId: sessionId,
+      accountId: accountId,
+      workspaceId: workspaceId,
+    );
+    if (exact != null) return exact;
+
+    if (sessionId.isNotEmpty) {
+      final sessionPrefix = '$agentId|$sessionId|';
+      ControlCatalog? sessionMatch;
+      for (final entry in _catalogs.entries) {
+        if (entry.key.startsWith(sessionPrefix)) {
+          sessionMatch = entry.value;
+        }
+      }
+      if (sessionMatch != null) return sessionMatch;
+    }
+
+    final agentPrefix = '$agentId|';
+    ControlCatalog? agentMatch;
+    for (final entry in _catalogs.entries) {
+      if (entry.key.startsWith(agentPrefix)) {
+        agentMatch = entry.value;
+      }
+    }
+    return agentMatch;
+  }
+
+  /// Whether a fetch for the exact catalog key is currently in flight.
+  bool isCatalogInFlight(
+    String agentId, {
+    String sessionId = '',
+    String accountId = '',
+    String workspaceId = '',
+  }) =>
+      _inFlightCatalogs.containsKey(
+        _catalogKey(
+          agentId,
+          sessionId: sessionId,
+          accountId: accountId,
+          workspaceId: workspaceId,
+        ),
+      );
+
   Set<String> validSlashCommandsFor(
     String agentId, {
     String sessionId = '',
     String accountId = '',
     String workspaceId = '',
   }) {
-    final cat = cachedCatalog(
+    final cat = cachedCatalogWithFallback(
       agentId,
       sessionId: sessionId,
       accountId: accountId,
@@ -58,6 +124,25 @@ class ControlCache extends ChangeNotifier {
         if (c.available && c.name.trim().isNotEmpty)
           c.name.trim().toLowerCase().replaceFirst(RegExp(r'^/'), ''),
     };
+  }
+
+  @visibleForTesting
+  void debugPutCatalog(
+    String agentId,
+    ControlCatalog catalog, {
+    String sessionId = '',
+    String accountId = '',
+    String workspaceId = '',
+  }) {
+    final key = _catalogKey(
+      agentId,
+      sessionId: sessionId,
+      accountId: accountId,
+      workspaceId: workspaceId,
+    );
+    _failedCatalogAt.remove(key);
+    _putLru(_catalogs, key, catalog.deepCopy(), _maxCatalogs);
+    _notify();
   }
 
   SubagentGraph? cachedSubagentGraph(String sessionId) => _graphs[sessionId];
@@ -76,7 +161,8 @@ class ControlCache extends ChangeNotifier {
     String workspaceId = '',
     String workspaceRoot = '',
     bool forceRefresh = false,
-  }) async {
+  }) {
+    if (agentId.isEmpty) return Future<ControlCatalog?>.value(null);
     final key = _catalogKey(
       agentId,
       sessionId: sessionId,
@@ -85,31 +171,57 @@ class ControlCache extends ChangeNotifier {
     );
     final cached = _catalogs[key];
     final conn = _getConn();
-    if (conn == null || !conn.isConnected) return cached;
-
-    try {
-      final res = await conn.sendCommandOrThrow(
-        Command(
-          getControlCatalog: GetControlCatalogRequest(
-            agentId: agentId,
-            sessionId: sessionId,
-            accountId: accountId,
-            workspaceId: workspaceId,
-            workspaceRoot: workspaceRoot,
-            knownRevision: forceRefresh ? '' : (cached?.revision ?? ''),
-            forceRefresh: forceRefresh,
-          ),
-        ),
-        fallbackError: '获取控制面板选项失败',
-      );
-      final cat = res.getControlCatalog.catalog;
-      if (cat.notModified && cached != null) return cached;
-      _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
-      _notify();
-      return _catalogs[key];
-    } catch (_) {
-      return cached;
+    if (conn == null || !conn.isConnected) {
+      return Future<ControlCatalog?>.value(cached);
     }
+
+    if (!forceRefresh) {
+      final existing = _inFlightCatalogs[key];
+      if (existing != null) return existing;
+      final failedAt = _failedCatalogAt[key];
+      if (failedAt != null && _now().difference(failedAt) < failureCooldown) {
+        return Future<ControlCatalog?>.value(cached);
+      }
+    }
+
+    final gen = _generation;
+    late final Future<ControlCatalog?> future;
+    future = () async {
+      try {
+        final res = await conn.sendCommandOrThrow(
+          Command(
+            getControlCatalog: GetControlCatalogRequest(
+              agentId: agentId,
+              sessionId: sessionId,
+              accountId: accountId,
+              workspaceId: workspaceId,
+              workspaceRoot: workspaceRoot,
+              knownRevision: forceRefresh ? '' : (cached?.revision ?? ''),
+              forceRefresh: forceRefresh,
+            ),
+          ),
+          fallbackError: '获取控制面板选项失败',
+        );
+        if (_disposed || gen != _generation) return _catalogs[key];
+        final cat = res.getControlCatalog.catalog;
+        _failedCatalogAt.remove(key);
+        if (cat.notModified && cached != null) return cached;
+        _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
+        _notify();
+        return _catalogs[key];
+      } catch (_) {
+        if (!_disposed && gen == _generation) {
+          _failedCatalogAt[key] = _now();
+        }
+        return _catalogs[key] ?? cached;
+      } finally {
+        if (identical(_inFlightCatalogs[key], future)) {
+          _inFlightCatalogs.remove(key);
+        }
+      }
+    }();
+    _inFlightCatalogs[key] = future;
+    return future;
   }
 
   Future<SubagentGraph?> getSubagentGraph(
@@ -171,7 +283,10 @@ class ControlCache extends ChangeNotifier {
   }
 
   void clear() {
+    _generation++;
     _catalogs.clear();
+    _inFlightCatalogs.clear();
+    _failedCatalogAt.clear();
     _graphs.clear();
     _usageReports.clear();
     _notify();

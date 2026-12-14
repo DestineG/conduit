@@ -218,13 +218,50 @@ func DiscoverSlashCommands(workspaceRoot, configDir, dataDir string) []model.Sla
 		{Name: "grill-me", Description: "交互式追问对齐设计方案", UsageHint: "/grill-me", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
 		{Name: "learn", Description: "沉淀本次经验到持久化记忆", UsageHint: "/learn", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorImmediateSend, Source: model.SlashSourceAgentBuiltin, Available: true},
 		{Name: "boost", Description: "切换高算力深度推理模式", UsageHint: "/boost", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
+		{Name: "schedule", Description: "设置定时或周期执行任务", UsageHint: "/schedule", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
+		{Name: "automation", Description: "创建或排查后台定时自动化任务", UsageHint: "/automation", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
+		{Name: "plugin", Description: "管理或创建扩展插件", UsageHint: "/plugin", ExecutionMode: model.SlashExecPromptPrefix, Behavior: model.SlashBehaviorFillComposer, Source: model.SlashSourceAgentBuiltin, Available: true},
 	}
 	for _, b := range builtins {
 		add(b)
 	}
 
-	scanDir := func(dir string, src model.SlashCommandSource) {
+	matchesFilter := func(dirName, skillName string, includeOnly, exclude map[string]bool) bool {
+		dLow := strings.ToLower(strings.TrimSpace(dirName))
+		sLow := strings.ToLower(strings.TrimSpace(skillName))
+		if len(includeOnly) > 0 && !includeOnly[dLow] && (sLow == "" || !includeOnly[sLow]) {
+			return false
+		}
+		if exclude[dLow] || (sLow != "" && exclude[sLow]) {
+			return false
+		}
+		return true
+	}
+
+	scanDir := func(dir string, src model.SlashCommandSource, includeOnly, exclude map[string]bool) {
 		if dir == "" {
+			return
+		}
+		// If dir itself is a single skill folder containing SKILL.md, parse it directly.
+		if st, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil && !st.IsDir() {
+			base := filepath.Base(dir)
+			name, desc, ok := parseSkillFrontmatter(filepath.Join(dir, "SKILL.md"))
+			if ok {
+				if name == "" {
+					name = base
+				}
+				if matchesFilter(base, name, includeOnly, exclude) {
+					add(model.SlashCommand{
+						Name:          name,
+						Description:   desc,
+						UsageHint:     "/" + name,
+						ExecutionMode: model.SlashExecPromptPrefix,
+						Behavior:      model.SlashBehaviorFillComposer,
+						Source:        src,
+						Available:     true,
+					})
+				}
+			}
 			return
 		}
 		entries, err := os.ReadDir(dir)
@@ -232,15 +269,24 @@ func DiscoverSlashCommands(workspaceRoot, configDir, dataDir string) []model.Sla
 			return
 		}
 		for _, e := range entries {
-			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			if strings.HasPrefix(e.Name(), ".") {
 				continue
 			}
-			name, desc, ok := parseSkillFrontmatter(filepath.Join(dir, e.Name(), "SKILL.md"))
+			subPath := filepath.Join(dir, e.Name())
+			// Use os.Stat (not e.IsDir) so Windows Directory Junctions & Symlinks are followed (#570).
+			info, statErr := os.Stat(subPath)
+			if statErr != nil || !info.IsDir() {
+				continue
+			}
+			name, desc, ok := parseSkillFrontmatter(filepath.Join(subPath, "SKILL.md"))
 			if !ok {
 				continue
 			}
 			if name == "" {
 				name = e.Name()
+			}
+			if !matchesFilter(e.Name(), name, includeOnly, exclude) {
+				continue
 			}
 			add(model.SlashCommand{
 				Name:          name,
@@ -254,14 +300,148 @@ func DiscoverSlashCommands(workspaceRoot, configDir, dataDir string) []model.Sla
 		}
 	}
 
+	toSet := func(list []string) map[string]bool {
+		if len(list) == 0 {
+			return nil
+		}
+		m := make(map[string]bool, len(list))
+		for _, s := range list {
+			if k := strings.ToLower(strings.TrimSpace(s)); k != "" {
+				m[k] = true
+			}
+		}
+		return m
+	}
+
+	mergeFilters := func(parentInc, parentExc, childInc, childExc map[string]bool) (effInc, effExc map[string]bool, emptyIntersection bool) {
+		switch {
+		case len(parentInc) > 0 && len(childInc) > 0:
+			effInc = make(map[string]bool)
+			for k := range childInc {
+				if parentInc[k] {
+					effInc[k] = true
+				}
+			}
+			if len(effInc) == 0 {
+				return nil, nil, true
+			}
+		case len(parentInc) > 0:
+			effInc = parentInc
+		case len(childInc) > 0:
+			effInc = childInc
+		}
+		if len(parentExc) > 0 || len(childExc) > 0 {
+			effExc = make(map[string]bool, len(parentExc)+len(childExc))
+			for k := range parentExc {
+				effExc[k] = true
+			}
+			for k := range childExc {
+				effExc[k] = true
+			}
+		}
+		return effInc, effExc, false
+	}
+
+	type skillConfigEntry struct {
+		Path        string   `json:"path"`
+		IncludeOnly []string `json:"include_only"`
+		Exclude     []string `json:"exclude"`
+	}
+
+	visitedConfigs := make(map[string]bool)
+	var scanSkillsConfig func(configFile, baseDir string, src model.SlashCommandSource, depth int, parentInc, parentExc map[string]bool)
+	scanSkillsConfig = func(configFile, baseDir string, src model.SlashCommandSource, depth int, parentInc, parentExc map[string]bool) {
+		if depth > 4 || configFile == "" {
+			return
+		}
+		cleanCfg := filepath.Clean(configFile)
+		key := strings.ToLower(cleanCfg)
+		if visitedConfigs[key] {
+			return
+		}
+		visitedConfigs[key] = true
+
+		raw, err := os.ReadFile(cleanCfg)
+		if err != nil {
+			return
+		}
+		var cfg struct {
+			Inherits json.RawMessage    `json:"inherits"`
+			Entries  []skillConfigEntry `json:"entries"`
+		}
+		if json.Unmarshal(raw, &cfg) != nil {
+			return
+		}
+		cfgDir := filepath.Dir(cleanCfg)
+		if baseDir == "" {
+			baseDir = cfgDir
+		}
+		for _, entry := range cfg.Entries {
+			resolved := resolveSkillConfigPathWithFallback(entry.Path, baseDir, cfgDir)
+			if resolved == "" {
+				continue
+			}
+			effInc, effExc, empty := mergeFilters(parentInc, parentExc, toSet(entry.IncludeOnly), toSet(entry.Exclude))
+			if empty {
+				continue
+			}
+			scanDir(resolved, src, effInc, effExc)
+		}
+
+		// Parse inherits: official object array [{"path", "include_only", "exclude"}] first,
+		// with fallback support for []string or string (#573 P1-1).
+		var inheritEntries []skillConfigEntry
+		if len(cfg.Inherits) > 0 {
+			var objArr []skillConfigEntry
+			if json.Unmarshal(cfg.Inherits, &objArr) == nil && len(objArr) > 0 {
+				inheritEntries = objArr
+			} else {
+				var strArr []string
+				if json.Unmarshal(cfg.Inherits, &strArr) == nil {
+					for _, s := range strArr {
+						if strings.TrimSpace(s) != "" {
+							inheritEntries = append(inheritEntries, skillConfigEntry{Path: s})
+						}
+					}
+				} else {
+					var single string
+					if json.Unmarshal(cfg.Inherits, &single) == nil && strings.TrimSpace(single) != "" {
+						inheritEntries = []skillConfigEntry{{Path: single}}
+					}
+				}
+			}
+		}
+		for _, inh := range inheritEntries {
+			inhPath := resolveSkillConfigPathWithFallback(inh.Path, baseDir, cfgDir)
+			if inhPath == "" {
+				continue
+			}
+			effInc, effExc, empty := mergeFilters(parentInc, parentExc, toSet(inh.IncludeOnly), toSet(inh.Exclude))
+			if empty {
+				continue
+			}
+			if st, err := os.Stat(inhPath); err == nil && st.IsDir() {
+				inhPath = filepath.Join(inhPath, "skills.json")
+			}
+			scanSkillsConfig(inhPath, filepath.Dir(inhPath), src, depth+1, effInc, effExc)
+		}
+	}
+
 	if workspaceRoot != "" {
-		scanDir(filepath.Join(workspaceRoot, ".agents", "skills"), model.SlashSourceWorkspaceSkill)
+		wsAgentsDir := filepath.Join(workspaceRoot, ".agents")
+		// Per agy-customizations/docs/json_configs.md, relative paths in .agents/skills.json
+		// resolve against workspaceRoot first (falling back to .agents/ if needed; #573 P1-2).
+		scanSkillsConfig(filepath.Join(wsAgentsDir, "skills.json"), workspaceRoot, model.SlashSourceWorkspaceSkill, 0, nil, nil)
+		scanDir(filepath.Join(wsAgentsDir, "skills"), model.SlashSourceWorkspaceSkill, nil, nil)
+		scanDir(filepath.Join(workspaceRoot, ".agent", "skills"), model.SlashSourceWorkspaceSkill, nil, nil)
 	}
 	if configDir != "" {
-		scanDir(filepath.Join(configDir, "skills"), model.SlashSourceUserSkill)
+		scanSkillsConfig(filepath.Join(configDir, "skills.json"), configDir, model.SlashSourceUserSkill, 0, nil, nil)
+		scanDir(filepath.Join(configDir, "skills"), model.SlashSourceUserSkill, nil, nil)
 	}
 	if dataDir != "" {
-		scanDir(filepath.Join(dataDir, "builtin", "skills"), model.SlashSourceUserSkill)
+		scanDir(filepath.Join(dataDir, "skills"), model.SlashSourceUserSkill, nil, nil)
+		scanDir(filepath.Join(dataDir, "builtin", "skills"), model.SlashSourceUserSkill, nil, nil)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Source != out[j].Source {
@@ -272,6 +452,52 @@ func DiscoverSlashCommands(workspaceRoot, configDir, dataDir string) []model.Sla
 	return out
 }
 
+func resolveSkillConfigPathWithFallback(raw, baseDir, cfgDir string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if s == "~" || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if s == "~" {
+				s = home
+			} else {
+				s = filepath.Join(home, filepath.FromSlash(s[2:]))
+			}
+		}
+	}
+	p := filepath.FromSlash(s)
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	if baseDir != "" {
+		cand := filepath.Clean(filepath.Join(baseDir, p))
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+		if cfgDir != "" && !strings.EqualFold(filepath.Clean(cfgDir), filepath.Clean(baseDir)) {
+			fb := filepath.Clean(filepath.Join(cfgDir, p))
+			if _, err := os.Stat(fb); err == nil {
+				return fb
+			}
+		}
+		return cand
+	}
+	if cfgDir != "" {
+		return filepath.Clean(filepath.Join(cfgDir, p))
+	}
+	return filepath.Clean(p)
+}
+
+func isYAMLBlockScalarIndicator(val string) bool {
+	switch val {
+	case ">", ">-", ">+", "|", "|-", "|+":
+		return true
+	default:
+		return false
+	}
+}
+
 func parseSkillFrontmatter(skillFile string) (name, desc string, ok bool) {
 	f, err := os.Open(skillFile)
 	if err != nil {
@@ -280,8 +506,11 @@ func parseSkillFrontmatter(skillFile string) (name, desc string, ok bool) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	inFM := false
-	for i := 0; i < 40 && sc.Scan(); i++ {
-		line := strings.TrimSpace(sc.Text())
+	inDescBlock := false
+	var descParts []string
+	for i := 0; i < 80 && sc.Scan(); i++ {
+		raw := sc.Text()
+		line := strings.TrimSpace(raw)
 		if i == 0 && line == "---" {
 			inFM = true
 			continue
@@ -289,13 +518,34 @@ func parseSkillFrontmatter(skillFile string) (name, desc string, ok bool) {
 		if inFM && line == "---" {
 			break
 		}
-		if inFM {
-			if strings.HasPrefix(line, "name:") {
-				name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
-			} else if strings.HasPrefix(line, "description:") {
-				desc = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "description:")), `"'`)
+		if !inFM {
+			continue
+		}
+		if inDescBlock {
+			if line == "" {
+				continue
+			}
+			if strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t") {
+				descParts = append(descParts, line)
+				continue
+			}
+			inDescBlock = false
+		}
+		if strings.HasPrefix(line, "name:") {
+			name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
+		} else if strings.HasPrefix(line, "description:") {
+			val := strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+			if isYAMLBlockScalarIndicator(val) {
+				inDescBlock = true
+				descParts = nil
+				desc = ""
+			} else {
+				desc = strings.Trim(val, `"'`)
 			}
 		}
+	}
+	if len(descParts) > 0 {
+		desc = strings.Join(descParts, " ")
 	}
 	return name, desc, true
 }

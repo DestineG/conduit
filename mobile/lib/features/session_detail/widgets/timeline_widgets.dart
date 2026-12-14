@@ -66,11 +66,75 @@ class LiveTimelineItemView extends StatelessWidget {
   }
 }
 
-/// Word-boundary regex matching standalone slash command tokens (half-width `/`
-/// or full-width `／`) without ever false-matching paths like `/usr/bin` or URLs.
+/// Boundary-aware regex matching standalone slash command tokens (half-width
+/// `/` or full-width `／`), including directly adjacent CJK/punctuation such as
+/// `继续做吧/goal`, `/plan，分三步`, `（/swarm）`, while strictly ignoring paths
+/// and URLs (`/usr/bin/env`, `https://a.com/plan`, `file:///C:/plan`, `D:/plan`,
+/// `./plan`, `~/plan`).
 final RegExp validSlashTokenRegex = RegExp(
-  r'(?:^|(?<=\s))([/／][a-zA-Z][a-zA-Z0-9_-]{0,31})(?=$|\s)',
+  r'(?<![a-zA-Z0-9_.:/\\~-])([/／][a-zA-Z][a-zA-Z0-9_-]{0,31})(?![a-zA-Z0-9_/:\\-])',
 );
+
+/// Builds styled inline spans for user messages (both persisted
+/// `_UserMessageBlock` and in-flight `GhostSubmitBubble`), turning valid slash
+/// command tokens into cyan monospace pills with zero layout jump on settle.
+List<InlineSpan> buildUserMessageTextSpans(
+  String text,
+  Set<String> validSlashCommands,
+) {
+  const baseStyle = TextStyle(
+    color: ConduitColors.textPrimary,
+    fontSize: 14,
+    height: 1.45,
+  );
+  if (validSlashCommands.isEmpty) {
+    return [TextSpan(text: text, style: baseStyle)];
+  }
+
+  final spans = <InlineSpan>[];
+  var cursor = 0;
+  for (final m in validSlashTokenRegex.allMatches(text)) {
+    final token = m.group(1);
+    if (token == null || token.length < 2) continue;
+    final name = token.substring(1).toLowerCase();
+    if (!validSlashCommands.contains(name)) continue;
+
+    if (m.start > cursor) {
+      spans.add(TextSpan(text: text.substring(cursor, m.start), style: baseStyle));
+    }
+    spans.add(
+      WidgetSpan(
+        alignment: PlaceholderAlignment.middle,
+        child: Container(
+          key: Key('user_slash_pill_$name'),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: ConduitColors.cyan.withValues(alpha: 0.18),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: ConduitColors.cyan.withValues(alpha: 0.55),
+            ),
+          ),
+          child: Text(
+            '/$name',
+            style: ConduitTheme.monoStyle.copyWith(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: ConduitColors.cyan,
+              height: 1.2,
+            ),
+          ),
+        ),
+      ),
+    );
+    cursor = m.end;
+  }
+
+  if (cursor < text.length) {
+    spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
+  }
+  return spans.isEmpty ? [TextSpan(text: text, style: baseStyle)] : spans;
+}
 
 /// Extracts matched command names (lowercased, without leading slash) that are
 /// present in [validCommands]. Pure helper for UI & unit tests.
@@ -377,61 +441,6 @@ class _UserMessageBlock extends StatelessWidget {
   final ImageGalleryCallback? onPreviewImageGallery;
   final ThumbnailFetchCallback? onFetchThumbnail;
 
-  List<InlineSpan> _buildSpans(String text) {
-    const baseStyle = TextStyle(
-      color: ConduitColors.textPrimary,
-      fontSize: 14,
-      height: 1.45,
-    );
-    if (validSlashCommands.isEmpty) {
-      return [TextSpan(text: text, style: baseStyle)];
-    }
-
-    final spans = <InlineSpan>[];
-    var cursor = 0;
-    for (final m in validSlashTokenRegex.allMatches(text)) {
-      final token = m.group(1);
-      if (token == null || token.length < 2) continue;
-      final name = token.substring(1).toLowerCase();
-      if (!validSlashCommands.contains(name)) continue;
-
-      if (m.start > cursor) {
-        spans.add(TextSpan(text: text.substring(cursor, m.start), style: baseStyle));
-      }
-      spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: Container(
-            key: Key('user_slash_pill_$name'),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: ConduitColors.cyan.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color: ConduitColors.cyan.withValues(alpha: 0.55),
-              ),
-            ),
-            child: Text(
-              '/$name',
-              style: ConduitTheme.monoStyle.copyWith(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: ConduitColors.cyan,
-                height: 1.2,
-              ),
-            ),
-          ),
-        ),
-      );
-      cursor = m.end;
-    }
-
-    if (cursor < text.length) {
-      spans.add(TextSpan(text: text.substring(cursor), style: baseStyle));
-    }
-    return spans.isEmpty ? [TextSpan(text: text, style: baseStyle)] : spans;
-  }
-
   @override
   Widget build(BuildContext context) {
     final bodyText = item.text;
@@ -439,7 +448,9 @@ class _UserMessageBlock extends StatelessWidget {
 
     return _UserMessageContentStack(
       bodyText: bodyText,
-      textSpans: bodyText.trim().isNotEmpty ? _buildSpans(bodyText) : const [],
+      textSpans: bodyText.trim().isNotEmpty
+          ? buildUserMessageTextSpans(bodyText, validSlashCommands)
+          : const [],
       attachments: item.attachments,
       isFailed: isFailed,
       onOpenFileLink: onOpenFileLink,
@@ -2097,6 +2108,7 @@ class GhostSubmitBubble extends StatelessWidget {
     required this.intent,
     required this.onRetry,
     required this.onRestoreToDraft,
+    this.validSlashCommands = const {},
     this.onPreviewImageGallery,
     this.onOpenFileLink,
     this.onFetchThumbnail,
@@ -2105,6 +2117,7 @@ class GhostSubmitBubble extends StatelessWidget {
   final PendingSubmitIntent intent;
   final VoidCallback onRetry;
   final VoidCallback onRestoreToDraft;
+  final Set<String> validSlashCommands;
   final ImageGalleryCallback? onPreviewImageGallery;
   final FileLinkTapCallback? onOpenFileLink;
   final ThumbnailFetchCallback? onFetchThumbnail;
@@ -2122,7 +2135,9 @@ class GhostSubmitBubble extends StatelessWidget {
       key: Key('ghost_submit_${intent.cmdId}'),
       child: _UserMessageContentStack(
         bodyText: intent.text,
-        textSpans: const [],
+        textSpans: intent.text.trim().isNotEmpty
+            ? buildUserMessageTextSpans(intent.text, validSlashCommands)
+            : const [],
         attachments: intent.attachments,
         localPreviewFiles: intent.localPreviewFiles,
         isFailed: isFailed,

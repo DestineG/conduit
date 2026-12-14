@@ -44,28 +44,57 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     super.initState();
     _mirror = widget.scope.sessions.mirrorFor(widget.sessionId);
     widget.scope.notifications.setForegroundSessionId(widget.sessionId);
+    widget.scope.link.addListener(_onCatalogDepsChanged);
+    widget.scope.controls.addListener(_onCatalogDepsChanged);
+    widget.scope.directory.addListener(_onCatalogDepsChanged);
+    _mirror.addListener(_onCatalogDepsChanged);
     unawaited(_attachAndLoadCatalog());
+  }
+
+  void _onCatalogDepsChanged() {
+    _ensureCatalogLoaded();
+  }
+
+  void _ensureCatalogLoaded({bool force = false}) {
+    if (!mounted || !widget.scope.link.isConnected) return;
+    final detail = _mirror.detail;
+    final row = detail?.hasRow() == true
+        ? detail!.row
+        : widget.scope.directory.sessionById(widget.sessionId);
+    if (row == null || row.agentId.isEmpty) return;
+    if (!force &&
+        widget.scope.controls.cachedCatalog(
+              row.agentId,
+              sessionId: widget.sessionId,
+              accountId: row.accountId,
+              workspaceId: row.workspaceId,
+            ) !=
+            null) {
+      return;
+    }
+    unawaited(
+      widget.scope.controls.getControlCatalog(
+        row.agentId,
+        sessionId: widget.sessionId,
+        accountId: row.accountId,
+        workspaceId: row.workspaceId,
+        forceRefresh: force,
+      ),
+    );
   }
 
   Future<void> _attachAndLoadCatalog() async {
     await widget.scope.sessions.attachSession(widget.sessionId);
     if (!mounted) return;
-    final row =
-        _mirror.row ?? widget.scope.directory.sessionById(widget.sessionId);
-    if (row != null && row.agentId.isNotEmpty) {
-      unawaited(
-        widget.scope.controls.getControlCatalog(
-          row.agentId,
-          sessionId: widget.sessionId,
-          accountId: row.accountId,
-          workspaceId: row.workspaceId,
-        ),
-      );
-    }
+    _ensureCatalogLoaded();
   }
 
   @override
   void dispose() {
+    widget.scope.link.removeListener(_onCatalogDepsChanged);
+    widget.scope.controls.removeListener(_onCatalogDepsChanged);
+    widget.scope.directory.removeListener(_onCatalogDepsChanged);
+    _mirror.removeListener(_onCatalogDepsChanged);
     widget.scope.notifications.setForegroundSessionId(null);
     unawaited(widget.scope.sessions.detachSession(widget.sessionId));
     _promptController.dispose();
@@ -203,7 +232,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         );
         final agentId = row?.agentId ?? '';
         final catalog = agentId.isNotEmpty
-            ? widget.scope.controls.cachedCatalog(
+            ? widget.scope.controls.cachedCatalogWithFallback(
                 agentId,
                 sessionId: widget.sessionId,
                 accountId: row?.accountId ?? '',
@@ -385,6 +414,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 catalog: catalog,
                 promptController: _promptController,
                 promptFocusNode: _promptFocusNode,
+                onEnsureCatalog: _ensureCatalogLoaded,
               ),
             ],
           ),

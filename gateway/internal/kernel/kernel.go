@@ -3310,6 +3310,15 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 		accountID = k.accounts.DefaultAccountID(agentID)
 	}
 	rt, err := k.accounts.AcquireRuntime(ctx, accountID)
+	if err != nil && agentID != "" {
+		if fallbackAcc := k.accounts.DefaultAccountID(agentID); fallbackAcc != "" && fallbackAcc != accountID {
+			if fbRT, fbErr := k.accounts.AcquireRuntime(ctx, fallbackAcc); fbErr == nil {
+				rt = fbRT
+				err = nil
+				accountID = fallbackAcc
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -117,7 +117,7 @@ func (r *invFakeRuntime) ScanReferencedFiles(ctx context.Context, nativeID strin
 	return append([]string(nil), r.scannedRefPaths...), 999, true
 }
 func (r *invFakeRuntime) GetControlCatalog(context.Context, string, string) (*model.ControlCatalog, error) {
-	return nil, nil
+	return &model.ControlCatalog{AgentID: "inv"}, nil
 }
 func (r *invFakeRuntime) SetSessionConfig(context.Context, string, model.SessionConfig) error { return nil }
 func (r *invFakeRuntime) ExecuteSlashCommand(context.Context, string, string, string) (string, error) {
@@ -986,5 +986,26 @@ func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T)
 	}
 	if got := rt.scanCalls.Load(); got != 1 {
 		t.Fatalf("mtime cache should prevent redundant rescans, got %d", got)
+	}
+}
+
+func TestV316GetControlCatalogFallsBackToDefaultAccountOnDeletedAccount(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true}
+	k, _, clk, _ := newInvariantKernel(t, caps)
+	ctx := context.Background()
+
+	// Discover a session whose bound accountID ("inv/deleted_acc") does not exist in store/pool,
+	// while agent "inv" has default account "inv/acc1".
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta:     model.FactMeta{SID: "inv:stale_acc", TsMs: clk.NowMs()},
+		AgentID:      "inv",
+		AccountID:    "inv/deleted_acc",
+		NativeID:     "stale_acc",
+		Capabilities: &caps,
+	})
+
+	cat, err := k.GetControlCatalog(ctx, "inv", "inv:stale_acc", "inv/deleted_acc", "")
+	if err != nil || cat == nil || cat.SessionID != "inv:stale_acc" {
+		t.Fatalf("expected GetControlCatalog to fall back to default account inv/acc1, got cat=%+v err=%v", cat, err)
 	}
 }

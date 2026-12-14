@@ -25,6 +25,83 @@ import 'file_preview_page.dart';
 import 'queue_bar.dart';
 import 'remote_image_gallery_page.dart';
 
+/// Active slash command token located immediately before the collapsed cursor.
+class ActiveSlashToken {
+  const ActiveSlashToken({
+    required this.start,
+    required this.end,
+    required this.query,
+  });
+
+  /// Inclusive index of the leading `/` or `／`.
+  final int start;
+
+  /// Exclusive end index (current collapsed cursor offset).
+  final int end;
+
+  /// Lowercased query substring after `/` up to [end].
+  final String query;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ActiveSlashToken &&
+      other.start == start &&
+      other.end == end &&
+      other.query == query;
+
+  @override
+  int get hashCode => Object.hash(start, end, query);
+}
+
+bool _isSlashQueryCodeUnit(int cu) {
+  return (cu >= 0x30 && cu <= 0x39) || // 0-9
+      (cu >= 0x41 && cu <= 0x5A) || // A-Z
+      (cu >= 0x61 && cu <= 0x7A) || // a-z
+      cu == 0x5F || // _
+      cu == 0x2D; // -
+}
+
+bool _isBlockedSlashPrefixCodeUnit(int cu) {
+  return (cu >= 0x30 && cu <= 0x39) || // 0-9
+      (cu >= 0x41 && cu <= 0x5A) || // A-Z
+      (cu >= 0x61 && cu <= 0x7A) || // a-z
+      cu == 0x5F || // _
+      cu == 0x2E || // .
+      cu == 0x3A || // :
+      cu == 0x2F || // /
+      cu == 0x5C || // \
+      cu == 0x7E || // ~
+      cu == 0x2D; // -
+}
+
+/// Detects an active `/token` (half-width `/` or full-width `／`) ending at the
+/// collapsed cursor in [text]. Returns `null` when the selection is expanded or
+/// when the preceding character indicates a path/URL (`https://`, `file:///`,
+/// `/usr/bin`, `D:/path`, `a/b`, `./foo`, `~/bar`).
+ActiveSlashToken? detectActiveSlashToken(String text, TextSelection selection) {
+  if (text.isEmpty) return null;
+  if (selection.isValid && !selection.isCollapsed) return null;
+  final cursor =
+      selection.isValid ? selection.baseOffset.clamp(0, text.length) : text.length;
+  if (cursor == 0) return null;
+
+  var i = cursor - 1;
+  while (i >= 0 && _isSlashQueryCodeUnit(text.codeUnitAt(i))) {
+    i--;
+  }
+  if (i < 0) return null;
+  final slashCu = text.codeUnitAt(i);
+  if (slashCu != 0x2F && slashCu != 0xFF0F) return null; // '/' or '／'
+  if (i > 0 && _isBlockedSlashPrefixCodeUnit(text.codeUnitAt(i - 1))) {
+    return null;
+  }
+  return ActiveSlashToken(
+    start: i,
+    end: cursor,
+    query: text.substring(i + 1, cursor).toLowerCase(),
+  );
+}
+
 /// Thin L3 Session Composer Panel:
 /// - **NEVER** branches send vs enqueue on `phase == ...`! Primary send tap
 ///   ALWAYS sends `SubmitInput(SUBMIT_INPUT_MODE_AUTO)` so the gateway actor
@@ -45,6 +122,7 @@ class SessionComposerPanel extends StatefulWidget {
     required this.catalog,
     required this.promptController,
     required this.promptFocusNode,
+    this.onEnsureCatalog,
   });
 
   final ConduitAppScope scope;
@@ -53,6 +131,7 @@ class SessionComposerPanel extends StatefulWidget {
   final ControlCatalog? catalog;
   final TextEditingController promptController;
   final FocusNode promptFocusNode;
+  final VoidCallback? onEnsureCatalog;
 
   @override
   State<SessionComposerPanel> createState() => _SessionComposerPanelState();
@@ -64,6 +143,9 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
 
   bool _slashMenuOpen = false;
   String _slashQuery = '';
+  ActiveSlashToken? _activeSlashToken;
+  TextEditingValue _prevTextValue = TextEditingValue.empty;
+  bool _handlingSlashReplace = false;
   bool _queueExpanded = false;
   int _lastQueueCount = 0;
   bool _submitting = false;
@@ -104,6 +186,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
     if (initial.isNotEmpty && widget.promptController.text != initial) {
       widget.promptController.text = initial;
     }
+    _prevTextValue = widget.promptController.value;
   }
 
   @override
@@ -145,55 +228,133 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
 
   void _onTextChanged() {
     final val = widget.promptController.value;
-    widget.scope.composer.setComposingIme(
-      widget.sessionId,
-      val.composing.isValid && !val.composing.isCollapsed,
-    );
+    final prevVal = _prevTextValue;
+    _prevTextValue = val;
+
+    final isComposing = val.composing.isValid && !val.composing.isCollapsed;
+    widget.scope.composer.setComposingIme(widget.sessionId, isComposing);
     widget.scope.composer.setLocalText(widget.sessionId, val.text);
 
-    // Slash command detection (only when text starts with `/` or `／`)
-    final trimmedLeft = val.text.trimLeft();
-    if ((trimmedLeft.startsWith('/') || trimmedLeft.startsWith('／')) &&
-        !trimmedLeft.contains(' ') &&
-        !trimmedLeft.contains('\n')) {
-      final q = trimmedLeft.substring(1).toLowerCase();
-      if (!_slashMenuOpen || _slashQuery != q) {
+    if (_handlingSlashReplace) return;
+
+    // Android soft keyboard Enter (`TextInputAction.newline`): when the slash
+    // menu is open and the user inserts a single `\n` right at the end of the
+    // active slash token (outside IME composition), select the first candidate
+    // instead of inserting a newline.
+    final prevToken = _activeSlashToken;
+    if (!isComposing &&
+        _slashMenuOpen &&
+        prevToken != null &&
+        val.text.length == prevVal.text.length + 1 &&
+        val.selection.isValid &&
+        val.selection.isCollapsed &&
+        val.selection.baseOffset == prevToken.end + 1 &&
+        prevToken.end <= prevVal.text.length &&
+        val.text.codeUnitAt(prevToken.end) == 0x0A &&
+        val.text.substring(0, prevToken.end) ==
+            prevVal.text.substring(0, prevToken.end) &&
+        val.text.substring(prevToken.end + 1) ==
+            prevVal.text.substring(prevToken.end)) {
+      final candidates = _filteredSlashCommandsFor(prevToken.query);
+      if (candidates.isNotEmpty) {
+        unawaited(
+          _selectSlashCommand(
+            candidates.first,
+            tokenOverride: ActiveSlashToken(
+              start: prevToken.start,
+              end: prevToken.end + 1,
+              query: prevToken.query,
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
+    // Slash command detection at collapsed cursor (supports start, mid-line,
+    // after newline, or directly after CJK/punctuation, while ignoring paths/URLs).
+    final token = detectActiveSlashToken(val.text, val.selection);
+    if (token != null) {
+      if (widget.catalog == null) {
+        widget.onEnsureCatalog?.call();
+      }
+      if (!_slashMenuOpen ||
+          _slashQuery != token.query ||
+          _activeSlashToken != token) {
         setState(() {
           _slashMenuOpen = true;
-          _slashQuery = q;
+          _slashQuery = token.query;
+          _activeSlashToken = token;
         });
       }
-    } else if (_slashMenuOpen) {
+    } else if (_slashMenuOpen || _activeSlashToken != null) {
       setState(() {
         _slashMenuOpen = false;
         _slashQuery = '';
+        _activeSlashToken = null;
       });
     }
   }
 
-  List<SlashCommand> _filteredSlashCommands() {
+  void _dismissSlashMenu() {
+    if (!_slashMenuOpen && _activeSlashToken == null) return;
+    setState(() {
+      _slashMenuOpen = false;
+      _slashQuery = '';
+      _activeSlashToken = null;
+    });
+  }
+
+  List<SlashCommand> _filteredSlashCommandsFor(String query) {
     final cmds = widget.catalog?.slashCommands ?? const <SlashCommand>[];
     final available = cmds.where((c) => c.available).toList();
-    if (_slashQuery.isEmpty) return available;
+    if (query.isEmpty) return available;
     return available
         .where(
           (c) =>
-              c.name.toLowerCase().contains(_slashQuery) ||
-              c.description.toLowerCase().contains(_slashQuery),
+              c.name.toLowerCase().contains(query) ||
+              c.description.toLowerCase().contains(query),
         )
         .toList();
   }
 
-  Future<void> _selectSlashCommand(SlashCommand cmd) async {
+  List<SlashCommand> _filteredSlashCommands() =>
+      _filteredSlashCommandsFor(_slashQuery);
+
+  Future<void> _selectSlashCommand(
+    SlashCommand cmd, {
+    ActiveSlashToken? tokenOverride,
+  }) async {
+    final curVal = widget.promptController.value;
+    final token = tokenOverride ??
+        _activeSlashToken ??
+        detectActiveSlashToken(curVal.text, curVal.selection);
+    final before = token != null
+        ? curVal.text.substring(0, token.start.clamp(0, curVal.text.length))
+        : '';
+    final after = token != null
+        ? curVal.text.substring(token.end.clamp(0, curVal.text.length))
+        : '';
+    final isSoleToken = before.trim().isEmpty && after.trim().isEmpty;
+
     setState(() {
       _slashMenuOpen = false;
       _slashQuery = '';
+      _activeSlashToken = null;
     });
-    if (cmd.executionMode ==
+
+    if (isSoleToken &&
+        cmd.executionMode ==
             SlashCommandExecutionMode.SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION &&
         cmd.behavior ==
             SlashCommandBehavior.SLASH_COMMAND_BEHAVIOR_IMMEDIATE_SEND) {
-      widget.promptController.clear();
+      _handlingSlashReplace = true;
+      try {
+        widget.promptController.clear();
+        _prevTextValue = widget.promptController.value;
+      } finally {
+        _handlingSlashReplace = false;
+      }
       widget.scope.composer.clearLocal(widget.sessionId);
       final messenger = ScaffoldMessenger.of(context);
       try {
@@ -210,11 +371,19 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
       return;
     }
 
-    final filled = '/${cmd.name} ';
-    widget.promptController.value = TextEditingValue(
-      text: filled,
-      selection: TextSelection.collapsed(offset: filled.length),
-    );
+    final insertion = '/${cmd.name} ';
+    final nextText = '$before$insertion$after';
+    final nextOffset = before.length + insertion.length;
+    _handlingSlashReplace = true;
+    try {
+      widget.promptController.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextOffset),
+      );
+      _prevTextValue = widget.promptController.value;
+    } finally {
+      _handlingSlashReplace = false;
+    }
     widget.promptFocusNode.requestFocus();
   }
 
@@ -1074,10 +1243,13 @@ class _SessionComposerPanelState extends State<SessionComposerPanel> {
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (_slashMenuOpen && slashCandidates.isNotEmpty)
+            if (_slashMenuOpen && widget.catalog == null)
+              _SlashCommandLoadingBar(onDismiss: _dismissSlashMenu)
+            else if (_slashMenuOpen && slashCandidates.isNotEmpty)
               _SlashCommandDropdown(
                 commands: slashCandidates,
                 onSelect: _selectSlashCommand,
+                onDismiss: _dismissSlashMenu,
               ),
             SafeArea(
               top: false,
@@ -1961,58 +2133,260 @@ class _QuotaRecoveryBanner extends StatelessWidget {
   }
 }
 
-class _SlashCommandDropdown extends StatelessWidget {
-  const _SlashCommandDropdown({
-    required this.commands,
-    required this.onSelect,
-  });
+class _SlashCommandLoadingBar extends StatelessWidget {
+  const _SlashCommandLoadingBar({required this.onDismiss});
 
-  final List<SlashCommand> commands;
-  final ValueChanged<SlashCommand> onSelect;
+  final VoidCallback onDismiss;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      key: const Key('slash_command_overlay'),
-      constraints: const BoxConstraints(maxHeight: 200),
+      key: const Key('slash_command_loading'),
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
       decoration: BoxDecoration(
         color: ConduitColors.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: ConduitColors.borderStrong),
       ),
-      child: ListView.separated(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        itemCount: commands.length,
-        separatorBuilder: (_, _) =>
-            const Divider(height: 1, color: ConduitColors.border),
-        itemBuilder: (_, idx) {
-          final cmd = commands[idx];
-          return ListTile(
-            dense: true,
-            title: Text(
-              '/${cmd.name}',
-              style: ConduitTheme.monoStyle.copyWith(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: ConduitColors.cyan,
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 13,
+            height: 13,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.8,
+              color: ConduitColors.cyan,
+            ),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              '加载命令中...',
+              style: TextStyle(
+                fontSize: 12,
+                color: ConduitColors.textSecondary,
               ),
             ),
-            subtitle: cmd.description.isNotEmpty
-                ? Text(
-                    cmd.description,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: ConduitColors.textSecondary,
+          ),
+          IconButton(
+            key: const Key('slash_command_dismiss_button'),
+            tooltip: '关闭',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            iconSize: 16,
+            onPressed: onDismiss,
+            icon: const Icon(
+              Icons.close_rounded,
+              color: ConduitColors.textMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SlashCommandDropdown extends StatelessWidget {
+  const _SlashCommandDropdown({
+    required this.commands,
+    required this.onSelect,
+    required this.onDismiss,
+  });
+
+  final List<SlashCommand> commands;
+  final ValueChanged<SlashCommand> onSelect;
+  final VoidCallback onDismiss;
+
+  static String _sourceLabel(SlashCommandSource source) {
+    switch (source) {
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_WORKSPACE_SKILL:
+        return '工作区技能';
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_USER_SKILL:
+        return '用户技能';
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_PLUGIN:
+        return '插件命令';
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_AGENT_BUILTIN:
+        return '内置';
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN:
+        return '网关';
+      default:
+        return '命令';
+    }
+  }
+
+  static Color _sourceColor(SlashCommandSource source) {
+    switch (source) {
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_WORKSPACE_SKILL:
+        return ConduitColors.emerald;
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_USER_SKILL:
+        return ConduitColors.accent;
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_PLUGIN:
+        return ConduitColors.amber;
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_AGENT_BUILTIN:
+      case SlashCommandSource.SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN:
+      default:
+        return ConduitColors.cyan;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('slash_command_overlay'),
+      constraints: const BoxConstraints(maxHeight: 230),
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: ConduitColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ConduitColors.borderStrong),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black45,
+            blurRadius: 10,
+            offset: Offset(0, -3),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 5, 6, 4),
+            child: Row(
+              children: [
+                const Text(
+                  '斜杠命令',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: ConduitColors.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  key: const Key('slash_command_dismiss_button'),
+                  tooltip: '关闭',
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 26, minHeight: 26),
+                  iconSize: 16,
+                  onPressed: onDismiss,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: ConduitColors.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: ConduitColors.border),
+          Flexible(
+            child: ListView.separated(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: commands.length,
+              separatorBuilder: (_, _) =>
+                  const Divider(height: 1, color: ConduitColors.border),
+              itemBuilder: (_, idx) {
+                final cmd = commands[idx];
+                final isFirst = idx == 0;
+                final srcColor = _sourceColor(cmd.source);
+                return InkWell(
+                  key: Key('slash_cmd_${cmd.name}'),
+                  onTap: () => onSelect(cmd),
+                  child: Container(
+                    color: isFirst
+                        ? ConduitColors.cyan.withValues(alpha: 0.08)
+                        : null,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                : null,
-            onTap: () => onSelect(cmd),
-          );
-        },
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    '/${cmd.name}',
+                                    style: ConduitTheme.monoStyle.copyWith(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: ConduitColors.cyan,
+                                    ),
+                                  ),
+                                  if (cmd.usageHint.isNotEmpty) ...[
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        cmd.usageHint,
+                                        style: ConduitTheme.monoStyle.copyWith(
+                                          fontSize: 11,
+                                          color: ConduitColors.textMuted,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (cmd.description.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  cmd.description,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: ConduitColors.textSecondary,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (isFirst) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            '↵',
+                            key: const Key('slash_first_enter_hint'),
+                            style: ConduitTheme.monoStyle.copyWith(
+                              fontSize: 11.5,
+                              color: ConduitColors.textMuted,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: srcColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            _sourceLabel(cmd.source),
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: srcColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }
