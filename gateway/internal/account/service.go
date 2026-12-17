@@ -29,6 +29,8 @@ type Service struct {
 	box     *secrets.Box
 	dataDir string
 
+	refreshing    map[string]chan struct{}
+	refreshSlots  chan struct{}
 	mu            sync.Mutex
 	activeLogins  map[string]driver.LoginSession
 	onLoginUpdate LoginUpdateCallback
@@ -44,11 +46,12 @@ func NewService(st *store.Store, pool *RuntimePool, ledger *QuotaLedger, box *se
 		dataDir = fsx.DefaultConduitDir()
 	}
 	return &Service{
-		st:           st,
-		pool:         pool,
-		ledger:       ledger,
-		box:          box,
-		dataDir:      dataDir,
+		st:         st,
+		pool:       pool,
+		ledger:     ledger,
+		box:        box,
+		dataDir:    dataDir,
+		refreshing: make(map[string]chan struct{}), refreshSlots: make(chan struct{}, 3),
 		activeLogins: make(map[string]driver.LoginSession),
 		autoFailover: make(map[string]bool),
 	}
@@ -471,6 +474,27 @@ func (s *Service) CancelLogin(ctx context.Context, accountID, loginID string) bo
 }
 
 func (s *Service) RefreshQuota(ctx context.Context, accountID string) (*model.Account, error) {
+	s.mu.Lock()
+	if done := s.refreshing[accountID]; done != nil {
+		s.mu.Unlock()
+		select {
+		case <-done:
+			return s.GetAccount(accountID)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	done := make(chan struct{})
+	s.refreshing[accountID] = done
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.refreshing, accountID); close(done); s.mu.Unlock() }()
+	select {
+	case s.refreshSlots <- struct{}{}:
+		defer func() { <-s.refreshSlots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	refreshed := false
 	acc, err := s.st.GetAccount(accountID)
 	if err != nil {
 		return nil, model.NewError(model.ErrorCodeNotFound, "account not found")
@@ -490,18 +514,38 @@ func (s *Service) RefreshQuota(ctx context.Context, accountID string) (*model.Ac
 			acc.IdentityHint = hint
 		}
 		if wins, qErr := rt.RefreshQuota(ctx); qErr == nil && len(wins) > 0 {
+			refreshed = true
 			acc.QuotaWindows = wins
 			acc.AsOfMs = now
 			acc.Stale = false
+			if state := quotaState(*acc); state != acc.State {
+				acc.State = state
+				acc.StateReason = ""
+			}
 		}
 	}
-	if len(acc.QuotaWindows) == 0 {
-		acc.QuotaWindows = s.ledger.LocalWindows(acc.AgentID, acc.AccountID)
-		acc.AsOfMs = now
+	if !refreshed {
+		official := false
+		for i, w := range acc.QuotaWindows {
+			if w.HasOfficialQuota {
+				official = true
+				acc.QuotaWindows[i].Stale = true
+			}
+		}
+		acc.Stale = official
+		if !official {
+			acc.QuotaWindows = s.ledger.LocalWindows(acc.AgentID, acc.AccountID)
+			acc.AsOfMs = now
+		}
 	}
 	acc.UpdatedAtMs = now
-	_ = s.st.UpsertAccount(acc)
-	acc.RuntimeActive = s.pool.IsActive(acc.AccountID)
+	if err := s.st.UpdateAccountQuota(acc); err != nil {
+		return nil, err
+	}
+	acc, err = s.GetAccount(accountID)
+	if err != nil {
+		return nil, err
+	}
 	s.notifyAccountsChanged([]model.Account{*acc}, nil)
 	return acc, nil
 }
@@ -516,14 +560,12 @@ func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.A
 	bestRem := -1.0
 	for i := range accs {
 		a := &accs[i]
-		if a.AccountID == excludeAccountID || a.Disabled || a.State == model.AccountStateLoggedOut || a.State == model.AccountStateQuotaExhausted || a.State == model.AccountStateError {
+		if a.AccountID == excludeAccountID || a.Disabled || a.State == model.AccountStateLoggedOut || a.State == model.AccountStateError {
 			continue
 		}
-		rem := 100.0
-		for _, w := range a.QuotaWindows {
-			if w.HasOfficialQuota && w.RemainingPercent < rem {
-				rem = w.RemainingPercent
-			}
+		rem, ok := availableQuota(a.QuotaWindows)
+		if !ok || a.Stale || rem <= 0 {
+			continue
 		}
 		if best == nil || rem > bestRem {
 			best = a

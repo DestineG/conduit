@@ -191,19 +191,26 @@ func (s *Store) GetDraft(sessionID string) (*model.SessionDraft, error) {
 		FROM drafts WHERE session_id = ?`, sessionID,
 	).Scan(&d.SessionID, &d.Text, &attJSON, &d.Rev, &d.UpdatedByDevice, &d.UpdatedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
-		return &model.SessionDraft{SessionID: sessionID}, nil
+		return &model.SessionDraft{SessionID: sessionID, Attachments: []model.AttachmentRef{}}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(attJSON), &d.Attachments)
+	if d.Attachments == nil {
+		d.Attachments = []model.AttachmentRef{}
+	}
 	return &d, nil
 }
 
 func (s *Store) SaveDraft(d *model.SessionDraft) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	attJSON, _ := json.Marshal(d.Attachments)
+	atts := d.Attachments
+	if atts == nil {
+		atts = []model.AttachmentRef{}
+	}
+	attJSON, _ := json.Marshal(atts)
 	if d.UpdatedAtMs == 0 {
 		d.UpdatedAtMs = time.Now().UnixMilli()
 	}
@@ -222,7 +229,7 @@ func (s *Store) SaveDraft(d *model.SessionDraft) error {
 }
 
 func (s *Store) ListNonEmptyDraftSessions() (map[string]bool, error) {
-	rows, err := s.readDB.Query(`SELECT session_id FROM drafts WHERE text != '' OR attachments_json != '[]'`)
+	rows, err := s.readDB.Query(`SELECT session_id FROM drafts WHERE text != '' OR attachments_json NOT IN ('[]','null')`)
 	if err != nil {
 		return nil, err
 	}

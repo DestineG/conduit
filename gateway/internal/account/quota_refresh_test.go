@@ -1,0 +1,81 @@
+package account
+
+import (
+	"testing"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
+)
+
+func TestQuotaAcrossYears(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, year := range []int{2025, 2026} {
+		if err := st.RecordUsage(model.UsageLedgerEntry{ID: time.Date(year, 12, 31, 0, 0, 0, 0, time.Local).String(), AgentID: "test", AccountID: "a", TsMs: time.Date(year, 12, 31, 12, 0, 0, 0, time.Local).UnixMilli(), InputTokens: 1, Calls: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := NewQuotaLedger(st).BuildReport("all", "", "")
+	if err != nil || len(rep.Buckets) != 2 || rep.Buckets[0].BucketStartMs >= rep.Buckets[1].BucketStartMs || rep.Buckets[0].TotalTokens != 1 {
+		t.Fatal(rep, err)
+	}
+}
+
+func TestQuotaStaleAndGroupAvailability(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pool := NewRuntimePool(3, time.Minute, nil)
+	defer pool.Close()
+	ledger := NewQuotaLedger(st)
+	svc := NewService(st, pool, ledger, nil, t.TempDir())
+	win := func(group, id string, remaining float64, reset int64) model.QuotaWindow {
+		return model.QuotaWindow{GroupLabel: group, WindowID: id, HasOfficialQuota: true, RemainingPercent: remaining, AsOfMs: 100, ResetAtMs: reset}
+	}
+	a := model.Account{AccountID: "a", AgentID: "missing", State: model.AccountStateReady, AsOfMs: 100, QuotaWindows: []model.QuotaWindow{
+		win("Gemini", "gemini-5h", 93, 1), win("Gemini", "gemini-weekly", 99, 2), win("Claude & GPT", "3p-5h", 0, 3), win("Claude & GPT", "3p-weekly", 0, 4), win("old", "5h", 1, 5),
+	}}
+	a.QuotaWindows[2].Disabled = true
+	a.QuotaWindows[4].Stale = true
+	if rem, ok := availableQuota(a.QuotaWindows); !ok || rem != 93 {
+		t.Fatal(rem, ok)
+	}
+	a.State = model.AccountStateQuotaExhausted
+	if quotaState(a) != model.AccountStateReady {
+		t.Fatal("one group still available")
+	}
+	a.State = model.AccountStateReady
+	a.QuotaWindows[0].RemainingPercent = 0
+	if quotaState(a) != model.AccountStateQuotaExhausted {
+		t.Fatal("all groups spent")
+	}
+	a.QuotaWindows[0].RemainingPercent = 93
+	b := ledger.BuildAccountBrief(a)
+	if b.H5RemainingPercent != 93 || b.H5ResetAtMs != 1 || !b.HasD7Official || b.D7RemainingPercent != 0 || b.D7ResetAtMs != 4 {
+		t.Fatal(b)
+	}
+	if err := st.UpsertAccount(&a); err != nil {
+		t.Fatal(err)
+	}
+	if svc.FindFallbackAccount("missing", "other") == nil {
+		t.Fatal("healthy group ignored")
+	}
+	got, err := svc.RefreshQuota(t.Context(), "a")
+	if err != nil || !got.Stale || got.AsOfMs != 100 || len(got.QuotaWindows) != 5 {
+		t.Fatal(got, err)
+	}
+	for _, w := range got.QuotaWindows {
+		if !w.Stale || w.AsOfMs != 100 {
+			t.Fatal(w)
+		}
+	}
+	if svc.FindFallbackAccount("missing", "other") != nil || ledger.BuildAccountBrief(*got).HasH5Official {
+		t.Fatal("stale quota selected")
+	}
+}

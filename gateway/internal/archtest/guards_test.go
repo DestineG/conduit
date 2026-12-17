@@ -80,6 +80,7 @@ func TestVerifiedAPIAllowlist(t *testing.T) {
 	for _, rule := range []struct{ driver, definition, outlet, list, method string }{
 		{"antigravity", "sidecar.go", "sidecar.go", "VerifiedConversationServiceMethods", "callConversationService"},
 		{"antigravity", "sidecar.go", "sidecar.go", "VerifiedAgentAPICommands", "runAgentAPI"},
+		{"antigravity", "agy_cli.go", "agy_cli.go", "VerifiedAgyCommands", "runAgy"},
 		{"codex", "driver.go", "rpc.go", "VerifiedRPCMethods", "Call"},
 	} {
 		parse := func(name string) *ast.File {

@@ -122,8 +122,8 @@ func TestSidecarConnectRPCProtocolAndPagination(t *testing.T) {
 }
 
 func TestControlsModelFoldUnfoldAnd500KWindow(t *testing.T) {
-	if len(antigravityModelDescriptors()) != 5 {
-		t.Fatalf("expected 5 antigravity models")
+	if len(antigravityModelDescriptors()) != 7 {
+		t.Fatalf("expected 7 antigravity models")
 	}
 	folded := FoldModelSelection(&model.ModelSelection{ModelID: "gemini-4-carbon", ReasoningEffort: "high"})
 	if folded != "gemini-4-carbon-high" {

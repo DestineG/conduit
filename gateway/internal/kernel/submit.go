@@ -113,7 +113,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 			return nil, rErr
 		}
 		actor.mu.Lock()
-		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
 			actor.state.Draft = nextDraft
 			_ = k.st.SaveDraft(&nextDraft)
 		}
@@ -197,7 +197,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true
 		} else if CanAcceptForegroundTurn(actor.state) {
-			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
 				actor.state.Draft = nextDraft
 				_ = k.st.SaveDraft(&nextDraft)
 			}
@@ -235,7 +235,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 				}
 			}
 			actor.mu.Lock()
-			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
 				actor.state.Draft = nextDraft
 				_ = k.st.SaveDraft(&nextDraft)
 			}
@@ -267,7 +267,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	if mode == model.SubmitInputModeAuto && (actor.state.AwaitingInputScan || len(actor.state.PendingInputs) > 0) {
 		p.ClearDraft = false
 	}
-	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
 		actor.state.Draft = nextDraft
 		_ = k.st.SaveDraft(&nextDraft)
 	}

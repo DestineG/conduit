@@ -234,7 +234,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	}
 	actor.mu.Lock()
 	var draftPatch *model.SessionDraft
-	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, clearDraft, baseDraftRev, deviceID, now); cleared {
+	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, clearDraft, baseDraftRev, deviceID, text, now); cleared {
 		actor.state.Draft = nextDraft
 		_ = k.st.SaveDraft(&nextDraft)
 		cp := nextDraft

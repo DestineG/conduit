@@ -221,10 +221,10 @@ func TestDraftCASMergeAndClearRule(t *testing.T) {
 	if !wasMerged || merged.Text != "hello\n---\nworld" {
 		t.Fatalf("expected CAS merge, got merged=%v text=%q", wasMerged, merged.Text)
 	}
-	if _, cleared := ClearDraftOnSubmit(merged, true, 1, "devA", 2000); cleared {
+	if _, cleared := ClearDraftOnSubmit(merged, true, 1, "devA", "", 2000); cleared {
 		t.Fatalf("expected mismatched rev NOT to clear draft")
 	}
-	if _, cleared := ClearDraftOnSubmit(merged, true, 3, "devA", 2100); !cleared {
+	if _, cleared := ClearDraftOnSubmit(merged, true, 3, "devA", "", 2100); !cleared {
 		t.Fatalf("expected matching rev to clear draft")
 	}
 }

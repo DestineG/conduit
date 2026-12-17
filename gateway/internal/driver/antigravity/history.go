@@ -88,6 +88,7 @@ func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64)
 	for {
 		line, rErr := reader.ReadBytes('\n')
 		if len(line) > 0 {
+			// Advance even for ignored checkpoint and system rows.
 			cur += int64(len(line))
 			lineNum++
 			trimmed := strings.TrimSpace(string(line))

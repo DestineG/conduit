@@ -166,6 +166,12 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 
+	for _, ev := range res.Events {
+		if ev.Kind == model.EventTurnCompleted {
+			k.scheduleQuota(row.AccountID, true)
+			break
+		}
+	}
 	if wasExtBusy != nowExtBusy {
 		k.propagateChildBusy(sid)
 	}

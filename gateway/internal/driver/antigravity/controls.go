@@ -17,10 +17,9 @@ const (
 	antigravityReadOnlyHint             = "未检测到 agentapi / Sidecar 通道，当前仅只读"
 )
 
-var effortSuffixes = []struct {
-	id    string
-	label string
-}{
+type effortSuffix struct{ id, label string }
+
+var effortSuffixes = []effortSuffix{
 	{"xhigh", "XHigh"},
 	{"high", "High"},
 	{"medium", "Medium"},
@@ -56,25 +55,25 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			ModelID:                "gemini-4-carbon",
 			DisplayName:            "Gemini 4 Carbon",
 			Description:            "旗舰级深度推理模型",
-			ReasoningEfforts:       standardEfforts(true),
+			ReasoningEfforts:       standardEfforts(false),
 			Available:              true,
-			DefaultReasoningEffort: "high",
+			DefaultReasoningEffort: "medium",
 		},
 		{
 			ModelID:                "gemini-4-hydrogen",
 			DisplayName:            "Gemini 4 Hydrogen",
 			Description:            "轻量极速模型，低延迟响应",
-			ReasoningEfforts:       standardEfforts(false),
+			ReasoningEfforts:       standardEfforts(true),
 			Available:              true,
-			DefaultReasoningEffort: "low",
+			DefaultReasoningEffort: "medium",
 		},
 		{
 			ModelID:                "claude-opus-5-5",
 			DisplayName:            "Claude Opus 5.5",
 			Description:            "复杂重构与架构审阅",
-			ReasoningEfforts:       standardEfforts(true),
+			ReasoningEfforts:       standardEfforts(false),
 			Available:              true,
-			DefaultReasoningEffort: "high",
+			DefaultReasoningEffort: "medium",
 		},
 		{
 			ModelID:                "claude-sonnet-5-5",
@@ -84,6 +83,8 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			Available:              true,
 			DefaultReasoningEffort: "medium",
 		},
+		{ModelID: "gemini-pro-orchestrator-neon", DisplayName: "Orchestrator (Neon)", Available: true},
+		{ModelID: "gemini-pro-orchestrator", DisplayName: "Orchestrator (Carbon)", Available: true},
 	}
 }
 
@@ -101,11 +102,8 @@ func FoldModelSelection(sel *model.ModelSelection) string {
 	if eff == "" {
 		return id
 	}
-	suffix := "-" + eff
-	if strings.HasSuffix(strings.ToLower(id), suffix) {
-		return id
-	}
-	return id + suffix
+	base, _, _ := splitEffort(id)
+	return base + "-" + eff
 }
 
 // UnfoldModelName parses a flat model string (e.g. "gemini-4-carbon-high") into a structured ModelSelection.
@@ -114,6 +112,14 @@ func UnfoldModelName(raw string) *model.ModelSelection {
 	if s == "" {
 		return nil
 	}
+	if exact, ok := (*flatModels.Load())[strings.ToLower(s)]; ok {
+		return &exact
+	}
+	baseID, effortID, effortLabel := splitEffort(s)
+	return describeSelection(baseID, effortID, effortLabel)
+}
+
+func splitEffort(s string) (string, string, string) {
 	lower := strings.ToLower(s)
 	baseID := s
 	effortID := ""
@@ -127,6 +133,10 @@ func UnfoldModelName(raw string) *model.ModelSelection {
 			break
 		}
 	}
+	return baseID, effortID, effortLabel
+}
+
+func describeSelection(baseID, effortID, effortLabel string) *model.ModelSelection {
 	displayName := baseID
 	for _, m := range antigravityModelDescriptors() {
 		if strings.EqualFold(m.ModelID, baseID) {

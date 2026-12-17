@@ -31,6 +31,7 @@ type Kernel struct {
 
 	mu     sync.RWMutex
 	actors map[string]*SessionActor
+	quota  quotaRefresh
 	stopCh chan struct{}
 	closed bool
 }
@@ -64,6 +65,8 @@ func New(
 		actors:   make(map[string]*SessionActor),
 		stopCh:   make(chan struct{}),
 	}
+	k.quota.ctx, k.quota.cancel = context.WithCancel(context.Background())
+	k.quota.last = make(map[string]time.Time)
 	accSvc.SetCallbacks(
 		func(ch model.AccountLoginChallenge) {
 			proj.PublishAccountLogin(ch)
@@ -195,14 +198,23 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	// and run idempotent 30-day historical token usage backfill (#388 #3).
 	go k.coldDiscoverAll(ctx)
 	go k.backfillUsageAll(ctx)
+	k.mu.Lock()
+	if k.closed {
+		k.mu.Unlock()
+		return context.Canceled
+	}
+	k.quota.wg.Add(1)
+	k.mu.Unlock()
 	go func() {
+		defer k.quota.wg.Done()
 		for _, drv := range k.accounts.Pool().ListDrivers() {
 			defAcc := k.accounts.DefaultAccountID(drv.ID())
 			if defAcc != "" {
-				_, _ = k.accounts.AcquireRuntime(context.Background(), defAcc)
+				_, _ = k.accounts.AcquireRuntime(k.quota.ctx, defAcc)
 			}
 		}
 		k.syncHotSessions()
+		k.quotaLoop()
 	}()
 	// 5. Lease reaper ticker.
 	go k.leaseReaperLoop()
@@ -217,11 +229,13 @@ func (k *Kernel) Close() {
 	}
 	k.closed = true
 	close(k.stopCh)
+	k.quota.cancel()
 	actors := make([]*SessionActor, 0, len(k.actors))
 	for _, a := range k.actors {
 		actors = append(actors, a)
 	}
 	k.mu.Unlock()
+	k.quota.wg.Wait()
 	for _, a := range actors {
 		a.Close()
 	}
@@ -449,7 +463,19 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 		}
 	}
 	if snap, err := k.st.GetSessionSnapshot(rec.SessionID); err == nil && snap != nil {
-		st.Items = snap.Items
+		st.Items = scrubLeakedCompactionItems(rec.AgentID, snap.Items)
+		if len(st.Items) != len(snap.Items) {
+			st.Record.HeadSeq++
+			snap.Items = st.Items
+			snap.SnapshotSeq = st.Record.HeadSeq
+			snap.Detail.HeadSeq = st.Record.HeadSeq
+			snap.GeneratedAtMs = k.clk.NowMs()
+			if err := k.st.UpsertSession(&st.Record); err != nil {
+				k.logger.Printf("persist scrubbed session head: %v", err)
+			} else if err := k.st.SaveSessionSnapshot(snap); err != nil {
+				k.logger.Printf("persist scrubbed snapshot: %v", err)
+			}
+		}
 		for i, it := range st.Items {
 			st.ItemIndex[it.ItemID] = i
 		}

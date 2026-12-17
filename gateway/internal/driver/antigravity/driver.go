@@ -166,9 +166,10 @@ func CanonicalSessionID(convID string) string {
 }
 
 type Runtime struct {
-	driver *Driver
-	env    driver.AccountEnv
-	client *SidecarClient
+	catalog agyCatalog
+	driver  *Driver
+	env     driver.AccountEnv
+	client  *SidecarClient
 
 	pollMu            sync.Mutex // #405 P0-5: non-reentrant pollOnce guard
 	mu                sync.Mutex
@@ -405,6 +406,9 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
 	foldedModel := FoldModelSelection(req.InitialConfig.Model)
+	if err := r.validateSelection(ctx, req.InitialConfig.Model); err != nil {
+		return driver.CreateSessionResult{}, err
+	}
 	id, err := r.client.CreateConversation(ctx, req.Title, foldedModel, "")
 	if err != nil {
 		return driver.CreateSessionResult{}, err
@@ -423,6 +427,9 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
 	effectivePrompt := FormatPromptWithAttachments(req.Text, req.Attachments)
 	foldedModel := FoldModelSelection(req.Config.Model)
+	if err := r.validateSelection(ctx, req.Config.Model); err != nil {
+		return "", err
+	}
 	if err := r.client.SendMessageAsUser(ctx, req.NativeID, effectivePrompt, foldedModel); err != nil {
 		return "", err
 	}
@@ -445,6 +452,9 @@ func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error 
 	}
 	effectivePrompt := FormatPromptWithAttachments(req.Text, req.Attachments)
 	foldedModel := FoldModelSelection(req.Config.Model)
+	if err := r.validateSelection(ctx, req.Config.Model); err != nil {
+		return err
+	}
 	if err := r.client.SendMessageAsUser(ctx, req.NativeID, effectivePrompt, foldedModel); err != nil {
 		return err
 	}
@@ -535,7 +545,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		Revision:            fmt.Sprintf("%d", time.Now().Unix()),
 		ModelScope:          modelScope,
 		ModelReadOnlyReason: readOnlyReason,
-		Models:              antigravityModelDescriptors(),
+		Models:              r.models(ctx),
 		SlashCommandScope:   model.ControlScopeNextTurn,
 		SlashCommands:       DiscoverSlashCommands(workspaceRoot, r.client.ConfigDir(), r.client.DataDir()),
 		Settings:            antigravityReadOnlySettings(),
@@ -547,7 +557,7 @@ func (r *Runtime) SetSessionConfig(ctx context.Context, nativeID string, cfg mod
 	if r.client.agentAPIBin == "" {
 		return model.NewError(model.ErrorCodeUnsupported, antigravityReadOnlyHint)
 	}
-	return nil
+	return r.validateSelection(ctx, cfg.Model)
 }
 
 func (r *Runtime) ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, args string) (string, error) {
@@ -568,8 +578,6 @@ func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLi
 	}
 	return ParseSwarmFromDir(CanonicalSessionID(nativeID), swarmDirForConv(r.client.BrainDir(), nativeID), boardLimit)
 }
-
-func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) { return nil, nil }
 
 func (r *Runtime) DeleteSession(ctx context.Context, nativeID string) error {
 	if !r.client.HasLS() || nativeID == "" {

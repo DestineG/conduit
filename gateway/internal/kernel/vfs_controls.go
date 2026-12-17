@@ -78,9 +78,32 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 	if err != nil {
 		return nil, err
 	}
+	copyCat := *cat
+	cat = &copyCat
 	cat.SessionID = sessionID
 	if cat.ContextUsage == nil {
 		cat.ContextUsage = cu
+	}
+	driverQuota := cat.QuotaWindows
+	if cat.AccountID != accountID {
+		driverQuota = nil
+	}
+	cat.AccountID = accountID
+	cat.QuotaWindows = nil
+	if acc, e := k.st.GetAccount(accountID); e == nil {
+		agentID = acc.AgentID
+		for _, w := range acc.QuotaWindows {
+			if w.HasOfficialQuota {
+				cat.QuotaWindows = append(cat.QuotaWindows, w)
+			}
+		}
+	}
+	if len(cat.QuotaWindows) == 0 {
+		for _, w := range driverQuota {
+			if w.HasOfficialQuota {
+				cat.QuotaWindows = append(cat.QuotaWindows, w)
+			}
+		}
 	}
 	if len(cat.QuotaWindows) == 0 {
 		cat.QuotaWindows = k.accounts.Ledger().LocalWindows(agentID, accountID)

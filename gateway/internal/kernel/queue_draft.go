@@ -23,6 +23,10 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	now := k.clk.NowMs()
 
 	next, merged := MergeDraftCAS(actor.state.Draft, text, atts, baseRev, deviceID, now)
+	if next.Rev == actor.state.Draft.Rev {
+		actor.mu.Unlock()
+		return next, merged, nil
+	}
 	actor.state.Draft = next
 	_ = k.st.SaveDraft(&next)
 	actor.appendEventsLocked([]model.SessionEvent{{

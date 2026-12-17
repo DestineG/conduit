@@ -86,13 +86,46 @@ func (q *QuotaLedger) LocalWindows(agentID, accountID string) []model.QuotaWindo
 	}
 }
 
+// Each group is limited by its tightest active window. Any usable group
+// keeps the account available.
+func availableQuota(windows []model.QuotaWindow) (float64, bool) {
+	groups := map[string]float64{}
+	for _, w := range windows {
+		if w.Disabled || w.Stale || !w.HasOfficialQuota {
+			continue
+		}
+		if old, ok := groups[w.GroupLabel]; !ok || w.RemainingPercent < old {
+			groups[w.GroupLabel] = w.RemainingPercent
+		}
+	}
+	best := 0.0
+	for _, rem := range groups {
+		best = max(best, rem)
+	}
+	return best, len(groups) > 0
+}
+
+func quotaState(a model.Account) model.AccountState {
+	if a.Stale || (a.State != model.AccountStateReady && a.State != model.AccountStateQuotaExhausted) {
+		return a.State
+	}
+	rem, ok := availableQuota(a.QuotaWindows)
+	if !ok {
+		return a.State
+	}
+	if rem <= 0 {
+		return model.AccountStateQuotaExhausted
+	}
+	return model.AccountStateReady
+}
+
 // BuildAccountBrief creates a compact AccountBrief for HostSummary.
 func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 	b := model.AccountBrief{
 		AccountID: acc.AccountID,
 		AgentID:   acc.AgentID,
 		Label:     acc.Label,
-		State:     acc.State,
+		State:     quotaState(acc),
 		AsOfMs:    acc.AsOfMs,
 		Stale:     acc.Stale,
 	}
@@ -101,17 +134,26 @@ func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 		windows = q.LocalWindows(acc.AgentID, acc.AccountID)
 	}
 	for _, w := range windows {
+		if w.Disabled || w.Stale {
+			continue
+		}
 		lowID := strings.ToLower(w.WindowID)
 		if strings.Contains(lowID, "5h") || lowID == "primary" {
 			if w.HasOfficialQuota {
+				if b.HasH5Official && w.RemainingPercent >= b.H5RemainingPercent {
+					continue
+				}
 				b.HasH5Official = true
 				b.H5RemainingPercent = w.RemainingPercent
 				b.H5ResetAtMs = w.ResetAtMs
 			} else {
 				b.H5LocalTokens = w.InputTokens + w.CacheReadTokens + w.OutputTokens
 			}
-		} else if strings.Contains(lowID, "7d") || lowID == "secondary" {
+		} else if strings.Contains(lowID, "7d") || strings.Contains(lowID, "weekly") || lowID == "secondary" {
 			if w.HasOfficialQuota {
+				if b.HasD7Official && w.RemainingPercent >= b.D7RemainingPercent {
+					continue
+				}
 				b.HasD7Official = true
 				b.D7RemainingPercent = w.RemainingPercent
 				b.D7ResetAtMs = w.ResetAtMs
@@ -164,7 +206,7 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 	agentSet := make(map[string]bool)
 	byAcc := make(map[string]*model.AccountUsageSummary)
 	byModel := make(map[string]*model.ModelUsageBreakdown)
-	byBucket := make(map[string]*model.UsageBucket)
+	byBucket := make(map[int64]*model.UsageBucket)
 	bySession := make(map[string]*model.SessionUsageSummary)
 
 	// #432 P1-5: Batch-load sessions (including deleted), annotations, and lineage for root-session
@@ -325,10 +367,10 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 			bLabel = bt.Format("01-02")
 			bStart = bt.UnixMilli()
 		}
-		bk := byBucket[bLabel]
+		bk := byBucket[bStart]
 		if bk == nil {
 			bk = &model.UsageBucket{Label: bLabel, BucketStartMs: bStart}
-			byBucket[bLabel] = bk
+			byBucket[bStart] = bk
 		}
 		bk.TotalTokens += tot
 		bk.InputTokens += e.InputTokens

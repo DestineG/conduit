@@ -64,6 +64,27 @@ func (s *Store) UpsertAccount(acc *model.Account) error {
 	return err
 }
 
+// UpdateAccountQuota changes only health and usage fields. Background refresh
+// must not recreate a removed account or overwrite concurrent profile edits.
+func (s *Store) UpdateAccountQuota(a *model.Account) error {
+	raw, err := json.Marshal(a.QuotaWindows)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	result, err := s.writeDB.Exec(`UPDATE accounts SET state=?,state_reason=?,plan=?,identity_hint=?,quota_json=?,as_of_ms=?,stale=?,updated_at_ms=? WHERE account_id=?`,
+		a.State, a.StateReason, a.Plan, a.IdentityHint, string(raw), a.AsOfMs, a.Stale, a.UpdatedAtMs, a.AccountID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 func (s *Store) GetAccount(accountID string) (*model.Account, error) {
 	row := s.readDB.QueryRow(`
 		SELECT account_id, agent_id, label, kind, state, state_reason, home_dir, secret_ref,

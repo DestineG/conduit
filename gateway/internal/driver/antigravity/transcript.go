@@ -405,8 +405,9 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 	baseID := convID + "-L" + strconv.Itoa(lineNum)
 	typ := strings.ToUpper(strings.TrimSpace(strField(raw, "type")))
 
+	source := strings.ToUpper(strings.TrimSpace(strField(raw, "source")))
 	switch typ {
-	case "SYSTEM_MESSAGE":
+	case "CHECKPOINT", "COMPACTION", "CONTEXT_SUMMARY", "SYSTEM", "SYSTEM_MESSAGE":
 		return out
 
 	case "USER_INPUT":
@@ -622,7 +623,11 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		// #459: GENERIC steps (async commands, scheduled timers, swarm_wait) are append-only log records
 		// and NEVER drive session running state (LS RunState is the sole T1 truth source).
 
+		return out
 	default:
+		if source == "SYSTEM" {
+			return out
+		}
 		role := strings.ToLower(strField(raw, "role"))
 		text := cleanUserRequestText(extractTextFromEntry(raw, "text", "content"))
 		if text != "" {

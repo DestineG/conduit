@@ -343,8 +343,28 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 	return page, err
 }
 
+func scrubLeakedCompactionItems(agentID string, items []model.Item) []model.Item {
+	if agentID != "antigravity" {
+		return items
+	}
+	clean := items[:0]
+	for _, it := range items {
+		text := strings.TrimSpace(it.Text)
+		if it.Kind == model.ItemKindMarkdown && (strings.HasPrefix(text, "# Resuming from a compaction") || strings.Contains(text, "<CONTEXT_SUMMARY>") || (strings.Contains(text, "[ARTIFACT:") && strings.Contains(text, "NOTE: The output was truncated"))) {
+			continue
+		}
+		clean = append(clean, it)
+	}
+	clear(items[len(clean):])
+	return clean
+}
+
 // MergeDraftCAS implements lockless non-destructive CAS draft merging.
 func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.AttachmentRef, baseRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
+	// An empty revision after submit fences delayed writes, including same-device saves.
+	if cur.Rev > 0 && baseRev < cur.Rev && cur.Text == "" && len(cur.Attachments) == 0 {
+		return cur, true
+	}
 	next := cur
 	next.Rev = cur.Rev + 1
 	next.UpdatedByDevice = deviceID
@@ -387,21 +407,18 @@ func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.Attac
 	return next, merged
 }
 
-// ClearDraftOnSubmit clears draft iff clearDraft && (baseDraftRev == 0 || baseDraftRev == cur.Rev).
-func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
+// ClearDraftOnSubmit also accepts a racing save of the submitted text by this device.
+func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev uint64, deviceID, submittedText string, nowMs int64) (model.SessionDraft, bool) {
 	if !clearDraft {
 		return cur, false
 	}
-	if baseDraftRev != 0 && baseDraftRev != cur.Rev {
-		return cur, false
-	}
-	if cur.Text == "" && len(cur.Attachments) == 0 {
+	if baseDraftRev != 0 && baseDraftRev != cur.Rev && !(deviceID != "" && cur.UpdatedByDevice == deviceID && strings.TrimSpace(cur.Text) == strings.TrimSpace(submittedText)) {
 		return cur, false
 	}
 	return model.SessionDraft{
 		SessionID:       cur.SessionID,
 		Text:            "",
-		Attachments:     nil,
+		Attachments:     []model.AttachmentRef{},
 		Rev:             cur.Rev + 1,
 		UpdatedByDevice: deviceID,
 		UpdatedAtMs:     nowMs,
