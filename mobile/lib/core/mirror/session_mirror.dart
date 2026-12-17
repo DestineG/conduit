@@ -41,6 +41,19 @@ class SessionMirror extends ChangeNotifier {
   bool get outOfSync => _outOfSync;
   VoidCallback? onSequenceGap;
 
+  // A crash can lose the last uncommitted events without changing host epoch.
+  // Only the first promised snapshot of this connection may move us backwards.
+  int? _authorizedGeneration;
+  ({Int64? head})? _baseline;
+
+  void authorizeBaseline(int generation, Int64? head) {
+    if (_disposed || _authorizedGeneration == generation) return;
+    _authorizedGeneration = generation;
+    _baseline = (head: head);
+  }
+
+  void revokeBaseline() => _baseline = null;
+
   void _requireSnapshot() {
     if (_outOfSync) return;
     _outOfSync = true;
@@ -51,6 +64,7 @@ class SessionMirror extends ChangeNotifier {
 
   // Preserve the notifier identity held by a mounted session page.
   void resetEpoch() {
+    revokeBaseline();
     _detail = null;
     _queue = null;
     _draft = null;
@@ -176,12 +190,31 @@ class SessionMirror extends ChangeNotifier {
   void notifyApprovalSubmittingChanged() => _notify();
 
   bool applySnapshot(SessionSnapshot snap) {
-    if (_disposed ||
-        snap.snapshotSeq < _lastAckedSeq ||
-        snap.snapshotSeq < (_detail?.headSeq ?? Int64.ZERO) ||
-        (snap.hasDetail() && _isStale(snap.detail))) {
+    if (_disposed) return false;
+    final baseline = _baseline;
+    if (baseline?.head != null && snap.snapshotSeq != baseline!.head) {
       return false;
     }
+    final rollback =
+        snap.snapshotSeq < _lastAckedSeq ||
+        snap.snapshotSeq < (_detail?.headSeq ?? Int64.ZERO) ||
+        (snap.hasDetail() && _isStale(snap.detail));
+    if (rollback) {
+      if (baseline == null ||
+          !snap.hasDetail() ||
+          snap.detail.headSeq != snap.snapshotSeq ||
+          (snap.detail.hasRow() && snap.detail.row.sessionId != sessionId)) {
+        return false;
+      }
+      _olderItems.clear();
+      _olderIds.clear();
+      _oldestCursor = '';
+      _hasOlderHistory = false;
+      _olderLoadError = null;
+      _isLoadingOlder = false;
+      _subagentGraph = null;
+    }
+    revokeBaseline();
     _outOfSync = false;
     if (snap.hasDetail()) {
       _detail = snap.detail.deepCopy();
@@ -253,7 +286,9 @@ class SessionMirror extends ChangeNotifier {
   }
 
   bool markReplayComplete(Int64 replayToSeq) {
-    if (_outOfSync || replayToSeq < _lastAckedSeq) return false;
+    if (_baseline != null || _outOfSync || replayToSeq < _lastAckedSeq) {
+      return false;
+    }
     if (replayToSeq > _lastAckedSeq) {
       _requireSnapshot();
       return false;
@@ -281,6 +316,7 @@ class SessionMirror extends ChangeNotifier {
       return (changed: false, structural: false);
     }
     if (ev.seq > _lastAckedSeq) {
+      revokeBaseline();
       _lastAckedSeq = ev.seq;
     }
 

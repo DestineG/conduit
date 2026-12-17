@@ -38,6 +38,7 @@ class SessionMirrorHub {
     final changed = epoch.isNotEmpty && _epoch.isNotEmpty && epoch != _epoch;
     if (epoch.isNotEmpty) _epoch = epoch;
     for (final mirror in _mirrors.values) {
+      mirror.revokeBaseline();
       if (changed) {
         mirror.resetEpoch();
       } else {
@@ -103,10 +104,13 @@ class SessionMirrorHub {
     final conn = linkStore.activeConnection;
     if (conn == null || !conn.isConnected) return;
 
+    mirror.revokeBaseline();
+    final generation = _generation;
     final token = Object();
     _requests[sessionId] = token;
     bool current() =>
         !_disposed &&
+        generation == _generation &&
         identical(_requests[sessionId], token) &&
         identical(conn, linkStore.activeConnection);
     // A persisted cursor alone is not a baseline. Rehydrate an empty mirror
@@ -130,14 +134,22 @@ class SessionMirrorHub {
         return;
       }
       final resp = res.attachSession;
-      if (resp.hasDetail() &&
-          !resp.willSendSnapshot &&
-          resp.replayToSeq <= mirror.lastAckedSeq) {
+      if (resp.willSendSnapshot) {
+        mirror.authorizeBaseline(
+          generation,
+          resp.hasHeadSeq()
+              ? resp.headSeq
+              : resp.detail.hasHeadSeq()
+              ? resp.detail.headSeq
+              : null,
+        );
+        return;
+      }
+      if (resp.hasDetail() && resp.replayToSeq <= mirror.lastAckedSeq) {
         mirror.applyDetail(resp.detail);
       }
-      if (!resp.willSendSnapshot &&
-          (resp.replayToSeq == Int64.ZERO ||
-              resp.replayFromSeq > resp.replayToSeq)) {
+      if (resp.replayToSeq == Int64.ZERO ||
+          resp.replayFromSeq > resp.replayToSeq) {
         mirror.setReplaying(false);
       }
     } catch (_) {
@@ -147,6 +159,7 @@ class SessionMirrorHub {
 
   Future<void> detachSession(String sessionId) async {
     _requests.remove(sessionId);
+    existingFor(sessionId)?.revokeBaseline();
     _attachedIds.remove(sessionId);
     final conn = linkStore.activeConnection;
     if (conn == null || !conn.isConnected) return;

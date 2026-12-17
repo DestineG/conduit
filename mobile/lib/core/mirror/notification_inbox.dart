@@ -134,11 +134,18 @@ class NotificationInbox extends ChangeNotifier {
     }
   }
 
-  void reconcileRows(Iterable<SessionRow> rows) {
+  // Only an archive-inclusive directory can prove deletion by absence.
+  // Patches and the bounded notification window are never complete.
+  void reconcileRows(
+    Iterable<SessionRow> rows, {
+    bool completeDirectory = false,
+  }) {
     final byId = {for (final row in rows) row.sessionId: row};
     for (final sid in _posted.map((n) => n.sessionId).toSet()) {
       final row = byId[sid];
-      if (row != null) {
+      if (row == null && completeDirectory && sid.isNotEmpty) {
+        reconcileSession(sid, removed: true);
+      } else if (row != null) {
         reconcileSession(
           sid,
           inputCount: row.pendingInputCount,

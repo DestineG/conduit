@@ -322,7 +322,7 @@ class ConduitAppScope {
     _savePreview();
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
-    notifications.reconcileRows(snap.sessions);
+    notifications.reconcileRows(snap.sessions, completeDirectory: true);
     notifications.applySnapshot(snap.unreadNotifications);
     if (snap.hasSummary()) {
       summary.applySummary(snap.summary);

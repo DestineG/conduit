@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 class _Link extends ConduitConnection {
   final requests = <AttachSessionRequest>[];
   Completer<CommandResult>? delayed;
+  Int64? head;
   @override
   bool get isConnected => true;
   @override
@@ -25,7 +26,10 @@ class _Link extends ConduitConnection {
         Future.value(
           CommandResult(
             ok: true,
-            attachSession: AttachSessionResponse(willSendSnapshot: true),
+            attachSession: AttachSessionResponse(
+              willSendSnapshot: true,
+              headSeq: head,
+            ),
           ),
         );
   }
@@ -110,6 +114,103 @@ void main() {
       expect(m.markReplayComplete(Int64(7)), isTrue);
       expect(m.isReplaying, isFalse);
       expect(m.lastAckedSeq, Int64(7));
+      hub.dispose();
+      link.dispose();
+    },
+  );
+
+  test(
+    'same epoch reconnect grants one matching 8 to 7 snapshot rollback',
+    () async {
+      final conn = _Link()..head = Int64(7);
+      final link = LinkStore(store: InMemoryDeviceStore())
+        ..debugSetConnectionState(
+          connection: conn,
+          status: ConnectionStatus.connected,
+        );
+      final hub = SessionMirrorHub(linkStore: link)..beginConnection('same');
+      final m = hub.mirrorFor('s')..applySnapshot(frame(8, 'lost'));
+      hub.beginConnection('same');
+      expect(m.applySnapshot(frame(7, 'unauthorized')), isFalse);
+      await hub.attachSession('s');
+      expect(m.isReplaying, isTrue);
+      expect(m.markReplayComplete(Int64(7)), isFalse);
+      expect(m.applySnapshot(frame(6, 'wrong head')), isFalse);
+      expect(m.applySnapshot(frame(8, 'unrelated')), isFalse);
+      expect(m.lastAckedSeq, Int64(8));
+      final recovered = frame(7, 'committed');
+      recovered.detail.pendingInputs.clear();
+      expect(m.applySnapshot(recovered), isTrue);
+      expect(m.markReplayComplete(Int64(7)), isTrue);
+      expect(m.isReplaying, isFalse);
+      expect(m.lastAckedSeq, Int64(7));
+      expect(m.detail!.headSeq, Int64(7));
+      expect(m.detail!.pendingInputs, isEmpty);
+      expect(m.liveItems.single.itemId, 'committed');
+      expect(m.queue!.version, Int64(7));
+      expect(m.draft!.text, 'committed');
+      expect(m.applySnapshot(frame(6, 'stale')), isFalse);
+      expect(
+        m
+            .applyEvent(
+              SessionEvent(
+                seq: Int64(8),
+                detailPatch: SessionDetailPatch(
+                  detail: frame(6, 'stale').detail,
+                ),
+              ),
+            )
+            .changed,
+        isFalse,
+      );
+      expect(m.lastAckedSeq, Int64(7));
+      expect(
+        m
+            .applyEvent(
+              SessionEvent(
+                seq: Int64(9),
+                detailPatch: SessionDetailPatch(detail: frame(9, 'gap').detail),
+              ),
+            )
+            .changed,
+        isFalse,
+      );
+      expect(m.outOfSync, isTrue);
+      expect(m.lastAckedSeq, Int64(7));
+      hub.dispose();
+      link.dispose();
+    },
+  );
+
+  test(
+    'a pending snapshot grant does not cross a connection boundary',
+    () async {
+      final conn = _Link();
+      final link = LinkStore(store: InMemoryDeviceStore())
+        ..debugSetConnectionState(
+          connection: conn,
+          status: ConnectionStatus.connected,
+        );
+      final hub = SessionMirrorHub(linkStore: link)..beginConnection('same');
+      final m = hub.mirrorFor('s')..applySnapshot(frame(8, 'current'));
+      await hub.attachSession('s');
+      hub.beginConnection('same');
+      expect(m.applySnapshot(frame(7, 'retired')), isFalse);
+      final delayed = conn.delayed = Completer<CommandResult>();
+      final old = hub.attachSession('s');
+      hub.beginConnection('same');
+      delayed.complete(
+        CommandResult(
+          ok: true,
+          attachSession: AttachSessionResponse(
+            willSendSnapshot: true,
+            headSeq: Int64(7),
+          ),
+        ),
+      );
+      await old;
+      expect(m.applySnapshot(frame(7, 'late')), isFalse);
+      expect(m.lastAckedSeq, Int64(8));
       hub.dispose();
       link.dispose();
     },

@@ -166,6 +166,40 @@ void main() {
     },
   );
 
+  test('only the complete host directory withdraws offline deletions after restart', () async {
+    final inbox = create();
+    await inbox.load();
+    inbox.applyNotification(alert('deleted'));
+    inbox.applyNotification(alert('archived')..sessionId = 'archived');
+    await Future<void>.delayed(Duration.zero);
+    inbox.dispose();
+
+    final restored = create();
+    await restored.load();
+    final archived = SessionRow(
+      sessionId: 'archived',
+      archived: true,
+      pendingInputCount: 1,
+    );
+    restored.reconcileRows([archived]);
+    restored.applySnapshot([]);
+    expect(system.cancelled, isEmpty);
+    host = 'different';
+    restored.reconcileRows([], completeDirectory: true);
+    expect(system.cancelled, isEmpty);
+    host = 'host';
+    restored.reconcileRows([archived], completeDirectory: true);
+    expect(system.cancelled, ['host|deleted']);
+    await Future<void>.delayed(Duration.zero);
+    restored.dispose();
+
+    final restarted = create();
+    await restarted.load();
+    restarted.reconcileRows([], completeDirectory: true);
+    expect(system.cancelled, ['host|deleted', 'host|archived']);
+    restarted.dispose();
+  });
+
   test('truncated inbox cannot withdraw active posts across restart, resync or host switch', () async {
     final inbox = create();
     await inbox.load();
