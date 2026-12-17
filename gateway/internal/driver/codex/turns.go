@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -131,6 +132,14 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+	if strings.HasPrefix(req.WorkspaceID, "agy-project:") || strings.HasPrefix(req.WorkspaceRoot, "agy-project:") {
+		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "Codex 不支持 Antigravity 虚拟项目")
+	}
+	if req.WorkspaceRoot != "" {
+		if info, err := os.Stat(req.WorkspaceRoot); err != nil || !info.IsDir() {
+			return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "指定的工作目录不存在")
+		}
+	}
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
 		return driver.CreateSessionResult{}, err
@@ -142,7 +151,17 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 	if req.InitialConfig.Model != nil && req.InitialConfig.Model.ModelID != "" {
 		params["model"] = req.InitialConfig.Model.ModelID
 	}
+	for _, sv := range req.InitialConfig.Settings {
+		switch sv.Key {
+		case "approval_policy":
+			params["approvalPolicy"] = sv.Value
+		case "sandbox_mode":
+			params["sandbox"] = sv.Value
+		}
+	}
 	var resp struct {
+		Cwd    string
+		Model  string
 		Thread struct {
 			ID    string `json:"id"`
 			Cwd   string `json:"cwd"`
@@ -165,17 +184,26 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		title = "Codex 会话"
 	}
 	var ms *model.ModelSelection
-	if resp.Thread.Model != "" {
-		ms = &model.ModelSelection{ModelID: resp.Thread.Model, DisplayLabel: resp.Thread.Model}
+	if req.InitialConfig.Model != nil {
+		copyModel := *req.InitialConfig.Model
+		ms = &copyModel
+	}
+	if name := firstNonEmpty(resp.Thread.Model, resp.Model); name != "" && (ms == nil || name != ms.ModelID) {
+		ms = &model.ModelSelection{ModelID: name, DisplayLabel: name}
+		if req.InitialConfig.Model != nil {
+			ms.ReasoningEffort = req.InitialConfig.Model.ReasoningEffort
+		}
+	}
+	if ms != nil && ms.ModelID != "" {
 		r.mu.Lock()
-		r.threadModels[tid] = resp.Thread.Model
+		r.threadModels[tid] = ms.ModelID
 		r.mu.Unlock()
 	}
 	return driver.CreateSessionResult{
 		SessionID:     CanonicalSessionID(tid),
 		NativeID:      tid,
 		Title:         title,
-		WorkspaceRoot: firstNonEmpty(resp.Thread.Cwd, req.WorkspaceRoot),
+		WorkspaceRoot: firstNonEmpty(resp.Thread.Cwd, resp.Cwd, req.WorkspaceRoot),
 		Capabilities:  r.driver.Capabilities(),
 		Model:         ms,
 	}, nil
@@ -224,7 +252,16 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		case "approval_policy":
 			params["approvalPolicy"] = sv.Value
 		case "sandbox_mode":
-			params["sandboxPolicy"] = map[string]any{"type": sv.Value}
+			kind := sv.Value
+			switch kind {
+			case "read-only":
+				kind = "readOnly"
+			case "workspace-write":
+				kind = "workspaceWrite"
+			case "danger-full-access":
+				kind = "dangerFullAccess"
+			}
+			params["sandboxPolicy"] = map[string]any{"type": kind}
 		}
 	}
 

@@ -10,15 +10,17 @@ import (
 )
 
 type SubmitInputParams struct {
-	SessionID    string
-	NewSession   *NewSessionParams
-	Text         string
-	BlobIDs      []string
-	Mode         model.SubmitInputMode
-	BaseDraftRev uint64
-	ClearDraft   bool
-	DeviceID     string
-	SkipUserItem bool
+	CmdID          string
+	IdempotencyKey string
+	SessionID      string
+	NewSession     *NewSessionParams
+	Text           string
+	BlobIDs        []string
+	Mode           model.SubmitInputMode
+	BaseDraftRev   uint64
+	ClearDraft     bool
+	DeviceID       string
+	SkipUserItem   bool
 }
 
 type NewSessionParams struct {
@@ -42,16 +44,22 @@ type SubmitInputResult struct {
 	Downgraded    bool
 }
 
-func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
+func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
 	now := k.clk.NowMs()
 	var actor *SessionActor
+	var dispatched bool
 	var err error
 
 	if p.NewSession != nil {
 		if len(p.BlobIDs) > 0 {
 			return nil, model.NewError(model.ErrorCodeInvalidArgument, "请先创建会话，再上传附件")
 		}
-		actor, err = k.createManagedSession(ctx, *p.NewSession, p.Text)
+		if p.Mode == model.SubmitInputModeSteer {
+			if drv, ok := k.accounts.Pool().Driver(p.NewSession.AgentID); ok && !drv.Capabilities().Steer {
+				return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
+			}
+		}
+		actor, dispatched, err = k.createManagedSession(ctx, *p.NewSession, p.Text)
 		if err != nil {
 			return nil, err
 		}
@@ -63,6 +71,9 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}
 	}
 
+	if dispatched {
+		return k.recordInitialTurn(actor, p.Text)
+	}
 	if err := actor.lockForWrite(); err != nil {
 		return nil, err
 	}
@@ -340,26 +351,41 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	}, nil
 }
 
-func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string) (*SessionActor, error) {
+func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string) (*SessionActor, bool, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "首条指令不能为空")
+	}
 	if p.AgentID == "" {
-		return nil, model.NewError(model.ErrorCodeInvalidArgument, "agent_id is required")
+		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "agent_id is required")
+	}
+	ws, err := k.resolveSelection(p.WorkspaceID, p.WorkspaceRoot)
+	if err != nil {
+		return nil, false, err
 	}
 	accID := p.AccountID
 	if accID == "" {
 		accID = k.accounts.DefaultAccountID(p.AgentID)
 	}
+	acc, err := k.st.GetAccount(accID)
+	if err != nil || acc.AgentID != p.AgentID {
+		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "所选账号与智能体不匹配")
+	}
+	if acc.Disabled || acc.State == model.AccountStateDisabled || acc.State == model.AccountStateExpired || acc.State == model.AccountStateLoggedOut || acc.State == model.AccountStateLoggingIn {
+		return nil, false, model.NewError(model.ErrorCodeAccountAuthRequired, "账号已停用或需要重新登录")
+	}
+	drv, ok := k.accounts.Pool().Driver(p.AgentID)
+	if !ok {
+		return nil, false, model.NewError(model.ErrorCodeAgentUnavailable, "智能体不可用")
+	}
+	if caps := drv.Capabilities(); !caps.CreateSession || !caps.SendMessage {
+		return nil, false, model.NewError(model.ErrorCodeUnsupported, "该智能体不支持创建并发送消息")
+	}
 	rt, err := k.accounts.AcquireRuntime(ctx, accID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	wsRoot := p.WorkspaceRoot
-	var wsID, wsName string
-	if ws := k.resolver.Resolve(wsRoot); ws != nil {
-		wsID = ws.WorkspaceID
-		wsRoot = ws.CanonicalPath
-		wsName = ws.DisplayName
-		_ = k.st.UpsertWorkspace(ws)
-		k.proj.SetWorkspace(*ws)
+	if err := validateInitialConfig(ctx, rt, ws.CanonicalPath, p.InitialConfig); err != nil {
+		return nil, false, err
 	}
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
@@ -367,11 +393,26 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	}
 	created, err := rt.CreateSession(ctx, driver.CreateSessionReq{
 		Title:         title,
-		WorkspaceRoot: wsRoot,
+		WorkspaceRoot: ws.CanonicalPath,
+		WorkspaceID:   ws.driverID,
+		InitialPrompt: prompt,
 		InitialConfig: p.InitialConfig,
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if ws.WorkspaceID == "" && created.WorkspaceRoot != "" {
+		if resolved := k.resolver.Resolve(created.WorkspaceRoot); resolved != nil {
+			ws.Workspace = *resolved
+		} else {
+			ws.CanonicalPath = created.WorkspaceRoot
+		}
+	}
+	if ws.WorkspaceID != "" && p.WorkspaceID == "" {
+		if err := k.st.UpsertWorkspace(&ws.Workspace); err != nil {
+			return nil, false, err
+		}
+		k.proj.SetWorkspace(ws.Workspace)
 	}
 	now := k.clk.NowMs()
 	sid := firstNonEmpty(created.SessionID, p.AgentID+":"+created.NativeID)
@@ -384,8 +425,8 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		AgentID:       p.AgentID,
 		AccountID:     accID,
 		NativeID:      created.NativeID,
-		WorkspaceID:   wsID,
-		WorkspaceRoot: firstNonEmpty(created.WorkspaceRoot, wsRoot),
+		WorkspaceID:   ws.WorkspaceID,
+		WorkspaceRoot: ws.CanonicalPath,
 		Title:         firstNonEmpty(created.Title, title),
 		Origin:        model.SessionOriginManaged,
 		Kind:          model.SessionKindUser,
@@ -395,7 +436,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		UpdatedAtMs:   now,
 	}
 	if err := k.st.UpsertSession(&rec); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_ = k.st.AddSessionBinding(&model.SessionBinding{
 		SessionID:   sid,
@@ -407,14 +448,14 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	})
 	actor := k.hydrateSession(rec, nil)
 	actor.mu.Lock()
-	actor.state.WorkspaceName = wsName
+	actor.state.WorkspaceName = ws.DisplayName
 	// #388 #4: Brand-new managed sessions have zero older history!
 	actor.state.Hydrated = true
 	actor.state.History = model.HistoryWindow{HasOlder: false}
 	row := BuildSessionRow(actor.state)
 	actor.mu.Unlock()
 	k.proj.UpsertSessionRow(row, rec.Capabilities.SendMessage, true)
-	return actor, nil
+	return actor, created.InitialPromptDispatched, nil
 }
 
 func truncateTitle(s string, maxRunes int) string {

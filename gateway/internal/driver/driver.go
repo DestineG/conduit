@@ -63,18 +63,21 @@ type AccountEnv struct {
 }
 
 type CreateSessionReq struct {
+	WorkspaceID   string
+	InitialPrompt string
 	Title         string
 	WorkspaceRoot string
 	InitialConfig model.SessionConfig
 }
 
 type CreateSessionResult struct {
-	SessionID     string
-	NativeID      string
-	Title         string
-	WorkspaceRoot string
-	Capabilities  model.Capabilities
-	Model         *model.ModelSelection
+	InitialPromptDispatched bool // Creation already sent the first user turn.
+	SessionID               string
+	NativeID                string
+	Title                   string
+	WorkspaceRoot           string
+	Capabilities            model.Capabilities
+	Model                   *model.ModelSelection
 }
 
 type SendTurnReq struct {

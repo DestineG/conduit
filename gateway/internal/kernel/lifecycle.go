@@ -29,11 +29,12 @@ type Kernel struct {
 	vfsSvc   *vfs.Service
 	logger   *log.Logger
 
-	mu     sync.RWMutex
-	actors map[string]*SessionActor
-	quota  quotaRefresh
-	stopCh chan struct{}
-	closed bool
+	creates sync.Map // device/command digest -> *createCall
+	mu      sync.RWMutex
+	actors  map[string]*SessionActor
+	quota   quotaRefresh
+	stopCh  chan struct{}
+	closed  bool
 }
 
 func New(

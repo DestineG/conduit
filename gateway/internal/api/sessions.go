@@ -245,7 +245,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 
 	case *conduitv3.Command_GetControlCatalog:
 		r := req.GetControlCatalog
-		cat, err := b.kernel.GetControlCatalog(ctx, r.AgentId, r.SessionId, r.AccountId, r.WorkspaceRoot)
+		cat, err := b.kernel.GetControlCatalog(ctx, r.AgentId, r.SessionId, r.AccountId, r.WorkspaceId, r.WorkspaceRoot)
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}

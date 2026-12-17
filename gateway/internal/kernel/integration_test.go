@@ -71,13 +71,18 @@ type stubRuntime struct {
 	sink driver.FactSink
 }
 
-func (r *stubRuntime) AccountID() string                                          { return r.env.AccountID }
-func (r *stubRuntime) Start(ctx context.Context, sink driver.FactSink) error      { r.sink = sink; return nil }
-func (r *stubRuntime) Stop() error                                                { return nil }
+func (r *stubRuntime) AccountID() string { return r.env.AccountID }
+func (r *stubRuntime) Start(ctx context.Context, sink driver.FactSink) error {
+	r.sink = sink
+	return nil
+}
+func (r *stubRuntime) Stop() error { return nil }
 func (r *stubRuntime) Health(ctx context.Context) (model.AccountState, string, string, string) {
 	return model.AccountStateReady, "", "pro", r.env.Label
 }
-func (r *stubRuntime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) { return nil, nil }
+func (r *stubRuntime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
+	return nil, nil
+}
 func (r *stubRuntime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
 	return driver.CreateSessionResult{
 		NativeID:     "thr_" + r.env.AccountID,
@@ -101,7 +106,9 @@ func (r *stubRuntime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) er
 	r.drv.mu.Unlock()
 	return nil
 }
-func (r *stubRuntime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error { return nil }
+func (r *stubRuntime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error {
+	return nil
+}
 func (r *stubRuntime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {
 	return nil
 }
@@ -483,7 +490,7 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	})
 	pool.RegisterDriver(agyDrv2)
 	pool.Evict("antigravity/default")
-	createdActor, err := k.createManagedSession(ctx, NewSessionParams{
+	createdActor, _, err := k.createManagedSession(ctx, NewSessionParams{
 		AgentID:   antigravity.AgentID,
 		AccountID: "antigravity/default",
 		Title:     "New Mobile AGY",

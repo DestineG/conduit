@@ -88,9 +88,9 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 			low := strings.ToLower(id)
 			switch {
 			case strings.HasPrefix(low, "gemini-"), strings.EqualFold(group, "Gemini Models"):
-				group = "Gemini"
+				group = "Gemini 模型"
 			case strings.HasPrefix(low, "3p-"), strings.EqualFold(group, "Claude and GPT models"):
-				group = "Claude & GPT"
+				group = "第三方模型（Claude）"
 			}
 			w := model.QuotaWindow{WindowID: id, Label: id, GroupLabel: group, Source: model.QuotaSourceOfficialQuota, HasOfficialQuota: true, AsOfMs: now}
 			switch {

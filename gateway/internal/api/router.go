@@ -203,8 +203,10 @@ func (b *Bridge) handleCommand(ctx context.Context, conn *access.Conn, cmd *cond
 
 func isIdempotentWrite(cmd *conduitv3.Command) bool {
 	switch cmd.Body.(type) {
-	case *conduitv3.Command_SubmitInput,
-		*conduitv3.Command_FlushQueueItem,
+	case *conduitv3.Command_SubmitInput:
+		// Creates use device-scoped coalescing and persistent results in the kernel.
+		return cmd.GetSubmitInput().GetNewSession() == nil
+	case *conduitv3.Command_FlushQueueItem,
 		*conduitv3.Command_ResolveDispatchConfirmation,
 		*conduitv3.Command_RespondInput,
 		*conduitv3.Command_DecideApproval,
@@ -232,6 +234,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 	case *conduitv3.Command_SubmitInput:
 		r := req.SubmitInput
 		p := kernel.SubmitInputParams{
+			CmdID:        cmd.CmdId,
 			Text:         r.Text,
 			BlobIDs:      r.BlobIds,
 			Mode:         model.SubmitInputMode(r.Mode),

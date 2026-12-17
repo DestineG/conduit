@@ -218,7 +218,7 @@ func (c *SidecarClient) DataDir() string   { return c.dataDir }
 func (c *SidecarClient) ConfigDir() string { return c.configDir }
 func (c *SidecarClient) BrainDir() string  { return filepath.Join(c.dataDir, "brain") }
 func (c *SidecarClient) HasLS() bool       { return c.lsAddr != "" && c.csrfToken != "" }
-func (c *SidecarClient) HasAgentAPI() bool { return c.agentAPIBin != "" && c.HasLS() }
+func (c *SidecarClient) HasAgentAPI() bool { return c.agentAPIBin != "" }
 func (c *SidecarClient) HasAgy() bool      { return c.agyBin != "" }
 func (c *SidecarClient) CanSend() bool     { return c.HasAgentAPI() || c.HasLS() || c.HasAgy() }
 
@@ -434,35 +434,30 @@ func (c *SidecarClient) DeleteConversation(ctx context.Context, convID string) e
 	}, nil)
 }
 
-func (c *SidecarClient) CreateConversation(ctx context.Context, title, modelName, initialPrompt string) (string, error) {
-	if c.HasLS() {
-		payload := map[string]any{}
-		if title != "" {
-			payload["title"] = title
-		}
-		if modelName != "" {
-			payload["model"] = modelName
-		}
-		if initialPrompt != "" {
-			payload["prompt"] = []map[string]string{{"text": initialPrompt}}
-		}
-		var out struct {
-			Conversation   Conversation `json:"conversation"`
-			ConversationID string       `json:"conversationId"`
-		}
-		if err := c.callConversationService(ctx, "CreateConversation", payload, &out); err == nil {
-			if out.Conversation.ID != "" {
-				return out.Conversation.ID, nil
-			}
-			if out.ConversationID != "" {
-				return out.ConversationID, nil
-			}
+func (c *SidecarClient) CreateConversation(ctx context.Context, title, modelName, projectID string) (string, error) {
+	payload := map[string]any{}
+	if title != "" {
+		payload["title"] = title
+	}
+	if modelName != "" {
+		payload["model"] = modelName
+	}
+	if projectID != "" {
+		payload["projectId"] = projectID
+	}
+	var out struct {
+		Conversation   Conversation `json:"conversation"`
+		ConversationID string       `json:"conversationId"`
+	}
+	if err := c.callConversationService(ctx, "CreateConversation", payload, &out); err != nil {
+		return "", err
+	}
+	for _, id := range []string{out.Conversation.ID, out.ConversationID} {
+		if id = strings.TrimSpace(id); id != "" {
+			return id, nil
 		}
 	}
-	if c.agentAPIBin != "" {
-		return c.NewConversationViaAgentAPI(ctx, title, modelName, initialPrompt)
-	}
-	return "", errors.New("antigravity: unable to create conversation (no LS or agentapi)")
+	return "", errors.New("antigravity: CreateConversation returned empty conversation ID")
 }
 
 func (c *SidecarClient) runAgentAPI(ctx context.Context, args ...string) ([]byte, error) {
@@ -488,12 +483,16 @@ func (c *SidecarClient) runAgentAPI(ctx context.Context, args ...string) ([]byte
 	if c.csrfToken != "" {
 		extraEnv = append(extraEnv, "ANTIGRAVITY_CSRF_TOKEN="+c.csrfToken)
 	}
-	return procx.Run(ctx, procx.Spec{
+	out, stderr, err := procx.RunOutput(ctx, procx.Spec{
 		Path:    c.agentAPIBin,
 		Args:    fullArgs,
 		AgentID: AgentID,
 		Env:     extraEnv,
 	})
+	if err != nil {
+		return stderr, err
+	}
+	return out, nil
 }
 
 // SendMessageAsUser submits a follow-up user message using the verified official CLI:
@@ -522,8 +521,8 @@ func (c *SidecarClient) NewConversationViaAgentAPI(ctx context.Context, title, m
 	if modelName != "" {
 		args = append(args, "--model="+modelName)
 	}
-	if prompt == "" {
-		prompt = "Hello"
+	if strings.TrimSpace(prompt) == "" {
+		return "", model.NewError(model.ErrorCodeInvalidArgument, "首条指令不能为空")
 	}
 	args = append(args, prompt)
 	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -532,7 +531,21 @@ func (c *SidecarClient) NewConversationViaAgentAPI(ctx context.Context, title, m
 	if err != nil {
 		return "", fmt.Errorf("agentapi new-conversation failed: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return strings.TrimSpace(string(out)), nil
+	var id string
+	for _, field := range strings.FieldsFunc(string(out), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-')
+	}) {
+		if isUUIDLike(field) {
+			if id != "" && id != field {
+				return "", errors.New("agentapi returned ambiguous conversation IDs")
+			}
+			id = field
+		}
+	}
+	if id == "" {
+		return "", errors.New("agentapi returned no valid conversation UUID")
+	}
+	return id, nil
 }
 
 func (c *SidecarClient) scanBrainDirFallback() []Conversation {
