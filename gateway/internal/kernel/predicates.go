@@ -10,7 +10,7 @@ import (
 
 // HardGate reports whether the session is fundamentally capable of sending turns right now.
 func HardGate(s *SessionState) bool {
-	return CanEnqueue(s) && !s.DriverUnhealthy && !s.AccountBlocked
+	return CanEnqueue(s) && !s.AwaitingInputScan && !s.DriverUnhealthy && !s.AccountBlocked
 }
 
 // SlotFree reports whether the single foreground slot is empty (FGNone).
@@ -114,6 +114,9 @@ func ComputeActionMask(s *SessionState) uint32 {
 // ComputeActionBlockReason returns a human-readable Chinese explanation when none of
 // DISPATCH_NOW / STEER / INTERRUPT_AND_SEND is currently available (#520).
 func ComputeActionBlockReason(s *SessionState) string {
+	if s.AwaitingInputScan {
+		return "正在核对桌面端待回答问题，可先排队后续消息"
+	}
 	if len(s.PendingInputs) > 0 && uniqueTextRequest(s) == "" {
 		return "桌面端正在等待选择，请在电脑端确认（可先排队后续消息）"
 	}

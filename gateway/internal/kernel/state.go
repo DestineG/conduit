@@ -95,6 +95,7 @@ type SessionState struct {
 	DriverUnhealthy       bool                        // true while backing driver/LS is unreachable (freezes dequeue)
 	PendingApprovals      map[string]model.Approval
 	PendingInputs         map[string]model.PendingInput
+	AwaitingInputScan     bool // Unread transcript notifications recovered before first authoritative scan.
 	Queue                 model.QueueState
 	QueuePausedBySystem   bool
 	Draft                 model.SessionDraft

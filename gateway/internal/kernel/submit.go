@@ -63,8 +63,12 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}
 	}
 
-	atts, err := k.resolveAttachmentRefs(actor.SessionID(), p.BlobIDs)
+	if err := actor.lockForWrite(); err != nil {
+		return nil, err
+	}
+	atts, err := k.resolveAttachmentRefs(actor.state.Record.SessionID, p.BlobIDs)
 	if err != nil {
+		actor.mu.Unlock()
 		return nil, err
 	}
 	mode := p.Mode
@@ -72,7 +76,6 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		mode = model.SubmitInputModeAuto
 	}
 
-	actor.mu.Lock()
 	caps := actor.state.Record.Capabilities
 
 	// #520 N7: Pre-validate BEFORE clearing draft so rejected submissions NEVER lose draft text!
@@ -140,7 +143,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		actor.state.AttentionSummary = ""
 	}
 	// #373 P1-8: Resume auto-paused queue on AUTO submit when account is not blocked.
-	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && !actor.state.AccountBlocked {
+	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.AccountBlocked {
 		actor.state.Queue.Paused = false
 		actor.state.QueuePausedBySystem = false
 		actor.state.Queue.PausedReason = ""
@@ -261,7 +264,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	}
 
 	// Clear draft atomically for DISPATCH_NOW / AUTO dispatch / ENQUEUE paths.
-	if mode == model.SubmitInputModeAuto && len(actor.state.PendingInputs) > 0 {
+	if mode == model.SubmitInputModeAuto && (actor.state.AwaitingInputScan || len(actor.state.PendingInputs) > 0) {
 		p.ClearDraft = false
 	}
 	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {

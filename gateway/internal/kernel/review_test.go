@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -118,6 +119,9 @@ func TestInputNotificationRecoveryAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.IngestFact(model.FactInputsObserved{FactMeta: meta, Replay: true, Inputs: []model.PendingInput{{RequestID: "live"}}})
+	if _, err := k.ExecuteSlashCommand(context.Background(), meta.SID, "compact", ""); err == nil {
+		t.Fatal("live input gate lost after restart")
+	}
 	got, err := st.ListUnreadNotifications(20)
 	if err != nil || len(got) != 1 || got[0].NotifID != "input:agy:demo:live" {
 		t.Fatal(got, err)
@@ -183,4 +187,157 @@ func TestOverflowAndReplayGap(t *testing.T) {
 	attach(true)
 	appendSeq(3)
 	attach(false)
+}
+
+func TestAutomaticAttachmentFailureAndResend(t *testing.T) {
+	for _, mode := range []string{"dequeue", "flush"} {
+		t.Run(mode, func(t *testing.T) {
+			caps := model.Capabilities{SendMessage: true}
+			k, rt, clk, st := newInvariantKernel(t, caps)
+			const sid = "inv:badfile"
+			k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "badfile", Capabilities: &caps})
+			a, _ := k.getActor(sid)
+			a.mu.Lock()
+			a.state.Queue = model.QueueState{SessionID: sid, Items: []model.QueueItem{
+				{ItemID: "bad", SessionID: sid, State: model.QueueItemStateQueued, FlushOnIdle: mode == "flush", Attachments: []model.AttachmentRef{{BlobID: "missing"}}},
+				{ItemID: "next", SessionID: sid, State: model.QueueItemStateQueued, Position: 1},
+			}}
+			a.mu.Unlock()
+			sub := a.Subscribe("queue")
+			if mode == "flush" {
+				k.tryFlushPendingOnIdle(a)
+			} else {
+				k.tryDequeue(sid)
+			}
+			select {
+			case ev := <-sub.Ch:
+				if ev.DetailPatch == nil || ev.DetailPatch.Queue == nil || !ev.DetailPatch.Queue.Paused || ev.DetailPatch.Queue.Items[0].State != model.QueueItemStateNeedsConfirm {
+					t.Fatal(ev)
+				}
+			default:
+				t.Fatal("no queue patch")
+			}
+			before, err := st.LoadQueueState(sid)
+			if err != nil || !before.Paused || before.PausedReason == "" || len(before.Items) != 2 || before.Items[0].State != model.QueueItemStateNeedsConfirm || before.Items[0].FlushOnIdle || before.Items[1].State != model.QueueItemStateQueued {
+				t.Fatal(before, err)
+			}
+			if _, _, err := k.ResolveDispatchConfirmation(sid, "bad", model.DispatchConfirmActionResend); err == nil {
+				t.Fatal("invalid resend accepted")
+			}
+			k.tryDequeue(sid)
+			k.tryFlushPendingOnIdle(a)
+			after, err := st.LoadQueueState(sid)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatal("resend changed persisted queue", after, err)
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			s := a.state
+			if !s.QueuePausedBySystem || !s.Queue.Paused || s.Queue.Version != before.Version || s.Queue.Items[0].State != model.QueueItemStateNeedsConfirm || s.AttentionFlags&model.AttentionNeedsConfirm == 0 || s.Foreground.Kind != FGNone || rt.sendCalls.Load() != 0 || len(sub.Ch) != 0 {
+				t.Fatal("failed resend changed actor", s.Queue)
+			}
+		})
+	}
+}
+
+func TestChildWritesForbidden(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true}
+	k, rt, clk, st := newInvariantKernel(t, caps)
+	const sid = "inv:child"
+	ctx := context.Background()
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "child", Kind: model.SessionKindSubagent, Capabilities: &caps})
+	a, _ := k.getActor(sid)
+	a.mu.Lock()
+	a.state.Queue.Items = []model.QueueItem{{ItemID: "item", State: model.QueueItemStateQueued, Text: "keep"}}
+	a.state.PendingApprovals["ap"] = model.Approval{ApprovalID: "ap", SessionID: sid, State: model.ApprovalStatePending}
+	before := a.SnapshotLocked(clk.NowMs())
+	a.mu.Unlock()
+	check := func(err error) {
+		t.Helper()
+		de, ok := err.(*model.DomainError)
+		if !ok || de.Code != model.ErrorCodeForbidden {
+			t.Fatalf("expected forbidden, got %v", err)
+		}
+	}
+	_, _, err := k.SetSessionConfig(ctx, sid, nil, nil, 0)
+	check(err)
+	title := "changed"
+	_, _, err = k.AnnotateSession(sid, &title, nil, nil, nil)
+	check(err)
+	_, _, _, err = k.DecideApproval(ctx, model.ApprovalDecision{SessionID: sid, ApprovalID: "ap", Action: model.ApprovalActionApproveOnce}, "device")
+	check(err)
+	_, _, err = k.PutDraft(sid, "device", "changed", nil, 0)
+	check(err)
+	_, err = k.SubmitInput(ctx, SubmitInputParams{SessionID: sid, Mode: model.SubmitInputModeEnqueue, Text: "changed"})
+	check(err)
+	_, _, err = k.EditQueueItem(sid, "item", 0, "changed", nil, 0, nil, "")
+	check(err)
+	_, _, err = k.MoveQueueItem(sid, "item", 0, 0)
+	check(err)
+	_, _, err = k.SetQueuePaused(sid, true, "changed")
+	check(err)
+	_, _, _, _, err = k.FlushQueueItem(ctx, sid, "item", model.SubmitInputModeDispatchNow)
+	check(err)
+	_, _, _, err = k.PullQueueItemToDraft(sid, "item", "device", 0)
+	check(err)
+	_, _, err = k.ResolveDispatchConfirmation(sid, "item", model.DispatchConfirmActionDiscard)
+	check(err)
+	_, _, err = k.RemoveQueueItem(sid, "item", 0)
+	check(err)
+	_, _, err = k.DeleteSession(ctx, sid, false)
+	check(err)
+	if got, ok := k.getActor(sid); !ok || got != a {
+		t.Fatal("child deleted")
+	}
+	if ann, _ := st.GetAnnotation(sid); ann != nil {
+		t.Fatal("annotation persisted")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !reflect.DeepEqual(before, a.SnapshotLocked(clk.NowMs())) || rt.sendCalls.Load() != 0 {
+		t.Fatal("child mutated")
+	}
+}
+
+func TestRecoveredInputBlocksDispatchUntilScan(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityObserveOnly}
+	k, rt, clk, st := newInvariantKernel(t, caps)
+	ctx := context.Background()
+	const sid = "inv:recover"
+	meta := model.FactMeta{SID: sid, TsMs: clk.NowMs()}
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "recover", Capabilities: &caps})
+	if err := st.SaveNotification(&model.HostNotification{SessionID: sid, NotifID: "input:" + sid + ":pending", Kind: model.NotificationKindNeedsInput}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.restoreInputNotifications(); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := k.getActor(sid)
+	a.mu.Lock()
+	a.state.Queue.Items = []model.QueueItem{{ItemID: "item", State: model.QueueItemStateQueued}}
+	a.onSettle = nil // Drive dequeue synchronously.
+	if ShouldScheduleDequeue(a.state) || CanAcceptForegroundTurn(a.state) || ComputeActionBlockReason(a.state) == "" {
+		a.mu.Unlock()
+		t.Fatal("restart dispatch gate missing")
+	}
+	a.mu.Unlock()
+	k.tryDequeue(sid)
+	if _, err := k.ExecuteSlashCommand(ctx, sid, "compact", ""); err == nil {
+		t.Fatal("slash bypass")
+	}
+	if got, err := st.ListUnreadNotifications(20); err != nil || len(got) != 1 {
+		t.Fatal("premature ack", got, err)
+	}
+	k.IngestFact(model.FactInputsObserved{FactMeta: meta, Replay: true})
+	if got, err := st.ListUnreadNotifications(20); err != nil || len(got) != 0 {
+		t.Fatal("missing ack", got, err)
+	}
+	if _, err := k.ExecuteSlashCommand(ctx, sid, "compact", ""); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !ShouldScheduleDequeue(a.state) || rt.sendCalls.Load() != 0 || a.state.Foreground.Kind != FGNone {
+		t.Fatal("incorrect gate after empty scan")
+	}
 }

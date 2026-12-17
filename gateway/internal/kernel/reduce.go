@@ -218,6 +218,10 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.PendingInputs[in.RequestID] = cloneInput(in)
 		}
 	case model.FactInputsObserved:
+		if s.AwaitingInputScan {
+			s.AwaitingInputScan = false
+			res.DirectoryDirty, res.DirectoryImmediate = true, true
+		}
 		clearInputs(s, model.InputSourceTranscript)
 		for _, in := range f.Inputs {
 			if in.RequestID == "" {

@@ -52,10 +52,13 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			return dispatchResult{}, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
 		}
 		item := actor.state.Queue.Items[idx]
-		var err error
-		atts, err = k.refreshAttachments(actor.state.Record.SessionID, item.Attachments)
-		if err != nil {
-			return dispatchResult{}, err
+		// Manual flush and RESEND already validated under this same actor lock.
+		if atts == nil {
+			var err error
+			atts, err = k.refreshAttachments(actor.state.Record.SessionID, item.Attachments)
+			if err != nil {
+				return dispatchResult{}, err
+			}
 		}
 		if idx > 0 {
 			actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
@@ -161,7 +164,12 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	now := k.clk.NowMs()
 	actor.mu.Lock()
 	idx, ok := FindPendingFlushItem(actor.state)
-	if !ok || len(actor.state.PendingInputs) > 0 {
+	if ok && actor.state.AwaitingInputScan {
+		actor.deferredIdleFlush = true
+		actor.mu.Unlock()
+		return
+	}
+	if !ok || actor.state.Record.Kind == model.SessionKindSubagent || len(actor.state.PendingInputs) > 0 {
 		actor.mu.Unlock()
 		return
 	}
@@ -183,14 +191,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 		k.proj.UpsertSessionRow(row, canSend, true)
 		return
 	}
-	itemID := actor.state.Queue.Items[idx].ItemID
-	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID}, now)
-	actor.mu.Unlock()
-	if err != nil {
-		return
-	}
-	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
-	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+	k.autoDispatchAndUnlock(actor, idx, now)
 }
 
 func isSteerDowngradeable(err error) bool {
@@ -396,12 +397,36 @@ func (k *Kernel) tryDequeue(sessionID string) {
 		actor.mu.Unlock()
 		return
 	}
-	itemID := actor.state.Queue.Items[0].ItemID
-	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID}, now)
-	actor.mu.Unlock()
+	k.autoDispatchAndUnlock(actor, 0, now)
+}
+
+// autoDispatchAndUnlock consumes the actor lock. Both automatic paths pick a
+// QUEUED item under this lock, so only attachment validation can fail here.
+func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) {
+	s := actor.state
+	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: s.Queue.Items[idx].ItemID}, now)
 	if err != nil {
+		it := &s.Queue.Items[idx]
+		it.State = model.QueueItemStateNeedsConfirm
+		it.FlushOnIdle = false
+		it.UpdatedAtMs = now
+		s.Queue.Paused = true
+		s.QueuePausedBySystem = true
+		s.Queue.PausedReason = "附件不可用或不属于当前会话，请重新上传或移除附件后确认重发"
+		s.Queue.Version++
+		s.AttentionFlags |= model.AttentionError
+		s.AttentionSummary = s.Queue.PausedReason
+		RefreshDerivedFlags(s)
+		_ = k.st.SaveQueueState(s.Queue)
+		q := s.Queue
+		q.Items = append([]model.QueueItem(nil), q.Items...)
+		actor.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}})
+		row, canSend := BuildSessionRow(s), s.Record.Capabilities.SendMessage
+		actor.mu.Unlock()
+		k.proj.UpsertSessionRow(row, canSend, true)
 		return
 	}
+	actor.mu.Unlock()
 	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 }

@@ -49,10 +49,11 @@ func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 // SessionActor is the single-writer owner of one SessionState, its monotonic seq allocator,
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
-	mu          sync.Mutex
-	state       *SessionState
-	staleInputs []string // Pre-restart notification IDs awaiting first authoritative scan.
-	st          *store.Store
+	mu                sync.Mutex
+	state             *SessionState
+	deferredIdleFlush bool     // Idle observed while awaiting the startup input scan.
+	staleInputs       []string // Pre-restart notification IDs awaiting first authoritative scan.
+	st                *store.Store
 
 	subs map[string]*SessionSubscriber
 
@@ -63,6 +64,17 @@ type SessionActor struct {
 
 	settleTimer *time.Timer
 	onSettle    func(sessionID string)
+}
+
+// lockForWrite leaves the actor locked on success only. Check the current
+// kind under the same lock as the mutation, including after rediscovery.
+func (a *SessionActor) lockForWrite() error {
+	a.mu.Lock()
+	if a.state.Record.Kind == model.SessionKindSubagent {
+		a.mu.Unlock()
+		return model.NewError(model.ErrorCodeForbidden, "子代理会话只读，无法执行写操作")
+	}
+	return nil
 }
 
 func NewSessionActor(st *store.Store, state *SessionState, onSettle func(sessionID string)) *SessionActor {

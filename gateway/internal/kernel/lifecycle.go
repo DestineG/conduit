@@ -135,6 +135,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var restored []*SessionActor
 	for _, rec := range sessions {
 		// #388 1(b): Re-clean persisted workspace_root on boot to fold or eliminate denied worktrees
 		// (e.g. ~/.codex/worktrees/*/new-chat -> real repo or Unscoped).
@@ -154,6 +155,13 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 			}
 		}
 		actor := k.hydrateSession(rec, annotations)
+		restored = append(restored, actor)
+	}
+	// Restore the dispatch gate before publishing action masks or launching a flush.
+	if err := k.restoreInputNotifications(); err != nil {
+		return err
+	}
+	for _, actor := range restored {
 		actor.mu.Lock()
 		// Crash recovery: any DISPATCHING queue item without client_turn_token -> NEEDS_CONFIRM.
 		changed := false
@@ -183,9 +191,6 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		}
 	}
 
-	if err := k.restoreInputNotifications(); err != nil {
-		return err
-	}
 	// 4. Cold-discover sessions from all drivers asynchronously, pre-warm default runtimes,
 	// and run idempotent 30-day historical token usage backfill (#388 #3).
 	go k.coldDiscoverAll(ctx)
@@ -480,6 +485,8 @@ func (k *Kernel) restoreInputNotifications() error {
 			a.staleInputs = ids
 			if a.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC || a.state.Record.AgentID == "codex" {
 				k.reconcileInputNotificationsLocked(a)
+			} else {
+				a.state.AwaitingInputScan = len(ids) > 0
 			}
 			a.mu.Unlock()
 		} else {

@@ -543,5 +543,10 @@ func (s *Service) ResolveUpload(sid, id string) (model.AttachmentRef, error) {
 	if err := s.validateUpload(sid, b); err != nil {
 		return model.AttachmentRef{}, err
 	}
+	f, err := os.Open(b.FilePath)
+	if err != nil {
+		return model.AttachmentRef{}, model.NewError(model.ErrorCodeForbidden, "附件不可读，请重新上传")
+	}
+	_ = f.Close()
 	return model.AttachmentRef{BlobID: b.BlobID, Filename: b.Filename, MimeType: b.MimeType, SizeBytes: b.SizeBytes, SHA256Hex: b.SHA256Hex, FilePath: b.FilePath, IsImage: strings.HasPrefix(b.MimeType, "image/")}, nil
 }

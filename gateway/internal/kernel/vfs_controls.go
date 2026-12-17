@@ -16,7 +16,9 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.SessionConfig{}, 0, err
+	}
 	if expectedRev > 0 && actor.state.Record.ActiveConfig.ConfigRev != expectedRev {
 		actor.mu.Unlock()
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "config_rev mismatch")
@@ -94,7 +96,9 @@ func (k *Kernel) ExecuteSlashCommand(ctx context.Context, sessionID, cmdName, ar
 	allowed := func() bool {
 		return HardGate(actor.state) && len(actor.state.PendingInputs) == 0 && len(actor.state.PendingApprovals) == 0
 	}
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return "", err
+	}
 	if !allowed() {
 		reason := ComputeActionBlockReason(actor.state)
 		actor.mu.Unlock()
@@ -121,6 +125,9 @@ func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starre
 	if !ok {
 		return model.SessionRow{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	if err := actor.lockForWrite(); err != nil {
+		return model.SessionRow{}, 0, err
+	}
 	now := k.clk.NowMs()
 	ann := &model.SessionAnnotation{
 		SessionID:   sessionID,
@@ -131,10 +138,11 @@ func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starre
 		UpdatedAtMs: now,
 	}
 	if err := k.st.UpsertAnnotation(ann); err != nil {
+		actor.mu.Unlock()
 		return model.SessionRow{}, 0, err
 	}
 	stored, _ := k.st.GetAnnotation(sessionID)
-	actor.mu.Lock()
+
 	actor.state.Annotation = stored
 	accID := actor.state.Record.AccountID
 	nativeID := actor.state.Record.NativeID
@@ -159,10 +167,11 @@ func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly 
 		return false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return false, 0, err
+	}
 	accID, nativeID := actor.state.Record.AccountID, actor.state.Record.NativeID
-	actor.mu.Unlock()
-	k.handleSessionDeleted(sessionID, now)
+	k.deleteSessionAndUnlock(sessionID, now, actor)
 
 	remoteDeleted := false
 	if !localOnly {

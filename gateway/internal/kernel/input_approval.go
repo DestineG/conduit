@@ -22,7 +22,9 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 		return "", 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return "", 0, err
+	}
 	in, exists := actor.state.PendingInputs[requestID]
 	if !exists {
 		actor.mu.Unlock()
@@ -94,7 +96,9 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		return false, "", model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return false, "", err
+	}
 	// #520: Idempotent no-op when already idle or already cancelling (prevents double-click rollback bug!).
 	if actor.state.Foreground.Kind == FGNone {
 		actor.mu.Unlock()
@@ -133,7 +137,9 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 		return model.Approval{}, false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.Approval{}, false, 0, err
+	}
 	ap, exists := actor.state.PendingApprovals[dec.ApprovalID]
 	if !exists {
 		actor.mu.Unlock()
@@ -180,7 +186,9 @@ func (k *Kernel) AckAttention(sessionID string, flagsMask uint32) (uint32, uint6
 	if !ok {
 		return 0, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return 0, 0, err
+	}
 	clearMask := model.AttentionFlag(flagsMask)
 	if clearMask == 0 {
 		clearMask = model.AttentionError | model.AttentionQuota | model.AttentionAuthRequired

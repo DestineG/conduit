@@ -12,13 +12,16 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	if !ok {
 		return model.SessionDraft{}, false, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	if err := actor.lockForWrite(); err != nil {
+		return model.SessionDraft{}, false, err
+	}
 	atts, err := k.resolveAttachmentRefs(sessionID, blobIDs)
 	if err != nil {
+		actor.mu.Unlock()
 		return model.SessionDraft{}, false, err
 	}
 	now := k.clk.NowMs()
 
-	actor.mu.Lock()
 	next, merged := MergeDraftCAS(actor.state.Draft, text, atts, baseRev, deviceID, now)
 	actor.state.Draft = next
 	_ = k.st.SaveDraft(&next)
@@ -40,12 +43,16 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 	if !ok {
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	if err := actor.lockForWrite(); err != nil {
+		return model.QueueState{}, 0, err
+	}
 	atts, err := k.resolveAttachmentRefs(sessionID, blobIDs)
 	if err != nil {
+		actor.mu.Unlock()
 		return model.QueueState{}, 0, err
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+
 	if expectedVer > 0 && actor.state.Queue.Version != expectedVer {
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
@@ -93,7 +100,9 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.QueueState{}, 0, err
+	}
 	if expectedVer > 0 && actor.state.Queue.Version != expectedVer {
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
@@ -148,7 +157,9 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.QueueState{}, 0, err
+	}
 	if expectedVer > 0 && actor.state.Queue.Version != expectedVer {
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
@@ -185,7 +196,9 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.QueueState{}, model.SessionDraft{}, 0, err
+	}
 	var pulled *model.QueueItem
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
@@ -256,7 +269,9 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
+	}
 	idx := -1
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
@@ -314,7 +329,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
 		}
 		if CanAcceptForegroundTurn(actor.state) {
-			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID}, now)
+			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID, Attachments: it.Attachments}, now)
 			actor.mu.Unlock()
 			if err != nil {
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
@@ -345,7 +360,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 
 	default: // Unspecified / Auto / DispatchNow
 		if CanAcceptForegroundTurn(actor.state) {
-			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID}, now)
+			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID, Attachments: it.Attachments}, now)
 			actor.mu.Unlock()
 			if err != nil {
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
@@ -386,7 +401,9 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.QueueState{}, 0, err
+	}
 	actor.state.Queue.Paused = paused
 	actor.state.QueuePausedBySystem = false
 	actor.state.Queue.PausedReason = reason
@@ -422,7 +439,9 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if err := actor.lockForWrite(); err != nil {
+		return model.QueueState{}, 0, err
+	}
 	if action == model.DispatchConfirmActionDiscard {
 		removeQueueItemByID(&actor.state.Queue, itemID)
 		_ = k.st.SaveQueueState(actor.state.Queue)
@@ -441,6 +460,29 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return qCopy, rev, nil
 	}
 
+	idx := -1
+	for i := range actor.state.Queue.Items {
+		if actor.state.Queue.Items[i].ItemID == itemID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
+	}
+	it := actor.state.Queue.Items[idx]
+	if action != model.DispatchConfirmActionResend || it.State != model.QueueItemStateNeedsConfirm {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该消息无需确认重发")
+	}
+	atts, err := k.refreshAttachments(sessionID, it.Attachments)
+	if err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, err
+	}
+	it.Attachments = atts
+
 	// #520 N5 (RESEND): Lift system pause, clear AttentionError, move item to head, and dispatch immediately
 	// if CanAcceptForegroundTurn is true (otherwise leave QUEUED at head and schedule dequeue).
 	if actor.state.QueuePausedBySystem {
@@ -450,33 +492,22 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	}
 	actor.state.AttentionFlags &^= model.AttentionError
 	actor.state.AttentionSummary = ""
-
-	idx := -1
+	it.State = model.QueueItemStateQueued
+	it.UpdatedAtMs = now
+	if idx > 0 {
+		actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
+		actor.state.Queue.Items = append([]model.QueueItem{it}, actor.state.Queue.Items...)
+	} else {
+		actor.state.Queue.Items[0] = it
+	}
 	for i := range actor.state.Queue.Items {
-		if actor.state.Queue.Items[i].ItemID == itemID {
-			idx = i
-			break
-		}
+		actor.state.Queue.Items[i].Position = int64(i)
 	}
-	if idx >= 0 {
-		it := actor.state.Queue.Items[idx]
-		it.State = model.QueueItemStateQueued
-		it.UpdatedAtMs = now
-		if idx > 0 {
-			actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
-			actor.state.Queue.Items = append([]model.QueueItem{it}, actor.state.Queue.Items...)
-		} else {
-			actor.state.Queue.Items[0] = it
-		}
-		for i := range actor.state.Queue.Items {
-			actor.state.Queue.Items[i].Position = int64(i)
-		}
-		actor.state.Queue.Version++
-	}
+	actor.state.Queue.Version++
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
-	if idx >= 0 && CanAcceptForegroundTurn(actor.state) {
-		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID}, now)
+	if CanAcceptForegroundTurn(actor.state) {
+		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID, Attachments: atts}, now)
 		actor.mu.Unlock()
 		if err != nil {
 			return model.QueueState{}, 0, err

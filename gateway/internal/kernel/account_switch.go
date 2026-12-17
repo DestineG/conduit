@@ -23,13 +23,16 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	if !ok {
 		return nil, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	if err := actor.lockForWrite(); err != nil {
+		return nil, err
+	}
 	targetAcc, err := k.accounts.GetAccount(targetAccountID)
 	if err != nil {
+		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeNotFound, "target account not found")
 	}
 	now := k.clk.NowMs()
 
-	actor.mu.Lock()
 	if actor.state.Record.AgentID != targetAcc.AgentID {
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeInvalidArgument, "cannot switch across different agents")

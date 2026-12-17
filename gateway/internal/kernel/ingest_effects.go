@@ -139,6 +139,10 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	obs, observed := fact.(model.FactInputsObserved)
 	if observed {
 		k.reconcileInputNotificationsLocked(actor)
+		if actor.deferredIdleFlush && SlotFree(actor.state) && len(actor.state.PendingInputs) == 0 {
+			res.TriggerFlushOnIdle = true
+		}
+		actor.deferredIdleFlush = false
 	}
 	k.syncInputNotifications(actor.state, res.PreviousInputs, obs.Replay, now)
 	if len(res.Events) > 0 {
@@ -374,11 +378,20 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 	if sessionID == "" {
 		return
 	}
+	actor, _ := k.getActor(sessionID)
+	if actor != nil {
+		actor.mu.Lock()
+	}
+	k.deleteSessionAndUnlock(sessionID, now, actor)
+}
+
+// deleteSessionAndUnlock consumes the lock held by the caller when a session
+// is loaded. Driver tombstones may also target an unloaded session.
+func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) {
 	_ = k.st.MarkSessionDeleted(sessionID, now)
 	// #484 P1-GW-2: Clear busy/task state and propagate up to parent BEFORE removing actor
 	// so deleted child sessions never leave orphaned ChildrenBusy or ChildrenTasks on parents.
-	if actor, ok := k.getActor(sessionID); ok && actor != nil {
-		actor.mu.Lock()
+	if actor := loaded; actor != nil {
 		prev := actor.state.PendingInputs
 		actor.state.PendingInputs = make(map[string]model.PendingInput)
 		if len(prev) > 0 {
