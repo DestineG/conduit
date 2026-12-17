@@ -35,7 +35,7 @@ func TestInputSnapshotReconciliation(t *testing.T) {
 			if d.Row.Phase != model.SessionPhaseWaitingInput || d.Row.Section != model.DirectorySectionAttention || !d.Row.VisibleInMain || d.Row.AttentionFlags&model.AttentionFlagInput == 0 || d.Row.ActionMask&uint32(model.ActionSendNow) != 0 || CanAutoDispatch(s) {
 				t.Fatalf("invalid row %+v", d.Row)
 			}
-		} else if d.Row.AttentionFlags&model.AttentionFlagInput != 0 || !CanAutoDispatch(s) {
+		} else if d.Row.AttentionFlags&model.AttentionFlagInput != 0 || CanAutoDispatch(s) {
 			t.Fatal(d.Row)
 		}
 	}

@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"io"
 	"sync"
@@ -141,10 +141,17 @@ func (c *RPCClient) writeJSON(v any) error {
 	defer c.writeMu.Unlock()
 	select {
 	case <-c.done:
-		return errors.New("codex rpc client closed")
+		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
 	default:
 	}
 	_, err = c.stdin.Write(raw)
+	if err != nil {
+		select {
+		case <-c.done:
+			return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+		default:
+		}
+	}
 	return err
 }
 
@@ -182,7 +189,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, resultO
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
-		return errors.New("codex rpc client disconnected")
+		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
 	case resp := <-ch:
 		if resp.Error != nil {
 			return resp.Error

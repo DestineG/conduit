@@ -8,13 +8,30 @@ import (
 	"testing"
 )
 
+func isGeneratedProtoDir(path string) bool {
+	return filepath.Clean(path) == filepath.Join("..", "gen", "proto")
+}
+
+func TestFileSizeExclusion(t *testing.T) {
+	for path, want := range map[string]bool{
+		"../gen/proto":        true,
+		"../gen":              false,
+		"../driver/gen":       false,
+		"../driver/gen/proto": false,
+	} {
+		if isGeneratedProtoDir(path) != want {
+			t.Errorf("unexpected file size exclusion for %s", path)
+		}
+	}
+}
+
 func TestInternalFileSize(t *testing.T) {
 	err := filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if d.Name() == "gen" {
+			if isGeneratedProtoDir(p) {
 				return filepath.SkipDir
 			}
 			return nil

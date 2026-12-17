@@ -13,7 +13,8 @@ import (
 )
 
 func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, string, string) {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return model.AccountStateError, err.Error(), "", ""
 	}
 	var resp struct {
@@ -27,7 +28,7 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if err := r.rpc.Call(callCtx, "account/read", map[string]any{}, &resp); err != nil {
+	if err := rpc.Call(callCtx, "account/read", map[string]any{}, &resp); err != nil {
 		if r.env.Kind == model.AccountKindAPIKey && r.env.APIKey != "" {
 			return model.AccountStateReady, "", "api_key", r.env.BaseURL
 		}
@@ -50,7 +51,8 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 }
 
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return r.driver.ColdDiscover(ctx, r.env)
 	}
 	var resp struct {
@@ -66,7 +68,7 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := r.rpc.Call(callCtx, "thread/list", map[string]any{"limit": 80}, &resp); err != nil {
+	if err := rpc.Call(callCtx, "thread/list", map[string]any{"limit": 80}, &resp); err != nil {
 		return r.driver.ColdDiscover(ctx, r.env)
 	}
 
@@ -129,7 +131,8 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return driver.CreateSessionResult{}, err
 	}
 	params := map[string]any{}
@@ -147,7 +150,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		} `json:"thread"`
 		ThreadID string `json:"threadId"`
 	}
-	if err := r.rpc.Call(ctx, "thread/start", params, &resp); err != nil {
+	if err := rpc.Call(ctx, "thread/start", params, &resp); err != nil {
 		return driver.CreateSessionResult{}, err
 	}
 	tid := resp.Thread.ID
@@ -179,10 +182,19 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 }
 
 func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
-	if err := r.ensureRPC(ctx); err != nil {
+	input, err := buildCodexInput(req.Text, req.Attachments)
+	if err != nil {
+		return "", err
+	}
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return "", err
 	}
 	r.mu.Lock()
+	if r.rpcGen != rpc.gen {
+		r.mu.Unlock()
+		return "", model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+	}
 	r.threadToSession[req.NativeID] = req.SessionID
 	// #466 P2: Mark activeRPCTurns BEFORE turn/start to prevent rollout tail from duplicating items
 	// between SendTurn and turn/started!
@@ -193,9 +205,8 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	r.mu.Unlock()
 
 	// Ensure thread is loaded in this app-server instance (e.g. after restart or PORT).
-	_ = r.rpc.Call(ctx, "thread/resume", map[string]any{"threadId": req.NativeID}, nil)
+	_ = rpc.Call(ctx, "thread/resume", map[string]any{"threadId": req.NativeID}, nil)
 
-	input := buildCodexInput(req.Text, req.Attachments)
 	params := map[string]any{
 		"threadId": req.NativeID,
 		"input":    input,
@@ -223,9 +234,11 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		} `json:"turn"`
 		TurnID string `json:"turnId"`
 	}
-	if err := r.rpc.Call(ctx, "turn/start", params, &resp); err != nil {
+	if err := rpc.Call(ctx, "turn/start", params, &resp); err != nil {
 		r.mu.Lock()
-		delete(r.activeRPCTurns, req.NativeID)
+		if r.rpcGen == rpc.gen {
+			delete(r.activeRPCTurns, req.NativeID)
+		}
 		r.mu.Unlock()
 		return "", classifyCodexError(err)
 	}
@@ -237,15 +250,20 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 }
 
 func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error {
-	if err := r.ensureRPC(ctx); err != nil {
+	input, err := buildCodexInput(req.Text, req.Attachments)
+	if err != nil {
+		return err
+	}
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return err
 	}
 	params := map[string]any{
 		"threadId":       req.NativeID,
 		"expectedTurnId": req.ExpectedNativeTurnID,
-		"input":          buildCodexInput(req.Text, req.Attachments),
+		"input":          input,
 	}
-	if err := r.rpc.Call(ctx, "turn/steer", params, nil); err != nil {
+	if err := rpc.Call(ctx, "turn/steer", params, nil); err != nil {
 		classified := classifyCodexError(err)
 		// #539 P1-GW4-1(b): If app-server explicitly rejected steer with *RPCError (e.g. turn just ended)
 		// and classifyCodexError didn't already map it to Quota/Auth, wrap as ErrorCodeConflict so
@@ -260,14 +278,15 @@ func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error 
 }
 
 func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return err
 	}
 	params := map[string]any{"threadId": nativeID}
 	if nativeTurnID != "" {
 		params["turnId"] = nativeTurnID
 	}
-	return r.rpc.Call(ctx, "turn/interrupt", params, nil)
+	return rpc.Call(ctx, "turn/interrupt", params, nil)
 }
 
 func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {
@@ -276,8 +295,11 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 	delete(r.pendingApprovals, approvalID)
 	rpc := r.rpc
 	r.mu.Unlock()
-	if !ok || rpc == nil {
-		return nil
+	if rpc == nil {
+		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+	}
+	if !ok {
+		return model.NewError(model.ErrorCodeConflict, "审批已失效")
 	}
 	decStr := "decline"
 	switch decision.Action {
@@ -292,7 +314,8 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 }
 
 func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return driver.HistoryPageResult{}, err
 	}
 	var resp struct {
@@ -303,7 +326,7 @@ func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageRe
 			} `json:"turns"`
 		} `json:"thread"`
 	}
-	if err := r.rpc.Call(ctx, "thread/read", map[string]any{
+	if err := rpc.Call(ctx, "thread/read", map[string]any{
 		"threadId":     req.NativeID,
 		"includeTurns": true,
 	}, &resp); err != nil {
@@ -432,10 +455,13 @@ func convertCodexWireItem(turnID string, wi codexWireItem, status model.ItemStat
 	}
 }
 
-func buildCodexInput(text string, atts []model.AttachmentRef) []map[string]any {
+func buildCodexInput(text string, atts []model.AttachmentRef) ([]map[string]any, error) {
 	var files []map[string]string
 	for _, a := range atts {
-		if !a.IsImage && a.FilePath != "" {
+		if strings.TrimSpace(a.FilePath) == "" {
+			return nil, model.NewError(model.ErrorCodeInvalidArgument, "附件路径缺失")
+		}
+		if !a.IsImage {
 			files = append(files, map[string]string{"filename": a.Filename, "path": a.FilePath})
 		}
 	}
@@ -455,7 +481,7 @@ func buildCodexInput(text string, atts []model.AttachmentRef) []map[string]any {
 	if len(items) == 0 {
 		items = append(items, map[string]any{"type": "text", "text": text})
 	}
-	return items
+	return items, nil
 }
 
 func classifyErrorMessage(msg string) string {

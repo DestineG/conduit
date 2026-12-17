@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -79,6 +80,10 @@ func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method str
 		_ = json.Unmarshal(params, &p)
 		apID := ids.NewPrefixed("ap")
 		r.mu.Lock()
+		if gen != r.rpcGen || r.rpc == nil || r.stopped {
+			r.mu.Unlock()
+			return
+		}
 		r.pendingApprovals[apID] = id
 		r.mu.Unlock()
 		kind := model.ApprovalKindShellExec
@@ -129,51 +134,64 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 			MultiSnake                                    bool `json:"is_multi_select"`
 		}
 	}
-	if json.Unmarshal(params, &req) != nil || req.ThreadID == "" || req.ItemID == "" {
+	decodeErr := json.Unmarshal(params, &req)
+	rpc, err := r.snapshotRPC()
+	if err != nil || rpc.gen != gen {
+		return
+	}
+	reject := func(code int, reason string) {
+		// This stdio connection has no desktop handler to take over. A terminal
+		// error lets the planner recover without fabricating an answer.
+		if err := rpc.Respond(id, nil, &RPCError{Code: code, Message: reason}); err != nil {
+			r.disconnect(rpc.RPCClient, true)
+			_ = rpc.Close()
+		}
+		if req.ThreadID == "" {
+			log.Print(reason)
+			return
+		}
+		r.emitFact(model.FactItemUpsert{FactMeta: model.FactMeta{SID: r.resolveSessionID(req.ThreadID), TsMs: now}, Item: model.Item{
+			ItemID: ids.NewPrefixed("notice"), TurnID: req.TurnID, Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: reason, StartedAtMs: now, UpdatedAtMs: now,
+		}})
+	}
+	if decodeErr != nil || strings.TrimSpace(req.ThreadID) == "" || strings.TrimSpace(req.ItemID) == "" || len(req.Questions) == 0 {
+		reject(-32602, "Codex 提问格式无效，已拒绝请求，请重新发起单题文本提问")
+		return
+	}
+	q := req.Questions[0]
+	if len(req.Questions) != 1 || q.MultiSelect || q.IsMultiSelect || q.MultiSnake || q.MultiSelectSnake || q.IsSecret || q.IsOther || len(q.Options) > 0 {
+		reject(-32601, "当前连接仅支持单题文本回答，已拒绝此提问，请改为单题文本输入")
+		return
+	}
+	if strings.TrimSpace(q.ID) == "" || strings.TrimSpace(q.Question) == "" {
+		reject(-32602, "Codex 提问缺少题目或标识，已拒绝请求")
 		return
 	}
 	key := inputKey{req.ThreadID, req.ItemID}
-	in := model.PendingInput{RequestID: fmt.Sprintf("rpc:%d:%s", gen, req.ItemID), TurnID: req.TurnID, CreatedAtMs: now, Source: model.InputSourceLiveRPC, Generation: gen, ReplyMode: model.InputReplyModeDesktopOnly, DesktopHint: "请在电脑端 Codex 完成选择", Incomplete: len(req.Questions) == 0}
-	for i, q := range req.Questions {
-		if i == 0 {
-			in.Title = q.Header
-			in.Summary = q.Question
-		}
-		for j := range q.Options {
-			if q.Options[j].ID == "" {
-				q.Options[j].ID = fmt.Sprintf("o%d", j)
-			}
-		}
-		multi := q.MultiSelect || q.IsMultiSelect || q.MultiSnake || q.MultiSelectSnake
-		if q.ID == "" || strings.TrimSpace(q.Question) == "" {
-			in.Incomplete = true
-		}
-		if len(req.Questions) == 1 && !in.Incomplete && !multi && !q.IsSecret && !q.IsOther && len(q.Options) == 0 {
-			in.ReplyMode = model.InputReplyModeText
-			in.DesktopHint = ""
-		}
-		in.Questions = append(in.Questions, model.InputQuestion{ID: q.ID, Prompt: q.Question, MultiSelect: multi, Options: q.Options})
+	in := model.PendingInput{
+		RequestID: fmt.Sprintf("rpc:%d:%s", gen, req.ItemID), TurnID: req.TurnID, CreatedAtMs: now,
+		Source: model.InputSourceLiveRPC, Generation: gen, ReplyMode: model.InputReplyModeText,
+		Title: q.Header, Summary: q.Question, Questions: []model.InputQuestion{{ID: q.ID, Prompt: q.Question}},
 	}
 	r.inputMu.Lock()
-	defer r.inputMu.Unlock()
 	r.mu.Lock()
-	if gen != r.rpcGen || r.rpc == nil || r.stopped {
+	if r.rpc != rpc.RPCClient || gen != r.rpcGen || r.stopped {
 		r.mu.Unlock()
+		r.inputMu.Unlock()
 		return
-	}
-	select {
-	case <-r.rpc.Done():
-		r.mu.Unlock()
-		return
-	default:
 	}
 	if r.pendingInputs == nil {
 		r.pendingInputs = make(map[inputKey]*pendingInput)
 	}
-	if _, exists := r.pendingInputs[key]; exists {
+	if old, exists := r.pendingInputs[key]; exists {
 		r.mu.Unlock()
+		r.inputMu.Unlock()
+		if !bytes.Equal(old.id, id) {
+			reject(-32602, "同一提问已有待处理请求，已拒绝重复请求")
+		}
 		return
 	}
+	defer r.inputMu.Unlock()
 	r.pendingInputs[key] = &pendingInput{id: bytes.Clone(id), input: in, gen: gen}
 	r.mu.Unlock()
 	r.emitFact(model.FactInputRequested{FactMeta: model.FactMeta{SID: r.resolveSessionID(req.ThreadID), TsMs: now}, RequestID: in.RequestID, TurnID: in.TurnID, Input: in})

@@ -277,3 +277,68 @@ func TestVFSAllowedFilesSingleFileWhitelistAndHardenedSensitivePaths(t *testing.
 		}
 	}
 }
+
+func TestSessionOwnedUploads(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(st, t.TempDir())
+	put := func(sid string) *UploadChunkResult {
+		u, err := svc.UploadBlobChunk("", sid, "read.txt", "text/plain", 2, 0, []byte("ok"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	a, b := put("a:b"), put("a_b")
+	if a.BlobID == b.BlobID {
+		t.Fatal("cross-session collision")
+	}
+	if _, _, _, _, _, err := svc.FetchBlob("a_b", a.BlobID, 0, 10); err == nil {
+		t.Fatal("foreign upload")
+	}
+	if _, data, _, _, _, err := svc.FetchBlob("a:b", a.BlobID, 0, 10); err != nil || string(data) != "ok" {
+		t.Fatal(err)
+	}
+	if _, err := svc.ResolveUpload("a_b", a.BlobID); err == nil {
+		t.Fatal("wrong attachment owner")
+	}
+	if _, err := svc.ResolveAuthorizedPath("a_b", a.Attachment.FilePath, "", nil, nil); err == nil {
+		t.Fatal("foreign inbox path")
+	}
+	if _, err := svc.ResolveAuthorizedPath("a:b", a.Attachment.FilePath, "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutBlob(&store.Blob{SessionID: "a:b", BlobID: "data", Data: []byte("test")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, err := svc.FetchBlob("a_b", "data", 0, 10); err == nil {
+		t.Fatal("foreign inline blob")
+	}
+	if _, err := svc.UploadBlobChunk("shared", "one", "a.txt", "text/plain", 2, 0, []byte("1"), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UploadBlobChunk("shared", "two", "a.txt", "text/plain", 2, 1, []byte("2"), true); err == nil {
+		t.Fatal("cross-session upload continuation")
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "sample.txt")
+	if err := os.WriteFile(file, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := svc.PrepareFileAccess("a:b", file, dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ResolveUpload("a:b", preview.BlobID); err == nil {
+		t.Fatal("preview accepted as upload")
+	}
+	if err := os.Remove(a.Attachment.FilePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ResolveUpload("a:b", a.BlobID); err == nil {
+		t.Fatal("missing file")
+	}
+}

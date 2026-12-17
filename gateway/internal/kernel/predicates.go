@@ -10,7 +10,7 @@ import (
 
 // HardGate reports whether the session is fundamentally capable of sending turns right now.
 func HardGate(s *SessionState) bool {
-	return s.Record.Capabilities.SendMessage && !s.DriverUnhealthy && !s.AccountBlocked
+	return CanEnqueue(s) && !s.DriverUnhealthy && !s.AccountBlocked
 }
 
 // SlotFree reports whether the single foreground slot is empty (FGNone).
@@ -56,7 +56,7 @@ func CanSteer(s *SessionState) bool {
 // CanInterruptForeground (ActionInterrupt = 1): true ONLY when the foreground slot itself is interruptible.
 // NEVER set when Foreground==FGNone (even if ChildrenBusy > 0) so no fake red stop button appears!
 func CanInterruptForeground(s *SessionState) bool {
-	if s.Record.Capabilities.Interrupt == model.InterruptCapabilityNone || s.DriverUnhealthy {
+	if s.Record.Kind == model.SessionKindSubagent || s.Record.Capabilities.Interrupt == model.InterruptCapabilityNone || s.DriverUnhealthy {
 		return false
 	}
 	switch s.Foreground.Kind {
@@ -79,7 +79,7 @@ func CanInterruptAndSend(s *SessionState) bool {
 
 // CanEnqueue (ActionEnqueue = 32): session accepts queued input (non-readonly).
 func CanEnqueue(s *SessionState) bool {
-	return s.Record.Capabilities.SendMessage
+	return s.Record.Kind != model.SessionKindSubagent && s.Record.Capabilities.SendMessage
 }
 
 // CanSwitchAccountNow: only requires SlotFree (allows switching away from blocked/unhealthy accounts immediately!).

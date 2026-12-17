@@ -55,7 +55,11 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		},
 	}
 
-	if err := r.ensureRPC(ctx); err == nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
+		return nil, err
+	}
+	{
 		var mResp struct {
 			Data []struct {
 				ID                       string `json:"id"`
@@ -71,7 +75,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 			} `json:"data"`
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		if r.rpc.Call(callCtx, "model/list", map[string]any{}, &mResp) == nil {
+		if rpc.Call(callCtx, "model/list", map[string]any{}, &mResp) == nil {
 			for _, m := range mResp.Data {
 				id := firstNonEmpty(m.Model, m.ID)
 				if id == "" {
@@ -114,9 +118,11 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 			},
 		}
 	}
-	if wins, err := r.RefreshQuota(ctx); err == nil {
-		cat.QuotaWindows = wins
+	wins, err := r.quotaWithRPC(ctx, rpc)
+	if err != nil {
+		return nil, err
 	}
+	cat.QuotaWindows = wins
 	return cat, nil
 }
 
@@ -126,12 +132,13 @@ func (r *Runtime) SetSessionConfig(ctx context.Context, nativeID string, cfg mod
 }
 
 func (r *Runtime) ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, args string) (string, error) {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return "", err
 	}
 	switch strings.ToLower(strings.TrimSpace(cmdName)) {
 	case "compact":
-		if err := r.rpc.Call(ctx, "thread/compact/start", map[string]any{"threadId": nativeID}, nil); err != nil {
+		if err := rpc.Call(ctx, "thread/compact/start", map[string]any{"threadId": nativeID}, nil); err != nil {
 			return "", err
 		}
 		return "已触发上下文压缩", nil
@@ -141,7 +148,7 @@ func (r *Runtime) ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, ar
 				ID string `json:"id"`
 			} `json:"thread"`
 		}
-		if err := r.rpc.Call(ctx, "thread/fork", map[string]any{"threadId": nativeID}, &resp); err != nil {
+		if err := rpc.Call(ctx, "thread/fork", map[string]any{"threadId": nativeID}, &resp); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("已创建分支会话 %s", resp.Thread.ID), nil
@@ -150,7 +157,7 @@ func (r *Runtime) ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, ar
 		if strings.TrimSpace(args) != "" {
 			params["instructions"] = strings.TrimSpace(args)
 		}
-		if err := r.rpc.Call(ctx, "review/start", params, nil); err != nil {
+		if err := rpc.Call(ctx, "review/start", params, nil); err != nil {
 			return "", err
 		}
 		return "已启动代码评审", nil
@@ -164,15 +171,23 @@ func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLi
 }
 
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
+		return ReadLatestRolloutQuota(r.homeDir), nil
+	}
+	return r.quotaWithRPC(ctx, rpc)
+}
+
+func (r *Runtime) quotaWithRPC(ctx context.Context, rpc rpcSnapshot) ([]model.QuotaWindow, error) {
 	now := time.Now().UnixMilli()
-	if err := r.ensureRPC(ctx); err == nil {
+	{
 		var resp struct {
 			RateLimits          *rateLimitPayload            `json:"rateLimits"`
 			RateLimitsSnake     *rateLimitPayload            `json:"rate_limits"`
 			RateLimitsByLimitID map[string]*rateLimitPayload `json:"rateLimitsByLimitId"`
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		err := r.rpc.Call(callCtx, "account/rateLimits/read", map[string]any{}, &resp)
+		err := rpc.Call(callCtx, "account/rateLimits/read", map[string]any{}, &resp)
 		cancel()
 		if err == nil {
 			rl := resp.RateLimits
@@ -192,15 +207,20 @@ func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error)
 			}
 		}
 	}
+	select {
+	case <-rpc.Done():
+		return nil, model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+	default:
+	}
 	return ReadLatestRolloutQuota(r.homeDir), nil
 }
 
 func (r *Runtime) DeleteSession(ctx context.Context, nativeID string) error {
-	if err := r.ensureRPC(ctx); err != nil {
-		return nil
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
+		return err
 	}
-	_ = r.rpc.Call(ctx, "thread/archive", map[string]any{"threadId": nativeID}, nil)
-	return nil
+	return rpc.Call(ctx, "thread/archive", map[string]any{"threadId": nativeID}, nil)
 }
 
 func (r *Runtime) ListAutomations(ctx context.Context) ([]model.AutomationJob, error) {
@@ -213,7 +233,8 @@ func (r *Runtime) TriggerAutomation(ctx context.Context, automationID string) (s
 
 // StartLogin initiates interactive chatgptDeviceCode, apiKey, or browser OAuth login via codex app-server.
 func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (driver.LoginSession, error) {
-	if err := r.ensureRPC(ctx); err != nil {
+	rpc, err := r.acquireRPC(ctx)
+	if err != nil {
 		return nil, err
 	}
 	params := map[string]any{}
@@ -236,7 +257,7 @@ func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (dri
 		VerificationURL string `json:"verificationUrl"`
 		AuthURL         string `json:"authUrl"`
 	}
-	if err := r.rpc.Call(ctx, "account/login/start", params, &resp); err != nil {
+	if err := rpc.Call(ctx, "account/login/start", params, &resp); err != nil {
 		return nil, err
 	}
 	loginID := firstNonEmpty(resp.LoginID, ids.NewPrefixed("login"))
@@ -255,7 +276,7 @@ func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (dri
 		ExpiresAtMs:     time.Now().Add(15 * time.Minute).UnixMilli(),
 	}
 	sess := &codexLoginSession{
-		runtime:   r,
+		rpc:       rpc,
 		challenge: ch,
 		updates:   make(chan model.AccountLoginChallenge, 4),
 	}
@@ -269,7 +290,7 @@ func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (dri
 }
 
 type codexLoginSession struct {
-	runtime   *Runtime
+	rpc       rpcSnapshot
 	mu        sync.Mutex
 	challenge model.AccountLoginChallenge
 	updates   chan model.AccountLoginChallenge
@@ -304,8 +325,8 @@ func (s *codexLoginSession) emit(ch model.AccountLoginChallenge) {
 
 func (s *codexLoginSession) Cancel(ctx context.Context) error {
 	ch := s.Challenge()
-	if s.runtime.rpc != nil && ch.LoginID != "" {
-		_ = s.runtime.rpc.Call(ctx, "account/login/cancel", map[string]any{"loginId": ch.LoginID}, nil)
+	if s.rpc.RPCClient != nil && ch.LoginID != "" {
+		_ = s.rpc.Call(ctx, "account/login/cancel", map[string]any{"loginId": ch.LoginID}, nil)
 	}
 	ch.Status = model.AccountLoginStatusCancelled
 	s.emit(ch)

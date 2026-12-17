@@ -421,3 +421,15 @@ type SubagentSpawnData struct {
 	TaskSummary    string
 	ChildPhase     SessionPhase
 }
+
+// ForSessionKind restricts driver-wide capabilities at every discovery and
+// refresh boundary. Child agents are observable even when their parent writes.
+func (c Capabilities) ForSessionKind(kind SessionKind) Capabilities {
+	if kind == SessionKindSubagent {
+		c.SendMessage = false
+		c.Steer = false
+		c.Interrupt = InterruptCapabilityNone
+		c.InteractiveInput = InputCapabilityObserveOnly
+	}
+	return c
+}

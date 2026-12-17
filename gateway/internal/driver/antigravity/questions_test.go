@@ -61,7 +61,7 @@ func TestQuestionReconciliation(t *testing.T) {
 		ls, at int64
 		open   bool
 	}{{now + 2000, now, true}, {now + 2001, now, false}, {0, now + int64(2*time.Hour/time.Millisecond), false}, {now, now + int64(24*time.Hour/time.Millisecond), false}, {now, now + int64(3*time.Hour/time.Millisecond), true}} {
-		_, q := rt.scanTranscriptCached(path, "", tc.ls, tc.at)
+		_, q, _ := rt.scanTranscriptCached(path, "", tc.ls, tc.at)
 		if (q != nil) != tc.open {
 			t.Fatalf("unexpected epoch or TTL: %+v", tc)
 		}
@@ -93,7 +93,7 @@ func TestQuestionReconciliation(t *testing.T) {
 		t.Fatal("read beyond bounded tail")
 	}
 	q, _ := parseQuestionStep([]byte(`{"tool_calls":[{"name":"ask_question","args":{"questions":"[{\"question\":\"Choose\"}]"}}]}`))
-	if q == nil || q.Incomplete || q.Questions[0].Prompt != "Choose" {
+	if len(q) != 1 || q[0].input.Incomplete || q[0].input.Questions[0].Prompt != "Choose" {
 		t.Fatal(q)
 	}
 }
@@ -153,5 +153,91 @@ func TestPollWaitingQuestion(t *testing.T) {
 	rt.pollOnce(context.Background())
 	if len(seen) != 3 || len(seen[2].Inputs) != 0 {
 		t.Fatal("missing clear", seen)
+	}
+}
+
+func (q questionScan) input(path string, now int64) *model.PendingInput {
+	inputs, _, _, _ := q.inputs(path, now)
+	if len(inputs) == 0 {
+		return nil
+	}
+	return &inputs[0]
+}
+
+func TestParallelQuestionClosure(t *testing.T) {
+	const focus = `{"name":"update_focus","id":"focus"}`
+	const ask = `{"name":"ask_question","id":"q","args":{"questions":[{"question":"first"}]}}`
+	second := strings.Replace(strings.Replace(ask, "first", "second", 1), `"q"`, `"other"`, 1)
+	for _, tc := range []struct {
+		calls        string
+		closed, open int
+	}{
+		{focus + "," + ask, 11, 12}, {ask + "," + focus, 12, 11},
+	} {
+		var q questionScan
+		q.observe([]byte(fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":10,"tool_calls":[%s]}`, tc.calls)))
+		for status, step := range map[string]int{"DONE": tc.closed, "RUNNING": tc.open} {
+			q.observe([]byte(fmt.Sprintf(`{"type":"GENERIC","status":"%s","step_index":%d}`, status, step)))
+		}
+		if q.input("", 1) == nil {
+			t.Fatal("sibling tool closed question", tc)
+		}
+		q.observe([]byte(fmt.Sprintf(`{"type":"GENERIC","status":"DONE","step_index":%d}`, tc.open)))
+		if q.input("", 1) != nil {
+			t.Fatal("question stayed open", tc)
+		}
+	}
+	var q questionScan
+	q.observe([]byte(fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":10,"tool_calls":[%s,%s]}`, ask, second)))
+	before, _, _, _ := q.inputs("", 1)
+	if len(before) != 2 || before[0].RequestID == before[1].RequestID {
+		t.Fatal(before)
+	}
+	q.observe([]byte(`{"type":"GENERIC","status":"DONE","step_index":12,"tool_call_id":"q"}`))
+	after, _, _, _ := q.inputs("", 1)
+	if len(after) != 1 || after[0].Summary != "second" || after[0].RequestID != before[1].RequestID {
+		t.Fatal(after)
+	}
+}
+
+func TestQuestionReadFailureAndLateHydration(t *testing.T) {
+	brain := t.TempDir()
+	path := TranscriptPath(brain, "demo")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(p, s string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compact := `{"step_index":8,"type":"PLANNER_RESPONSE","created_at":1700000000000,"truncated_fields":["tool_calls"],"tool_calls":[{"name":"ask_question"}]}`
+	put(path, compact)
+	r := &Runtime{taskCache: map[string]taskCacheEntry{}, activeTaskConvs: map[string]bool{}}
+	var facts []model.Fact
+	poll := func() {
+		r.scanAndEmitTasks(func(f model.Fact) { facts = append(facts, f) }, brain, "demo", "", 0, 1700000000001, false)
+	}
+	poll()
+	if len(facts) != 1 || !facts[0].(model.FactInputsObserved).Inputs[0].Incomplete {
+		t.Fatal(facts)
+	}
+	r.activeTaskConvs["demo"] = true
+	if err := os.Rename(path, path+".hold"); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	if len(facts) != 1 || !r.activeQuestions["demo"] || !r.activeTaskConvs["demo"] {
+		t.Fatal("lost observations on read error")
+	}
+	if err := os.Rename(path+".hold", path); err != nil {
+		t.Fatal(err)
+	}
+	put(FullTranscriptPath(path), askLine)
+	poll()
+	in := facts[1].(model.FactInputsObserved).Inputs[0]
+	if in.Incomplete || len(in.Questions) != 2 {
+		t.Fatal(in)
 	}
 }

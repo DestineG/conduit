@@ -36,6 +36,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	nowTime := time.Now()
 	now := nowTime.UnixMilli()
 	brainDir := r.client.BrainDir()
+	childCaps := r.driver.Capabilities().ForSessionKind(model.SessionKindSubagent)
 
 	offlineScan := func() {
 		cold := replay && r.lastOfflineScan.IsZero()
@@ -275,6 +276,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 									Title:          wTitle,
 									Origin:         model.SessionOriginAttached,
 									Kind:           model.SessionKindSubagent,
+									Capabilities:   &childCaps,
 									ParentNativeID: c.ID,
 									ParentTitle:    c.Annotations.Title,
 									CreatedAtMs:    0,
@@ -325,6 +327,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 						Title:          wTitle,
 						Origin:         model.SessionOriginAttached,
 						Kind:           model.SessionKindSubagent,
+						Capabilities:   &childCaps,
 						ParentNativeID: c.ID,
 						ParentTitle:    c.Annotations.Title,
 						CreatedAtMs:    0,
@@ -376,6 +379,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 					Title:          childTitle,
 					Origin:         model.SessionOriginAttached,
 					Kind:           model.SessionKindSubagent,
+					Capabilities:   &childCaps,
 					ParentNativeID: pid,
 					Pinned:         child.Annotations.Pinned,
 					Starred:        child.Annotations.Starred,

@@ -46,7 +46,9 @@ type cachedLiveTask struct {
 }
 
 type taskCacheEntry struct {
-	input     *model.PendingInput
+	inputs    []model.PendingInput
+	checkFull bool
+	fullStamp transcriptStamp
 	fileSize  int64
 	mtimeNs   int64
 	lsStartMs int64
@@ -166,7 +168,7 @@ func ParseHumanDurationMs(desc string) int64 {
 //
 // Returns tasks still alive at nowMs (with DeadlineAtMs checked if nowMs > 0).
 func ScanLiveBackgroundTasks(transcriptPath, ownerTitle string, lsStartTimeMs, nowMs int64) []model.LiveTask {
-	entries := scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle, lsStartTimeMs, nil)
+	entries, _ := scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle, lsStartTimeMs, nil)
 	if len(entries) == 0 {
 		return nil
 	}
@@ -200,10 +202,10 @@ func ScanLiveBackgroundTasks(transcriptPath, ownerTitle string, lsStartTimeMs, n
 	return out
 }
 
-func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartTimeMs int64, questions *questionScan) []cachedLiveTask {
+func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartTimeMs int64, questions *questionScan) ([]cachedLiveTask, error) {
 	f, err := os.Open(transcriptPath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 
@@ -223,15 +225,15 @@ func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartT
 			}
 		}
 		if readErr != nil {
-			if readErr == io.EOF {
-				break
+			if readErr != io.EOF {
+				return nil, readErr
 			}
 			break
 		}
 	}
 
 	if len(live) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]cachedLiveTask, 0, len(live))
 	for _, entry := range live {
@@ -250,7 +252,7 @@ func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartT
 		}
 		return out[i].task.TaskID < out[j].task.TaskID
 	})
-	return out
+	return out, nil
 }
 
 func isTaskRelevantLine(line []byte) bool {

@@ -76,7 +76,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		}); err != nil {
 			return detachOnErr()
 		}
-		var maxSent uint64
+		maxSent := r.AfterSeq
 		if ar.Snapshot != nil {
 			maxSent = ar.Snapshot.SnapshotSeq
 			if err := b.sendApp(conn, &conduitv3.AppEnvelope{
@@ -106,8 +106,15 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 			for {
 				select {
 				case <-ar.Sub.Done():
+					if ar.Sub.NeedsResync() {
+						_ = conn.Close()
+					}
 					return
 				case ev := <-ar.Sub.Ch:
+					if ar.Sub.NeedsResync() {
+						_ = conn.Close()
+						return
+					}
 					if ev.Seq <= maxSent {
 						continue
 					}

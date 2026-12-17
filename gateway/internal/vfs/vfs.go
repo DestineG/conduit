@@ -12,7 +12,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +46,9 @@ type Service struct {
 	inboxDir   string
 	extraRoots []string
 
-	mu      sync.Mutex
-	uploads map[string]*uploadState
+	mu       sync.Mutex
+	uploadMu sync.Mutex
+	uploads  map[string]*uploadState
 }
 
 func NewService(st *store.Store, dataDir string) *Service {
@@ -164,6 +165,9 @@ func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes ui
 		maxBytes = DefaultChunkBytes
 	}
 	if b, bErr := s.st.GetBlob(blobID); bErr == nil {
+		if sessionID == "" || b.SessionID != sessionID {
+			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "blob belongs to a different session")
+		}
 		total = uint64(len(b.Data))
 		if offset >= total {
 			return b.MimeType, nil, total, total, true, nil
@@ -175,6 +179,16 @@ func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes ui
 		return b.MimeType, b.Data[offset:end], total, end, end >= total, nil
 	}
 	if bf, fErr := s.st.GetBlobFile(blobID); fErr == nil {
+		if sessionID == "" || bf.SessionID != sessionID {
+			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "blob belongs to a different session")
+		}
+		if strings.HasPrefix(blobID, "att_") {
+			if err := s.validateUpload(sessionID, bf); err != nil {
+				return "", nil, 0, 0, true, err
+			}
+		} else if blobID != "file_"+ids.HashString(sessionID+"|"+bf.FilePath) {
+			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "invalid file reference")
+		}
 		if IsSensitivePath(bf.FilePath) {
 			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "access to sensitive file is blocked")
 		}
@@ -307,36 +321,58 @@ type UploadChunkResult struct {
 }
 
 func (s *Service) UploadBlobChunk(uploadID, sessionID, filename, mimeType string, totalSize, offset int64, data []byte, isLast bool) (*UploadChunkResult, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, model.NewError(model.ErrorCodeInvalidArgument, "upload requires a session")
+	}
+	s.uploadMu.Lock()
+	defer s.uploadMu.Unlock()
 	if uploadID == "" {
 		uploadID = ids.NewPrefixed("upl")
 	}
-	if offset < 0 || totalSize < 0 || totalSize > MaxUploadSizeBytes || offset+int64(len(data)) > MaxUploadSizeBytes {
+	if offset < 0 || totalSize < 0 || totalSize > MaxUploadSizeBytes || offset > MaxUploadSizeBytes-int64(len(data)) {
 		return nil, model.NewError(model.ErrorCodeInvalidArgument, "upload offset or size out of bounds")
 	}
 	safeName := filepath.Base(strings.TrimSpace(filename))
 	if safeName == "" || safeName == "." || safeName == ".." {
 		safeName = "attachment.bin"
 	}
-	sessDir := filepath.Join(s.inboxDir, sanitizeDirName(sessionID))
+	if strings.ContainsAny(safeName, "/\\:") || IsSensitivePath(safeName) {
+		return nil, model.NewError(model.ErrorCodeForbidden, "invalid attachment name")
+	}
+	sessDir := s.uploadDir(sessionID)
 	if err := os.MkdirAll(sessDir, 0o700); err != nil {
 		return nil, err
 	}
 
-	s.mu.Lock()
+	if !s.controlledDirectory(sessDir) {
+		return nil, model.NewError(model.ErrorCodeForbidden, "invalid inbox directory")
+	}
 	st, ok := s.uploads[uploadID]
 	if !ok {
+		if offset != 0 {
+			return nil, model.NewError(model.ErrorCodeConflict, "upload not started")
+		}
+		tmp, err := os.CreateTemp(sessDir, "upload-*.part")
+		if err != nil {
+			return nil, err
+		}
+		_ = tmp.Close()
 		st = &uploadState{
 			sessionID:  sessionID,
 			filename:   safeName,
 			mimeType:   mimeType,
-			tmpPath:    filepath.Join(sessDir, uploadID+".part"),
+			tmpPath:    tmp.Name(),
 			totalBytes: totalSize,
 		}
 		s.uploads[uploadID] = st
 	}
-	s.mu.Unlock()
-
-	f, err := os.OpenFile(st.tmpPath, os.O_CREATE|os.O_WRONLY, 0o600)
+	if st.sessionID != sessionID {
+		return nil, model.NewError(model.ErrorCodeForbidden, "upload belongs to a different session")
+	}
+	if offset != st.received || totalSize != st.totalBytes || (totalSize > 0 && (offset+int64(len(data)) > totalSize || (isLast && offset+int64(len(data)) != totalSize))) {
+		return nil, model.NewError(model.ErrorCodeConflict, "inconsistent upload size or offset")
+	}
+	f, err := os.OpenFile(st.tmpPath, os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +386,10 @@ func (s *Service) UploadBlobChunk(uploadID, sessionID, filename, mimeType string
 		return nil, err
 	}
 
-	s.mu.Lock()
 	if offset+int64(n) > st.received {
 		st.received = offset + int64(n)
 	}
 	recv := st.received
-	s.mu.Unlock()
 
 	if !isLast {
 		return &UploadChunkResult{
@@ -377,29 +411,19 @@ func (s *Service) UploadBlobChunk(uploadID, sessionID, filename, mimeType string
 		return nil, copyErr
 	}
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
-	blobID := "att_" + shaHex[:16]
+	blobID := ids.NewPrefixed("att")
 	finalPath := filepath.Join(sessDir, blobID+"_"+st.filename)
 	if err := os.Rename(st.tmpPath, finalPath); err != nil {
-		if runtime.GOOS == "windows" {
-			_ = os.Remove(finalPath)
-			if err2 := os.Rename(st.tmpPath, finalPath); err2 != nil {
-				return nil, err2
-			}
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
-
-	s.mu.Lock()
 	delete(s.uploads, uploadID)
-	s.mu.Unlock()
 
 	mt := st.mimeType
 	if mt == "" {
 		mt = detectMime(finalPath)
 	}
 	isImg := strings.HasPrefix(mt, "image/")
-	_ = s.st.PutBlobFile(&store.BlobFileRecord{
+	if err := s.st.PutBlobFile(&store.BlobFileRecord{
 		BlobID:      blobID,
 		SessionID:   sessionID,
 		Filename:    st.filename,
@@ -408,7 +432,10 @@ func (s *Service) UploadBlobChunk(uploadID, sessionID, filename, mimeType string
 		SizeBytes:   writtenSize,
 		SHA256Hex:   shaHex,
 		CreatedAtMs: time.Now().UnixMilli(),
-	})
+	}); err != nil {
+		_ = os.Remove(finalPath)
+		return nil, err
+	}
 
 	att := &model.AttachmentRef{
 		BlobID:    blobID,
@@ -467,4 +494,54 @@ func sanitizeDirName(s string) string {
 		}
 		return '_'
 	}, s)
+}
+
+func (s *Service) uploadDir(sessionID string) string {
+	return filepath.Join(s.inboxDir, ids.HashString(sessionID))
+}
+
+// Directory names alone are insufficient: reject junctions and symlink escapes.
+func (s *Service) controlledDirectory(dir string) bool {
+	root, err := filepath.EvalSymlinks(s.inboxDir)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	return err == nil && sameLocalPath(real, filepath.Join(root, filepath.Base(dir)))
+}
+
+func (s *Service) validateUpload(sid string, b *store.BlobFileRecord) error {
+	denied := model.NewError(model.ErrorCodeForbidden, "附件不属于当前会话或并非受控上传")
+	if sid == "" || b.SessionID != sid || !strings.HasPrefix(b.BlobID, "att_") || len(b.SHA256Hex) != 64 || IsSensitivePath(b.FilePath) {
+		return denied
+	}
+	dir := filepath.Dir(b.FilePath)
+	// Legacy uploads used sanitized session names. Still require exact record ownership.
+	if !sameLocalPath(dir, s.uploadDir(sid)) && !sameLocalPath(dir, filepath.Join(s.inboxDir, sanitizeDirName(sid))) {
+		return denied
+	}
+	if filepath.Base(b.FilePath) != b.BlobID+"_"+b.Filename {
+		return denied
+	}
+	info, err := os.Lstat(b.FilePath)
+	if err != nil {
+		return model.NewError(model.ErrorCodeNotFound, "附件文件不存在，请重新上传")
+	}
+	if !s.controlledDirectory(dir) || !info.Mode().IsRegular() || info.Size() != b.SizeBytes {
+		return denied
+	}
+	return nil
+}
+
+// ResolveUpload is the sole authority for outbound attachments. Preview
+// handles and inline blobs cannot grant a driver a filesystem path.
+func (s *Service) ResolveUpload(sid, id string) (model.AttachmentRef, error) {
+	b, err := s.st.GetBlobFile(id)
+	if err != nil {
+		return model.AttachmentRef{}, model.NewError(model.ErrorCodeNotFound, "找不到附件，请重新上传")
+	}
+	if err := s.validateUpload(sid, b); err != nil {
+		return model.AttachmentRef{}, err
+	}
+	return model.AttachmentRef{BlobID: b.BlobID, Filename: b.Filename, MimeType: b.MimeType, SizeBytes: b.SizeBytes, SHA256Hex: b.SHA256Hex, FilePath: b.FilePath, IsImage: strings.HasPrefix(b.MimeType, "image/")}, nil
 }

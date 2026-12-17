@@ -223,7 +223,7 @@ func (s *Service) ResolveAuthorizedPath(sessionID, rawPath string, wsRoot string
 			roots = append(roots, r)
 		}
 	}
-	roots = append(roots, s.inboxDir)
+	roots = append(roots, s.uploadDir(sessionID))
 	roots = append(roots, extraRoots...)
 
 	var resolvedRoots []string
@@ -248,6 +248,7 @@ func (s *Service) ResolveAuthorizedPath(sessionID, rawPath string, wsRoot string
 		}
 	}
 
+	inbox, _ := filepath.EvalSymlinks(s.inboxDir)
 	inRootButMissing := false
 	for _, cand := range candidates {
 		abs, err := filepath.Abs(cand)
@@ -274,6 +275,18 @@ func (s *Service) ResolveAuthorizedPath(sessionID, rawPath string, wsRoot string
 				}
 			}
 			continue
+		}
+		if inbox != "" && isWithinRoot(realPath, inbox) {
+			id, _, ok := strings.Cut(strings.TrimPrefix(filepath.Base(realPath), "att_"), "_")
+			if ok {
+				if att, err := s.ResolveUpload(sessionID, "att_"+id); err == nil {
+					actual, e := filepath.EvalSymlinks(att.FilePath)
+					if e == nil && sameLocalPath(actual, realPath) {
+						return realPath, nil
+					}
+				}
+			}
+			return "", model.NewError(model.ErrorCodeForbidden, "unowned inbox path")
 		}
 		for _, rr := range resolvedRoots {
 			if isWithinRoot(realPath, rr) {

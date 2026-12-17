@@ -242,7 +242,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		s.SubagentGraph = &g
 
 	case model.FactCapabilitiesUpdated:
-		s.Record.Capabilities = f.Capabilities
+		s.Record.Capabilities = f.Capabilities.ForSessionKind(s.Record.Kind)
 		s.Record.ReadonlyHint = f.ReadonlyHint
 		res.DirectoryDirty = true
 	}

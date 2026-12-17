@@ -91,13 +91,27 @@ func (k *Kernel) ExecuteSlashCommand(ctx context.Context, sessionID, cmdName, ar
 	if !ok {
 		return "", model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	allowed := func() bool {
+		return HardGate(actor.state) && len(actor.state.PendingInputs) == 0 && len(actor.state.PendingApprovals) == 0
+	}
 	actor.mu.Lock()
+	if !allowed() {
+		reason := ComputeActionBlockReason(actor.state)
+		actor.mu.Unlock()
+		return "", model.NewError(model.ErrorCodeConflict, reason)
+	}
 	accID := actor.state.Record.AccountID
 	nativeID := actor.state.Record.NativeID
 	actor.mu.Unlock()
 	rt, err := k.accounts.AcquireRuntime(ctx, accID)
 	if err != nil {
 		return "", err
+	}
+	actor.mu.Lock()
+	valid := allowed() && actor.state.Record.AccountID == accID && actor.state.Record.NativeID == nativeID
+	actor.mu.Unlock()
+	if !valid {
+		return "", model.NewError(model.ErrorCodeConflict, "会话状态已变化，无法执行命令")
 	}
 	return rt.ExecuteSlashCommand(ctx, nativeID, cmdName, args)
 }
@@ -145,42 +159,20 @@ func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly 
 		return false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	_ = k.st.MarkSessionDeleted(sessionID, now)
+	actor.mu.Lock()
+	accID, nativeID := actor.state.Record.AccountID, actor.state.Record.NativeID
+	actor.mu.Unlock()
+	k.handleSessionDeleted(sessionID, now)
 
 	remoteDeleted := false
 	if !localOnly {
-		actor.mu.Lock()
-		accID := actor.state.Record.AccountID
-		nativeID := actor.state.Record.NativeID
-		actor.mu.Unlock()
 		if rt, err := k.accounts.AcquireRuntime(ctx, accID); err == nil {
 			if rt.DeleteSession(ctx, nativeID) == nil {
 				remoteDeleted = true
 			}
 		}
 	}
-	// Clear busy/task state and propagate up to parent before removing actor (#478).
-	actor.mu.Lock()
-	hadBusy := actor.state.IsExternallyBusy()
-	hadTasks := hasDisplayTasks(actor.state)
-	actor.state.Foreground = ForegroundSlot{Kind: FGNone}
-	actor.state.ChildrenBusy = make(map[string]string)
-	actor.state.LiveTasks = make(map[string]model.LiveTask)
-	actor.state.ChildrenTasks = make(map[string][]model.LiveTask)
-	actor.mu.Unlock()
-	if hadBusy {
-		k.propagateChildBusy(sessionID)
-	}
-	if hadTasks {
-		k.propagateChildTasks(sessionID)
-	}
-
-	k.mu.Lock()
-	delete(k.actors, sessionID)
-	k.mu.Unlock()
-	actor.Close()
-	rev := k.proj.RemoveSessionRow(sessionID)
-	return remoteDeleted, rev, nil
+	return remoteDeleted, k.proj.CurrentRev(), nil
 }
 
 func (k *Kernel) GetSubagentGraph(ctx context.Context, sessionID string, boardLimit int) (*model.SubagentGraph, error) {
@@ -373,23 +365,21 @@ func mergeUniqueRoots(base, extra []string) []string {
 	return out
 }
 
-func (k *Kernel) resolveAttachmentRefs(blobIDs []string) []model.AttachmentRef {
-	if len(blobIDs) == 0 {
-		return nil
-	}
-	out := make([]model.AttachmentRef, 0, len(blobIDs))
+func (k *Kernel) resolveAttachmentRefs(sid string, blobIDs []string) ([]model.AttachmentRef, error) {
+	var out []model.AttachmentRef
 	for _, id := range blobIDs {
-		if bf, err := k.st.GetBlobFile(id); err == nil {
-			out = append(out, model.AttachmentRef{
-				BlobID:    bf.BlobID,
-				Filename:  bf.Filename,
-				MimeType:  bf.MimeType,
-				SizeBytes: bf.SizeBytes,
-				SHA256Hex: bf.SHA256Hex,
-				FilePath:  bf.FilePath,
-				IsImage:   strings.HasPrefix(bf.MimeType, "image/"),
-			})
+		att, err := k.vfsSvc.ResolveUpload(sid, id)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, att)
 	}
-	return out
+	return out, nil
+}
+func (k *Kernel) refreshAttachments(sid string, atts []model.AttachmentRef) ([]model.AttachmentRef, error) {
+	ids := make([]string, len(atts))
+	for i, att := range atts {
+		ids[i] = att.BlobID
+	}
+	return k.resolveAttachmentRefs(sid, ids)
 }

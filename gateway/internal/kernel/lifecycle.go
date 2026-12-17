@@ -183,6 +183,9 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		}
 	}
 
+	if err := k.restoreInputNotifications(); err != nil {
+		return err
+	}
 	// 4. Cold-discover sessions from all drivers asynchronously, pre-warm default runtimes,
 	// and run idempotent 30-day historical token usage backfill (#388 #3).
 	go k.coldDiscoverAll(ctx)
@@ -371,7 +374,7 @@ func (k *Kernel) syncHotSessions() {
 		_, hasPendingFlush := FindPendingFlushItem(a.state)
 		isHot := a.state.Foreground.Kind != FGNone ||
 			len(a.state.ChildrenBusy) > 0 ||
-			len(a.state.PendingInputs) > 0 ||
+			len(a.staleInputs) > 0 || len(a.state.PendingInputs) > 0 ||
 			len(a.state.LiveTasks) > 0 ||
 			len(a.state.ChildrenTasks) > 0 ||
 			hasPendingFlush ||
@@ -396,7 +399,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	// capabilities (e.g. old Antigravity rows with Interrupt=GracefulRPC, Steer=false).
 	if rec.ReadonlyHint == "" && rec.AgentID != "" {
 		if drv, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
-			freshCaps := drv.Capabilities()
+			freshCaps := drv.Capabilities().ForSessionKind(rec.Kind)
 			if !capabilitiesEqual(rec.Capabilities, freshCaps) {
 				rec.Capabilities = freshCaps
 				_ = k.st.UpsertSession(&rec)
@@ -412,6 +415,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 			}
 		}
 	}
+	rec.Capabilities = rec.Capabilities.ForSessionKind(rec.Kind)
 	st := NewSessionState(rec)
 	if ann, ok := annotations[rec.SessionID]; ok {
 		a := ann
@@ -461,4 +465,28 @@ func (k *Kernel) getActor(sessionID string) (*SessionActor, bool) {
 	a, ok := k.actors[sessionID]
 	k.mu.RUnlock()
 	return a, ok
+}
+
+// A live RPC dies with its process. Transcript questions can survive a
+// gateway restart and must wait for an authoritative (possibly empty) scan.
+func (k *Kernel) restoreInputNotifications() error {
+	unread, err := k.st.UnreadInputIDs()
+	if err != nil {
+		return err
+	}
+	for sid, ids := range unread {
+		if a, ok := k.getActor(sid); ok {
+			a.mu.Lock()
+			a.staleInputs = ids
+			if a.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC || a.state.Record.AgentID == "codex" {
+				k.reconcileInputNotificationsLocked(a)
+			}
+			a.mu.Unlock()
+		} else {
+			for _, id := range ids {
+				_, _ = k.AckNotification(id, sid, "", false)
+			}
+		}
+	}
+	return nil
 }

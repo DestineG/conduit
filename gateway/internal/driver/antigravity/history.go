@@ -36,7 +36,9 @@ func readTranscriptTailLines(path string, maxTailBytes int64) ([][]byte, error) 
 	reader := bufio.NewReaderSize(f, 128*1024)
 	if start > 0 {
 		// Discard partial first line when seeking into middle of file.
-		_, _ = reader.ReadBytes('\n')
+		if _, err := reader.ReadBytes('\n'); err != nil && err != io.EOF {
+			return nil, err
+		}
 	}
 	var lines [][]byte
 	for {
@@ -46,6 +48,9 @@ func readTranscriptTailLines(path string, maxTailBytes int64) ([][]byte, error) 
 			lines = append(lines, append([]byte(nil), trimmed...))
 		}
 		if rErr != nil {
+			if rErr != io.EOF {
+				return nil, rErr
+			}
 			break
 		}
 	}

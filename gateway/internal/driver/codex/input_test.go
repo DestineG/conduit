@@ -55,14 +55,20 @@ func TestRequestUserInputLifecycle(t *testing.T) {
 		t.Fatal("accepted stale generation")
 	}
 	r.requestInput(2, []byte(`"001"`), []byte(text), 2)
+	w.fail = false
 	r.requestInput(2, []byte("3"), []byte(`{"threadId":"b","itemId":"item","questions":[{"id":"q","question":"Choose","options":[{"label":"A"}]}]}`), 3)
-	if len(facts) != 2 || facts[0].(model.FactInputRequested).Input.ReplyMode != model.InputReplyModeText || facts[1].(model.FactInputRequested).Input.ReplyMode != model.InputReplyModeDesktopOnly {
+	if len(facts) != 2 || facts[0].(model.FactInputRequested).Input.ReplyMode != model.InputReplyModeText || facts[1].(model.FactItemUpsert).Item.Kind != model.ItemKindSystemNotice {
 		t.Fatal(facts)
 	}
+	if !strings.Contains(w.String(), `"code":-32601`) {
+		t.Fatal(w.String())
+	}
+	w.Reset()
+	w.fail = true
 	if r.RespondInput(ctx, "b", "rpc:2:item", "no") == nil {
 		t.Fatal("accepted choice")
 	}
-	if r.RespondInput(ctx, "a", "rpc:2:item", "hello") == nil || len(r.pendingInputs) != 2 {
+	if r.RespondInput(ctx, "a", "rpc:2:item", "hello") == nil || len(r.pendingInputs) != 1 {
 		t.Fatal("lost request on write failure")
 	}
 	w.fail = false
@@ -85,8 +91,8 @@ func TestRequestUserInputLifecycle(t *testing.T) {
 }
 
 func TestBuildCodexInputAttachments(t *testing.T) {
-	items := buildCodexInput("read", []model.AttachmentRef{{Filename: "demo.txt", FilePath: "inbox/demo.txt"}, {Filename: "a.png", FilePath: "inbox/a.png", IsImage: true}})
-	if len(items) != 2 || items[1]["type"] != "localImage" || items[1]["path"] != "inbox/a.png" {
+	items, err := buildCodexInput("read", []model.AttachmentRef{{Filename: "demo.txt", FilePath: "inbox/demo.txt"}, {Filename: "a.png", FilePath: "inbox/a.png", IsImage: true}})
+	if err != nil || len(items) != 2 || items[1]["type"] != "localImage" || items[1]["path"] != "inbox/a.png" {
 		t.Fatal(items)
 	}
 	text := items[0]["text"].(string)
@@ -120,5 +126,58 @@ func TestInputReservation(t *testing.T) {
 	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUnsupportedAndMalformedInputReplies(t *testing.T) {
+	for _, tc := range []struct {
+		params string
+		code   int
+	}{
+		{`{"threadId":"t","itemId":"i","questions":[{"id":"q","question":"Which?","isMultiSelect":true}]}`, -32601},
+		{`{"threadId":"t","itemId":"i","questions":[{"id":"q","question":"Which?","options":[{"label":"a"}]}]}`, -32601},
+		{`{"threadId":"t","itemId":"i","questions":[{},{}]}`, -32601},
+		{`{"threadId":"t","questions":"invalid"}`, -32602},
+		{`{`, -32602},
+	} {
+		w := &testOutput{}
+		rt := &Runtime{rpc: &RPCClient{stdin: w, done: make(chan struct{})}, rpcGen: 1}
+		rt.handleServerRequest(1, []byte(`"request-7"`), "item/tool/requestUserInput", []byte(tc.params))
+		var reply rpcEnvelope
+		if err := json.Unmarshal(w.Bytes(), &reply); err != nil || reply.Error == nil || reply.Error.Code != tc.code || string(reply.ID) != `"request-7"` || len(rt.pendingInputs) != 0 {
+			t.Fatal(tc, w.String(), err)
+		}
+	}
+}
+func TestDisconnectDuringRPC(t *testing.T) {
+	for i := 0; i < 8; i++ {
+		requests, stdin := io.Pipe()
+		stdout, replies := io.Pipe()
+		rpc := NewRPCClientFromStreams(stdin, stdout, nil, nil)
+		rt := &Runtime{rpc: rpc, rpcGen: 3}
+		result := make(chan error, 1)
+		go func() { result <- rt.CancelTurn(context.Background(), "thread", "turn") }()
+		var req rpcEnvelope
+		if err := json.NewDecoder(requests).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.ReleaseIdle(); err != nil {
+			t.Fatal(err)
+		}
+		var de *model.DomainError
+		if err := <-result; !errors.As(err, &de) || de.Code != model.ErrorCodeAgentUnavailable {
+			t.Fatalf("disconnect: %v", err)
+		}
+		if _, err := rt.snapshotRPC(); !errors.As(err, &de) || de.Code != model.ErrorCodeAgentUnavailable {
+			t.Fatal(err)
+		}
+		_ = replies.Close()
+		_ = requests.Close()
+	}
+}
+func TestInvalidAttachmentRejectsWholePrompt(t *testing.T) {
+	items, err := buildCodexInput("hello", []model.AttachmentRef{{FilePath: "inbox/f"}, {Filename: "missing.txt"}})
+	if err == nil || len(items) > 0 {
+		t.Fatal("partial prompt", items, err)
 	}
 }

@@ -52,6 +52,11 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			return dispatchResult{}, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
 		}
 		item := actor.state.Queue.Items[idx]
+		var err error
+		atts, err = k.refreshAttachments(actor.state.Record.SessionID, item.Attachments)
+		if err != nil {
+			return dispatchResult{}, err
+		}
 		if idx > 0 {
 			actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
 			actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
@@ -75,7 +80,6 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			accID = head.PinnedAccountID
 		}
 		text = head.Text
-		atts = append([]model.AttachmentRef(nil), head.Attachments...)
 	}
 
 	actor.state.Foreground = ForegroundSlot{

@@ -128,6 +128,7 @@ type SessionState struct {
 }
 
 func NewSessionState(rec model.SessionRecord) *SessionState {
+	rec.Capabilities = rec.Capabilities.ForSessionKind(rec.Kind)
 	return &SessionState{
 		Record:            rec,
 		ChildrenBusy:      make(map[string]string),
@@ -237,11 +238,14 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 		Ch:   make(chan model.SessionEvent, 256),
 		done: make(chan struct{}),
 	}
+	if old := actor.subs[subID]; old != nil {
+		old.Close()
+	}
 	actor.subs[subID] = sub
 	headSeq := actor.state.Record.HeadSeq
 	detail := actor.DetailLocked()
 
-	needSnap := preferSnapshot || afterSeq == 0 || (maxReplay > 0 && headSeq > afterSeq && headSeq-afterSeq > uint64(maxReplay))
+	needSnap := preferSnapshot || afterSeq > headSeq || afterSeq == 0 || (maxReplay > 0 && headSeq > afterSeq && headSeq-afterSeq > uint64(maxReplay))
 	var snap *model.SessionSnapshot
 	var replay []model.SessionEvent
 	var replayFrom, replayTo uint64
@@ -254,7 +258,22 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	} else if afterSeq < headSeq {
 		actor.mu.Unlock()
 		k.syncHotSessions()
-		evs, _ := k.st.ListEventsAfter(sessionID, afterSeq, int(maxReplay))
+		evs, readErr := k.st.ListEventsAfter(sessionID, afterSeq, int(maxReplay))
+		// A group commit may still be pending. Never advertise a replay range
+		// that is not backed by the exact sequence captured under the actor lock.
+		complete := readErr == nil && uint64(len(evs)) == headSeq-afterSeq
+		for i, ev := range evs {
+			if ev.Seq != afterSeq+uint64(i)+1 || ev.SessionID != sessionID {
+				complete = false
+				break
+			}
+		}
+		if !complete {
+			actor.mu.Lock()
+			current := actor.SnapshotLocked(k.clk.NowMs())
+			actor.mu.Unlock()
+			return &AttachResult{Detail: current.Detail, HeadSeq: current.SnapshotSeq, WillSendSnapshot: true, ReplayFromSeq: current.SnapshotSeq, ReplayToSeq: current.SnapshotSeq, Snapshot: &current, Sub: sub}, nil
+		}
 		// Attach already captured authoritative live input. Historical patches
 		// retain their sequence numbers without restoring expired RPC handles.
 		for i := range evs {

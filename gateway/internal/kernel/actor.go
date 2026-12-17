@@ -1,7 +1,9 @@
 package kernel
 
 import (
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -14,10 +16,11 @@ const (
 )
 
 type SessionSubscriber struct {
-	ID   string
-	Ch   chan model.SessionEvent
-	done chan struct{}
-	once sync.Once
+	ID       string
+	Ch       chan model.SessionEvent
+	done     chan struct{}
+	once     sync.Once
+	overflow atomic.Bool
 }
 
 func (s *SessionSubscriber) Close() {
@@ -25,6 +28,8 @@ func (s *SessionSubscriber) Close() {
 }
 
 func (s *SessionSubscriber) Done() <-chan struct{} { return s.done }
+
+func (s *SessionSubscriber) NeedsResync() bool { return s.overflow.Load() }
 
 func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 	select {
@@ -36,15 +41,18 @@ func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 	case s.Ch <- ev:
 	case <-s.done:
 	default:
+		s.overflow.Store(true)
+		s.Close()
 	}
 }
 
 // SessionActor is the single-writer owner of one SessionState, its monotonic seq allocator,
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
-	mu    sync.Mutex
-	state *SessionState
-	st    *store.Store
+	mu          sync.Mutex
+	state       *SessionState
+	staleInputs []string // Pre-restart notification IDs awaiting first authoritative scan.
+	st          *store.Store
 
 	subs map[string]*SessionSubscriber
 
@@ -79,6 +87,9 @@ func (a *SessionActor) Subscribe(subID string) *SessionSubscriber {
 		done: make(chan struct{}),
 	}
 	a.mu.Lock()
+	if old := a.subs[subID]; old != nil {
+		old.Close()
+	}
 	a.subs[subID] = sub
 	a.mu.Unlock()
 	return sub
@@ -248,4 +259,19 @@ func sessionDetail(s *SessionState) model.SessionDetail {
 		AccountSwitchSuggestion: s.AccountSwitchSugg,
 		HeadSeq:                 s.Record.HeadSeq,
 	}
+}
+
+func (k *Kernel) reconcileInputNotificationsLocked(a *SessionActor) {
+	sid := a.state.Record.SessionID
+	prefix := "input:" + sid + ":"
+	var retry []string
+	for _, id := range a.staleInputs {
+		if _, live := a.state.PendingInputs[strings.TrimPrefix(id, prefix)]; live {
+			continue
+		}
+		if _, err := k.AckNotification(id, sid, "", false); err != nil {
+			retry = append(retry, id)
+		}
+	}
+	a.staleInputs = retry
 }

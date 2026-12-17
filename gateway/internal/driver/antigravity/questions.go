@@ -32,7 +32,11 @@ func (r *Runtime) clearActiveTasksIfPresent(sink driver.FactSink, convID string,
 
 func (r *Runtime) scanAndEmitTasks(sink driver.FactSink, brainDir, convID, ownerTitle string, lsStartMs, nowMs int64, replay bool) {
 	tPath := TranscriptPath(brainDir, convID)
-	tasks, input := r.scanTranscriptCached(tPath, ownerTitle, lsStartMs, nowMs)
+	tasks, input, err := r.scanTranscriptCached(tPath, ownerTitle, lsStartMs, nowMs)
+	// Failed reads leave the prior publication and cache untouched.
+	if err != nil {
+		return
+	}
 	r.emitQuestion(sink, convID, input, nowMs, replay)
 	if len(tasks) > 0 {
 		r.mu.Lock()
@@ -50,14 +54,17 @@ func (r *Runtime) scanAndEmitTasks(sink driver.FactSink, brainDir, convID, owner
 }
 
 func (r *Runtime) scanLiveTasksCached(tPath, ownerTitle string, lsStartMs, nowMs int64) []model.LiveTask {
-	tasks, _ := r.scanTranscriptCached(tPath, ownerTitle, lsStartMs, nowMs)
+	tasks, _, _ := r.scanTranscriptCached(tPath, ownerTitle, lsStartMs, nowMs)
 	return tasks
 }
 
-func (r *Runtime) scanTranscriptCached(tPath, ownerTitle string, lsStartMs, nowMs int64) ([]model.LiveTask, *model.PendingInput) {
+func (r *Runtime) scanTranscriptCached(tPath, ownerTitle string, lsStartMs, nowMs int64) ([]model.LiveTask, []model.PendingInput, error) {
 	info, err := os.Stat(tPath)
-	if err != nil || info.IsDir() || info.Size() == 0 {
-		return nil, nil
+	if err != nil {
+		return nil, nil, err
+	}
+	if info.IsDir() {
+		return nil, nil, os.ErrInvalid
 	}
 	size := info.Size()
 	mtimeNs := info.ModTime().UnixNano()
@@ -68,11 +75,24 @@ func (r *Runtime) scanTranscriptCached(tPath, ownerTitle string, lsStartMs, nowM
 
 	var entries []cachedLiveTask
 	cacheMiss := !(ok && cached.fileSize == size && cached.mtimeNs == mtimeNs && cached.lsStartMs == lsStartMs)
+	if !cacheMiss && cached.checkFull {
+		stamp, err := fullStamp(tPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		cacheMiss = stamp != cached.fullStamp
+	}
 	if cacheMiss {
 		// Parse without nowMs deadline pruning so the cache stays pure until file or LS epoch changes.
 		var scan questionScan
-		entries = scanLiveBackgroundTasksDetailed(tPath, ownerTitle, lsStartMs, &scan)
-		cached.input = scan.input(tPath, info.ModTime().UnixMilli())
+		entries, err = scanLiveBackgroundTasksDetailed(tPath, ownerTitle, lsStartMs, &scan)
+		if err != nil {
+			return nil, nil, err
+		}
+		cached.inputs, cached.checkFull, cached.fullStamp, err = scan.inputs(tPath, info.ModTime().UnixMilli())
+		if err != nil {
+			return nil, nil, err
+		}
 	} else {
 		entries = append([]cachedLiveTask(nil), cached.tasks...)
 	}
@@ -135,21 +155,21 @@ func (r *Runtime) scanTranscriptCached(tPath, ownerTitle string, lsStartMs, nowM
 			mtimeNs:   mtimeNs,
 			lsStartMs: lsStartMs,
 			tasks:     entries,
-			input:     cached.input,
+			inputs:    cached.inputs, checkFull: cached.checkFull, fullStamp: cached.fullStamp,
 		}
 		r.mu.Unlock()
 	}
-	in := cached.input
-	if in != nil {
-		ttl := 2 * time.Hour
-		if lsStartMs > 0 {
-			ttl = 24 * time.Hour
-		}
-		if lsStartMs > in.CreatedAtMs+2000 || nowMs >= in.CreatedAtMs+ttl.Milliseconds() {
-			in = nil
+	ttl := 2 * time.Hour
+	if lsStartMs > 0 {
+		ttl = 24 * time.Hour
+	}
+	var inputs []model.PendingInput
+	for _, in := range cached.inputs {
+		if lsStartMs <= in.CreatedAtMs+2000 && nowMs < in.CreatedAtMs+ttl.Milliseconds() {
+			inputs = append(inputs, in)
 		}
 	}
-	return out, in
+	return out, inputs, nil
 }
 
 func findToolCallsSlice(m map[string]any) []any {
@@ -287,8 +307,11 @@ func collectStrings(v any, sb *strings.Builder, depth int) {
 // The newest planner step supersedes every older question. Defer hydration
 // until EOF so historical questions never cause extra transcript reads.
 type questionScan struct {
-	index   int64
-	planner []byte
+	index       int64
+	planner     []byte
+	closedSteps map[int64]bool
+	closedIDs   map[string]bool
+	observedIDs map[string]int64
 }
 
 func (q *questionScan) observe(line []byte) {
@@ -309,52 +332,122 @@ func (q *questionScan) observe(line []byte) {
 	}
 	typ := firstNonEmptyStr(h.Type, h.StepType)
 	if strings.HasSuffix(typ, "PLANNER_RESPONSE") && *h.Index >= q.index {
+		if *h.Index != q.index || q.planner == nil {
+			q.closedSteps = make(map[int64]bool)
+			q.closedIDs = make(map[string]bool)
+			q.observedIDs = make(map[string]int64)
+		}
 		q.index = *h.Index
 		q.planner = nil
 		if bytes.Contains(line, []byte("ask_question")) || bytes.Contains(line, []byte("truncated_fields")) {
 			q.planner = line
 		}
-	} else if strings.HasSuffix(typ, "GENERIC") && *h.Index == q.index+1 {
+	} else if strings.HasSuffix(typ, "GENERIC") && q.planner != nil && *h.Index > q.index {
+		var step map[string]any
+		if json.Unmarshal(line, &step) != nil {
+			return
+		}
+		id := taskStrField(step, "tool_call_id", "toolCallId", "call_id", "callId")
+		if generic, ok := step["generic"].(map[string]any); ok && id == "" {
+			id = taskStrField(generic, "tool_call_id", "toolCallId")
+		}
+		if id != "" {
+			q.observedIDs[id] = *h.Index
+		}
 		switch strings.ToUpper(h.Status) {
 		case "DONE", "CANCELLED", "CANCELED", "FAILED", "COMPLETED", "CORTEX_STEP_STATUS_DONE", "CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_FAILED":
-			q.planner = nil
+			if id != "" {
+				q.closedIDs[id] = true
+			} else {
+				q.closedSteps[*h.Index] = true
+			}
 		}
 	}
 }
 
-func (q questionScan) input(path string, fallback int64) *model.PendingInput {
-	if q.planner == nil {
-		return nil
+type transcriptStamp struct{ size, mtime int64 }
+
+func fullStamp(path string) (transcriptStamp, error) {
+	info, err := os.Stat(FullTranscriptPath(path))
+	if os.IsNotExist(err) {
+		return transcriptStamp{}, nil
 	}
-	in, truncated := parseQuestionStep(q.planner)
-	if truncated || (in != nil && in.Incomplete) {
-		lines, _ := readTranscriptTailLines(FullTranscriptPath(path), fullTranscriptTailWindowBytes)
+	if err != nil {
+		return transcriptStamp{}, err
+	}
+	return transcriptStamp{info.Size(), info.ModTime().UnixNano()}, nil
+}
+
+type questionCall struct {
+	input model.PendingInput
+	pos   int
+	id    string
+}
+
+func (q questionScan) inputs(path string, fallback int64) ([]model.PendingInput, bool, transcriptStamp, error) {
+	var stamp transcriptStamp
+	if q.planner == nil {
+		return nil, false, stamp, nil
+	}
+	calls, truncated := parseQuestionStep(q.planner)
+	refresh := truncated
+	for _, call := range calls {
+		refresh = refresh || call.input.Incomplete
+	}
+	if refresh {
+		var err error
+		stamp, err = fullStamp(path)
+		if err != nil {
+			return nil, false, stamp, err
+		}
+		lines, err := readTranscriptTailLines(FullTranscriptPath(path), fullTranscriptTailWindowBytes)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, false, stamp, err
+		}
 		for i := len(lines) - 1; i >= 0; i-- {
 			var p stepIndexProbe
 			if json.Unmarshal(lines[i], &p) != nil || p.StepIndex == nil || *p.StepIndex != q.index {
 				continue
 			}
-			full, _ := parseQuestionStep(lines[i])
-			if full != nil {
-				if full.CreatedAtMs == 0 && in != nil {
-					// The compact entry may be the only one carrying a timestamp.
-					full.CreatedAtMs = in.CreatedAtMs
+			full, partial := parseQuestionStep(lines[i])
+			if len(full) > 0 {
+				if len(calls) > 0 && calls[0].input.CreatedAtMs != 0 {
+					fallback = calls[0].input.CreatedAtMs
 				}
-				in = full
+				calls, truncated = full, partial
+				refresh = partial
+				for _, call := range calls {
+					refresh = refresh || call.input.Incomplete
+				}
 			}
 			break
 		}
 	}
-	if in != nil {
+	var result []model.PendingInput
+	for i, call := range calls {
+		// A terminal result with an explicit ID never closes a different call
+		// by position. Truncated lists cannot establish positional identity.
+		expected := q.index + 1 + int64(call.pos)
+		observed, hasID := q.observedIDs[call.id]
+		positional := !truncated && (!hasID || observed == expected)
+		if (call.id != "" && q.closedIDs[call.id]) || (positional && q.closedSteps[expected]) {
+			continue
+		}
+		in := call.input
 		in.StepIndex = q.index
+		if in.CreatedAtMs == 0 {
+			in.CreatedAtMs = fallback
+		}
+		// Keep the original ID for the first question, even after siblings close.
+		if i > 0 {
+			in.RequestID = fmt.Sprintf(":%d", call.pos)
+		}
+		result = append(result, in)
 	}
-	if in != nil && in.CreatedAtMs == 0 {
-		in.CreatedAtMs = fallback
-	}
-	return in
+	return result, refresh, stamp, nil
 }
 
-func parseQuestionStep(line []byte) (*model.PendingInput, bool) {
+func parseQuestionStep(line []byte) ([]questionCall, bool) {
 	var step map[string]any
 	if json.Unmarshal(line, &step) != nil {
 		return nil, false
@@ -364,10 +457,13 @@ func parseQuestionStep(line []byte) (*model.PendingInput, bool) {
 	calls := findToolCallsSlice(step)
 	for _, key := range []string{"planner_response", "plannerResponse", "content", "payload"} {
 		if nested, ok := step[key].(map[string]any); ok {
-			calls = append(calls, findToolCallsSlice(nested)...)
+			if len(calls) == 0 {
+				calls = findToolCallsSlice(nested)
+			}
 		}
 	}
-	for _, raw := range calls {
+	var result []questionCall
+	for pos, raw := range calls {
 		call, _ := raw.(map[string]any)
 		if call["name"] != "ask_question" {
 			continue
@@ -424,31 +520,35 @@ func parseQuestionStep(line []byte) (*model.PendingInput, bool) {
 		if in.Incomplete {
 			in.Summary = "内容不完整，请在桌面查看"
 		}
-		return in, truncated
+		result = append(result, questionCall{*in, pos, taskStrField(call, "id", "tool_call_id", "toolCallId", "callId")})
 	}
-	return nil, truncated
+	return result, truncated
 }
 
-func (r *Runtime) emitQuestion(sink driver.FactSink, id string, in *model.PendingInput, now int64, replay bool) {
+func (r *Runtime) emitQuestion(sink driver.FactSink, id string, inputs []model.PendingInput, now int64, replay bool) {
 	r.mu.Lock()
 	if r.activeQuestions == nil {
 		r.activeQuestions = make(map[string]bool)
 	}
+	if r.questionObserved == nil {
+		r.questionObserved = make(map[string]bool)
+	}
+	observed := r.questionObserved[id]
+	r.questionObserved[id] = true
 	active := r.activeQuestions[id]
-	if in == nil {
+	if len(inputs) == 0 {
 		delete(r.activeQuestions, id)
 	} else {
 		r.activeQuestions[id] = true
 	}
 	r.mu.Unlock()
-	if !active && in == nil && !replay {
+	if observed && !active && len(inputs) == 0 && !replay {
 		return
 	}
 	f := model.FactInputsObserved{FactMeta: model.FactMeta{SID: CanonicalSessionID(id), TsMs: now}, Replay: replay}
-	if in != nil {
-		v := *in
-		v.RequestID = fmt.Sprintf("askq:%s:%d", id, v.StepIndex)
-		f.Inputs = []model.PendingInput{v}
+	for _, v := range inputs {
+		v.RequestID = fmt.Sprintf("askq:%s:%d%s", id, v.StepIndex, v.RequestID)
+		f.Inputs = append(f.Inputs, v)
 	}
 	sink(f)
 }

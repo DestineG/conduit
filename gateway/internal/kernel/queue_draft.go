@@ -12,7 +12,10 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	if !ok {
 		return model.SessionDraft{}, false, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	atts := k.resolveAttachmentRefs(blobIDs)
+	atts, err := k.resolveAttachmentRefs(sessionID, blobIDs)
+	if err != nil {
+		return model.SessionDraft{}, false, err
+	}
 	now := k.clk.NowMs()
 
 	actor.mu.Lock()
@@ -37,7 +40,10 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 	if !ok {
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	atts := k.resolveAttachmentRefs(blobIDs)
+	atts, err := k.resolveAttachmentRefs(sessionID, blobIDs)
+	if err != nil {
+		return model.QueueState{}, 0, err
+	}
 	now := k.clk.NowMs()
 	actor.mu.Lock()
 	if expectedVer > 0 && actor.state.Queue.Version != expectedVer {
@@ -268,7 +274,12 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
 	}
 	it := actor.state.Queue.Items[idx]
-
+	var err error
+	it.Attachments, err = k.refreshAttachments(sessionID, it.Attachments)
+	if err != nil {
+		actor.mu.Unlock()
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
+	}
 	switch mode {
 	case model.SubmitInputModeSteer:
 		if !CanSteer(actor.state) {

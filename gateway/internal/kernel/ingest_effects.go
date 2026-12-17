@@ -136,7 +136,10 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
 	res := Reduce(actor.state, fact, now)
-	obs, _ := fact.(model.FactInputsObserved)
+	obs, observed := fact.(model.FactInputsObserved)
+	if observed {
+		k.reconcileInputNotificationsLocked(actor)
+	}
 	k.syncInputNotifications(actor.state, res.PreviousInputs, obs.Replay, now)
 	if len(res.Events) > 0 {
 		actor.appendEventsLocked(res.Events)
@@ -235,7 +238,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			Title:           f.Title,
 			Origin:          f.Origin,
 			Kind:            f.Kind,
-			Capabilities:    caps,
+			Capabilities:    caps.ForSessionKind(f.Kind),
 			ReadonlyHint:    f.ReadonlyHint,
 			CreatedAtMs:     createdAt,
 			UpdatedAtMs:     updatedAt,
@@ -293,11 +296,18 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	}
 	// #405 P0-3: Always refresh Capabilities from driver discovery so upgraded sessions
 	// immediately pick up new capability scopes (e.g. ModelScope READ_ONLY -> NEXT_TURN).
+	if f.Kind == model.SessionKindSubagent && actor.state.Record.Kind != f.Kind {
+		actor.state.Record.Kind = f.Kind
+		recordChanged = true
+	}
+	caps := actor.state.Record.Capabilities
 	if f.Capabilities != nil {
-		if !capabilitiesEqual(actor.state.Record.Capabilities, *f.Capabilities) {
-			actor.state.Record.Capabilities = *f.Capabilities
-			recordChanged = true
-		}
+		caps = *f.Capabilities
+	}
+	caps = caps.ForSessionKind(actor.state.Record.Kind)
+	if !capabilitiesEqual(actor.state.Record.Capabilities, caps) {
+		actor.state.Record.Capabilities = caps
+		recordChanged = true
 	}
 	// #419 Root Cause C: Authoritative LS/Codex titles ALWAYS refresh Record.Title
 	// (user mobile overrides live separately in Annotation.Title and still win in BuildSessionRow).
@@ -378,6 +388,7 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 			detail.HeadSeq++
 			actor.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Detail: &detail}}})
 		}
+		k.reconcileInputNotificationsLocked(actor)
 		k.syncInputNotifications(actor.state, prev, false, now)
 		hadBusy := actor.state.IsExternallyBusy()
 		hadTasks := hasDisplayTasks(actor.state)
@@ -472,6 +483,7 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
 		if newKind != model.SessionKindUnspecified && newKind != model.SessionKindUser {
 			c.actor.mu.Lock()
 			c.actor.state.Record.Kind = newKind
+			c.actor.state.Record.Capabilities = c.actor.state.Record.Capabilities.ForSessionKind(newKind)
 			recCopy := c.actor.state.Record
 			row := BuildSessionRow(c.actor.state)
 			canSend := c.actor.state.Record.Capabilities.SendMessage

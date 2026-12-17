@@ -185,6 +185,7 @@ type Runtime struct {
 	taskCache         map[string]taskCacheEntry
 	activeTaskConvs   map[string]bool
 	activeQuestions   map[string]bool
+	questionObserved  map[string]bool
 	lsStartTimeMs     int64
 	lsStartQueried    bool
 	lsStartAddr       string

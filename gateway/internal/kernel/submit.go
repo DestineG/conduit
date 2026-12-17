@@ -48,6 +48,9 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	var err error
 
 	if p.NewSession != nil {
+		if len(p.BlobIDs) > 0 {
+			return nil, model.NewError(model.ErrorCodeInvalidArgument, "请先创建会话，再上传附件")
+		}
 		actor, err = k.createManagedSession(ctx, *p.NewSession, p.Text)
 		if err != nil {
 			return nil, err
@@ -60,7 +63,10 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}
 	}
 
-	atts := k.resolveAttachmentRefs(p.BlobIDs)
+	atts, err := k.resolveAttachmentRefs(actor.SessionID(), p.BlobIDs)
+	if err != nil {
+		return nil, err
+	}
 	mode := p.Mode
 	if mode == model.SubmitInputModeUnspecified {
 		mode = model.SubmitInputModeAuto

@@ -350,7 +350,6 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 		_ = rpc.Close()
 		return fmt.Errorf("codex initialize: %w", err)
 	}
-	_ = rpc.Notify("initialized", map[string]any{})
 
 	r.mu.Lock()
 	if r.stopped {
@@ -361,6 +360,11 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 	r.rpc = rpc
 	r.mu.Unlock()
 	rpc.SetOnUnexpectedExit(func(error) { r.disconnect(rpc, true) })
+	if err := rpc.Notify("initialized", map[string]any{}); err != nil {
+		r.disconnect(rpc, true)
+		_ = rpc.Close()
+		return err
+	}
 	select {
 	case <-rpc.Done():
 		r.disconnect(rpc, true)
@@ -383,6 +387,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	r.rpc = nil
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0
+	clear(r.pendingApprovals)
 	clear(r.pendingInputs)
 	clear(r.activeRPCTurns)
 	r.mu.Unlock()
@@ -419,4 +424,30 @@ func (r *Runtime) Stop() error {
 		return rpc.Close()
 	}
 	return nil
+}
+
+// rpcSnapshot pins one generation across all calls in a logical operation.
+// The transport may close at any time, but can never turn into a new client.
+type rpcSnapshot struct {
+	*RPCClient
+	gen uint64
+}
+
+func (r *Runtime) snapshotRPC() (rpcSnapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.stopped && r.rpc != nil {
+		select {
+		case <-r.rpc.Done():
+		default:
+			return rpcSnapshot{r.rpc, r.rpcGen}, nil
+		}
+	}
+	return rpcSnapshot{}, model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+}
+func (r *Runtime) acquireRPC(ctx context.Context) (rpcSnapshot, error) {
+	if err := r.ensureRPC(ctx); err != nil {
+		return rpcSnapshot{}, model.NewError(model.ErrorCodeAgentUnavailable, err.Error())
+	}
+	return r.snapshotRPC()
 }

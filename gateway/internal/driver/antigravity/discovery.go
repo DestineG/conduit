@@ -70,7 +70,7 @@ func firstNonEmptyStr(vals ...string) string {
 
 func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS bool) []model.FactSessionDiscovered {
 	now := time.Now().UnixMilli()
-	caps := d.Capabilities()
+	baseCaps := d.Capabilities()
 	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
 	out := make([]model.FactSessionDiscovered, 0, len(convs))
 	for _, c := range convs {
@@ -97,6 +97,7 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 		} else if strings.HasPrefix(title, "@[Quote]") {
 			kind = model.SessionKindBranch
 		}
+		caps := baseCaps.ForSessionKind(kind)
 		createdMs := parseRFC3339Ms(c.Metadata.CreateTime)
 		updatedMs := parseRFC3339Ms(c.State.UpdateTime)
 		if createdMs == 0 {

@@ -515,3 +515,21 @@ func (s *Store) ListUnreadNotifications(limit int) ([]model.HostNotification, er
 	}
 	return out, rows.Err()
 }
+
+// UnreadInputIDs is not limited to the first page of the notification feed.
+func (s *Store) UnreadInputIDs() (map[string][]string, error) {
+	rows, err := s.readDB.Query("SELECT session_id,notif_id FROM notifications WHERE acked=0 AND kind=?", model.NotificationKindNeedsInput)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string][]string)
+	for rows.Next() {
+		var sid, id string
+		if err := rows.Scan(&sid, &id); err != nil {
+			return nil, err
+		}
+		result[sid] = append(result[sid], id)
+	}
+	return result, rows.Err()
+}
