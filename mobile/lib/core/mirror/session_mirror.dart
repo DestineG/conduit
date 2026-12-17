@@ -26,6 +26,8 @@ class SessionMirror extends ChangeNotifier {
   final Map<String, int> _liveIndexById = {};
   final Map<String, ValueNotifier<Item>> _itemNotifiers = {};
 
+  int _historyEpoch = 0;
+  int get historyEpoch => _historyEpoch;
   final List<Item> _olderItems = [];
   final Set<String> _olderIds = {};
   bool _hasOlderHistory = false;
@@ -64,6 +66,7 @@ class SessionMirror extends ChangeNotifier {
 
   // Preserve the notifier identity held by a mounted session page.
   void resetEpoch() {
+    _historyEpoch++;
     revokeBaseline();
     _detail = null;
     _queue = null;
@@ -206,14 +209,16 @@ class SessionMirror extends ChangeNotifier {
           (snap.detail.hasRow() && snap.detail.row.sessionId != sessionId)) {
         return false;
       }
-      _olderItems.clear();
-      _olderIds.clear();
-      _oldestCursor = '';
-      _hasOlderHistory = false;
-      _olderLoadError = null;
-      _isLoadingOlder = false;
       _subagentGraph = null;
     }
+    _historyEpoch++;
+    _olderItems.clear();
+    _olderIds.clear();
+    _oldestCursor = '';
+    _hasOlderHistory = false;
+    _olderLoadError = null;
+    _isLoadingOlder = false;
+
     revokeBaseline();
     _outOfSync = false;
     if (snap.hasDetail()) {

@@ -81,6 +81,85 @@ ActiveSlashToken? detectActiveSlashToken(String text, TextSelection selection) {
   );
 }
 
+List<SlashCommand> matchingCommands(ControlCatalog? catalog, String query) =>
+    (catalog?.slashCommands ?? const <SlashCommand>[])
+        .where(
+          (cmd) =>
+              cmd.available &&
+              (cmd.name.toLowerCase().contains(query) ||
+                  cmd.description.toLowerCase().contains(query)),
+        )
+        .toList();
+
+class SlashOverlayController extends ValueNotifier<ActiveSlashToken?> {
+  SlashOverlayController() : super(null);
+  late ValueChanged<SlashCommand> select;
+  late VoidCallback dismiss;
+}
+
+class SlashOverlay extends StatelessWidget {
+  const SlashOverlay({
+    super.key,
+    required this.controller,
+    required this.catalog,
+    required this.loading,
+    required this.retry,
+    required this.height,
+  });
+  final SlashOverlayController controller;
+  final ControlCatalog? catalog;
+  final bool loading;
+  final VoidCallback retry;
+  final double height;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: controller,
+    builder: (context, token, _) {
+      if (token == null || height < 40) return const SizedBox.shrink();
+      final commands = matchingCommands(catalog, token.query);
+      final empty = !(catalog?.slashCommands.any((c) => c.available) ?? false);
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: height),
+        child: commands.isNotEmpty
+            ? SlashCommandDropdown(
+                commands: commands,
+                onSelect: controller.select,
+                onDismiss: controller.dismiss,
+                showHeader: height >= 84,
+              )
+            : SingleChildScrollView(
+                child: loading && empty
+                    ? SlashCommandLoadingBar(onDismiss: controller.dismiss)
+                    : Material(
+                        color: ConduitColors.surfaceElevated,
+                        child: Row(
+                          children: [
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Text(
+                                empty ? '暂无可用命令' : '无匹配命令',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (empty)
+                              TextButton(
+                                onPressed: retry,
+                                child: const Text('重试'),
+                              ),
+                            IconButton(
+                              onPressed: controller.dismiss,
+                              icon: const Icon(Icons.close, size: 16),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+      );
+    },
+  );
+}
+
 class SlashCommandLoadingBar extends StatelessWidget {
   const SlashCommandLoadingBar({super.key, required this.onDismiss});
 
@@ -139,10 +218,12 @@ class SlashCommandDropdown extends StatelessWidget {
   const SlashCommandDropdown({
     super.key,
     required this.commands,
+    this.showHeader = true,
     required this.onSelect,
     required this.onDismiss,
   });
 
+  final bool showHeader;
   final List<SlashCommand> commands;
   final ValueChanged<SlashCommand> onSelect;
   final VoidCallback onDismiss;
@@ -161,21 +242,6 @@ class SlashCommandDropdown extends StatelessWidget {
         return '网关';
       default:
         return '命令';
-    }
-  }
-
-  static Color _sourceColor(SlashCommandSource source) {
-    switch (source) {
-      case SlashCommandSource.SLASH_COMMAND_SOURCE_WORKSPACE_SKILL:
-        return ConduitColors.emerald;
-      case SlashCommandSource.SLASH_COMMAND_SOURCE_USER_SKILL:
-        return ConduitColors.accent;
-      case SlashCommandSource.SLASH_COMMAND_SOURCE_PLUGIN:
-        return ConduitColors.amber;
-      case SlashCommandSource.SLASH_COMMAND_SOURCE_AGENT_BUILTIN:
-      case SlashCommandSource.SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN:
-      default:
-        return ConduitColors.cyan;
     }
   }
 
@@ -200,37 +266,38 @@ class SlashCommandDropdown extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 5, 6, 4),
-            child: Row(
-              children: [
-                const Text(
-                  '斜杠命令',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: ConduitColors.textSecondary,
+          if (showHeader)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 5, 6, 4),
+              child: Row(
+                children: [
+                  const Text(
+                    '斜杠命令',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: ConduitColors.textSecondary,
+                    ),
                   ),
-                ),
-                const Spacer(),
-                IconButton(
-                  key: const Key('slash_command_dismiss_button'),
-                  tooltip: '关闭',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(
-                    minWidth: 26,
-                    minHeight: 26,
+                  const Spacer(),
+                  IconButton(
+                    key: const Key('slash_command_dismiss_button'),
+                    tooltip: '关闭',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    iconSize: 16,
+                    onPressed: onDismiss,
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: ConduitColors.textMuted,
+                    ),
                   ),
-                  iconSize: 16,
-                  onPressed: onDismiss,
-                  icon: const Icon(
-                    Icons.close_rounded,
-                    color: ConduitColors.textMuted,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
           const Divider(height: 1, color: ConduitColors.border),
           Flexible(
             child: ListView.separated(
@@ -242,7 +309,7 @@ class SlashCommandDropdown extends StatelessWidget {
               itemBuilder: (_, idx) {
                 final cmd = commands[idx];
                 final isFirst = idx == 0;
-                final srcColor = _sourceColor(cmd.source);
+                const srcColor = ConduitColors.accent;
                 return InkWell(
                   key: Key('slash_cmd_${cmd.name}'),
                   onTap: () => onSelect(cmd),
@@ -262,12 +329,16 @@ class SlashCommandDropdown extends StatelessWidget {
                             children: [
                               Row(
                                 children: [
-                                  Text(
-                                    '/${cmd.name}',
-                                    style: ConduitTheme.monoStyle.copyWith(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                      color: ConduitColors.cyan,
+                                  Flexible(
+                                    child: Text(
+                                      '/${cmd.name}',
+                                      overflow: TextOverflow.ellipsis,
+                                      maxLines: 1,
+                                      style: ConduitTheme.monoStyle.copyWith(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        color: ConduitColors.cyan,
+                                      ),
                                     ),
                                   ),
                                   if (cmd.usageHint.isNotEmpty) ...[

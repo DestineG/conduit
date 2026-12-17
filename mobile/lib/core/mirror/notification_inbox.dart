@@ -297,7 +297,11 @@ class NotificationInbox extends ChangeNotifier {
             ? 'Conduit 提醒'
             : (n.title.isEmpty ? 'Conduit 提醒' : n.title),
         body: input ? '有问题待选择' : n.body,
+        channelId: n.kind == NotificationKind.NOTIFICATION_KIND_TURN_DONE
+            ? NotificationService.channelTasks
+            : null,
         highPriority:
+            n.kind == NotificationKind.NOTIFICATION_KIND_TURN_DONE ||
             n.highPriority ||
             _attention(n) ||
             n.kind == NotificationKind.NOTIFICATION_KIND_QUOTA_EXHAUSTED,

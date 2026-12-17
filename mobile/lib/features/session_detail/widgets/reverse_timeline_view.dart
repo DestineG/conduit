@@ -114,18 +114,13 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         ? detail!.capabilities
         : null;
 
-    final showActivityBar =
-        row != null &&
-        (row.phase == SessionPhase.SESSION_PHASE_STARTING ||
-            row.phase == SessionPhase.SESSION_PHASE_RUNNING ||
-            row.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND ||
-            row.phase == SessionPhase.SESSION_PHASE_CANCELLING);
+    final showActivityBar = row != null && row.phase.showElapsed;
     final hasSwarmEntry =
         detail != null &&
         (detail.collaboration.hasSubagentGraph ||
             (row?.activeChildren ?? 0) > 0 ||
             (row?.activeRuns ?? 0) > 1 ||
-            row?.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND);
+            (row?.phase.showCollaboration ?? false));
 
     final groupedLive = groupTimelineItems(m.liveItems);
     final groupedOlder = groupTimelineItems(m.olderItems);
@@ -189,7 +184,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                 nowMsProvider: widget.nowMsProvider,
                 onTap: hasSwarmEntry ? widget.onOpenSwarm : null,
                 actionHint: hasSwarmEntry ? '查看协作 ›' : null,
-                accentColor: row.phase == SessionPhase.SESSION_PHASE_CANCELLING
+                accentColor: row.phase.showStopping
                     ? ConduitColors.amber
                     : (row.activeChildren > 0
                           ? ConduitColors.cyan

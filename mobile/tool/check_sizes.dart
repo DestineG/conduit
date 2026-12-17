@@ -1,9 +1,9 @@
 import 'dart:io';
 
 final retired = RegExp(
-  r'conduit_?widget|home_?widget|app_?widget|keep[ _-]?alive|foreground_service|'
+  r'conduit_?widget|home_?widget|app_?widget|conduit_keepalive\b|'
   r'widget[_.-]?(auth|secret|sync|summary|provider|service|channel|waiter|prefs|desc|refresh)|'
-  r'openBatterySettings|foregroundServiceType|buildWidgetPayload|syncNativeWidgetConfig|widget_bg|widget_item_bg',
+  r'openBatterySettings|buildWidgetPayload|syncNativeWidgetConfig|widget_bg|widget_item_bg',
   caseSensitive: false,
 );
 final featureImport = RegExp(

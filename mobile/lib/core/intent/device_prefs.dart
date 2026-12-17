@@ -17,6 +17,19 @@ class DevicePrefs extends ChangeNotifier {
 
   final NotificationService _notificationService;
 
+  static const _keepAliveKey = 'conduit.pref.bg_keepalive.v1';
+  bool _keepAlive = false;
+  bool get backgroundKeepAliveEnabled => _keepAlive;
+  NotificationService get notificationService => _notificationService;
+  Future<void> setBackgroundKeepAliveEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(_keepAliveKey, value)) {
+      throw StateError('无法保存后台通知设置');
+    }
+    _keepAlive = value;
+    _notify();
+  }
+
   static const _askedKey = 'conduit.pref.notificationPermissionAsked.v1';
   String permissionStatus = '未知';
   bool requestingPermission = false;
@@ -89,6 +102,7 @@ class DevicePrefs extends ChangeNotifier {
     await refreshPermission();
     try {
       final prefs = await SharedPreferences.getInstance();
+      _keepAlive = prefs.getBool(_keepAliveKey) ?? false;
       _notificationsEnabled = prefs.getBool(_notificationsKey) ?? true;
       permissionRequested = prefs.getBool(_askedKey) ?? false;
       if (_notificationsEnabled &&

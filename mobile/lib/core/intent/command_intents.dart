@@ -103,8 +103,10 @@ class CommandIntents {
         sessions.existingFor(sessionId)?.applyQueueState(resp.queue);
       }
       if (resp.hasDraft()) {
-        // If server preserved a newer draft (rev mismatch), adopt it cleanly.
-        composer.applyServerDraft(resp.draft, forceAdopt: true);
+        // A revision conflict may return the text we just sent.
+        composer.reconcileSubmittedDraft(
+          sessionId, resp.draft, submittedText: text,
+        );
       }
       intents.markApplied(
         effectiveCmdId,

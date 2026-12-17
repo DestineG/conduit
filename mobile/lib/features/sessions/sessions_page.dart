@@ -1,8 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
+import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_segmented.dart';
+import '../../widgets/conduit_sheet.dart';
 import '../accounts/accounts_page.dart';
 import '../session_detail/session_detail_page.dart';
 import 'create_session_sheet.dart';
@@ -62,6 +65,50 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
     }
   }
 
+  Future<void> _pickAccount(
+    Map<String, List<AccountRow>> groups,
+    Map<String, String> labels,
+  ) async {
+    final dir = widget.scope.directory;
+    final agent = dir.selectedAgentFilter;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => ConduitSheetFrame(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: const Text('全部账号'),
+              selected: dir.selectedAccountFilter == null,
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+            for (final group in groups.entries) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(
+                  labels[group.key] ?? group.key,
+                  style: const TextStyle(
+                    color: ConduitColors.textMuted,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+              for (final acc in group.value)
+                ListTile(
+                  selected: acc.accountId == dir.selectedAccountFilter,
+                  title: Text(acc.label.isEmpty ? acc.accountId : acc.label),
+                  onTap: () => Navigator.pop(ctx, acc.accountId),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (mounted && choice != null && agent == dir.selectedAgentFilter) {
+      dir.setAccountFilter(choice);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -76,13 +123,33 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
         final link = widget.scope.link;
         final dir = widget.scope.directory;
         final agents = widget.scope.agents.allAgents;
+        final labels = {
+          for (final a in agents)
+            a.agentId: a.displayName.isEmpty ? a.agentId : a.displayName,
+        };
         final statusMeta = connectionStatusMeta(link.status);
 
         final selectedAgent = dir.selectedAgentFilter;
         final accountOptions = selectedAgent != null
             ? widget.scope.accounts.accountsForAgent(selectedAgent)
             : widget.scope.accounts.allAccounts;
-        final showAccountBar = accountOptions.length > 1;
+        final groups = <String, List<AccountRow>>{};
+        for (final acc in accountOptions) {
+          (groups[acc.agentId] ??= []).add(acc);
+        }
+        final showAccountBar = groups.values.any((group) => group.length >= 2);
+        final selected = accountOptions
+            .where((a) => a.accountId == dir.selectedAccountFilter)
+            .firstOrNull;
+        if (dir.selectedAccountFilter != null &&
+            (!showAccountBar || selected == null)) {
+          final invalid = dir.selectedAccountFilter;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && dir.selectedAccountFilter == invalid) {
+              dir.setAccountFilter(null);
+            }
+          });
+        }
 
         return Scaffold(
           appBar: AppBar(
@@ -165,41 +232,61 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
             children: [
               if (link.isUpgradeRequired && link.error != null)
                 UpgradeBanner(message: link.error!),
-              if (agents.length > 1)
-                FilterPillStrip(
-                  children: [
-                    _FilterChip(
-                      label: '全部',
-                      selected: selectedAgent == null,
-                      onTap: () => dir.setAgentFilter(null),
-                    ),
-                    for (final a in agents)
-                      _FilterChip(
-                        label: a.displayName.isNotEmpty
-                            ? a.displayName
-                            : a.agentId,
-                        selected: selectedAgent == a.agentId,
-                        onTap: () => dir.setAgentFilter(a.agentId),
+              if (agents.length > 1 || showAccountBar)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ConduitSegmentedControl<String>(
+                          scroll: true,
+                          options: {'': '全部', ...labels},
+                          value: selectedAgent ?? '',
+                          onChanged: dir.setAgentFilter,
+                        ),
                       ),
-                  ],
-                ),
-              if (showAccountBar)
-                FilterPillStrip(
-                  children: [
-                    _FilterChip(
-                      label: '全部账号',
-                      selected: dir.selectedAccountFilter == null,
-                      accent: ConduitColors.cyan,
-                      onTap: () => dir.setAccountFilter(null),
-                    ),
-                    for (final acc in accountOptions)
-                      _FilterChip(
-                        label: acc.label.isNotEmpty ? acc.label : acc.accountId,
-                        selected: dir.selectedAccountFilter == acc.accountId,
-                        accent: ConduitColors.cyan,
-                        onTap: () => dir.setAccountFilter(acc.accountId),
-                      ),
-                  ],
+                      if (showAccountBar) ...[
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: 104,
+                            maxHeight: 40,
+                          ),
+                          child: TextButton(
+                            key: const Key('account_filter_chip'),
+                            style: TextButton.styleFrom(
+                              backgroundColor: ConduitColors.surfaceElevated,
+                              foregroundColor: selected == null
+                                  ? ConduitColors.textSecondary
+                                  : ConduitColors.accent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                                side: const BorderSide(
+                                  color: ConduitColors.border,
+                                ),
+                              ),
+                            ),
+                            onPressed: () => _pickAccount(groups, labels),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    selected == null || selected.label.isEmpty
+                                        ? '账号'
+                                        : selected.label,
+                                    overflow: TextOverflow.ellipsis,
+                                    maxLines: 1,
+                                  ),
+                                ),
+                                const Icon(Icons.arrow_drop_down, size: 16),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               Expanded(
                 child: RefreshIndicator(
@@ -218,72 +305,6 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
           ),
         );
       },
-    );
-  }
-}
-
-class FilterPillStrip extends StatelessWidget {
-  const FilterPillStrip({super.key, required this.children});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 38,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        itemCount: children.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (_, idx) => children[idx],
-      ),
-    );
-  }
-}
-
-class _FilterChip extends StatelessWidget {
-  const _FilterChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.accent = ConduitColors.accent,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-        decoration: BoxDecoration(
-          color: selected
-              ? accent.withValues(alpha: 0.18)
-              : ConduitColors.surfaceElevated,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected
-                ? accent.withValues(alpha: 0.55)
-                : ConduitColors.border,
-          ),
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? accent : ConduitColors.textSecondary,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

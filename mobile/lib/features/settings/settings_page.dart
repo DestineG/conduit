@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
+import '../../core/intent/device_prefs.dart';
 import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_snackbar.dart';
 import '../accounts/accounts_page.dart';
 import '../automations/automations_page.dart';
+import '../usage/usage_stats_page.dart';
 
 /// Restrained v3 Settings screen housing Compute Accounts Center, Automations,
 /// notification toggle,
@@ -41,7 +44,7 @@ class SettingsPage extends StatelessWidget {
                       key: const Key('settings_accounts_tile'),
                       leading: const Icon(
                         Icons.manage_accounts_outlined,
-                        color: ConduitColors.accent,
+                        color: ConduitColors.textSecondary,
                         size: 20,
                       ),
                       title: const Text(
@@ -72,10 +75,36 @@ class SettingsPage extends StatelessWidget {
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
+                      key: const Key('settings_usage_stats_tile'),
+                      leading: const Icon(
+                        Icons.bar_chart_rounded,
+                        color: ConduitColors.textSecondary,
+                        size: 20,
+                      ),
+                      title: const Text(
+                        '用量统计',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        color: ConduitColors.textMuted,
+                      ),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                          builder: (_) => UsageStatsPage(scope: scope),
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    ListTile(
                       key: const Key('settings_automations_tile'),
                       leading: const Icon(
                         Icons.schedule_rounded,
-                        color: ConduitColors.cyan,
+                        color: ConduitColors.textSecondary,
                         size: 20,
                       ),
                       title: const Text(
@@ -129,6 +158,7 @@ class SettingsPage extends StatelessWidget {
                       value: prefs.notificationsEnabled,
                       onChanged: (val) => prefs.setNotificationsEnabled(val),
                     ),
+                    _KeepAliveToggle(prefs),
                     if (prefs.notificationsEnabled &&
                         prefs.permissionStatus != '已授权')
                       Padding(
@@ -178,7 +208,7 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                   subtitle: Text(
-                    '${statusMeta.label} · Conduit v3.2.0',
+                    '${statusMeta.label} · Conduit v3.3.0',
                     style: const TextStyle(
                       fontSize: 12,
                       color: ConduitColors.textSecondary,
@@ -218,4 +248,66 @@ class _SettingsSectionLabel extends StatelessWidget {
       ),
     );
   }
+}
+
+class _KeepAliveToggle extends StatefulWidget {
+  const _KeepAliveToggle(this.preferences);
+  final DevicePrefs preferences;
+  @override
+  State<_KeepAliveToggle> createState() => _KeepAliveToggleState();
+}
+
+class _KeepAliveToggleState extends State<_KeepAliveToggle> {
+  bool busy = false;
+  Future<void> toggle(bool enabled) async {
+    final prefs = widget.preferences;
+    final service = prefs.notificationService;
+    setState(() => busy = true);
+    try {
+      if (!await service.setBackgroundKeepAlive(enabled)) {
+        throw StateError('系统未允许后台服务');
+      }
+      try {
+        await prefs.setBackgroundKeepAliveEnabled(enabled);
+      } catch (_) {
+        await service.setBackgroundKeepAlive(!enabled);
+        rethrow;
+      }
+    } catch (e) {
+      if (mounted) {
+        showConduitSnackBar(ScaffoldMessenger.of(context), '保活设置失败 · $e');
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      const Divider(height: 1, indent: 16, endIndent: 16),
+      SwitchListTile(
+        title: const Text('后台实时通知保活', style: TextStyle(fontSize: 14)),
+        subtitle: const Text(
+          '开启后切后台或锁屏也能实时收到完成与审批通知，状态栏会显示可折叠静音保活条',
+          style: TextStyle(fontSize: 12, color: ConduitColors.textSecondary),
+        ),
+        value: widget.preferences.backgroundKeepAliveEnabled,
+        onChanged: busy ? null : toggle,
+      ),
+      if (widget.preferences.backgroundKeepAliveEnabled)
+        ListTile(
+          dense: true,
+          title: const Text('关闭电池优化（推荐）'),
+          trailing: const Icon(Icons.open_in_new, size: 16),
+          onTap: () async {
+            final ok = await widget.preferences.notificationService
+                .openBatteryOptimizationSettings();
+            if (!ok && context.mounted) {
+              showConduitSnackBar(ScaffoldMessenger.of(context), '无法打开系统设置');
+            }
+          },
+        ),
+    ],
+  );
 }

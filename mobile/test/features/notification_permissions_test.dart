@@ -7,6 +7,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Permissions extends NotificationService {
+  final background = <bool>[];
+  int batterySettings = 0;
+  @override
+  Future<bool> setBackgroundKeepAlive(bool enabled) async {
+    background.add(enabled);
+    return true;
+  }
+
+  @override
+  Future<bool> openBatteryOptimizationSettings() async {
+    batterySettings++;
+    return true;
+  }
+
   int requests = 0;
   int settings = 0;
   bool granted = false;
@@ -25,6 +39,41 @@ class _Permissions extends NotificationService {
 }
 
 void main() {
+  testWidgets(
+    'keep-alive switch starts and stops service and gates battery settings',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final service = _Permissions()..granted = true;
+      final scope = ConduitAppScope(
+        store: InMemoryDeviceStore(),
+        notificationService: service,
+      );
+      await scope.prefs.load();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SettingsPage(scope: scope, onOpenPairing: () {}),
+        ),
+      );
+      final toggle = find.text('后台实时通知保活');
+      final battery = find.text('关闭电池优化（推荐）');
+      expect(battery, findsNothing);
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(service.background, [true]);
+      await tester.ensureVisible(battery);
+      await tester.tap(battery);
+      await tester.pumpAndSettle();
+      expect(service.batterySettings, 1);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(service.background, [true, false]);
+      expect(battery, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      scope.dispose();
+    },
+  );
+
   testWidgets(
     'default-on requests once and denial leaves a visible retry and settings path',
     (tester) async {

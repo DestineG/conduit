@@ -44,14 +44,14 @@ class LocalPendingAttachment {
   bool get isUploaded => uploadedBlobId != null && uploadedBlobId!.isNotEmpty;
 
   AttachmentRef toAttachmentRef() => AttachmentRef(
-        blobId: uploadedBlobId ?? '',
-        filename: filename,
-        mimeType: mimeType,
-        sizeBytes: Int64(sizeBytes),
-        sha256Hex: sha256Hex ?? '',
-        filePath: remoteFilePath ?? '',
-        isImage: isImage,
-      );
+    blobId: uploadedBlobId ?? '',
+    filename: filename,
+    mimeType: mimeType,
+    sizeBytes: Int64(sizeBytes),
+    sha256Hex: sha256Hex ?? '',
+    filePath: remoteFilePath ?? '',
+    isImage: isImage,
+  );
 }
 
 class _SessionComposerState {
@@ -61,6 +61,9 @@ class _SessionComposerState {
   bool dirty = false;
   bool composingIme = false;
   Timer? debounceTimer;
+  int clearEpoch = 0;
+  bool submitting = false;
+  Future<PutDraftResponse?>? inFlightPut;
 }
 
 /// L3 ephemeral composer manager: 120fps local typing + IME composition guard
@@ -86,7 +89,7 @@ class ComposerLocal extends ChangeNotifier {
   /// Callback fired when a remote draft or merge updates [sessionId]'s text so
   /// an attached `TextEditingController` can sync without fighting IME.
   void Function(String sessionId, String newText, {bool merged})?
-      onTextSyncedFromServer;
+  onTextSyncedFromServer;
 
   _SessionComposerState _stateFor(String sessionId) =>
       _states.putIfAbsent(sessionId, _SessionComposerState.new);
@@ -150,12 +153,53 @@ class ComposerLocal extends ChangeNotifier {
 
   void notifyAttachmentProgress() => _notify();
 
-  /// Clears local text & attachments immediately (e.g. right after SubmitInput).
+  /// Pause writes and briefly wait for the last confirmed server revision.
+  Future<void> prepareForSubmit(String sessionId) async {
+    final s = _stateFor(sessionId);
+    s.debounceTimer?.cancel();
+    s.submitting = true;
+    await s.inFlightPut?.timeout(
+      const Duration(milliseconds: 600),
+      onTimeout: () => null,
+    );
+  }
+
+  void finishSubmit(String sessionId) {
+    final s = _states[sessionId];
+    if (s == null || !s.submitting) return;
+    s.submitting = false;
+    if (s.dirty) _schedulePutDraft(sessionId);
+  }
+
+  void reconcileSubmittedDraft(
+    String sessionId,
+    SessionDraft draft, {
+    required String submittedText,
+  }) {
+    finishSubmit(sessionId);
+    final s = _stateFor(sessionId);
+    if (draft.rev < s.serverDraftRev) return;
+    s.serverDraftRev = draft.rev;
+    if (draft.text.trim().isEmpty ||
+        draft.updatedByDevice.isEmpty ||
+        draft.updatedByDevice == selfDeviceIdGetter?.call() ||
+        draft.text.trim() == submittedText.trim() ||
+        s.dirty ||
+        s.composingIme ||
+        s.text.isNotEmpty) {
+      return;
+    }
+    applyServerDraft(draft.deepCopy()..sessionId = sessionId);
+  }
+
   void clearLocal(String sessionId, {Int64? nextServerRev}) {
     final s = _states[sessionId];
     if (s == null) return;
     s.debounceTimer?.cancel();
     s.debounceTimer = null;
+    s.clearEpoch++;
+    s.inFlightPut = null;
+    s.composingIme = false;
     s.text = '';
     s.attachments.clear();
     s.dirty = false;
@@ -174,6 +218,10 @@ class ComposerLocal extends ChangeNotifier {
   }) {
     if (draft.sessionId.isEmpty) return;
     final s = _stateFor(draft.sessionId);
+    if (s.submitting) {
+      if (draft.rev > s.serverDraftRev) s.serverDraftRev = draft.rev;
+      return;
+    }
     if (!forceAdopt && draft.rev < s.serverDraftRev) return;
 
     // Filter self-device echo: advance rev only without disturbing local cursor.
@@ -242,7 +290,21 @@ class ComposerLocal extends ChangeNotifier {
   /// Immediately flushes any pending dirty draft to the gateway via `PutDraft`.
   Future<PutDraftResponse?> flushDraft(String sessionId) async {
     final s = _states[sessionId];
-    if (s == null || !s.dirty || _disposed) return null;
+    if (s == null || !s.dirty || s.submitting || _disposed) return null;
+    if (s.inFlightPut != null) return s.inFlightPut;
+    final pending = s.inFlightPut = _put(sessionId, s);
+    try {
+      return await pending;
+    } finally {
+      if (identical(s.inFlightPut, pending)) s.inFlightPut = null;
+    }
+  }
+
+  Future<PutDraftResponse?> _put(
+    String sessionId,
+    _SessionComposerState s,
+  ) async {
+    final epochAtStart = s.clearEpoch;
     s.debounceTimer?.cancel();
     s.debounceTimer = null;
 
@@ -271,21 +333,28 @@ class ComposerLocal extends ChangeNotifier {
       final resp = res.putDraft;
       if (resp.hasDraft()) {
         final serverDraft = resp.draft;
-        // Always advance serverDraftRev on non-merged ACKs so subsequent
-        // keystrokes send the latest baseRev instead of self-conflicting!
-        if (!resp.merged && serverDraft.rev > s.serverDraftRev) {
+        // Late acknowledgements still advance the revision, including merges.
+        if (serverDraft.rev > s.serverDraftRev) {
           s.serverDraftRev = serverDraft.rev;
         }
-        if (s.text == sentText) {
-          s.serverDraftRev = serverDraft.rev;
+        if (s.clearEpoch != epochAtStart ||
+            s.submitting ||
+            serverDraft.rev < s.serverDraftRev ||
+            _states[sessionId] != s) {
+          return resp;
+        }
+        if (s.text == sentText &&
+            listEquals(
+              blobIds,
+              s.attachments
+                  .where((a) => a.isUploaded)
+                  .map((a) => a.uploadedBlobId!)
+                  .toList(),
+            )) {
           s.dirty = false;
           if (resp.merged && serverDraft.text != s.text) {
             s.text = serverDraft.text;
-            onTextSyncedFromServer?.call(
-              sessionId,
-              s.text,
-              merged: true,
-            );
+            onTextSyncedFromServer?.call(sessionId, s.text, merged: true);
           }
           _notify();
         } else {

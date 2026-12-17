@@ -57,6 +57,7 @@ class _System extends NotificationService {
     required String title,
     required String body,
     required bool highPriority,
+    String? channelId,
     bool sound = true,
     bool vibrate = true,
   }) async {

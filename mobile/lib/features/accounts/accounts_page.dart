@@ -7,6 +7,8 @@ import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_scrollbar.dart';
 import '../../widgets/conduit_snackbar.dart';
+import '../usage/usage_stats_page.dart';
+
 import 'account_quota_strip.dart';
 export 'account_quota_strip.dart';
 
@@ -58,7 +60,22 @@ class _AccountsPageState extends State<AccountsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('算力账号中心')),
+      appBar: AppBar(
+        title: const Text('算力账号中心'),
+        actions: [
+          IconButton(
+            key: const Key('open_usage_stats_button'),
+            tooltip: '用量统计',
+            icon: const Icon(Icons.bar_chart_rounded),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => UsageStatsPage(scope: widget.scope),
+              ),
+            ),
+          ),
+        ],
+      ),
       body: ListenableBuilder(
         listenable: Listenable.merge([
           widget.scope.accounts,
@@ -189,7 +206,7 @@ class _AccountCard extends StatelessWidget {
         .where(
           (w) =>
               w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
-              w.hasOfficialQuota,
+              (w.hasOfficialQuota || w.disabled),
         )
         .toList();
     final localQuotas = account.quotaWindows

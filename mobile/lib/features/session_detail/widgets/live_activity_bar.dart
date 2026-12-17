@@ -101,18 +101,19 @@ class _LiveActivityBarState extends State<LiveActivityBar>
         ? widget.activityLabel.trim()
         : '正在回复';
     final reason = widget.phaseReason.trim();
-    final displayText =
-        (reason.isNotEmpty && !baseLabel.contains(reason))
-            ? '$baseLabel · $reason'
-            : baseLabel;
+    final displayText = (reason.isNotEmpty && !baseLabel.contains(reason))
+        ? '$baseLabel · $reason'
+        : baseLabel;
 
     final strip = SizedBox(
       height: 24,
       child: Row(
         children: [
           FadeTransition(
-            opacity: Tween<double>(begin: 0.35, end: 1.0)
-                .animate(_pulseController),
+            opacity: Tween<double>(
+              begin: 0.35,
+              end: 1.0,
+            ).animate(_pulseController),
             child: widget.isSubagentOnly
                 ? Icon(
                     Icons.contrast_rounded,
@@ -155,7 +156,7 @@ class _LiveActivityBarState extends State<LiveActivityBar>
           const SizedBox(width: 8),
           Text(
             LiveActivityBar.formatElapsed(_elapsedSeconds),
-            style: ConduitTheme.monoStyle.copyWith(
+            style: ConduitTheme.tabularMonoStyle.copyWith(
               fontSize: 11,
               color: widget.accentColor,
             ),

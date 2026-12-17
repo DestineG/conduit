@@ -23,6 +23,7 @@ object LegacyCleanup {
             runCatching {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 manager.deleteNotificationChannel("conduit_keepalive")
+                manager.deleteNotificationChannel("conduit_tasks")
             }
         }
     }

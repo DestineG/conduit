@@ -35,7 +35,7 @@ class MainActivity : FlutterActivity() {
         private const val REQ_CREATE_DOCUMENT = 4102
 
         private const val CHANNEL_APPROVALS = "conduit_approvals"
-        private const val CHANNEL_TASKS = "conduit_tasks"
+        private const val CHANNEL_TASKS = "conduit_tasks_v2"
     }
 
     private var initialLink: String? = null
@@ -84,6 +84,22 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NOTIF_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "setBackgroundKeepAlive" -> {
+                        val service = Intent(this, ConduitKeepAliveService::class.java)
+                        val enabled = call.argument<Boolean>("enabled") == true
+                        result.success(runCatching {
+                            if (enabled) ContextCompat.startForegroundService(this, service) != null
+                            else { stopService(service); true }
+                        }.getOrDefault(false))
+                    }
+                    "openBatteryOptimizationSettings" -> {
+                        val opened = runCatching {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }.recoverCatching {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        }
+                        result.success(opened.isSuccess)
+                    }
                     "requestPermission" -> handleRequestNotificationPermission(result)
                     "openNotificationSettings" -> {
                         val settings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -200,7 +216,7 @@ class MainActivity : FlutterActivity() {
         val tasks = NotificationChannel(
             CHANNEL_TASKS,
             "任务状态",
-            NotificationManager.IMPORTANCE_DEFAULT
+            NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Agent 任务完成或执行出错时的状态提醒"
             enableVibration(true)
