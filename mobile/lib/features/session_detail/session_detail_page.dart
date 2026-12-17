@@ -42,6 +42,7 @@ class SessionDetailPage extends StatefulWidget {
 }
 
 class _SessionDetailPageState extends State<SessionDetailPage> {
+  final _slash = SlashOverlayController();
   final TextEditingController _promptController = TextEditingController();
   final FocusNode _promptFocusNode = FocusNode();
   late final SessionMirror _mirror;
@@ -125,6 +126,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _mirror.removeListener(_onCatalogDepsChanged);
     widget.scope.notifications.leaveSession(widget.sessionId);
     unawaited(widget.scope.sessions.detachSession(widget.sessionId));
+    _slash.dispose();
     _promptController.dispose();
     _promptFocusNode.dispose();
     super.dispose();
@@ -284,12 +286,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             detail?.collaboration.hasSubagentGraph == true ||
             (row?.activeChildren ?? 0) > 0;
         final isActiveElapsed =
-            row != null &&
-            row.phaseSinceMs > 0 &&
-            (row.phase == SessionPhase.SESSION_PHASE_STARTING ||
-                row.phase == SessionPhase.SESSION_PHASE_RUNNING ||
-                row.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND ||
-                row.phase == SessionPhase.SESSION_PHASE_CANCELLING);
+            row != null && row.phaseSinceMs > 0 && row.phase.showElapsed;
         final phaseLabelText = row?.phaseLabel.isNotEmpty == true
             ? row!.phaseLabel
             : phaseMeta.label;
@@ -379,76 +376,104 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             builder: (context, bounds) => Column(
               children: [
                 Expanded(
-                  child: ReverseTimelineView(
-                    mirror: _mirror,
-                    detail: detail,
-                    readOnly: _readOnly,
-                    pendingIntents: _readOnly
-                        ? const []
-                        : widget.scope.intents.pendingForSession(
-                            widget.sessionId,
-                          ),
-                    validSlashCommands: validSlashes,
-                    isSubmittingApproval:
-                        widget.scope.sessions.isSubmittingApproval,
-                    onDecideApproval: _handleDecideApproval,
-                    onOpenSubagent: (childId) => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        settings: sessionRouteSettings(widget.scope, childId),
-                        builder: (_) => SessionDetailPage(
-                          scope: widget.scope,
-                          sessionId: childId,
-                          forceReadOnly: true,
-                        ),
-                      ),
-                    ),
-                    onFetchBlob: (blobId) => widget.scope.vfs.fetchBlobText(
-                      widget.sessionId,
-                      blobId,
-                    ),
-                    onOpenFileLink: _handleOpenFileLink,
-                    onPreviewImagePath: (path) => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => RemoteImageGalleryPage(
-                          media: widget.scope.vfs,
-                          sessionId: widget.sessionId,
-                          images: [
-                            GalleryImageItem(
-                              filename: ParsedTimelineLink.parse(path)
-                                  .displayName,
-                              filePath: path,
+                  child: LayoutBuilder(
+                    builder: (context, area) => Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ReverseTimelineView(
+                          mirror: _mirror,
+                          detail: detail,
+                          readOnly: _readOnly,
+                          pendingIntents: _readOnly
+                              ? const []
+                              : widget.scope.intents.pendingForSession(
+                                  widget.sessionId,
+                                ),
+                          validSlashCommands: validSlashes,
+                          isSubmittingApproval:
+                              widget.scope.sessions.isSubmittingApproval,
+                          onDecideApproval: _handleDecideApproval,
+                          onOpenSubagent: (childId) =>
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  settings: sessionRouteSettings(
+                                    widget.scope,
+                                    childId,
+                                  ),
+                                  builder: (_) => SessionDetailPage(
+                                    scope: widget.scope,
+                                    sessionId: childId,
+                                    forceReadOnly: true,
+                                  ),
+                                ),
+                              ),
+                          onFetchBlob: (blobId) => widget.scope.vfs
+                              .fetchBlobText(widget.sessionId, blobId),
+                          onOpenFileLink: _handleOpenFileLink,
+                          onPreviewImagePath: (path) =>
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => RemoteImageGalleryPage(
+                                    media: widget.scope.vfs,
+                                    sessionId: widget.sessionId,
+                                    images: [
+                                      GalleryImageItem(
+                                        filename: ParsedTimelineLink.parse(path)
+                                            .displayName,
+                                        filePath: path,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          onPreviewImageGallery: (images, initialIndex) =>
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => RemoteImageGalleryPage(
+                                    media: widget.scope.vfs,
+                                    sessionId: widget.sessionId,
+                                    images: images
+                                        .map(GalleryImageItem.fromAttachmentRef)
+                                        .toList(),
+                                    initialIndex: initialIndex,
+                                  ),
+                                ),
+                              ),
+                          onFetchThumbnail: (path) => widget.scope.vfs
+                              .getImageThumbnail(widget.sessionId, path),
+                          onFetchOlderHistory: () => widget.scope.sessions
+                              .fetchOlderHistory(widget.sessionId),
+                          onRetryIntent: _handleRetryIntent,
+                          onRestoreIntentToDraft: _handleRestoreIntentToDraft,
+                          nowMsProvider: widget.scope.link.serverNowMs,
+                          onOpenSwarm: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => SwarmPanelPage(
+                                scope: widget.scope,
+                                parentSessionId: widget.sessionId,
+                              ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    onPreviewImageGallery: (images, initialIndex) =>
-                        Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => RemoteImageGalleryPage(
-                              media: widget.scope.vfs,
-                              sessionId: widget.sessionId,
-                              images: images
-                                  .map(GalleryImageItem.fromAttachmentRef)
-                                  .toList(),
-                              initialIndex: initialIndex,
-                            ),
                           ),
                         ),
-                    onFetchThumbnail: (path) => widget.scope.vfs
-                        .getImageThumbnail(widget.sessionId, path),
-                    onFetchOlderHistory: () => widget.scope.sessions
-                        .fetchOlderHistory(widget.sessionId),
-                    onRetryIntent: _handleRetryIntent,
-                    onRestoreIntentToDraft: _handleRestoreIntentToDraft,
-                    nowMsProvider: widget.scope.link.serverNowMs,
-                    onOpenSwarm: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => SwarmPanelPage(
-                          scope: widget.scope,
-                          parentSessionId: widget.sessionId,
-                        ),
-                      ),
+                        if (!_readOnly)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: SlashOverlay(
+                              controller: _slash,
+                              catalog: catalog,
+                              loading: widget.scope.controls.isCatalogInFlight(
+                                agentId,
+                                sessionId: widget.sessionId,
+                                accountId: row?.accountId ?? '',
+                                workspaceId: row?.workspaceId ?? '',
+                              ),
+                              retry: () => _ensureCatalogLoaded(force: true),
+                              height: (area.maxHeight - 8).clamp(0.0, 230.0),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -483,6 +508,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     ),
                     child: SingleChildScrollView(
                       child: SessionComposerPanel(
+                        slashOverlay: _slash,
                         scope: widget.scope,
                         sessionId: widget.sessionId,
                         mirror: _mirror,
@@ -555,7 +581,7 @@ class _LiveElapsedLabelState extends State<_LiveElapsedLabel> {
   Widget build(BuildContext context) {
     return Text(
       LiveActivityBar.formatElapsed(_secs),
-      style: ConduitTheme.monoStyle.copyWith(
+      style: ConduitTheme.tabularMonoStyle.copyWith(
         fontSize: 10.5,
         color: widget.color.withValues(alpha: 0.9),
       ),

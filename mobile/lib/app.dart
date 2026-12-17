@@ -159,46 +159,57 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
                 _scope.directory.totalPendingApprovals +
                 _scope.directory.totalPendingInputs;
             final statusMeta = connectionStatusMeta(_scope.link.status);
-            return NavigationBar(
-              selectedIndex: _tabIndex,
-              onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-              destinations: [
-                NavigationDestination(
-                  icon: Badge(
-                    isLabelVisible: pendingActions > 0,
-                    backgroundColor: ConduitColors.amber,
-                    textColor: Colors.black,
-                    label: Text('$pendingActions'),
-                    child: const Icon(Icons.layers_outlined),
-                  ),
-                  selectedIcon: Badge(
-                    isLabelVisible: pendingActions > 0,
-                    backgroundColor: ConduitColors.amber,
-                    textColor: Colors.black,
-                    label: Text('$pendingActions'),
-                    child: const Icon(Icons.layers_rounded),
-                  ),
-                  label: '会话',
+            return DecoratedBox(
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: ConduitColors.border)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: NavigationBar(
+                  height: 62,
+                  elevation: 0,
+                  selectedIndex: _tabIndex,
+                  onDestinationSelected: (idx) =>
+                      setState(() => _tabIndex = idx),
+                  destinations: [
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: pendingActions > 0,
+                        backgroundColor: ConduitColors.amber,
+                        textColor: Colors.black,
+                        label: Text('$pendingActions'),
+                        child: const Icon(Icons.layers_outlined),
+                      ),
+                      selectedIcon: Badge(
+                        isLabelVisible: pendingActions > 0,
+                        backgroundColor: ConduitColors.amber,
+                        textColor: Colors.black,
+                        label: Text('$pendingActions'),
+                        child: const Icon(Icons.layers_rounded),
+                      ),
+                      label: '会话',
+                    ),
+                    NavigationDestination(
+                      icon: Badge(
+                        smallSize: 8,
+                        backgroundColor: statusMeta.color,
+                        child: const Icon(Icons.dns_outlined),
+                      ),
+                      selectedIcon: Badge(
+                        smallSize: 8,
+                        backgroundColor: statusMeta.color,
+                        child: const Icon(Icons.dns_rounded),
+                      ),
+                      label: '连接',
+                    ),
+                    const NavigationDestination(
+                      icon: Icon(Icons.settings_outlined),
+                      selectedIcon: Icon(Icons.settings_rounded),
+                      label: '设置',
+                    ),
+                  ],
                 ),
-                NavigationDestination(
-                  icon: Badge(
-                    smallSize: 8,
-                    backgroundColor: statusMeta.color,
-                    child: const Icon(Icons.dns_outlined),
-                  ),
-                  selectedIcon: Badge(
-                    smallSize: 8,
-                    backgroundColor: statusMeta.color,
-                    child: const Icon(Icons.dns_rounded),
-                  ),
-                  label: '连接',
-                ),
-                const NavigationDestination(
-                  icon: Icon(Icons.settings_outlined),
-                  selectedIcon: Icon(Icons.settings_rounded),
-                  label: '设置',
-                ),
-              ],
+              ),
             );
           },
         ),

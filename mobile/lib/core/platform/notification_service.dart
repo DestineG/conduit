@@ -74,7 +74,7 @@ class NotificationService {
 
   static const String channelName = 'dev.conduit/notifications';
   static const String channelApprovals = 'conduit_approvals';
-  static const String channelTasks = 'conduit_tasks';
+  static const String channelTasks = 'conduit_tasks_v2';
 
   final MethodChannel _channel;
 
@@ -85,6 +85,32 @@ class NotificationService {
       final granted = await _channel.invokeMethod<bool>('requestPermission');
       return granted ?? false;
     } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setBackgroundKeepAlive(bool enabled) async {
+    try {
+      return await _channel.invokeMethod<bool>('setBackgroundKeepAlive', {
+            'enabled': enabled,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<bool> openBatteryOptimizationSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'openBatteryOptimizationSettings',
+          ) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
       return false;
     }
   }
@@ -124,6 +150,7 @@ class NotificationService {
     required String title,
     required String body,
     required bool highPriority,
+    String? channelId,
     bool sound = true,
     bool vibrate = true,
   }) async {
@@ -134,7 +161,8 @@ class NotificationService {
         'session_id': sessionId,
         'title': title,
         'body': body,
-        'channel_id': highPriority ? channelApprovals : channelTasks,
+        'channel_id':
+            channelId ?? (highPriority ? channelApprovals : channelTasks),
         'high_priority': highPriority,
         'sound': sound,
         'vibrate': vibrate,

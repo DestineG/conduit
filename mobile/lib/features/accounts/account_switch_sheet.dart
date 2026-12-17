@@ -5,6 +5,7 @@ import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_sheet.dart';
 import '../../widgets/conduit_snackbar.dart';
 import 'accounts_page.dart';
 
@@ -30,10 +31,6 @@ Future<void> showAccountSwitchSheet({
     isScrollControlled: true,
     backgroundColor: ConduitColors.surface,
     barrierColor: Colors.black.withValues(alpha: 0.65),
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      side: BorderSide(color: ConduitColors.borderStrong),
-    ),
     builder: (ctx) => _AccountSwitchSheetBody(
       scope: scope,
       sessionId: sessionId,
@@ -90,8 +87,8 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
       final notice = resp.notice.isNotEmpty
           ? resp.notice
           : (resp.effectiveNextTurn
-              ? '已预约下轮切换至「${acc.label}」'
-              : '已切换至「${acc.label}」');
+                ? '已预约下轮切换至「${acc.label}」'
+                : '已切换至「${acc.label}」');
       showConduitSnackBar(messenger, notice);
     } catch (e) {
       if (mounted) {
@@ -103,8 +100,7 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
+    return ConduitSheetFrame(
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.of(context).size.height * 0.78,
@@ -115,17 +111,6 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: ConduitColors.borderStrong,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
               Row(
                 children: [
                   const Text(
@@ -142,7 +127,10 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                         ),
                       );
                     },
-                    child: const Text('查看账号与额度', style: TextStyle(fontSize: 12.5)),
+                    child: const Text(
+                      '查看账号与额度',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
                   ),
                 ],
               ),
@@ -178,7 +166,8 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                     ChoiceChip(
                       key: const Key('switch_mode_after_current'),
                       label: const Text('本轮结束后切换（推荐）'),
-                      selected: _mode ==
+                      selected:
+                          _mode ==
                           SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT,
                       onSelected: (_) => setState(
                         () => _mode =
@@ -189,10 +178,11 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                       key: const Key('switch_mode_interrupt'),
                       label: const Text('中断当前并立即切换'),
                       selected:
-                          _mode == SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
+                          _mode ==
+                          SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
                       onSelected: (_) => setState(
-                        () =>
-                            _mode = SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
+                        () => _mode =
+                            SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
                       ),
                     ),
                   ],
@@ -209,13 +199,13 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                     final isCurrent = acc.accountId == widget.currentAccountId;
                     final disabled =
                         acc.state == AccountState.ACCOUNT_STATE_DISABLED ||
-                            acc.state == AccountState.ACCOUNT_STATE_LOGGED_OUT;
+                        acc.state == AccountState.ACCOUNT_STATE_LOGGED_OUT;
                     final official = acc.quotaWindows
                         .where(
                           (w) =>
                               w.source ==
                                   QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
-                              w.hasOfficialQuota,
+                              (w.hasOfficialQuota || w.disabled),
                         )
                         .toList();
                     final local = acc.quotaWindows

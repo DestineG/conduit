@@ -35,11 +35,10 @@ class ReadOnlySubagentBar extends StatelessWidget {
 }
 
 /// Thin L3 Session Composer Panel:
-/// - **NEVER** branches send vs enqueue on `phase == ...`! Primary send tap
+/// - Primary send tap
 ///   ALWAYS sends `SubmitInput(SUBMIT_INPUT_MODE_AUTO)` so the gateway actor
 ///   atomically arbitrates execution vs queueing.
-/// - Long-press send button opens explicit intent sheet (`ENQUEUE`, `STEER`
-///   when `caps.steer == true`, `INTERRUPT_AND_SEND`).
+/// - Long press exposes the submission modes allowed by the action mask.
 /// - 800ms debounced `PutDraft` sync via [ComposerLocal] with IME composition
 ///   guard & non-destructive merge.
 /// - Quota Exhausted one-tap switch recovery bar above the composer.
@@ -52,6 +51,7 @@ class SessionComposerPanel extends StatefulWidget {
     required this.sessionId,
     required this.mirror,
     required this.catalog,
+    this.slashOverlay,
     required this.promptController,
     required this.promptFocusNode,
     this.onEnsureCatalog,
@@ -61,6 +61,7 @@ class SessionComposerPanel extends StatefulWidget {
   final String sessionId;
   final SessionMirror mirror;
   final ControlCatalog? catalog;
+  final SlashOverlayController? slashOverlay;
   final TextEditingController promptController;
   final FocusNode promptFocusNode;
   final VoidCallback? onEnsureCatalog;
@@ -112,7 +113,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
             widget.promptController.text.trim().isNotEmpty ||
             stagedAtts.isNotEmpty;
 
-        // Authoritative server-computed 6-bit action_mask: zero phase== business branching!
+        // Authoritative server-computed 6-bit action mask.
         final actionMask = row?.actionMask ?? 0;
         final actionBlockReason = row?.actionBlockReason ?? '';
         final canInterrupt =
@@ -127,10 +128,9 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
                 SessionActionFlag.SESSION_ACTION_FLAG_ENQUEUE.value) !=
             0;
         final canSendNow =
-            row == null ||
             (actionMask &
-                    SessionActionFlag.SESSION_ACTION_FLAG_SEND_NOW.value) !=
-                0;
+                SessionActionFlag.SESSION_ACTION_FLAG_SEND_NOW.value) !=
+            0;
         final canDispatchNow =
             (actionMask &
                 SessionActionFlag.SESSION_ACTION_FLAG_DISPATCH_NOW.value) !=
@@ -142,18 +142,16 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
                     .value) !=
             0;
         final isReadOnlySession =
-            (caps != null && !caps.sendMessage) ||
-            (row != null &&
-                row.section == DirectorySection.DIRECTORY_SECTION_READONLY) ||
-            actionBlockReason.contains('只读');
+            row?.section == DirectorySection.DIRECTORY_SECTION_READONLY ||
+            (actionMask == 0 && caps != null && !caps.sendMessage);
         final hasPendingInput = (row?.pendingInputCount ?? 0) > 0;
         final isCancelling =
-            row?.phase == SessionPhase.SESSION_PHASE_CANCELLING;
-        final isUnknown = row?.phase == SessionPhase.SESSION_PHASE_UNKNOWN;
+            actionMask == 0 && (row?.phase.showStopping ?? false);
+        final isUnknown = row?.phase.showOfflineHint ?? false;
         final queuePaused = queue?.paused ?? false;
         final willDirectSteer =
             !canSendNow && canSteer && queueItems.isEmpty && !queuePaused;
-        final showStopBtn = canInterrupt && !hasContent && !isCancelling;
+        final showStopBtn = canInterrupt && !hasContent;
 
         // Quota exhaustion suggestion bar
         final suggestion = detail?.hasAccountSwitchSuggestion() == true
@@ -173,13 +171,13 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (slashMenuOpen && widget.catalog == null)
-              SlashCommandLoadingBar(onDismiss: dismissSlashMenu)
-            else if (slashMenuOpen && slashCandidates.isNotEmpty)
-              SlashCommandDropdown(
-                commands: slashCandidates,
-                onSelect: selectSlashCommand,
-                onDismiss: dismissSlashMenu,
+            if (widget.slashOverlay == null)
+              SlashOverlay(
+                controller: slashController,
+                catalog: widget.catalog,
+                loading: widget.catalog == null,
+                retry: widget.onEnsureCatalog ?? () {},
+                height: 230,
               ),
             SafeArea(
               top: false,

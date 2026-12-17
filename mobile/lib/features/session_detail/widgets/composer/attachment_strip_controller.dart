@@ -9,9 +9,10 @@ import 'package:uuid/uuid.dart';
 import '../../../../core/intent/composer_local.dart';
 import '../../../../theme/conduit_theme.dart';
 import '../../../../widgets/conduit_snackbar.dart';
+import '../composer_panel.dart';
 import '../file_preview_page.dart';
 import '../remote_image_gallery_page.dart';
-import '../composer_panel.dart';
+import 'attach_picker_sheet.dart' as picker;
 
 mixin AttachmentStripController on State<SessionComposerPanel> {
   static const _uuid = Uuid();
@@ -120,51 +121,7 @@ mixin AttachmentStripController on State<SessionComposerPanel> {
 
   Future<void> showAttachPickerSheet() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: ConduitColors.surface,
-      barrierColor: Colors.black.withValues(alpha: 0.65),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        side: BorderSide(color: ConduitColors.borderStrong),
-      ),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(top: 10, bottom: 8),
-              decoration: BoxDecoration(
-                color: ConduitColors.borderStrong,
-                borderRadius: BorderRadius.circular(999),
-              ),
-            ),
-            ListTile(
-              key: const Key('attach_pick_images'),
-              leading: const Icon(
-                Icons.photo_library_outlined,
-                color: ConduitColors.cyan,
-              ),
-              title: const Text('选择图片（支持多选）'),
-              onTap: () => Navigator.of(ctx).pop('images'),
-            ),
-            ListTile(
-              key: const Key('attach_pick_files'),
-              leading: const Icon(
-                Icons.attach_file_rounded,
-                color: ConduitColors.accent,
-              ),
-              title: const Text('选择任意文件'),
-              onTap: () => Navigator.of(ctx).pop('files'),
-            ),
-            const SizedBox(height: 6),
-          ],
-        ),
-      ),
-    );
+    final choice = await picker.showAttachPickerSheet(context);
     FocusManager.instance.primaryFocus?.unfocus();
     if (!mounted || choice == null) return;
     if (choice == 'images') {
@@ -330,7 +287,7 @@ class PendingAttachmentChip extends StatelessWidget {
                   if (attachment.uploading)
                     Text(
                       '上传 ${(attachment.uploadProgress * 100).toStringAsFixed(0)}%',
-                      style: const TextStyle(
+                      style: ConduitTheme.tabularMonoStyle.copyWith(
                         fontSize: 10,
                         color: ConduitColors.cyan,
                       ),

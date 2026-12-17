@@ -115,7 +115,7 @@ mixin ComposerToolbar
             .where(
               (w) =>
                   (w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
-                      w.hasOfficialQuota) ||
+                      (w.hasOfficialQuota || w.disabled)) ||
                   w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY,
             )
             .toList() ??
@@ -308,8 +308,8 @@ mixin ComposerToolbar
                                 Icons.auto_awesome_outlined,
                                 size: 13.5,
                                 color: modelEditable
-                                    ? ConduitColors.accent
-                                    : ConduitColors.textSecondary,
+                                    ? ConduitColors.textSecondary
+                                    : ConduitColors.textMuted,
                               ),
                               const SizedBox(width: 4),
                               Flexible(
@@ -542,7 +542,7 @@ mixin ComposerToolbar
               ? ConduitColors.emerald
               : (willEnqueueOnAuto
                     ? ConduitColors.cyan
-                    : ConduitColors.accent));
+                    : ConduitColors.ctaFill));
 
     return SizedBox(
       width: 36,
@@ -594,7 +594,7 @@ mixin ComposerToolbar
                             color: enabled
                                 ? ((willEnqueueOnAuto || directSteerActive)
                                       ? Colors.black
-                                      : Colors.white)
+                                      : ConduitColors.ctaForeground)
                                 : ConduitColors.textMuted,
                           ),
                   ),

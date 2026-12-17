@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/intent/composer_local.dart';
@@ -10,10 +11,11 @@ import '../../../../gen/proto/conduit/v3/command.pb.dart';
 import '../../../../gen/proto/conduit/v3/event.pb.dart';
 import '../../../../gen/proto/conduit/v3/session.pb.dart';
 import '../../../../theme/conduit_theme.dart';
+import '../../../../widgets/conduit_sheet.dart';
 import '../../../../widgets/conduit_snackbar.dart';
 import '../composer_panel.dart';
-import 'composer_editor_draft.dart';
 import 'attachment_strip_controller.dart';
+import 'composer_editor_draft.dart';
 
 mixin SubmitQueueActions
     on
@@ -34,6 +36,8 @@ mixin SubmitQueueActions
 
     setState(() => submitting = true);
     final messenger = ScaffoldMessenger.of(context);
+    final composer = widget.scope.composer;
+    final sid = widget.sessionId;
     var clearedLocal = false;
     try {
       // Ensure all pending files are uploaded before submitting (awaiting any in-flight uploadFuture).
@@ -66,11 +70,17 @@ mixin SubmitQueueActions
           localPreviewFiles.putIfAbsent(a.filename, () => f);
         }
       }
+      await composer.prepareForSubmit(sid);
+      if (!mounted ||
+          widget.promptController.text != originalRawText ||
+          !listEquals(atts, composer.attachmentsFor(sid))) {
+        return;
+      }
       final baseRev = widget.scope.composer.draftRevFor(widget.sessionId);
 
       // Clear local composer immediately so user feels instant responsiveness;
       // IntentLedger renders the ghost bubble while RPC completes.
-      widget.promptController.clear();
+      clearSubmittedEditor();
       widget.scope.composer.clearLocal(widget.sessionId);
       clearedLocal = true;
 
@@ -146,6 +156,7 @@ mixin SubmitQueueActions
         showConduitSnackBar(messenger, '发送失败: $msg');
       }
     } finally {
+      composer.finishSubmit(sid);
       if (mounted) setState(() => submitting = false);
     }
   }
@@ -162,91 +173,78 @@ mixin SubmitQueueActions
       context: context,
       backgroundColor: ConduitColors.surface,
       barrierColor: Colors.black.withValues(alpha: 0.65),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        side: BorderSide(color: ConduitColors.borderStrong),
-      ),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 10),
-                decoration: BoxDecoration(
-                  color: ConduitColors.borderStrong,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              if (canDispatchNow)
-                ListTile(
-                  key: const Key('submit_mode_dispatch_now'),
-                  leading: const Icon(
-                    Icons.send_rounded,
-                    color: ConduitColors.accent,
+      builder: (ctx) => ConduitSheetFrame(
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (canDispatchNow)
+                  ListTile(
+                    key: const Key('submit_mode_dispatch_now'),
+                    leading: const Icon(
+                      Icons.send_rounded,
+                      color: ConduitColors.accent,
+                    ),
+                    title: const Text('立即发送（跳过排队 / 不等子代理）'),
+                    subtitle: const Text(
+                      '主对话当前空闲，直接向主会话发出本条指令',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onTap: () => Navigator.of(ctx)
+                        .pop(SubmitInputMode.SUBMIT_INPUT_MODE_DISPATCH_NOW),
                   ),
-                  title: const Text('立即发送（跳过排队 / 不等子代理）'),
-                  subtitle: const Text(
-                    '主对话当前空闲，直接向主会话发出本条指令',
-                    style: TextStyle(fontSize: 12),
+                if (canSteer)
+                  ListTile(
+                    key: const Key('submit_mode_steer'),
+                    leading: const Icon(
+                      Icons.bolt_rounded,
+                      color: ConduitColors.emerald,
+                    ),
+                    title: const Text('运行中直接发送'),
+                    subtitle: const Text(
+                      '不中断当前轮次，直接向正在执行的对话补充指令',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onTap: () =>
+                        Navigator.of(ctx)
+                            .pop(SubmitInputMode.SUBMIT_INPUT_MODE_STEER),
                   ),
-                  onTap: () =>
-                      Navigator.of(ctx)
-                          .pop(SubmitInputMode.SUBMIT_INPUT_MODE_DISPATCH_NOW),
-                ),
-              if (canSteer)
-                ListTile(
-                  key: const Key('submit_mode_steer'),
-                  leading: const Icon(
-                    Icons.bolt_rounded,
-                    color: ConduitColors.emerald,
+                if (canInterruptAndSend)
+                  ListTile(
+                    key: const Key('submit_mode_interrupt'),
+                    leading: const Icon(
+                      Icons.flash_on_rounded,
+                      color: ConduitColors.amber,
+                    ),
+                    title: const Text('中断当前并立即发送'),
+                    subtitle: const Text(
+                      '立即取消当前运行轮次并执行本条指令',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onTap: () => Navigator.of(
+                      ctx,
+                    ).pop(SubmitInputMode.SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND),
                   ),
-                  title: const Text('运行中直接发送'),
-                  subtitle: const Text(
-                    '不中断当前轮次，直接向正在执行的对话补充指令',
-                    style: TextStyle(fontSize: 12),
+                if (canEnqueue)
+                  ListTile(
+                    key: const Key('submit_mode_enqueue'),
+                    leading: const Icon(
+                      Icons.playlist_add_rounded,
+                      color: ConduitColors.cyan,
+                    ),
+                    title: const Text('暂存到待发队列'),
+                    subtitle: const Text(
+                      '固定排入待发队列，按顺序执行',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onTap: () =>
+                        Navigator.of(ctx)
+                            .pop(SubmitInputMode.SUBMIT_INPUT_MODE_ENQUEUE),
                   ),
-                  onTap: () =>
-                      Navigator.of(ctx)
-                          .pop(SubmitInputMode.SUBMIT_INPUT_MODE_STEER),
-                ),
-              if (canInterruptAndSend)
-                ListTile(
-                  key: const Key('submit_mode_interrupt'),
-                  leading: const Icon(
-                    Icons.flash_on_rounded,
-                    color: ConduitColors.amber,
-                  ),
-                  title: const Text('中断当前并立即发送'),
-                  subtitle: const Text(
-                    '立即取消当前运行轮次并执行本条指令',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  onTap: () => Navigator.of(
-                    ctx,
-                  ).pop(SubmitInputMode.SUBMIT_INPUT_MODE_INTERRUPT_AND_SEND),
-                ),
-              if (canEnqueue)
-                ListTile(
-                  key: const Key('submit_mode_enqueue'),
-                  leading: const Icon(
-                    Icons.playlist_add_rounded,
-                    color: ConduitColors.cyan,
-                  ),
-                  title: const Text('暂存到待发队列'),
-                  subtitle: const Text(
-                    '固定排入待发队列，按顺序执行',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  onTap: () =>
-                      Navigator.of(ctx)
-                          .pop(SubmitInputMode.SUBMIT_INPUT_MODE_ENQUEUE),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

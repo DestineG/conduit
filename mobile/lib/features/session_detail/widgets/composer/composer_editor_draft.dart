@@ -8,6 +8,7 @@ import '../../../../widgets/conduit_snackbar.dart';
 import '../composer_panel.dart';
 
 mixin ComposerEditorDraft on State<SessionComposerPanel> {
+  late final SlashOverlayController slashController;
   bool slashMenuOpen = false;
   String _slashQuery = '';
   ActiveSlashToken? _activeSlashToken;
@@ -41,7 +42,11 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
   @override
   void initState() {
     super.initState();
-    widget.promptController.addListener(_onTextChanged);
+    slashController = widget.slashOverlay ?? SlashOverlayController();
+    slashController
+      ..select = selectSlashCommand
+      ..dismiss = dismissSlashMenu;
+
     widget.promptFocusNode.addListener(_onFocusChanged);
     widget.scope.composer.onTextSyncedFromServer = _onServerTextSynced;
     final initial = widget.scope.composer.textFor(widget.sessionId);
@@ -49,6 +54,7 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
       widget.promptController.text = initial;
     }
     _prevTextValue = widget.promptController.value;
+    widget.promptController.addListener(_onTextChanged);
   }
 
   @override
@@ -59,6 +65,7 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
     widget.promptController.removeListener(_onTextChanged);
     widget.promptFocusNode.removeListener(_onFocusChanged);
     unawaited(widget.scope.composer.flushDraft(widget.sessionId));
+    if (widget.slashOverlay == null) slashController.dispose();
     super.dispose();
   }
 
@@ -82,6 +89,17 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
   void _onFocusChanged() {
     if (!widget.promptFocusNode.hasFocus) {
       unawaited(widget.scope.composer.flushDraft(widget.sessionId));
+    }
+  }
+
+  void clearSubmittedEditor() {
+    widget.promptController.removeListener(_onTextChanged);
+    try {
+      widget.promptController.clear();
+      _prevTextValue = widget.promptController.value;
+      dismissSlashMenu();
+    } finally {
+      widget.promptController.addListener(_onTextChanged);
     }
   }
 
@@ -132,7 +150,9 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
 
     // Slash command detection at collapsed cursor (supports start, mid-line,
     // after newline, or directly after CJK/punctuation, while ignoring paths/URLs).
-    final token = detectActiveSlashToken(val.text, val.selection);
+    final token = isComposing
+        ? null
+        : detectActiveSlashToken(val.text, val.selection);
     if (token != null) {
       if (widget.catalog == null) {
         widget.onEnsureCatalog?.call();
@@ -144,14 +164,11 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
           slashMenuOpen = true;
           _slashQuery = token.query;
           _activeSlashToken = token;
+          slashController.value = token;
         });
       }
-    } else if (slashMenuOpen || _activeSlashToken != null) {
-      setState(() {
-        slashMenuOpen = false;
-        _slashQuery = '';
-        _activeSlashToken = null;
-      });
+    } else {
+      dismissSlashMenu();
     }
   }
 
@@ -161,22 +178,12 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
       slashMenuOpen = false;
       _slashQuery = '';
       _activeSlashToken = null;
+      slashController.value = null;
     });
   }
 
-  List<SlashCommand> _filteredSlashCommandsFor(String query) {
-    final cmds = widget.catalog?.slashCommands ?? const <SlashCommand>[];
-    final available = cmds.where((c) => c.available).toList();
-    if (query.isEmpty) return available;
-    return available
-        .where(
-          (c) =>
-              c.name.toLowerCase().contains(query) ||
-              c.description.toLowerCase().contains(query),
-        )
-        .toList();
-  }
-
+  List<SlashCommand> _filteredSlashCommandsFor(String query) =>
+      matchingCommands(widget.catalog, query);
   List<SlashCommand> filteredSlashCommands() =>
       _filteredSlashCommandsFor(_slashQuery);
 
@@ -185,23 +192,20 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
     ActiveSlashToken? tokenOverride,
   }) async {
     final curVal = widget.promptController.value;
+    if (curVal.composing.isValid && !curVal.composing.isCollapsed) return;
     final token =
-        tokenOverride ??
-        _activeSlashToken ??
-        detectActiveSlashToken(curVal.text, curVal.selection);
-    final before = token != null
-        ? curVal.text.substring(0, token.start.clamp(0, curVal.text.length))
-        : '';
-    final after = token != null
-        ? curVal.text.substring(token.end.clamp(0, curVal.text.length))
-        : '';
+        tokenOverride ?? detectActiveSlashToken(curVal.text, curVal.selection);
+    if (token == null ||
+        (tokenOverride == null &&
+            (token != _activeSlashToken ||
+                !filteredSlashCommands().contains(cmd)))) {
+      return;
+    }
+    final before = curVal.text.substring(0, token.start);
+    final after = curVal.text.substring(token.end);
     final isSoleToken = before.trim().isEmpty && after.trim().isEmpty;
 
-    setState(() {
-      slashMenuOpen = false;
-      _slashQuery = '';
-      _activeSlashToken = null;
-    });
+    dismissSlashMenu();
 
     if (isSoleToken &&
         cmd.executionMode ==

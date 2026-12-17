@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../gen/proto/conduit/v3/command.pb.dart';
@@ -10,8 +12,8 @@ class ControlCache extends ChangeNotifier {
   ControlCache({
     required ConduitConnection? Function() connectionGetter,
     DateTime Function()? now,
-  })  : _getConn = connectionGetter,
-        _now = now ?? DateTime.now;
+  }) : _getConn = connectionGetter,
+       _now = now ?? DateTime.now;
 
   static const int _maxCatalogs = 32;
   static const int _maxGraphs = 24;
@@ -23,6 +25,7 @@ class ControlCache extends ChangeNotifier {
   final Map<String, Future<ControlCatalog?>> _inFlightCatalogs = {};
   final Map<String, DateTime> _failedCatalogAt = {};
   final Map<String, SubagentGraph> _graphs = {};
+  final Map<String, Object> _usageRequests = {};
   final Map<String, UsageStatsReport> _usageReports = {};
   int _generation = 0;
   bool _disposed = false;
@@ -32,8 +35,7 @@ class ControlCache extends ChangeNotifier {
     String sessionId = '',
     String accountId = '',
     String workspaceId = '',
-  }) =>
-      '$agentId|$sessionId|$accountId|$workspaceId';
+  }) => '$agentId|$sessionId|$accountId|$workspaceId';
 
   ControlCatalog? cachedCatalog(
     String agentId, {
@@ -96,15 +98,14 @@ class ControlCache extends ChangeNotifier {
     String sessionId = '',
     String accountId = '',
     String workspaceId = '',
-  }) =>
-      _inFlightCatalogs.containsKey(
-        _catalogKey(
-          agentId,
-          sessionId: sessionId,
-          accountId: accountId,
-          workspaceId: workspaceId,
-        ),
-      );
+  }) => _inFlightCatalogs.containsKey(
+    _catalogKey(
+      agentId,
+      sessionId: sessionId,
+      accountId: accountId,
+      workspaceId: workspaceId,
+    ),
+  );
 
   Set<String> validSlashCommandsFor(
     String agentId, {
@@ -151,8 +152,7 @@ class ControlCache extends ChangeNotifier {
     String range, {
     String agentIdFilter = '',
     String accountIdFilter = '',
-  }) =>
-      _usageReports['$range|$agentIdFilter|$accountIdFilter'];
+  }) => _usageReports['$range|$agentIdFilter|$accountIdFilter'];
 
   Future<ControlCatalog?> getControlCatalog(
     String agentId, {
@@ -207,7 +207,6 @@ class ControlCache extends ChangeNotifier {
         _failedCatalogAt.remove(key);
         if (cat.notModified && cached != null) return cached;
         _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
-        _notify();
         return _catalogs[key];
       } catch (_) {
         if (!_disposed && gen == _generation) {
@@ -217,10 +216,14 @@ class ControlCache extends ChangeNotifier {
       } finally {
         if (identical(_inFlightCatalogs[key], future)) {
           _inFlightCatalogs.remove(key);
+          _notify();
         }
       }
     }();
     _inFlightCatalogs[key] = future;
+    scheduleMicrotask(() {
+      if (identical(_inFlightCatalogs[key], future)) _notify();
+    });
     return future;
   }
 
@@ -266,20 +269,36 @@ class ControlCache extends ChangeNotifier {
       if (cached != null) return cached;
       throw StateError('尚未连接到主机');
     }
-    final res = await conn.sendCommandOrThrow(
-      Command(
-        getUsageStats: GetUsageStatsRequest(
-          range: range,
-          agentIdFilter: agentIdFilter,
-          accountIdFilter: accountIdFilter,
+    final key = '$range|$agentIdFilter|$accountIdFilter';
+    final request = _usageRequests[key] = Object();
+    final generation = _generation;
+    try {
+      final res = await conn.sendCommandOrThrow(
+        Command(
+          getUsageStats: GetUsageStatsRequest(
+            range: range,
+            agentIdFilter: agentIdFilter,
+            accountIdFilter: accountIdFilter,
+          ),
         ),
-      ),
-      fallbackError: '获取用量统计失败',
-    );
-    final report = res.getUsageStats.report.deepCopy();
-    _usageReports['$range|$agentIdFilter|$accountIdFilter'] = report;
-    _notify();
-    return report;
+        fallbackError: '获取用量统计失败',
+      );
+      final report = res.getUsageStats.report.deepCopy();
+      if (_disposed ||
+          generation != _generation ||
+          !identical(conn, _getConn())) {
+        throw StateError('连接已切换');
+      }
+      if (identical(_usageRequests[key], request)) {
+        _usageReports[key] = report;
+        _notify();
+      }
+      return report;
+    } finally {
+      if (identical(_usageRequests[key], request)) {
+        _usageRequests.remove(key);
+      }
+    }
   }
 
   void clear() {
@@ -288,6 +307,7 @@ class ControlCache extends ChangeNotifier {
     _inFlightCatalogs.clear();
     _failedCatalogAt.clear();
     _graphs.clear();
+    _usageRequests.clear();
     _usageReports.clear();
     _notify();
   }

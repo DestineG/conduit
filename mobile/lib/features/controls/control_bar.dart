@@ -230,7 +230,7 @@ class ComposerControlBar extends StatelessWidget {
                                 (w.source ==
                                         QuotaSource
                                             .QUOTA_SOURCE_OFFICIAL_QUOTA &&
-                                    w.hasOfficialQuota) ||
+                                    (w.hasOfficialQuota || w.disabled)) ||
                                 w.source ==
                                     QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY,
                           )

@@ -243,7 +243,8 @@ void main() {
     expect(calls.length, 2);
     expect(calls.first.arguments['channel_id'], 'conduit_approvals');
     expect(calls.first.arguments['body'], isNot('secret'));
-    expect(calls.last.arguments['channel_id'], 'conduit_tasks');
+    expect(calls.last.arguments['channel_id'], 'conduit_tasks_v2');
+    expect(calls.last.arguments['high_priority'], isTrue);
     final second = inbox('h');
     await second.load();
     second.applySnapshot(items);

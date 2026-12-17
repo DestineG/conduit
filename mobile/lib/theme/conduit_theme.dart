@@ -9,35 +9,41 @@ import '../gen/proto/conduit/v3/session.pbenum.dart';
 
 /// Dark developer-tool design tokens for Conduit Mobile.
 class ConduitColors {
+  static const surfaceHover = Color(0xFF202026);
+  static const ctaFill = Color(0xFFF4F4F6);
+  static const ctaForeground = Color(0xFF09090B);
   ConduitColors._();
 
-  static const Color canvas = Color(0xFF0B0D11);
-  static const Color surface = Color(0xFF131720);
-  static const Color surfaceElevated = Color(0xFF191F2C);
-  static const Color codeBg = Color(0xFF0E1219);
-  static const Color border = Color(0xFF262E3F);
-  static const Color borderStrong = Color(0xFF364158);
+  static const Color canvas = Color(0xFF09090B);
+  static const Color surface = Color(0xFF111114);
+  static const Color surfaceElevated = Color(0xFF18181C);
+  static const Color codeBg = Color(0xFF0D0D10);
+  static const Color border = Color(0xFF1F1F25);
+  static const Color borderStrong = Color(0xFF2C2C35);
 
-  static const Color textPrimary = Color(0xFFE6EDF3);
-  static const Color textSecondary = Color(0xFF94A3B8);
-  static const Color textMuted = Color(0xFF64748B);
+  static const Color textPrimary = Color(0xFFF4F4F6);
+  static const Color textSecondary = Color(0xFFA1A1AA);
+  static const Color textMuted = Color(0xFF6B6B76);
 
-  static const Color accent = Color(0xFF4F8CFF);
-  static const Color cyan = Color(0xFF22D3EE);
-  static const Color emerald = Color(0xFF10B981);
-  static const Color amber = Color(0xFFF59E0B);
-  static const Color rose = Color(0xFFF43F5E);
+  static const Color accent = Color(0xFF60A5FA);
+  static const Color cyan = Color(0xFF60A5FA);
+  static const Color emerald = Color(0xFF34D399);
+  static const Color amber = Color(0xFFFBBF24);
+  static const Color rose = Color(0xFFF87171);
   static const Color violet = Color(0xFFA78BFA);
 
-  static const Color diffAddBg = Color(0xFF102A1F);
-  static const Color diffAddText = Color(0xFF34D399);
-  static const Color diffDelBg = Color(0xFF2F141A);
-  static const Color diffDelText = Color(0xFFFB7185);
-  static const Color diffHunkBg = Color(0xFF162033);
-  static const Color diffHunkText = Color(0xFF60A5FA);
+  static const Color diffAddBg = Color(0xFF0D231A);
+  static const Color diffAddText = Color(0xFF4ADE80);
+  static const Color diffDelBg = Color(0xFF2A1215);
+  static const Color diffDelText = Color(0xFFFCA5A5);
+  static const Color diffHunkBg = Color(0xFF151B28);
+  static const Color diffHunkText = Color(0xFF93C5FD);
 }
 
 class ConduitTheme {
+  static final tabularMonoStyle = monoStyle.copyWith(
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
   ConduitTheme._();
 
   static const TextStyle monoStyle = TextStyle(
@@ -50,8 +56,8 @@ class ConduitTheme {
   /// Unified high-contrast dark-mode [MarkdownStyleSheet] so tables, blockquotes,
   /// headings, emphasis, links, and code blocks never fall back to dark text.
   static MarkdownStyleSheet markdownStyleSheet({double baseFontSize = 14.5}) {
-    const tableBodyColor = Color(0xFFD8E1EC);
-    const blockquoteTextColor = Color(0xFFDCE5F0);
+    const tableBodyColor = ConduitColors.textPrimary;
+    const blockquoteTextColor = ConduitColors.textPrimary;
 
     return MarkdownStyleSheet(
       a: const TextStyle(
@@ -115,21 +121,19 @@ class ConduitTheme {
         fontSize: baseFontSize - 0.5,
         height: 1.5,
       ),
-      blockquotePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      blockquotePadding: const EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: 8,
+      ),
       blockquoteDecoration: BoxDecoration(
-        color: const Color(0xFF141B29),
+        color: ConduitColors.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
         border: const Border(
-          left: BorderSide(color: ConduitColors.accent, width: 3),
+          left: BorderSide(color: ConduitColors.borderStrong, width: 2),
         ),
       ),
-      listBullet: TextStyle(
-        color: tableBodyColor,
-        fontSize: baseFontSize,
-      ),
-      checkbox: const TextStyle(
-        color: ConduitColors.cyan,
-      ),
+      listBullet: TextStyle(color: tableBodyColor, fontSize: baseFontSize),
+      checkbox: const TextStyle(color: ConduitColors.cyan),
       tableHead: TextStyle(
         color: ConduitColors.textPrimary,
         fontSize: baseFontSize - 1.5,
@@ -142,17 +146,12 @@ class ConduitTheme {
         height: 1.4,
       ),
       tableHeadAlign: TextAlign.left,
-      tableBorder: TableBorder.all(
-        color: ConduitColors.borderStrong,
-        width: 1,
-      ),
+      tableBorder: TableBorder.all(color: ConduitColors.border, width: 1),
       tableCellsPadding: const EdgeInsets.symmetric(
         horizontal: 10,
         vertical: 7,
       ),
-      tableCellsDecoration: const BoxDecoration(
-        color: Color(0xFF121824),
-      ),
+      tableCellsDecoration: const BoxDecoration(color: ConduitColors.surface),
       code: monoStyle.copyWith(
         color: ConduitColors.cyan,
         backgroundColor: ConduitColors.surfaceElevated,
@@ -207,15 +206,21 @@ class ConduitTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           side: const BorderSide(color: ConduitColors.border),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: ConduitColors.surfaceElevated,
-        hintStyle: const TextStyle(color: ConduitColors.textMuted, fontSize: 14),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        hintStyle: const TextStyle(
+          color: ConduitColors.textMuted,
+          fontSize: 14,
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: ConduitColors.border),
@@ -231,7 +236,14 @@ class ConduitTheme {
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: ConduitColors.surface,
-        indicatorColor: ConduitColors.accent.withValues(alpha: 0.18),
+        indicatorColor: ConduitColors.surfaceHover,
+        iconTheme: WidgetStateProperty.resolveWith(
+          (states) => IconThemeData(
+            color: states.contains(WidgetState.selected)
+                ? ConduitColors.textPrimary
+                : ConduitColors.textSecondary,
+          ),
+        ),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
           return TextStyle(
@@ -276,6 +288,20 @@ class ConduitTheme {
       ),
     );
   }
+}
+
+/// Phase controls presentation only. The server mask owns available actions.
+extension SessionPhasePresentation on SessionPhase {
+  bool get showElapsed => const {
+    SessionPhase.SESSION_PHASE_STARTING,
+    SessionPhase.SESSION_PHASE_RUNNING,
+    SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND,
+    SessionPhase.SESSION_PHASE_CANCELLING,
+  }.contains(this);
+  bool get showCollaboration =>
+      this == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND;
+  bool get showStopping => this == SessionPhase.SESSION_PHASE_CANCELLING;
+  bool get showOfflineHint => this == SessionPhase.SESSION_PHASE_UNKNOWN;
 }
 
 /// Visual metadata for [SessionPhase].
@@ -386,18 +412,13 @@ class SessionPhaseDot extends StatelessWidget {
         key: const Key('phase_dot_unknown'),
         width: size,
         height: size,
-        child: CustomPaint(
-          painter: _DashedCirclePainter(color: color),
-        ),
+        child: CustomPaint(painter: _DashedCirclePainter(color: color)),
       );
     }
     return Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
-        color: color,
-        shape: BoxShape.circle,
-      ),
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
     );
   }
 }
@@ -413,12 +434,7 @@ class _DashedCirclePainter extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.4;
-    final rect = Rect.fromLTWH(
-      0.7,
-      0.7,
-      size.width - 1.4,
-      size.height - 1.4,
-    );
+    final rect = Rect.fromLTWH(0.7, 0.7, size.width - 1.4, size.height - 1.4);
     const dashCount = 4;
     const sweep = (math.pi * 2) / (dashCount * 2);
     for (var i = 0; i < dashCount; i++) {

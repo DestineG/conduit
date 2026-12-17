@@ -54,7 +54,7 @@ List<InlineSpan> buildUserMessageTextSpans(
           key: Key('user_slash_pill_$name'),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
           decoration: BoxDecoration(
-            color: ConduitColors.cyan.withValues(alpha: 0.18),
+            color: ConduitColors.accent.withValues(alpha: 0.14),
             borderRadius: BorderRadius.circular(6),
             border: Border.all(
               color: ConduitColors.cyan.withValues(alpha: 0.55),
@@ -351,17 +351,17 @@ class _UserMessageContentStack extends StatelessWidget {
             decoration: BoxDecoration(
               color: isFailed
                   ? ConduitColors.rose.withValues(alpha: 0.14)
-                  : ConduitColors.accent.withValues(alpha: 0.18),
+                  : ConduitColors.surfaceElevated,
               borderRadius: BorderRadius.only(
                 topLeft: const Radius.circular(16),
-                topRight: Radius.circular(hasMedia ? 8 : 16),
+                topRight: const Radius.circular(16),
                 bottomLeft: const Radius.circular(16),
                 bottomRight: const Radius.circular(4),
               ),
               border: Border.all(
                 color: isFailed
                     ? ConduitColors.rose.withValues(alpha: 0.55)
-                    : ConduitColors.accent.withValues(alpha: 0.4),
+                    : ConduitColors.borderStrong,
               ),
             ),
             child: SelectionArea(

@@ -32,7 +32,7 @@ class SessionRowCard extends StatelessWidget {
 
     return InkWell(
       key: Key('session_card_${row.sessionId}'),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(14),
       onTap: onTap,
       onLongPress: row.kind == SessionKind.SESSION_KIND_SUBAGENT
           ? null
@@ -46,17 +46,8 @@ class SessionRowCard extends StatelessWidget {
           color: compact
               ? ConduitColors.surfaceElevated
               : ConduitColors.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color:
-                row.pendingApprovalCount > 0 ||
-                    row.pendingInputCount > 0 ||
-                    hasQuota
-                ? ConduitColors.amber.withValues(alpha: 0.45)
-                : (hasError
-                      ? ConduitColors.rose.withValues(alpha: 0.4)
-                      : ConduitColors.border),
-          ),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: ConduitColors.border),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -89,7 +80,7 @@ class SessionRowCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Text(
                   formatRelativeTime(row.updatedAtMs.toInt()),
-                  style: const TextStyle(
+                  style: ConduitTheme.tabularMonoStyle.copyWith(
                     fontSize: 11,
                     color: ConduitColors.textMuted,
                   ),
@@ -140,21 +131,27 @@ class SessionRowCard extends StatelessWidget {
                     color: ConduitColors.cyan,
                   ),
                 if (row.hasDraft)
-                  const MiniBadge(label: '草稿', color: ConduitColors.violet),
-                if (showWorkspaceBadge && row.workspaceName.isNotEmpty)
-                  MiniBadge(
-                    label: '📁 ${row.workspaceName}',
+                  const MiniBadge(
+                    label: '草稿',
                     color: ConduitColors.textSecondary,
+                  ),
+                if (showWorkspaceBadge && row.workspaceName.isNotEmpty)
+                  Text(
+                    row.workspaceName,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: ConduitColors.textMuted,
+                    ),
                   ),
                 if (showAccountBadge && row.accountLabel.isNotEmpty)
                   MiniBadge(
                     label: row.accountLabel,
-                    color: ConduitColors.emerald,
+                    color: ConduitColors.textSecondary,
                   ),
                 if (row.activeModelLabel.isNotEmpty)
                   Text(
                     row.activeModelLabel,
-                    style: ConduitTheme.monoStyle.copyWith(
+                    style: ConduitTheme.tabularMonoStyle.copyWith(
                       fontSize: 10.5,
                       color: ConduitColors.textMuted,
                     ),

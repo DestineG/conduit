@@ -188,6 +188,7 @@ class SessionMirrorHub {
     if (conn == null || !conn.isConnected) return;
 
     final generation = _generation;
+    final epoch = mirror.historyEpoch;
     mirror.setLoadingOlder(true);
     try {
       final res = await conn.sendCommandOrThrow(
@@ -200,7 +201,8 @@ class SessionMirrorHub {
         ),
         fallbackError: '加载更早历史失败',
       );
-      if (generation != _generation ||
+      if (epoch != mirror.historyEpoch ||
+          generation != _generation ||
           !identical(conn, linkStore.activeConnection)) {
         return;
       }
@@ -211,7 +213,7 @@ class SessionMirrorHub {
         nextCursor: page.nextCursor,
       );
     } catch (e) {
-      if (generation != _generation) return;
+      if (epoch != mirror.historyEpoch || generation != _generation) return;
       mirror.setLoadingOlder(false, error: e.toString());
     }
   }

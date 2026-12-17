@@ -145,6 +145,9 @@ class ConduitAppScope {
   Future<void> initialize() async {
     await notifications.load();
     await prefs.load();
+    await prefs.notificationService.setBackgroundKeepAlive(
+      prefs.backgroundKeepAliveEnabled,
+    );
     await link.loadStoredState();
     for (final host in link.pairedHosts) {
       if (host.hostId != link.activeHost?.hostId) {

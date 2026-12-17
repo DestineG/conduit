@@ -187,11 +187,12 @@ mixin DirectorySections on State<SessionsPage> {
     final needsActionCount = attention.where((r) {
       return r.pendingApprovalCount > 0 ||
           r.pendingInputCount > 0 ||
-          r.phase == SessionPhase.SESSION_PHASE_WAITING_APPROVAL ||
-          r.phase == SessionPhase.SESSION_PHASE_WAITING_INPUT ||
-          r.phase == SessionPhase.SESSION_PHASE_BLOCKED ||
           (r.attentionFlags &
-                  (AttentionFlag.ATTENTION_FLAG_ERROR.value |
+                  (AttentionFlag.ATTENTION_FLAG_APPROVAL.value |
+                      AttentionFlag.ATTENTION_FLAG_INPUT.value |
+                      AttentionFlag.ATTENTION_FLAG_NEEDS_CONFIRM.value |
+                      AttentionFlag.ATTENTION_FLAG_AUTH_REQUIRED.value |
+                      AttentionFlag.ATTENTION_FLAG_ERROR.value |
                       AttentionFlag.ATTENTION_FLAG_QUOTA.value)) !=
               0;
     }).length;
