@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../gen/proto/conduit/v3/session.pb.dart';
 
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
@@ -16,13 +20,169 @@ class NotificationInbox extends ChangeNotifier {
     required ConduitConnection? Function() connectionGetter,
     required bool Function() notificationsEnabledGetter,
     NotificationService? notificationService,
-  })  : _getConn = connectionGetter,
-        _notificationsEnabled = notificationsEnabledGetter,
-        _notificationService = notificationService ?? NotificationService();
+    this.hostIdGetter,
+    this.isCurrent,
+  }) : _getConn = connectionGetter,
+       _notificationsEnabled = notificationsEnabledGetter,
+       _notificationService = notificationService ?? NotificationService();
 
   final ConduitConnection? Function() _getConn;
   final bool Function() _notificationsEnabled;
   final NotificationService _notificationService;
+
+  final String Function()? hostIdGetter;
+  final bool Function(HostNotification)? isCurrent;
+  String get _host => hostIdGetter?.call() ?? '';
+  final _acked = <String>{};
+  // Store routing metadata only. Neither question nor banner text is persisted.
+  final _inFlight = <String, HostNotification>{};
+  final _active = <String, HostNotification>{};
+  static const _activeKey = 'conduit.activeNotifications.v1.';
+
+  void _restoreActive() {
+    final prefs = _prefs!;
+    for (final key in prefs.getKeys().where((k) => k.startsWith(_activeKey))) {
+      final host = key.substring(_activeKey.length);
+      for (final record in prefs.getStringList(key) ?? const <String>[]) {
+        try {
+          final data = jsonDecode(record) as Map;
+          final n = HostNotification(
+            notifId: data['id'] as String,
+            sessionId: data['sid'] as String,
+            kind: NotificationKind.valueOf(data['kind'] as int),
+            collapseKey: data['key'] as String,
+          );
+          final tag = '$host|${n.notifId}';
+          if (data['tag'] == tag) _active[tag] = n;
+        } catch (_) {
+          // Ignore a malformed local record without dropping other hosts.
+        }
+      }
+    }
+  }
+
+  Future<void> _saveActive(String host) async {
+    final records = <String>[
+      for (final entry in _active.entries)
+        if (entry.key == '$host|${entry.value.notifId}')
+          jsonEncode({
+            'tag': entry.key,
+            'id': entry.value.notifId,
+            'sid': entry.value.sessionId,
+            'kind': entry.value.kind.value,
+            'key': entry.value.collapseKey,
+          }),
+    ];
+    try {
+      await _prefs?.setStringList('$_activeKey$host', records);
+    } catch (_) {
+      // In-memory reconciliation still works when storage is unavailable.
+    }
+  }
+
+  Iterable<HostNotification> get _posted sync* {
+    for (final entry in {..._active, ..._inFlight}.entries) {
+      if (entry.key == '$_host|${entry.value.notifId}') yield entry.value;
+    }
+  }
+
+  /// Only an authoritative count, complete request set or explicit ACK can
+  /// resolve an alert. The unread window is bounded and may omit active IDs.
+  void reconcileSession(
+    String sessionId, {
+    int? inputCount,
+    int? approvalCount,
+    Set<String>? inputIds,
+    Set<String>? approvalIds,
+    bool removed = false,
+  }) {
+    var changed = false;
+    for (final n in _posted.where((n) => n.sessionId == sessionId).toList()) {
+      final input = n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT;
+      final count = input ? inputCount : approvalCount;
+      final ids = input ? inputIds : approvalIds;
+      final prefix = input ? 'input:' : 'approval:';
+      final key = n.collapseKey;
+      final request = key.startsWith(prefix)
+          ? key.substring(prefix.length)
+          : '';
+      final resolved =
+          ids != null &&
+          (ids.isEmpty ||
+              (request.isNotEmpty &&
+                  !ids.contains(request) &&
+                  !ids.any((id) => request == '$sessionId:$id')));
+      if (removed || (_attention(n) && (count == 0 || resolved))) {
+        _cancel(n.notifId);
+        _notifications.remove(n.notifId);
+        changed = true;
+      }
+    }
+    if (changed) _notify();
+  }
+
+  void resolveApproval(String sid, String id) {
+    if (id.isEmpty) return;
+    for (final n in _posted.toList()) {
+      if (n.sessionId == sid &&
+          n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_APPROVAL &&
+          n.collapseKey == 'approval:$id') {
+        _cancel(n.notifId);
+        _notifications.remove(n.notifId);
+        _notify();
+      }
+    }
+  }
+
+  // Only an archive-inclusive directory can prove deletion by absence.
+  // Patches and the bounded notification window are never complete.
+  void reconcileRows(
+    Iterable<SessionRow> rows, {
+    bool completeDirectory = false,
+  }) {
+    final byId = {for (final row in rows) row.sessionId: row};
+    for (final sid in _posted.map((n) => n.sessionId).toSet()) {
+      final row = byId[sid];
+      if (row == null && completeDirectory && sid.isNotEmpty) {
+        reconcileSession(sid, removed: true);
+      } else if (row != null) {
+        reconcileSession(
+          sid,
+          inputCount: row.pendingInputCount,
+          approvalCount: row.pendingApprovalCount,
+        );
+      }
+    }
+  }
+
+  void _cancelSession(String sid) {
+    final ids = <String>{
+      for (final n in [..._posted, ..._notifications.values])
+        if (n.sessionId == sid && !n.acked) n.notifId,
+    };
+    for (final id in ids) {
+      _cancel(id);
+    }
+  }
+
+  SharedPreferences? _prefs;
+  static const _key = 'conduit.delivered.v1';
+  static const _limit = 512;
+  Future<void> load() async {
+    try {
+      _prefs = await SharedPreferences.getInstance();
+      _restoreActive();
+      _deliveredIds.addAll(_prefs?.getStringList(_key) ?? const []);
+    } catch (_) {}
+  }
+
+  void _cancel(String id) {
+    final tag = '$_host|$id';
+    if (_active.remove(tag) != null) unawaited(_saveActive(_host));
+    _acked.add(tag);
+    if (_acked.length > _limit) _acked.remove(_acked.first);
+    unawaited(_notificationService.cancelNotification(tag));
+  }
 
   final Map<String, HostNotification> _notifications = {};
   final Set<String> _deliveredIds = {};
@@ -48,12 +208,17 @@ class NotificationInbox extends ChangeNotifier {
     return null;
   }
 
+  void leaveSession(String sessionId) {
+    if (_foregroundSessionId == sessionId) _foregroundSessionId = null;
+  }
+
   void setForegroundSessionId(String? sessionId) {
     _foregroundSessionId = sessionId;
-    if (sessionId != null && sessionId.isNotEmpty) {
-      final hasUnread = _notifications.values
-          .any((n) => !n.acked && n.sessionId == sessionId);
-      if (hasUnread) {
+    if (_appInForeground && sessionId != null && sessionId.isNotEmpty) {
+      final hasUnread = _notifications.values.any(
+        (n) => !n.acked && n.sessionId == sessionId,
+      );
+      if (hasUnread || _posted.any((n) => n.sessionId == sessionId)) {
         unawaited(ackAllForSession(sessionId));
       }
     }
@@ -61,6 +226,7 @@ class NotificationInbox extends ChangeNotifier {
 
   void setAppInForeground(bool inForeground) {
     _appInForeground = inForeground;
+    if (inForeground) setForegroundSessionId(_foregroundSessionId);
   }
 
   /// Seeds unread notifications from `DirectorySnapshot` without blasting
@@ -68,44 +234,97 @@ class NotificationInbox extends ChangeNotifier {
   void applySnapshot(List<HostNotification> unread) {
     _notifications.clear();
     for (final n in unread) {
+      if (n.acked && n.notifId.isNotEmpty) _cancel(n.notifId);
+      if (n.notifId.isEmpty ||
+          n.acked ||
+          _acked.contains('$_host|${n.notifId}')) {
+        continue;
+      }
       _notifications[n.notifId] = n.deepCopy();
-      _deliveredIds.add(n.notifId);
+      final age = DateTime.now().millisecondsSinceEpoch - n.createdAtMs.toInt();
+      final recentDone =
+          n.kind == NotificationKind.NOTIFICATION_KIND_TURN_DONE &&
+          age >= 0 &&
+          age <= const Duration(minutes: 10).inMilliseconds;
+      if (recentDone || (_attention(n) && (isCurrent?.call(n) ?? true))) {
+        _deliver(n);
+      }
     }
     _notify();
   }
 
-  /// Processes a live `HostNotification` delta from the gateway.
-  void applyNotification(HostNotification notif) {
-    if (notif.notifId.isEmpty) return;
-    _notifications[notif.notifId] = notif.deepCopy();
-    _notify();
+  bool _attention(HostNotification n) =>
+      n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_APPROVAL ||
+      n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT;
 
-    if (notif.acked || !_deliveredIds.add(notif.notifId)) return;
-    final viewingSameSession = _appInForeground &&
-        _foregroundSessionId != null &&
-        _foregroundSessionId == notif.sessionId;
-    if (viewingSameSession) {
-      unawaited(ackNotification(notif.notifId, sessionId: notif.sessionId));
+  void applyNotification(HostNotification notif) {
+    if (notif.notifId.isEmpty || _acked.contains('$_host|${notif.notifId}')) {
       return;
     }
-    if (!_notificationsEnabled()) return;
+    _notifications[notif.notifId] = notif.deepCopy();
+    if (notif.acked) {
+      _cancel(notif.notifId);
+    } else {
+      _deliver(notif);
+    }
+    _notify();
+  }
 
-    unawaited(
-      _notificationService.showNotification(
-        sessionId: notif.sessionId,
-        title: notif.title.isNotEmpty ? notif.title : 'Conduit 提醒',
-        body: notif.body,
-        highPriority: notif.highPriority ||
-            notif.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_APPROVAL ||
-            notif.kind == NotificationKind.NOTIFICATION_KIND_QUOTA_EXHAUSTED,
-      ),
-    );
+  void _deliver(HostNotification n) {
+    if (_appInForeground && _foregroundSessionId == n.sessionId) {
+      unawaited(ackNotification(n.notifId, sessionId: n.sessionId));
+      return;
+    }
+    final tag = '$_host|${n.notifId}';
+    if (!_notificationsEnabled() ||
+        _deliveredIds.contains(tag) ||
+        _active.containsKey(tag) ||
+        _inFlight.containsKey(tag)) {
+      return;
+    }
+    _inFlight[tag] = n;
+    unawaited(_post(n, _host, tag));
+  }
+
+  Future<void> _post(HostNotification n, String host, String tag) async {
+    try {
+      final input = n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT;
+      await _notificationService.showNotification(
+        hostId: host,
+        notificationId: n.notifId,
+        sessionId: n.sessionId,
+        title: input
+            ? 'Conduit 提醒'
+            : (n.title.isEmpty ? 'Conduit 提醒' : n.title),
+        body: input ? '有问题待选择' : n.body,
+        highPriority:
+            n.highPriority ||
+            _attention(n) ||
+            n.kind == NotificationKind.NOTIFICATION_KIND_QUOTA_EXHAUSTED,
+      );
+      if (_acked.contains(tag)) {
+        await _notificationService.cancelNotification(tag);
+      } else {
+        _active[tag] = n;
+        await _saveActive(host);
+      }
+      _deliveredIds.add(tag);
+      while (_deliveredIds.length > _limit) {
+        _deliveredIds.remove(_deliveredIds.first);
+      }
+      await _prefs?.setStringList(_key, _deliveredIds.toList());
+    } catch (_) {
+      // Leave failed deliveries eligible for the next reconciliation.
+    } finally {
+      _inFlight.remove(tag);
+    }
   }
 
   /// Processes cross-device `NotificationAckedEvent` broadcast.
   void applyAcked(NotificationAckedEvent ev) {
     var changed = false;
     if (ev.ackedAllForSession && ev.sessionId.isNotEmpty) {
+      _cancelSession(ev.sessionId);
       for (final n in _notifications.values) {
         if (n.sessionId == ev.sessionId && !n.acked) {
           n.acked = true;
@@ -113,6 +332,7 @@ class NotificationInbox extends ChangeNotifier {
         }
       }
     } else if (ev.notifId.isNotEmpty) {
+      _cancel(ev.notifId);
       final n = _notifications[ev.notifId];
       if (n != null && !n.acked) {
         n.acked = true;
@@ -122,12 +342,10 @@ class NotificationInbox extends ChangeNotifier {
     if (changed) _notify();
   }
 
-  Future<void> ackNotification(
-    String notifId, {
-    String sessionId = '',
-  }) async {
+  Future<void> ackNotification(String notifId, {String sessionId = ''}) async {
     final existing = _notifications[notifId];
     if (existing != null && !existing.acked) {
+      _cancel(notifId);
       existing.acked = true;
       _notify();
     }
@@ -146,6 +364,7 @@ class NotificationInbox extends ChangeNotifier {
   }
 
   Future<void> ackAllForSession(String sessionId) async {
+    _cancelSession(sessionId);
     var changed = false;
     for (final n in _notifications.values) {
       if (n.sessionId == sessionId && !n.acked) {
@@ -168,9 +387,9 @@ class NotificationInbox extends ChangeNotifier {
     } catch (_) {}
   }
 
-  void clear() {
+  void clear({bool preserveForeground = false}) {
     _notifications.clear();
-    _deliveredIds.clear();
+    if (!preserveForeground) _foregroundSessionId = null;
     _notify();
   }
 

@@ -142,7 +142,7 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                         ),
                       );
                     },
-                    child: const Text('管理账号池', style: TextStyle(fontSize: 12.5)),
+                    child: const Text('查看账号与额度', style: TextStyle(fontSize: 12.5)),
                   ),
                 ],
               ),

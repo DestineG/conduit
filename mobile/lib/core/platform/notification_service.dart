@@ -39,13 +39,13 @@ class NotificationSettings {
   }
 
   Map<String, dynamic> toJson() => {
-        'enabled': enabled,
-        'onTaskComplete': onTaskComplete,
-        'onApprovalRequired': onApprovalRequired,
-        'onError': onError,
-        'sound': sound,
-        'vibrate': vibrate,
-      };
+    'enabled': enabled,
+    'onTaskComplete': onTaskComplete,
+    'onApprovalRequired': onApprovalRequired,
+    'onError': onError,
+    'sound': sound,
+    'vibrate': vibrate,
+  };
 
   static NotificationSettings fromJsonString(String? raw) {
     if (raw == null || raw.trim().isEmpty) return const NotificationSettings();
@@ -70,7 +70,7 @@ class NotificationSettings {
 /// using platform `NotificationManager` with zero third-party notification plugins.
 class NotificationService {
   NotificationService({MethodChannel? channel})
-      : _channel = channel ?? const MethodChannel(channelName);
+    : _channel = channel ?? const MethodChannel(channelName);
 
   static const String channelName = 'dev.conduit/notifications';
   static const String channelApprovals = 'conduit_approvals';
@@ -79,18 +79,47 @@ class NotificationService {
   final MethodChannel _channel;
 
   /// Requests Android 13+ `POST_NOTIFICATIONS` runtime permission.
-  /// Returns `true` if granted or on older Android versions / test environments.
+  /// Returns `true` if granted or on older Android versions.
   Future<bool> requestPermission() async {
     try {
       final granted = await _channel.invokeMethod<bool>('requestPermission');
-      return granted ?? true;
+      return granted ?? false;
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
-  /// Displays a native system notification that deep-links to `conduit://session/<id>`.
+  Future<void> openNotificationSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openNotificationSettings');
+    } on PlatformException {
+      // The settings page also includes manual recovery directions.
+    } on MissingPluginException {
+      // No Android settings available.
+    }
+  }
+
+  Future<String> permissionStatus() async {
+    try {
+      return await _channel.invokeMethod<String>('permissionStatus') ?? '未知';
+    } catch (_) {
+      return '未知';
+    }
+  }
+
+  Future<void> cancelNotification(String tag) async {
+    try {
+      await _channel.invokeMethod<void>('cancelNotification', {'tag': tag});
+    } on PlatformException {
+      // A dismissal can race Android shutdown.
+    } on MissingPluginException {
+      // Non-Android platform.
+    }
+  }
+
   Future<void> showNotification({
+    required String hostId,
+    required String notificationId,
     required String sessionId,
     required String title,
     required String body,
@@ -100,6 +129,8 @@ class NotificationService {
   }) async {
     try {
       await _channel.invokeMethod<void>('showNotification', {
+        'host_id': hostId,
+        'notification_id': notificationId,
         'session_id': sessionId,
         'title': title,
         'body': body,
@@ -108,8 +139,8 @@ class NotificationService {
         'sound': sound,
         'vibrate': vibrate,
       });
-    } catch (_) {
-      // Ignore MissingPluginException in widget tests / non-Android platforms.
+    } on MissingPluginException {
+      throw StateError('系统通知不可用');
     }
   }
 }

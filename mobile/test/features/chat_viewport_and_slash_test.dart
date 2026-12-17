@@ -602,7 +602,7 @@ void main() {
     );
     final inputField =
         tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
-    expect(inputField.decoration?.hintText, equals('正在等待你的回答，点击直接回复…'));
+    expect(inputField.decoration?.hintText, equals('请在上方查看待处理问题…'));
 
     await pumpState(
       SessionRow(

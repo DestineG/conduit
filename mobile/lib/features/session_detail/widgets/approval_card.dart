@@ -94,17 +94,23 @@ class _ApprovalCardState extends State<ApprovalCard> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Header row: Risk pill + Kind + Tool name
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 6,
               children: [
                 Icon(Icons.shield_outlined, color: risk.color, size: 18),
-                const SizedBox(width: 6),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: risk.color.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: risk.color.withValues(alpha: 0.5)),
+                    border: Border.all(
+                      color: risk.color.withValues(alpha: 0.5),
+                    ),
                   ),
                   child: Text(
                     risk.label,
@@ -115,10 +121,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: ConduitColors.surfaceElevated,
                     borderRadius: BorderRadius.circular(6),
@@ -132,17 +139,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     ),
                   ),
                 ),
-                const Spacer(),
                 if (approval.toolName.isNotEmpty)
-                  Flexible(
-                    child: Text(
-                      approval.toolName,
-                      style: ConduitTheme.monoStyle.copyWith(
-                        fontSize: 11.5,
-                        color: ConduitColors.cyan,
-                      ),
-                      overflow: TextOverflow.ellipsis,
+                  Text(
+                    approval.toolName,
+                    style: ConduitTheme.monoStyle.copyWith(
+                      fontSize: 11.5,
+                      color: ConduitColors.cyan,
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
               ],
             ),
@@ -274,8 +278,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
             if (!_isInteractive)
               Container(
                 width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: ConduitColors.surfaceElevated,
                   borderRadius: BorderRadius.circular(8),
@@ -292,7 +298,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
             else if (widget.isSubmitting)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 6),
-                child: Row(
+                child: Wrap(
                   children: [
                     SizedBox(
                       width: 16,
@@ -316,7 +322,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 runSpacing: 8,
                 children: [
                   if (_actionAllowed(
-                      ApprovalAction.APPROVAL_ACTION_APPROVE_ONCE))
+                    ApprovalAction.APPROVAL_ACTION_APPROVE_ONCE,
+                  ))
                     FilledButton.icon(
                       key: Key('approve_once_${approval.approvalId}'),
                       onPressed: () => widget.onDecide(
@@ -335,7 +342,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       ),
                     ),
                   if (_actionAllowed(
-                      ApprovalAction.APPROVAL_ACTION_APPROVE_SESSION))
+                    ApprovalAction.APPROVAL_ACTION_APPROVE_SESSION,
+                  ))
                     FilledButton.tonalIcon(
                       key: Key('approve_session_${approval.approvalId}'),
                       onPressed: () => widget.onDecide(
@@ -345,8 +353,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       icon: const Icon(Icons.done_all_rounded, size: 16),
                       label: const Text('本会话允许'),
                       style: FilledButton.styleFrom(
-                        backgroundColor:
-                            ConduitColors.accent.withValues(alpha: 0.2),
+                        backgroundColor: ConduitColors.accent.withValues(
+                          alpha: 0.2,
+                        ),
                         foregroundColor: ConduitColors.accent,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -375,17 +384,23 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       ),
                     ),
                   if (_actionAllowed(
-                      ApprovalAction.APPROVAL_ACTION_DEFER_TO_DESKTOP))
+                    ApprovalAction.APPROVAL_ACTION_DEFER_TO_DESKTOP,
+                  ))
                     OutlinedButton.icon(
                       onPressed: () => widget.onDecide(
                         approval,
                         ApprovalAction.APPROVAL_ACTION_DEFER_TO_DESKTOP,
                       ),
-                      icon: const Icon(Icons.desktop_windows_outlined, size: 15),
+                      icon: const Icon(
+                        Icons.desktop_windows_outlined,
+                        size: 15,
+                      ),
                       label: const Text('交由桌面端'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: ConduitColors.textSecondary,
-                        side: const BorderSide(color: ConduitColors.borderStrong),
+                        side: const BorderSide(
+                          color: ConduitColors.borderStrong,
+                        ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 9,

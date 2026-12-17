@@ -332,6 +332,7 @@ void main() {
             hasOfficialQuota: true,
             remainingPercent: 80,
           ),
+          QuotaWindow(windowId:'7d',source:QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA,hasOfficialQuota:true,remainingPercent:42),
         ],
       ),
       AccountRow(
@@ -353,6 +354,10 @@ void main() {
     expect(find.byKey(const Key('account_card_acc_1')), findsOneWidget);
     expect(find.byKey(const Key('account_card_acc_2')), findsOneWidget);
     expect(find.text('5h 剩 80%'), findsOneWidget);
+
+    expect(find.text('7d 剩 42%'), findsOneWidget);
+    expect(find.byKey(const Key('accounts_add_button')), findsNothing);
+    expect(find.text('设备码登录'), findsNothing);
 
     // Open in-session account switcher in busy state
     late BuildContext hostCtx;
@@ -392,7 +397,7 @@ void main() {
 
     expect(find.byKey(const Key('toggle_search_button')), findsOneWidget);
     expect(find.byKey(const Key('open_accounts_button')), findsOneWidget);
-    expect(find.byKey(const Key('open_usage_stats_button')), findsOneWidget);
+    expect(find.byKey(const Key('open_usage_stats_button')), findsNothing);
     expect(find.byKey(const Key('create_session_button')), findsOneWidget);
 
     await tester.pumpWidget(
@@ -404,6 +409,10 @@ void main() {
     expect(find.byKey(const Key('settings_accounts_tile')), findsOneWidget);
     expect(find.byKey(const Key('settings_automations_tile')), findsOneWidget);
     expect(find.byKey(const Key('settings_notif_master_switch')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('settings_accounts_tile')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountsPage), findsOneWidget);
+    expect(find.byKey(const Key('accounts_add_button')), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     scope.dispose();

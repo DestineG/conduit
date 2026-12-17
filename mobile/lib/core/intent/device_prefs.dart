@@ -9,13 +9,46 @@ import '../platform/notification_service.dart';
 /// Workspace folders default to COLLAPSED on first open (`_expandedWorkspaces`).
 class DevicePrefs extends ChangeNotifier {
   DevicePrefs({NotificationService? notificationService})
-      : _notificationService = notificationService ?? NotificationService();
+    : _notificationService = notificationService ?? NotificationService();
 
   static const String _notificationsKey = 'conduit.pref.notifications.v1';
   static const String _recentActiveExpandedKey =
       'conduit.pref.recent_active_expanded.v1';
 
   final NotificationService _notificationService;
+
+  static const _askedKey = 'conduit.pref.notificationPermissionAsked.v1';
+  String permissionStatus = '未知';
+  bool requestingPermission = false;
+  bool permissionRequested = false;
+
+  Future<void> requestNotifications() async {
+    if (requestingPermission || _disposed) return;
+    requestingPermission = true;
+    permissionRequested = true;
+    _notify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_askedKey, true);
+    } catch (_) {
+      // The permission dialog is still usable without preferences.
+    }
+    try {
+      if (!_disposed) await _notificationService.requestPermission();
+      await refreshPermission();
+    } finally {
+      requestingPermission = false;
+      _notify();
+    }
+  }
+
+  Future<void> openNotificationSettings() =>
+      _notificationService.openNotificationSettings();
+
+  Future<void> refreshPermission() async {
+    permissionStatus = await _notificationService.permissionStatus();
+    _notify();
+  }
 
   bool _notificationsEnabled = true;
   bool _recentActiveExpanded = true;
@@ -53,9 +86,16 @@ class DevicePrefs extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    await refreshPermission();
     try {
       final prefs = await SharedPreferences.getInstance();
       _notificationsEnabled = prefs.getBool(_notificationsKey) ?? true;
+      permissionRequested = prefs.getBool(_askedKey) ?? false;
+      if (_notificationsEnabled &&
+          permissionStatus == '未授权' &&
+          !permissionRequested) {
+        unawaited(requestNotifications());
+      }
       _recentActiveExpanded = prefs.getBool(_recentActiveExpandedKey) ?? true;
       _notify();
     } catch (_) {
@@ -67,8 +107,8 @@ class DevicePrefs extends ChangeNotifier {
     if (_notificationsEnabled == enabled) return;
     _notificationsEnabled = enabled;
     _notify();
-    if (enabled) {
-      await _notificationService.requestPermission();
+    if (enabled && permissionStatus != '已授权') {
+      unawaited(requestNotifications());
     }
     try {
       final prefs = await SharedPreferences.getInstance();

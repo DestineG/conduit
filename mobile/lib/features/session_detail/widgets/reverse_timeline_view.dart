@@ -34,15 +34,17 @@ class ReverseTimelineView extends StatefulWidget {
     required this.onRestoreIntentToDraft,
     required this.nowMsProvider,
     this.onOpenSwarm,
+    this.readOnly = false,
   });
 
+  final bool readOnly;
   final SessionMirror mirror;
   final SessionDetail? detail;
   final List<PendingSubmitIntent> pendingIntents;
   final Set<String> validSlashCommands;
   final bool Function(String approvalId) isSubmittingApproval;
   final Future<void> Function(Approval approval, ApprovalAction action)
-      onDecideApproval;
+  onDecideApproval;
   final SubagentTapCallback onOpenSubagent;
   final FetchBlobCallback onFetchBlob;
   final FileLinkTapCallback onOpenFileLink;
@@ -108,14 +110,18 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
     final m = widget.mirror;
     final detail = widget.detail;
     final row = detail?.hasRow() == true ? detail!.row : null;
-    final caps = detail?.hasCapabilities() == true ? detail!.capabilities : null;
+    final caps = detail?.hasCapabilities() == true
+        ? detail!.capabilities
+        : null;
 
-    final showActivityBar = row != null &&
+    final showActivityBar =
+        row != null &&
         (row.phase == SessionPhase.SESSION_PHASE_STARTING ||
             row.phase == SessionPhase.SESSION_PHASE_RUNNING ||
             row.phase == SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND ||
             row.phase == SessionPhase.SESSION_PHASE_CANCELLING);
-    final hasSwarmEntry = detail != null &&
+    final hasSwarmEntry =
+        detail != null &&
         (detail.collaboration.hasSubagentGraph ||
             (row?.activeChildren ?? 0) > 0 ||
             (row?.activeRuns ?? 0) > 1 ||
@@ -126,7 +132,8 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
     final approvals = m.pendingApprovals;
     final ghosts = widget.pendingIntents;
 
-    final isEmpty = groupedLive.isEmpty &&
+    final isEmpty =
+        groupedLive.isEmpty &&
         groupedOlder.isEmpty &&
         approvals.isEmpty &&
         ghosts.isEmpty &&
@@ -156,7 +163,10 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
     }
 
     final totalVisualItems =
-        groupedLive.length + groupedOlder.length + approvals.length + ghosts.length;
+        groupedLive.length +
+        groupedOlder.length +
+        approvals.length +
+        ghosts.length;
     final useTopAlignedShortLayout =
         totalVisualItems <= 12 && !m.hasOlderHistory && m.olderItems.isEmpty;
 
@@ -182,10 +192,10 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                 accentColor: row.phase == SessionPhase.SESSION_PHASE_CANCELLING
                     ? ConduitColors.amber
                     : (row.activeChildren > 0
-                        ? ConduitColors.cyan
-                        : ConduitColors.emerald),
-                isSubagentOnly: row.activeChildren > 0 &&
-                    row.phaseLabel.contains('子代理'),
+                          ? ConduitColors.cyan
+                          : ConduitColors.emerald),
+                isSubagentOnly:
+                    row.activeChildren > 0 && row.phaseLabel.contains('子代理'),
               ),
             ),
           ),
@@ -193,31 +203,23 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         // L3 ghost bubbles for in-flight/failed submissions
         if (ghosts.isNotEmpty)
           SliverPadding(
-            padding: EdgeInsets.fromLTRB(
-              14,
-              0,
-              14,
-              showActivityBar ? 10 : 18,
-            ),
+            padding: EdgeInsets.fromLTRB(14, 0, 14, showActivityBar ? 10 : 18),
             sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (_, revIdx) {
-                  final g = ghosts[ghosts.length - 1 - revIdx];
-                  return Padding(
-                    padding: EdgeInsets.only(bottom: revIdx == 0 ? 0 : 8),
-                    child: GhostSubmitBubble(
-                      intent: g,
-                      validSlashCommands: widget.validSlashCommands,
-                      onRetry: () => widget.onRetryIntent(g),
-                      onRestoreToDraft: () => widget.onRestoreIntentToDraft(g),
-                      onPreviewImageGallery: widget.onPreviewImageGallery,
-                      onOpenFileLink: widget.onOpenFileLink,
-                      onFetchThumbnail: widget.onFetchThumbnail,
-                    ),
-                  );
-                },
-                childCount: ghosts.length,
-              ),
+              delegate: SliverChildBuilderDelegate((_, revIdx) {
+                final g = ghosts[ghosts.length - 1 - revIdx];
+                return Padding(
+                  padding: EdgeInsets.only(bottom: revIdx == 0 ? 0 : 8),
+                  child: GhostSubmitBubble(
+                    intent: g,
+                    validSlashCommands: widget.validSlashCommands,
+                    onRetry: () => widget.onRetryIntent(g),
+                    onRestoreToDraft: () => widget.onRestoreIntentToDraft(g),
+                    onPreviewImageGallery: widget.onPreviewImageGallery,
+                    onOpenFileLink: widget.onOpenFileLink,
+                    onFetchThumbnail: widget.onFetchThumbnail,
+                  ),
+                );
+              }, childCount: ghosts.length),
             ),
           ),
 
@@ -231,24 +233,25 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
               (showActivityBar || ghosts.isNotEmpty) ? 10 : 18,
             ),
             sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (_, revIdx) {
-                  final approval = approvals[approvals.length - 1 - revIdx];
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      bottom: revIdx == 0 ? 0 : 10,
+              delegate: SliverChildBuilderDelegate((_, revIdx) {
+                final approval = approvals[approvals.length - 1 - revIdx];
+                return Padding(
+                  padding: EdgeInsets.only(bottom: revIdx == 0 ? 0 : 10),
+                  child: ApprovalCard(
+                    approval: approval,
+                    capabilities: widget.readOnly
+                        ? Capabilities(
+                            interactiveApproval:
+                                ApprovalCapability.APPROVAL_CAPABILITY_NONE,
+                          )
+                        : caps,
+                    isSubmitting: widget.isSubmittingApproval(
+                      approval.approvalId,
                     ),
-                    child: ApprovalCard(
-                      approval: approval,
-                      capabilities: caps,
-                      isSubmitting:
-                          widget.isSubmittingApproval(approval.approvalId),
-                      onDecide: widget.onDecideApproval,
-                    ),
-                  );
-                },
-                childCount: approvals.length,
-              ),
+                    onDecide: widget.onDecideApproval,
+                  ),
+                );
+              }, childCount: approvals.length),
             ),
           ),
 
@@ -264,18 +267,13 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                   : 10,
             ),
             sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (_, revIdx) {
-                  final entry = groupedLive[groupedLive.length - 1 - revIdx];
-                  return Padding(
-                    padding: EdgeInsets.only(
-                      bottom: revIdx == 0 ? 0 : 10,
-                    ),
-                    child: _buildEntry(entry, 'live'),
-                  );
-                },
-                childCount: groupedLive.length,
-              ),
+              delegate: SliverChildBuilderDelegate((_, revIdx) {
+                final entry = groupedLive[groupedLive.length - 1 - revIdx];
+                return Padding(
+                  padding: EdgeInsets.only(bottom: revIdx == 0 ? 0 : 10),
+                  child: _buildEntry(entry, 'live'),
+                );
+              }, childCount: groupedLive.length),
             ),
           ),
 
@@ -284,16 +282,13 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
             sliver: SliverList(
-              delegate: SliverChildBuilderDelegate(
-                (_, revIdx) {
-                  final entry = groupedOlder[groupedOlder.length - 1 - revIdx];
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _buildEntry(entry, 'older'),
-                  );
-                },
-                childCount: groupedOlder.length,
-              ),
+              delegate: SliverChildBuilderDelegate((_, revIdx) {
+                final entry = groupedOlder[groupedOlder.length - 1 - revIdx];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _buildEntry(entry, 'older'),
+                );
+              }, childCount: groupedOlder.length),
             ),
           ),
 
@@ -307,10 +302,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         ConduitScrollbar(
           controller: _scrollController,
           child: useTopAlignedShortLayout
-              ? Align(
-                  alignment: Alignment.topCenter,
-                  child: scrollView,
-                )
+              ? Align(alignment: Alignment.topCenter, child: scrollView)
               : scrollView,
         ),
         if (_showBackToBottom)

@@ -11,10 +11,7 @@ import '../session_detail/session_detail_page.dart';
 /// Displays host-level scheduled automations and background services via
 /// first-class `ListAutomations` / `TriggerAutomation` RPCs (zero vendor names).
 class AutomationsPage extends StatefulWidget {
-  const AutomationsPage({
-    super.key,
-    required this.scope,
-  });
+  const AutomationsPage({super.key, required this.scope});
 
   final ConduitAppScope scope;
 
@@ -52,7 +49,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
   }
 
   Future<void> _triggerRunNow(AutomationJob job) async {
-    if (_runningIds.contains(job.id)) return;
+    if (!job.canRunNow || job.protected || _runningIds.contains(job.id)) return;
     setState(() => _runningIds.add(job.id));
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -66,10 +63,9 @@ class _AutomationsPageState extends State<AutomationsPage> {
       if (sessionId.isNotEmpty) {
         await Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => SessionDetailPage(
-              scope: widget.scope,
-              sessionId: sessionId,
-            ),
+            settings: sessionRouteSettings(widget.scope, sessionId),
+            builder: (_) =>
+                SessionDetailPage(scope: widget.scope, sessionId: sessionId),
           ),
         );
       }
@@ -88,18 +84,18 @@ class _AutomationsPageState extends State<AutomationsPage> {
   void _openLastSession(String sessionId) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => SessionDetailPage(
-          scope: widget.scope,
-          sessionId: sessionId,
-        ),
+        settings: sessionRouteSettings(widget.scope, sessionId),
+        builder: (_) =>
+            SessionDetailPage(scope: widget.scope, sessionId: sessionId),
       ),
     );
   }
 
   String _formatLastRun(int ms) {
     if (ms <= 0) return '';
-    final diff = DateTime.now()
-        .difference(DateTime.fromMillisecondsSinceEpoch(ms));
+    final diff = DateTime.now().difference(
+      DateTime.fromMillisecondsSinceEpoch(ms),
+    );
     if (diff.inMinutes < 1) return '刚刚';
     if (diff.inMinutes < 60) return '${diff.inMinutes}m前';
     if (diff.inHours < 24) return '${diff.inHours}h前';
@@ -127,114 +123,111 @@ class _AutomationsPageState extends State<AutomationsPage> {
           body: _loading
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
               : _error != null
-                  ? Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          size: 38,
+                          color: ConduitColors.rose,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          _error!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: ConduitColors.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        FilledButton.tonal(
+                          onPressed: _load,
+                          child: const Text('重试'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: ConduitColors.surfaceElevated.withValues(
+                            alpha: 0.7,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: ConduitColors.border),
+                        ),
+                        child: const Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(
-                              Icons.error_outline_rounded,
-                              size: 38,
-                              color: ConduitColors.rose,
+                            Icon(
+                              Icons.info_outline_rounded,
+                              size: 16,
+                              color: ConduitColors.cyan,
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              _error!,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: ConduitColors.textSecondary,
-                                fontSize: 13,
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '可在此查看定时任务与后台服务状态，并对定时任务发起单次立即执行。启停定时计划或修改 Cron 请在电脑端管理面板操作。',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: ConduitColors.textSecondary,
+                                  height: 1.4,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 14),
-                            FilledButton.tonal(
-                              onPressed: _load,
-                              child: const Text('重试'),
                             ),
                           ],
                         ),
                       ),
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: ConduitColors.surfaceElevated
-                                  .withValues(alpha: 0.7),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: ConduitColors.border),
-                            ),
-                            child: const Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Icon(
-                                  Icons.info_outline_rounded,
-                                  size: 16,
-                                  color: ConduitColors.cyan,
-                                ),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    '可在此查看定时任务与后台服务状态，并对定时任务发起单次立即执行。启停定时计划或修改 Cron 请在电脑端管理面板操作。',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: ConduitColors.textSecondary,
-                                      height: 1.4,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          if (items.isEmpty)
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 48),
-                              child: Column(
-                                children: [
-                                  Icon(
-                                    Icons.schedule_rounded,
-                                    size: 40,
-                                    color: ConduitColors.textMuted,
-                                  ),
-                                  SizedBox(height: 10),
-                                  Text(
-                                    '当前主机暂无自动化或后台任务',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: ConduitColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
+                      const SizedBox(height: 14),
+                      if (items.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 48),
+                          child: Column(
+                            children: [
+                              Icon(
+                                Icons.schedule_rounded,
+                                size: 40,
+                                color: ConduitColors.textMuted,
                               ),
-                            )
-                          else
-                            for (final job in items) ...[
-                              _AutomationCard(
-                                job: job,
-                                isTriggering: _runningIds.contains(job.id),
-                                lastRunAge:
-                                    _formatLastRun(job.lastRunAtMs.toInt()),
-                                onRunNow: job.canRunNow && !job.protected
-                                    ? () => _triggerRunNow(job)
-                                    : null,
-                                onOpenLastSession:
-                                    job.lastRunSessionId.isNotEmpty
-                                        ? () => _openLastSession(
-                                              job.lastRunSessionId,
-                                            )
-                                        : null,
+                              SizedBox(height: 10),
+                              Text(
+                                '当前主机暂无自动化或后台任务',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: ConduitColors.textSecondary,
+                                ),
                               ),
-                              const SizedBox(height: 10),
                             ],
+                          ),
+                        )
+                      else
+                        for (final job in items) ...[
+                          _AutomationCard(
+                            job: job,
+                            isTriggering: _runningIds.contains(job.id),
+                            lastRunAge: _formatLastRun(job.lastRunAtMs.toInt()),
+                            onRunNow: job.canRunNow && !job.protected
+                                ? () => _triggerRunNow(job)
+                                : null,
+                            onOpenLastSession: job.lastRunSessionId.isNotEmpty
+                                ? () => _openLastSession(job.lastRunSessionId)
+                                : null,
+                          ),
+                          const SizedBox(height: 10),
                         ],
-                      ),
-                    ),
+                    ],
+                  ),
+                ),
         );
       },
     );

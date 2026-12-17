@@ -1,9 +1,12 @@
+import 'storage/directory_preview.dart';
+
 import 'dart:async';
 
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
 
 import '../gen/proto/conduit/v3/command.pb.dart';
+import '../gen/proto/conduit/v3/approval.pb.dart';
 import '../gen/proto/conduit/v3/event.pb.dart';
 import 'intent/command_intents.dart';
 import 'intent/composer_local.dart';
@@ -54,6 +57,13 @@ class ConduitAppScope {
     agents = AgentsMirror();
     summary = SummaryMirror();
     notifications = NotificationInbox(
+      hostIdGetter: () => link.activeHost?.hostId ?? "",
+      isCurrent: (n) {
+        final row = directory.sessionById(n.sessionId);
+        return n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT
+            ? (row?.pendingInputCount ?? 0) > 0
+            : (row?.pendingApprovalCount ?? 0) > 0;
+      },
       connectionGetter: () => link.activeConnection,
       notificationsEnabledGetter: () => prefs.notificationsEnabled,
       notificationService: notificationService,
@@ -82,6 +92,7 @@ class ConduitAppScope {
 
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
+    link.onHostRemoved = previewStore.remove;
   }
 
   final DeepLinkService deepLinkService;
@@ -106,17 +117,40 @@ class ConduitAppScope {
   late final CommandIntents commands;
 
   final ValueNotifier<String?> pendingPairUri = ValueNotifier<String?>(null);
-  final ValueNotifier<String?> pendingSessionDeepLink =
-      ValueNotifier<String?>(null);
+  final ValueNotifier<String?> pendingSessionDeepLink = ValueNotifier<String?>(
+    null,
+  );
 
   final List<StreamSubscription<dynamic>> _connSubs = [];
   StreamSubscription<String>? _deepLinkSub;
+  final previewStore = DirectoryPreview();
+  Timer? _previewTimer;
   Timer? _hostAckTimer;
+  final expandInputs = ValueNotifier<int>(0);
+  String? pendingLinkHost;
+  String? snapshotHost;
+
+  void _savePreview() {
+    final host = snapshotHost;
+    if (host == null ||
+        host != link.activeHost?.hostId ||
+        !directory.hasSnapshot) {
+      return;
+    }
+    unawaited(previewStore.save(host, directory.allSessions));
+  }
+
   bool _disposed = false;
 
   Future<void> initialize() async {
+    await notifications.load();
     await prefs.load();
     await link.loadStoredState();
+    for (final host in link.pairedHosts) {
+      if (host.hostId != link.activeHost?.hostId) {
+        unawaited(previewStore.purgeLegacy(host.hostId));
+      }
+    }
     unawaited(vfs.pruneStaleTempCache());
 
     _deepLinkSub = deepLinkService.links.listen(_handleIncomingDeepLink);
@@ -125,6 +159,10 @@ class ConduitAppScope {
     final active = link.activeHost;
     if (active != null) {
       unawaited(link.connectToHost(active));
+      final rows = await previewStore.load(active.hostId);
+      if (!_disposed && link.activeHost?.hostId == active.hostId) {
+        directory.applyPreview(rows);
+      }
     }
   }
 
@@ -133,9 +171,11 @@ class ConduitAppScope {
     if (uri == null || uri.scheme != 'conduit') return;
     if (uri.host == 'pair') {
       pendingPairUri.value = raw.trim();
-    } else if (uri.host == 'session' && uri.pathSegments.isNotEmpty) {
-      final sid = Uri.decodeComponent(uri.pathSegments.first).trim();
-      if (sid.isNotEmpty) pendingSessionDeepLink.value = sid;
+    } else {
+      final target = DeepLinkService.parseSession(raw);
+      if (target == null) return;
+      pendingLinkHost = target.hostId ?? link.activeHost?.hostId;
+      pendingSessionDeepLink.value = target.sessionId;
     }
   }
 
@@ -145,7 +185,8 @@ class ConduitAppScope {
   /// [DirectoryMirror] is never left blank even when [LinkStore] holds a
   /// persisted cursor from a previous app launch.
   ({String hostEpoch, Int64 afterRev}) computeResumeCursor() {
-    final canIncremental = directory.hasSnapshot &&
+    final canIncremental =
+        directory.hasSnapshot &&
         directory.hostEpoch.isNotEmpty &&
         directory.hostEpoch == link.hostEpoch &&
         link.lastHostRev > Int64.ZERO;
@@ -155,16 +196,40 @@ class ConduitAppScope {
     return (hostEpoch: '', afterRev: Int64.ZERO);
   }
 
+  int _connectionGeneration = 0;
+
   void _handleConnected(ConduitConnection conn, HandshakeResult result) {
     for (final s in _connSubs) {
       unawaited(s.cancel());
     }
     _connSubs.clear();
 
-    _connSubs.add(conn.hostDeltas.listen(_handleHostDelta));
-    _connSubs.add(conn.sessionSnapshots.listen(_handleSessionSnapshot));
-    _connSubs.add(conn.sessionEvents.listen(_handleSessionEvent));
-    _connSubs.add(conn.replayCompletes.listen(_handleReplayComplete));
+    _hostAckTimer?.cancel();
+    final epoch = result.hostEpoch;
+    if (epoch.isNotEmpty &&
+        directory.hostEpoch.isNotEmpty &&
+        directory.hostEpoch != epoch) {
+      _clearAllMirrors();
+      link.resetHostCursorInMemory();
+    }
+    sessions.beginConnection(epoch);
+    final generation = ++_connectionGeneration;
+    void bind<T>(Stream<T> stream, void Function(T) apply) {
+      _connSubs.add(
+        stream.listen((frame) {
+          if (!_disposed &&
+              generation == _connectionGeneration &&
+              identical(conn, link.activeConnection)) {
+            apply(frame);
+          }
+        }),
+      );
+    }
+
+    bind(conn.hostDeltas, _handleHostDelta);
+    bind(conn.sessionSnapshots, _handleSessionSnapshot);
+    bind(conn.sessionEvents, _handleSessionEvent);
+    bind(conn.replayCompletes, _handleReplayComplete);
 
     // Resume durable (host_epoch, after_rev) projection stream, forcing a full
     // baseline DirectorySnapshot whenever the in-memory mirror is empty.
@@ -185,8 +250,13 @@ class ConduitAppScope {
     // following DirectorySnapshot arrives — otherwise a disconnect in between
     // would skip the snapshot on reconnect and leave the directory blank!
     if (delta.whichBody() == HostDelta_Body.resync) {
+      _hostAckTimer?.cancel();
       _clearAllMirrors();
       link.resetHostCursorInMemory();
+      final epoch = delta.resync.hostEpoch.isEmpty
+          ? delta.hostEpoch
+          : delta.resync.hostEpoch;
+      if (sessions.observeEpoch(epoch)) unawaited(sessions.reattachAll());
       return;
     }
 
@@ -202,12 +272,15 @@ class ConduitAppScope {
       case HostDelta_Body.directorySnapshot:
         _applyDirectorySnapshot(delta.directorySnapshot);
       case HostDelta_Body.directory:
+        if (_previewTimer?.isActive != true) {
+          _previewTimer = Timer(const Duration(seconds: 2), _savePreview);
+        }
         final patch = delta.directory;
-        directory.applyPatch(
-          patch,
-          hostEpoch: delta.hostEpoch,
-          rev: delta.rev,
-        );
+        directory.applyPatch(patch, hostEpoch: delta.hostEpoch, rev: delta.rev);
+        notifications.reconcileRows(patch.upsertedSessions);
+        for (final id in patch.removedSessionIds) {
+          notifications.reconcileSession(id, removed: true);
+        }
         for (final row in patch.upsertedSessions) {
           sessions.existingFor(row.sessionId)?.updateRowFromDirectory(row);
         }
@@ -232,15 +305,24 @@ class ConduitAppScope {
       case HostDelta_Body.approval:
         final a = delta.approval.approval;
         sessions.existingFor(a.sessionId)?.applyApproval(a);
+        if (a.state != ApprovalState.APPROVAL_STATE_PENDING) {
+          notifications.resolveApproval(a.sessionId, a.approvalId);
+        }
       case HostDelta_Body.notSet:
         break;
     }
   }
 
   void _applyDirectorySnapshot(DirectorySnapshot snap) {
+    if (sessions.observeEpoch(snap.hostEpoch)) {
+      unawaited(sessions.reattachAll());
+    }
+    snapshotHost = link.activeHost?.hostId;
     directory.applySnapshot(snap);
+    _savePreview();
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
+    notifications.reconcileRows(snap.sessions, completeDirectory: true);
     notifications.applySnapshot(snap.unreadNotifications);
     if (snap.hasSummary()) {
       summary.applySummary(snap.summary);
@@ -255,6 +337,7 @@ class ConduitAppScope {
   Future<void> refreshDirectory() async {
     final conn = link.activeConnection;
     if (conn == null || !conn.isConnected) return;
+    final generation = sessions.generation;
     final res = await conn.sendCommandOrThrow(
       Command(
         getDirectorySnapshot: GetDirectorySnapshotRequest(
@@ -263,7 +346,11 @@ class ConduitAppScope {
       ),
       fallbackError: '刷新会话列表失败',
     );
-    _applyDirectorySnapshot(res.getDirectorySnapshot.snapshot);
+    if (!_disposed &&
+        generation == sessions.generation &&
+        identical(conn, link.activeConnection)) {
+      _applyDirectorySnapshot(res.getDirectorySnapshot.snapshot);
+    }
   }
 
   void _handleSessionSnapshot(SessionSnapshot snap) {
@@ -271,7 +358,12 @@ class ConduitAppScope {
     if (sid.isEmpty) return;
     final mirror = sessions.mirrorFor(sid);
     mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
-    mirror.applySnapshot(snap);
+    if (!mirror.applySnapshot(snap)) return;
+    notifications.reconcileSession(
+      sid,
+      inputIds: snap.detail.pendingInputs.map((q) => q.requestId).toSet(),
+      approvalIds: snap.pendingApprovals.map((a) => a.approvalId).toSet(),
+    );
     for (final item in snap.items) {
       if (item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
         intents.reconcileUserMessageEvent(
@@ -282,8 +374,8 @@ class ConduitAppScope {
         );
       }
     }
-    if (snap.detail.hasRow()) {
-      directory.upsertSessionRow(snap.detail.row);
+    if (snap.detail.hasRow() && mirror.row != null) {
+      directory.upsertSessionRow(mirror.row!);
     }
     sessions.scheduleAckAndPersist(sid, mirror.lastAckedSeq);
   }
@@ -295,6 +387,19 @@ class ConduitAppScope {
     mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
     final res = mirror.applyEvent(event);
     if (!res.changed) return;
+    if (event.hasDetailPatch() && event.detailPatch.hasDetail()) {
+      final detail = event.detailPatch.detail;
+      notifications.reconcileSession(
+        sid,
+        inputIds: detail.pendingInputs.map((q) => q.requestId).toSet(),
+      );
+    }
+    if (event.hasApprovalResolved()) {
+      notifications.resolveApproval(
+        sid,
+        event.approvalResolved.approval.approvalId,
+      );
+    }
 
     if (event.whichPayload() == SessionEvent_Payload.itemUpsert &&
         event.itemUpsert.item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
@@ -315,7 +420,7 @@ class ConduitAppScope {
 
   void _handleReplayComplete(ReplayComplete done) {
     final mirror = sessions.mirrorFor(done.sessionId);
-    mirror.markReplayComplete(done.replayToSeq);
+    if (!mirror.markReplayComplete(done.replayToSeq)) return;
     sessions.scheduleAckAndPersist(done.sessionId, mirror.lastAckedSeq);
   }
 
@@ -332,17 +437,25 @@ class ConduitAppScope {
     });
   }
 
-  void _clearAllMirrors() {
+  void _clearAllMirrors({bool preserveForeground = true}) {
+    snapshotHost = null;
     directory.clear();
     accounts.clear();
     agents.clear();
     summary.clear();
-    notifications.clear();
+    notifications.clear(preserveForeground: preserveForeground);
     controls.clear();
   }
 
   void _handleHostCleared() {
-    _clearAllMirrors();
+    _hostAckTimer?.cancel();
+    _previewTimer?.cancel();
+    for (final sub in _connSubs) {
+      unawaited(sub.cancel());
+    }
+    _connSubs.clear();
+    _connectionGeneration++;
+    _clearAllMirrors(preserveForeground: false);
     sessions.clearAll();
     intents.clear();
     composer.clearAll();
@@ -352,6 +465,7 @@ class ConduitAppScope {
   void onAppLifecycleChanged(bool resumed) {
     notifications.setAppInForeground(resumed);
     if (resumed) {
+      unawaited(prefs.refreshPermission());
       unawaited(link.onAppResumed());
     } else {
       unawaited(composer.flushAllDirty());
@@ -366,6 +480,8 @@ class ConduitAppScope {
       unawaited(s.cancel());
     }
     _connSubs.clear();
+    _previewTimer?.cancel();
+    expandInputs.dispose();
     pendingPairUri.dispose();
     pendingSessionDeepLink.dispose();
     sessions.dispose();

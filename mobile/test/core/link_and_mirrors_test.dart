@@ -17,7 +17,11 @@ class _SpyNotificationService extends NotificationService {
   final List<String> shownIds = [];
 
   @override
+  Future<void> cancelNotification(String tag) async {}
+
+  @override
   Future<void> showNotification({
+    required String hostId,required String notificationId,
     required String sessionId,
     required String title,
     required String body,

@@ -6,12 +6,12 @@ import 'package:uuid/uuid.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../gen/proto/conduit/v3/app.pb.dart';
-import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
 import '../crypto/conduit_crypto.dart';
 import '../storage/device_store.dart';
 import 'rpc_exception.dart';
+import 'connection_commands.dart';
 
 /// Factory signature for creating a WebSocketChannel (injectable for tests).
 typedef WebSocketConnector = Future<WebSocketChannel> Function(Uri uri);
@@ -48,7 +48,7 @@ class HandshakeResult {
 /// Manages a single E2EE WebSocket connection to a Conduit v3 Gateway over
 /// `conduit.wire.v1`, exchanging `conduit.v3.AppEnvelope` inside
 /// `WireEnvelope.appPayload` (tag 30) wrapped in `EncryptedFrame`.
-class ConduitConnection {
+class ConduitConnection with ConnectionCommands {
   ConduitConnection({
     WebSocketConnector? connector,
     this.clientVersion = 'conduit-mobile/3.0.0',
@@ -72,7 +72,6 @@ class ConduitConnection {
   bool _handshakeCompleted = false;
 
   Completer<WireEnvelope>? _handshakeCompleter;
-  final Map<String, Completer<CommandResult>> _pendingCommands = {};
   final Map<Int64, Completer<void>> _pendingPongs = {};
 
   Future<void> _sendQueue = Future.value();
@@ -107,6 +106,7 @@ class ConduitConnection {
   Stream<ProtocolError> get protocolErrors => _protocolErrorController.stream;
   Stream<String> get disconnections => _disconnectController.stream;
 
+  @override
   bool get isConnected => !_isClosed && _handshakeCompleted && _cipher != null;
 
   /// Connects to the first reachable endpoint in [ticket] (or [overrideUrl])
@@ -139,8 +139,9 @@ class ConduitConnection {
     final connectedUrl = await _openFirstReachable(urls, timeout: timeout);
 
     final clientX25519 = await ConduitCrypto.generateX25519KeyPair();
-    final clientX25519Pub =
-        await ConduitCrypto.extractPublicKeyBytes(clientX25519);
+    final clientX25519Pub = await ConduitCrypto.extractPublicKeyBytes(
+      clientX25519,
+    );
 
     final pairClientTranscript = ConduitCrypto.buildPairClientTranscript(
       hostId: ticket.hostId,
@@ -272,8 +273,9 @@ class ConduitConnection {
     final connectedUrl = await _openFirstReachable(urls, timeout: timeout);
 
     final clientX25519 = await ConduitCrypto.generateX25519KeyPair();
-    final clientX25519Pub =
-        await ConduitCrypto.extractPublicKeyBytes(clientX25519);
+    final clientX25519Pub = await ConduitCrypto.extractPublicKeyBytes(
+      clientX25519,
+    );
     final clientNonce = ConduitCrypto.randomBytes(24);
     final tsMs = Int64(DateTime.now().millisecondsSinceEpoch);
 
@@ -388,109 +390,15 @@ class ConduitConnection {
     );
   }
 
-  /// Sends a `HostResume` frame to start or resume the durable `(host_epoch, after_rev)`
-  /// host projection delta stream.
-  Future<void> sendHostResume({
-    required String hostEpoch,
-    required Int64 afterRev,
-    bool includeArchived = true,
-  }) async {
-    if (!isConnected) return;
-    await _sendAppEnvelope(
-      AppEnvelope(
-        hostResume: HostResume(
-          hostEpoch: hostEpoch,
-          afterRev: afterRev,
-          includeArchived: includeArchived,
-        ),
-      ),
-    );
-  }
-
-  /// Sends an encrypted `Command` inside `AppEnvelope` and awaits its correlated `CommandResult`.
-  Future<CommandResult> sendCommand(
-    Command command, {
-    Duration timeout = const Duration(seconds: 25),
-  }) async {
-    if (!isConnected) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INTERNAL,
-        message: '尚未连接到主机',
-        retryable: true,
-      );
-    }
-    if (command.cmdId.isEmpty) {
-      command.cmdId = _uuid.v4();
-    }
-    if (command.sentAtMs == Int64.ZERO) {
-      command.sentAtMs = Int64(DateTime.now().millisecondsSinceEpoch);
-    }
-
-    final completer = Completer<CommandResult>();
-    _pendingCommands[command.cmdId] = completer;
-
-    try {
-      await _sendAppEnvelope(AppEnvelope(command: command));
-      return await completer.future.timeout(
-        timeout,
-        onTimeout: () {
-          _pendingCommands.remove(command.cmdId);
-          throw const ConduitRpcException(
-            code: ErrorCode.ERROR_CODE_TIMEOUT,
-            message: '指令响应超时',
-            retryable: true,
-          );
-        },
-      );
-    } catch (_) {
-      _pendingCommands.remove(command.cmdId);
-      rethrow;
-    }
-  }
-
-  /// Sends [command] and throws a typed [ConduitRpcException] if `!res.ok`.
-  Future<CommandResult> sendCommandOrThrow(
-    Command command, {
-    Duration timeout = const Duration(seconds: 25),
-    String fallbackError = '操作失败',
-  }) async {
-    final res = await sendCommand(command, timeout: timeout);
-    if (!res.ok) {
-      throw ConduitRpcException.fromProtocolError(
-        res.hasError() ? res.error : null,
-        fallbackMessage: fallbackError,
-      );
-    }
-    return res;
-  }
-
-  /// Sends an encrypted `EventAck` for session seq and/or host projection rev.
-  Future<void> sendEventAck({
-    String sessionId = '',
-    Int64? ackedSeq,
-    String hostEpoch = '',
-    Int64? hostAckedRev,
-  }) async {
-    if (!isConnected) return;
-    await _sendAppEnvelope(
-      AppEnvelope(
-        eventAck: EventAck(
-          sessionId: sessionId,
-          ackedSeq: ackedSeq ?? Int64.ZERO,
-          hostEpoch: hostEpoch,
-          hostAckedRev: hostAckedRev ?? Int64.ZERO,
-        ),
-      ),
-    );
-  }
-
   Future<String> _openFirstReachable(
     List<String> urls, {
     required Duration timeout,
   }) async {
     Object? lastError;
     final perAttempt = Duration(
-      milliseconds: (timeout.inMilliseconds / urls.length).clamp(2500, 6000).toInt(),
+      milliseconds: (timeout.inMilliseconds / urls.length)
+          .clamp(2500, 6000)
+          .toInt(),
     );
     for (final rawUrl in urls) {
       try {
@@ -502,8 +410,8 @@ class ConduitConnection {
             _recvQueue = _recvQueue
                 .then((_) => _handleIncomingFrame(raw))
                 .catchError((Object err) {
-              _handleDisconnect('帧处理失败: $err');
-            });
+                  _handleDisconnect('帧处理失败: $err');
+                });
           },
           onError: (Object err) => _handleDisconnect('连接异常: $err'),
           onDone: () => _handleDisconnect('连接已关闭'),
@@ -532,7 +440,8 @@ class ConduitConnection {
     _channel!.sink.add(env.writeToBuffer());
   }
 
-  Future<void> _sendAppEnvelope(AppEnvelope appEnv) {
+  @override
+  Future<void> sendAppEnvelope(AppEnvelope appEnv) {
     final inner = WireEnvelope(
       v: ConduitCrypto.protocolVersion,
       traceId: _uuid.v4(),
@@ -639,7 +548,7 @@ class ConduitConnection {
     switch (appEnv.whichBody()) {
       case AppEnvelope_Body.commandResult:
         final res = appEnv.commandResult;
-        final c = _pendingCommands.remove(res.cmdId);
+        final c = pendingCommands.remove(res.cmdId);
         if (c != null && !c.isCompleted) {
           c.complete(res);
         }
@@ -717,7 +626,7 @@ class ConduitConnection {
         ),
       );
     }
-    for (final c in _pendingCommands.values) {
+    for (final c in pendingCommands.values) {
       if (!c.isCompleted) {
         c.completeError(
           ConduitRpcException(
@@ -728,7 +637,7 @@ class ConduitConnection {
         );
       }
     }
-    _pendingCommands.clear();
+    pendingCommands.clear();
     for (final c in _pendingPongs.values) {
       if (!c.isCompleted) c.completeError(StateError(reason));
     }
