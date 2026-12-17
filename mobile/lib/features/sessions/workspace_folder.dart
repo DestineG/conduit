@@ -29,9 +29,9 @@ class WorkspaceFolderCard extends StatelessWidget {
     return Container(
       key: Key('workspace_folder_${ws.workspaceId}'),
       decoration: BoxDecoration(
-        color: ConduitColors.surface,
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: Column(
         children: [
@@ -45,7 +45,7 @@ class WorkspaceFolderCard extends StatelessWidget {
                   Icon(
                     expanded ? Icons.folder_open_rounded : Icons.folder_rounded,
                     size: 18,
-                    color: ConduitColors.cyan,
+                    color: context.palette.cyan,
                   ),
                   const SizedBox(width: 9),
                   Expanded(
@@ -56,10 +56,10 @@ class WorkspaceFolderCard extends StatelessWidget {
                           ws.displayName.isNotEmpty
                               ? ws.displayName
                               : ws.workspaceId,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
-                            color: ConduitColors.textPrimary,
+                            color: context.palette.textPrimary,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -68,7 +68,7 @@ class WorkspaceFolderCard extends StatelessWidget {
                             ws.gitBranch,
                             style: ConduitTheme.monoStyle.copyWith(
                               fontSize: 10.5,
-                              color: ConduitColors.textMuted,
+                              color: context.palette.textMuted,
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
@@ -78,13 +78,13 @@ class WorkspaceFolderCard extends StatelessWidget {
                   if (group.attentionCount > 0)
                     MiniBadge(
                       label: '${group.attentionCount}',
-                      color: ConduitColors.amber,
+                      color: context.palette.amber,
                     ),
                   if (group.runningCount > 0) ...[
                     const SizedBox(width: 4),
                     MiniBadge(
                       label: '⚡${group.runningCount}',
-                      color: ConduitColors.cyan,
+                      color: context.palette.cyan,
                     ),
                   ],
                   const SizedBox(width: 6),
@@ -92,7 +92,7 @@ class WorkspaceFolderCard extends StatelessWidget {
                     '${group.sessions.length}',
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11.5,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -101,14 +101,14 @@ class WorkspaceFolderCard extends StatelessWidget {
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
                     size: 18,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                 ],
               ),
             ),
           ),
           if (expanded) ...[
-            const Divider(height: 1, color: ConduitColors.border),
+            Divider(height: 1, color: context.palette.border),
             Padding(
               padding: const EdgeInsets.all(8),
               child: Column(

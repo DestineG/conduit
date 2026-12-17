@@ -12,11 +12,7 @@ import '../../widgets/conduit_snackbar.dart';
 /// photo picker (Android 13+ Photo Picker requires zero storage permissions
 /// and works independently even when camera permission is denied or absent).
 class QrScannerPage extends StatefulWidget {
-  const QrScannerPage({
-    super.key,
-    this.pickImagePath,
-    this.analyzeImagePath,
-  });
+  const QrScannerPage({super.key, this.pickImagePath, this.analyzeImagePath});
 
   /// Optional test hook overriding `ImagePicker.pickImage`.
   final Future<String?> Function()? pickImagePath;
@@ -175,12 +171,12 @@ class _QrScannerPageState extends State<QrScannerPage> {
 
   Widget _buildGalleryButton({bool isPrimary = false}) {
     final child = _isAnalyzingImage
-        ? const SizedBox(
+        ? SizedBox(
             width: 16,
             height: 16,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: Colors.white,
+              color: context.palette.textPrimary,
             ),
           )
         : const Icon(Icons.photo_library_outlined, size: 18);
@@ -200,8 +196,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
       icon: child,
       label: label,
       style: FilledButton.styleFrom(
-        backgroundColor: ConduitColors.surfaceElevated.withValues(alpha: 0.9),
-        foregroundColor: ConduitColors.textPrimary,
+        backgroundColor: context.palette.surfaceElevated.withValues(alpha: 0.9),
+        foregroundColor: context.palette.textPrimary,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       ),
     );
@@ -210,9 +206,9 @@ class _QrScannerPageState extends State<QrScannerPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: context.palette.canvas,
       appBar: AppBar(
-        backgroundColor: Colors.black.withValues(alpha: 0.7),
+        backgroundColor: context.palette.canvas.withValues(alpha: 0.92),
         title: const Text('扫码配对'),
         actions: [
           IconButton(
@@ -221,8 +217,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
             icon: Icon(
               _torchEnabled ? Icons.flash_on_rounded : Icons.flash_off_rounded,
               color: _torchEnabled
-                  ? ConduitColors.amber
-                  : ConduitColors.textSecondary,
+                  ? context.palette.amber
+                  : context.palette.textSecondary,
             ),
           ),
         ],
@@ -239,17 +235,17 @@ class _QrScannerPageState extends State<QrScannerPage> {
                   child: Container(
                     padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
-                      color: ConduitColors.surface,
+                      color: context.palette.surface,
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: ConduitColors.borderStrong),
+                      border: Border.all(color: context.palette.borderStrong),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.no_photography_outlined,
                           size: 40,
-                          color: ConduitColors.amber,
+                          color: context.palette.amber,
                         ),
                         const SizedBox(height: 12),
                         const Text(
@@ -265,8 +261,8 @@ class _QrScannerPageState extends State<QrScannerPage> {
                               ? error.errorDetails!.message!
                               : '可从相册选择桌面端二维码截图，或返回直接输入配对码。',
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: ConduitColors.textSecondary,
+                          style: TextStyle(
+                            color: context.palette.textSecondary,
                             fontSize: 13,
                             height: 1.45,
                           ),
@@ -298,7 +294,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(18),
                       border: Border.all(
-                        color: ConduitColors.cyan.withValues(alpha: 0.9),
+                        color: context.palette.cyan.withValues(alpha: 0.9),
                         width: 2.2,
                       ),
                     ),
@@ -310,16 +306,14 @@ class _QrScannerPageState extends State<QrScannerPage> {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.68),
+                      color: context.palette.canvas.withValues(alpha: 0.92),
                       borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: ConduitColors.borderStrong,
-                      ),
+                      border: Border.all(color: context.palette.borderStrong),
                     ),
-                    child: const Text(
+                    child: Text(
                       '对准桌面端 conduit pair 二维码自动配对',
                       style: TextStyle(
-                        color: ConduitColors.textPrimary,
+                        color: context.palette.textPrimary,
                         fontSize: 12.5,
                       ),
                     ),

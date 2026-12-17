@@ -18,7 +18,7 @@ class UserImageThumbCard extends StatefulWidget {
     this.fixedWidth,
     this.fixedHeight,
     this.radius = 12,
-    this.borderColor = ConduitColors.borderStrong,
+    this.borderColor,
     this.cacheWidth = 360,
     this.overflowBadge,
     this.onFetchThumbnail,
@@ -31,7 +31,7 @@ class UserImageThumbCard extends StatefulWidget {
   final double? fixedWidth;
   final double? fixedHeight;
   final double radius;
-  final Color borderColor;
+  final Color? borderColor;
   final int cacheWidth;
   final String? overflowBadge;
   final ThumbnailFetchCallback? onFetchThumbnail;
@@ -110,9 +110,12 @@ class _UserImageThumbCardState extends State<UserImageThumbCard> {
       child: Container(
         constraints: constraints,
         decoration: BoxDecoration(
-          color: Colors.black,
+          color: context.palette.canvas,
           borderRadius: BorderRadius.circular(widget.radius),
-          border: Border.all(color: widget.borderColor, width: 1),
+          border: Border.all(
+            color: widget.borderColor ?? context.palette.borderStrong,
+            width: 1,
+          ),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(widget.radius - 1),
@@ -123,14 +126,14 @@ class _UserImageThumbCardState extends State<UserImageThumbCard> {
               if (widget.overflowBadge != null)
                 Positioned.fill(
                   child: Container(
-                    color: Colors.black.withValues(alpha: 0.58),
+                    color: context.palette.canvas.withValues(alpha: 0.92),
                     child: Center(
                       child: Text(
                         widget.overflowBadge!,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                          color: context.palette.textPrimary,
                         ),
                       ),
                     ),
@@ -190,17 +193,19 @@ class _UserImageThumbCardState extends State<UserImageThumbCard> {
           width: w,
           height: h,
           decoration: BoxDecoration(
-            color: ConduitColors.surfaceElevated.withValues(alpha: 0.72),
+            color: context.palette.surfaceElevated.withValues(alpha: 0.72),
             borderRadius: BorderRadius.circular(widget.radius),
-            border: Border.all(color: widget.borderColor),
+            border: Border.all(
+              color: widget.borderColor ?? context.palette.borderStrong,
+            ),
           ),
-          child: const Center(
+          child: Center(
             child: SizedBox(
               width: 18,
               height: 18,
               child: CircularProgressIndicator(
                 strokeWidth: 1.8,
-                color: ConduitColors.cyan,
+                color: context.palette.cyan,
               ),
             ),
           ),
@@ -235,12 +240,12 @@ class UserAttachmentChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
         decoration: BoxDecoration(
-          color: ConduitColors.surfaceElevated,
+          color: context.palette.surfaceElevated,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: errorBorder
-                ? ConduitColors.rose.withValues(alpha: 0.7)
-                : ConduitColors.borderStrong,
+                ? context.palette.rose.withValues(alpha: 0.7)
+                : context.palette.borderStrong,
           ),
         ),
         child: Row(
@@ -252,8 +257,8 @@ class UserAttachmentChip extends StatelessWidget {
                   : Icons.insert_drive_file_outlined,
               size: 16,
               color: attachment.isImage
-                  ? ConduitColors.emerald
-                  : ConduitColors.cyan,
+                  ? context.palette.emerald
+                  : context.palette.cyan,
             ),
             const SizedBox(width: 7),
             ConstrainedBox(
@@ -262,18 +267,18 @@ class UserAttachmentChip extends StatelessWidget {
                 attachment.filename.isNotEmpty ? attachment.filename : '附件',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.5,
-                  color: ConduitColors.textPrimary,
+                  color: context.palette.textPrimary,
                   fontWeight: FontWeight.w500,
                 ),
               ),
             ),
             const SizedBox(width: 5),
-            const Icon(
+            Icon(
               Icons.chevron_right_rounded,
               size: 15,
-              color: ConduitColors.textMuted,
+              color: context.palette.textMuted,
             ),
           ],
         ),
@@ -290,7 +295,7 @@ class SubagentBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sub = item.subagent;
-    final meta = sessionPhaseIconMeta(sub.childPhase);
+    final meta = sessionPhaseIconMeta(sub.childPhase, context.palette);
 
     return InkWell(
       onTap: sub.childSessionId.isNotEmpty && onOpenSubagent != null
@@ -300,9 +305,11 @@ class SubagentBlock extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: ConduitColors.surface,
+          color: context.palette.surface,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: ConduitColors.cyan.withValues(alpha: 0.4)),
+          border: Border.all(
+            color: context.palette.cyan.withValues(alpha: 0.4),
+          ),
         ),
         child: Row(
           children: [
@@ -310,12 +317,12 @@ class SubagentBlock extends StatelessWidget {
               width: 34,
               height: 34,
               decoration: BoxDecoration(
-                color: ConduitColors.cyan.withValues(alpha: 0.14),
+                color: context.palette.cyan.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.account_tree_outlined,
-                color: ConduitColors.cyan,
+                color: context.palette.cyan,
                 size: 18,
               ),
             ),
@@ -365,9 +372,9 @@ class SubagentBlock extends StatelessWidget {
                       sub.taskSummary,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ],
@@ -375,9 +382,9 @@ class SubagentBlock extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            const Icon(
+            Icon(
               Icons.chevron_right_rounded,
-              color: ConduitColors.textSecondary,
+              color: context.palette.textSecondary,
             ),
           ],
         ),
@@ -406,19 +413,19 @@ class ArtifactBlock extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: ConduitColors.surface,
+            color: context.palette.surface,
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: ConduitColors.border),
+            border: Border.all(color: context.palette.border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.article_outlined,
                     size: 16,
-                    color: ConduitColors.accent,
+                    color: context.palette.accent,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -436,7 +443,7 @@ class ArtifactBlock extends StatelessWidget {
                       art.mimeType,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 10.5,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                     ),
                 ],

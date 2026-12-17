@@ -44,10 +44,9 @@ Future<void> showPermissionSettingsSheet({
       >(
         context: context,
         isScrollControlled: true,
-        backgroundColor: ConduitColors.surface,
-        shape: const RoundedRectangleBorder(
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-          side: BorderSide(color: ConduitColors.borderStrong),
+          side: BorderSide(color: context.palette.borderStrong),
         ),
         builder: (sheetCtx) {
           return SafeArea(
@@ -80,20 +79,20 @@ Future<void> showPermissionSettingsSheet({
                             ),
                           ),
                           if (!isEditable(desc.scope))
-                            const Row(
+                            Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Icon(
                                   Icons.lock_outline_rounded,
                                   size: 13,
-                                  color: ConduitColors.textMuted,
+                                  color: sheetCtx.palette.textMuted,
                                 ),
                                 SizedBox(width: 4),
                                 Text(
                                   '只读',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: ConduitColors.textMuted,
+                                    color: sheetCtx.palette.textMuted,
                                   ),
                                 ),
                               ],
@@ -105,18 +104,18 @@ Future<void> showPermissionSettingsSheet({
                         const SizedBox(height: 4),
                         Text(
                           desc.readOnlyReason,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11.5,
-                            color: ConduitColors.amber,
+                            color: sheetCtx.palette.amber,
                           ),
                         ),
                       ] else if (desc.description.isNotEmpty) ...[
                         const SizedBox(height: 3),
                         Text(
                           desc.description,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11.5,
-                            color: ConduitColors.textSecondary,
+                            color: sheetCtx.palette.textSecondary,
                           ),
                         ),
                       ],
@@ -131,9 +130,9 @@ Future<void> showPermissionSettingsSheet({
                                 opt.riskLevel == RiskLevel.RISK_LEVEL_CRITICAL;
                             final borderColor = selected
                                 ? (isHighRisk
-                                      ? ConduitColors.rose
-                                      : ConduitColors.accent)
-                                : ConduitColors.border;
+                                      ? sheetCtx.palette.rose
+                                      : sheetCtx.palette.accent)
+                                : sheetCtx.palette.border;
 
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 6),
@@ -169,7 +168,7 @@ Future<void> showPermissionSettingsSheet({
                                   decoration: BoxDecoration(
                                     color: selected
                                         ? borderColor.withValues(alpha: 0.14)
-                                        : ConduitColors.surfaceElevated,
+                                        : sheetCtx.palette.surfaceElevated,
                                     borderRadius: BorderRadius.circular(10),
                                     border: Border.all(color: borderColor),
                                   ),
@@ -192,8 +191,11 @@ Future<void> showPermissionSettingsSheet({
                                                           FontWeight.w600,
                                                       fontSize: 13,
                                                       color: isHighRisk
-                                                          ? ConduitColors.rose
-                                                          : ConduitColors
+                                                          ? sheetCtx
+                                                                .palette
+                                                                .rose
+                                                          : sheetCtx
+                                                                .palette
                                                                 .textPrimary,
                                                     ),
                                                   ),
@@ -207,7 +209,9 @@ Future<void> showPermissionSettingsSheet({
                                                           vertical: 1,
                                                         ),
                                                     decoration: BoxDecoration(
-                                                      color: ConduitColors.rose
+                                                      color: sheetCtx
+                                                          .palette
+                                                          .rose
                                                           .withValues(
                                                             alpha: 0.2,
                                                           ),
@@ -219,11 +223,13 @@ Future<void> showPermissionSettingsSheet({
                                                     child: Text(
                                                       riskLevelMeta(
                                                         opt.riskLevel,
+                                                        sheetCtx.palette,
                                                       ).label,
-                                                      style: const TextStyle(
+                                                      style: TextStyle(
                                                         fontSize: 10,
-                                                        color:
-                                                            ConduitColors.rose,
+                                                        color: sheetCtx
+                                                            .palette
+                                                            .rose,
                                                         fontWeight:
                                                             FontWeight.w700,
                                                       ),
@@ -236,9 +242,10 @@ Future<void> showPermissionSettingsSheet({
                                               const SizedBox(height: 2),
                                               Text(
                                                 opt.description,
-                                                style: const TextStyle(
+                                                style: TextStyle(
                                                   fontSize: 11.5,
-                                                  color: ConduitColors
+                                                  color: sheetCtx
+                                                      .palette
                                                       .textSecondary,
                                                 ),
                                               ),
@@ -251,8 +258,8 @@ Future<void> showPermissionSettingsSheet({
                                           Icons.check_circle_rounded,
                                           size: 18,
                                           color: isHighRisk
-                                              ? ConduitColors.rose
-                                              : ConduitColors.accent,
+                                              ? sheetCtx.palette.rose
+                                              : sheetCtx.palette.accent,
                                         ),
                                     ],
                                   ),
@@ -287,22 +294,24 @@ Future<void> showPermissionSettingsSheet({
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) => AlertDialog(
-        backgroundColor: ConduitColors.surface,
+        backgroundColor: dialogCtx.palette.surface,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: ConduitColors.rose.withValues(alpha: 0.55)),
+          side: BorderSide(
+            color: dialogCtx.palette.rose.withValues(alpha: 0.55),
+          ),
         ),
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: ConduitColors.rose),
+            Icon(Icons.warning_amber_rounded, color: dialogCtx.palette.rose),
             SizedBox(width: 8),
             Text('确认高风险权限策略？', style: TextStyle(fontSize: 16)),
           ],
         ),
         content: Text(
           '即将把「${desc.label}」切换为「${opt.label}」。${opt.description.isNotEmpty ? '\n${opt.description}' : ''}',
-          style: const TextStyle(
-            color: ConduitColors.textSecondary,
+          style: TextStyle(
+            color: dialogCtx.palette.textSecondary,
             height: 1.45,
             fontSize: 13.5,
           ),
@@ -315,8 +324,8 @@ Future<void> showPermissionSettingsSheet({
           FilledButton(
             key: const Key('confirm_high_risk_setting_button'),
             style: FilledButton.styleFrom(
-              backgroundColor: ConduitColors.rose,
-              foregroundColor: Colors.white,
+              backgroundColor: dialogCtx.palette.rose,
+              foregroundColor: dialogCtx.palette.ctaForeground,
             ),
             onPressed: () => Navigator.of(dialogCtx).pop(true),
             child: const Text('确认切换'),

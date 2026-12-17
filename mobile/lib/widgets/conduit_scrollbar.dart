@@ -6,11 +6,7 @@ import '../theme/conduit_theme.dart';
 /// interactive dragging, and `depth == 0` guard so nested horizontal code/diff
 /// scrollers never hijack the outer vertical scrollbar.
 class ConduitScrollbar extends StatelessWidget {
-  const ConduitScrollbar({
-    super.key,
-    this.controller,
-    required this.child,
-  });
+  const ConduitScrollbar({super.key, this.controller, required this.child});
 
   final ScrollController? controller;
   final Widget child;
@@ -21,7 +17,7 @@ class ConduitScrollbar extends StatelessWidget {
       controller: controller,
       thickness: 3.5,
       radius: const Radius.circular(999),
-      thumbColor: ConduitColors.textMuted.withValues(alpha: 0.48),
+      thumbColor: context.palette.textMuted.withValues(alpha: 0.48),
       fadeDuration: const Duration(milliseconds: 250),
       timeToFade: const Duration(milliseconds: 800),
       interactive: true,

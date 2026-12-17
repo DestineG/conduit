@@ -29,8 +29,7 @@ Future<void> showAccountSwitchSheet({
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: ConduitColors.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.65),
+    barrierColor: context.palette.scrim,
     builder: (ctx) => _AccountSwitchSheetBody(
       scope: scope,
       sessionId: sessionId,
@@ -144,18 +143,15 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                     vertical: 7,
                   ),
                   decoration: BoxDecoration(
-                    color: ConduitColors.cyan.withValues(alpha: 0.12),
+                    color: context.palette.cyan.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: ConduitColors.cyan.withValues(alpha: 0.35),
+                      color: context.palette.cyan.withValues(alpha: 0.35),
                     ),
                   ),
                   child: Text(
                     '已预约：下轮将自动切换至 ${widget.pendingSwitch!.targetAccountLabel}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: ConduitColors.cyan,
-                    ),
+                    style: TextStyle(fontSize: 12, color: context.palette.cyan),
                   ),
                 ),
               ],
@@ -226,13 +222,13 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: isCurrent
-                              ? ConduitColors.accent.withValues(alpha: 0.1)
-                              : ConduitColors.surfaceElevated,
+                              ? context.palette.accent.withValues(alpha: 0.1)
+                              : context.palette.surfaceElevated,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: isCurrent
-                                ? ConduitColors.accent.withValues(alpha: 0.5)
-                                : ConduitColors.border,
+                                ? context.palette.accent.withValues(alpha: 0.5)
+                                : context.palette.border,
                           ),
                         ),
                         child: Column(
@@ -249,18 +245,18 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                                       fontSize: 14,
                                       fontWeight: FontWeight.w700,
                                       color: disabled
-                                          ? ConduitColors.textMuted
-                                          : ConduitColors.textPrimary,
+                                          ? context.palette.textMuted
+                                          : context.palette.textPrimary,
                                     ),
                                   ),
                                 ),
                                 if (isCurrent)
-                                  const Text(
+                                  Text(
                                     '当前使用',
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w700,
-                                      color: ConduitColors.accent,
+                                      color: context.palette.accent,
                                     ),
                                   ),
                               ],
@@ -271,7 +267,7 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                                 acc.identityHint,
                                 style: ConduitTheme.monoStyle.copyWith(
                                   fontSize: 11,
-                                  color: ConduitColors.textMuted,
+                                  color: context.palette.textMuted,
                                 ),
                               ),
                             ],

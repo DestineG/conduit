@@ -54,7 +54,7 @@ mixin DirectorySections on State<SessionsPage> {
       return ListView(
         key: const Key('sessions_initial_sync_loading'),
         padding: const EdgeInsets.all(28),
-        children: const [
+        children: [
           SizedBox(height: 88),
           Center(
             child: SizedBox(
@@ -62,7 +62,7 @@ mixin DirectorySections on State<SessionsPage> {
               height: 24,
               child: CircularProgressIndicator(
                 strokeWidth: 2.2,
-                color: ConduitColors.cyan,
+                color: context.palette.cyan,
               ),
             ),
           ),
@@ -72,7 +72,7 @@ mixin DirectorySections on State<SessionsPage> {
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13.5,
-              color: ConduitColors.textSecondary,
+              color: context.palette.textSecondary,
             ),
           ),
         ],
@@ -84,18 +84,18 @@ mixin DirectorySections on State<SessionsPage> {
         padding: const EdgeInsets.all(28),
         children: [
           const SizedBox(height: 64),
-          const Icon(
+          Icon(
             Icons.cloud_off_rounded,
             size: 44,
-            color: ConduitColors.textMuted,
+            color: context.palette.textMuted,
           ),
           const SizedBox(height: 12),
           Text(
             link.error ?? '尚未连接到电脑端 Conduit 网关',
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 14,
-              color: ConduitColors.textSecondary,
+              color: context.palette.textSecondary,
             ),
           ),
           const SizedBox(height: 16),
@@ -113,10 +113,10 @@ mixin DirectorySections on State<SessionsPage> {
     if (searchOpen && searchCtrl.text.trim().isNotEmpty) {
       final matches = dir.searchSessions(searchCtrl.text);
       if (matches.isEmpty) {
-        return const Center(
+        return Center(
           child: Text(
             '没有匹配的会话',
-            style: TextStyle(color: ConduitColors.textMuted),
+            style: TextStyle(color: context.palette.textMuted),
           ),
         );
       }
@@ -148,12 +148,12 @@ mixin DirectorySections on State<SessionsPage> {
             ArchivedBanner(onExit: () => dir.setShowArchived(false)),
             const SizedBox(height: 10),
             if (archived.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(top: 40),
                 child: Center(
                   child: Text(
                     '暂无已归档会话',
-                    style: TextStyle(color: ConduitColors.textMuted),
+                    style: TextStyle(color: context.palette.textMuted),
                   ),
                 ),
               )
@@ -209,16 +209,19 @@ mixin DirectorySections on State<SessionsPage> {
         padding: const EdgeInsets.all(28),
         children: [
           const SizedBox(height: 64),
-          const Icon(
+          Icon(
             Icons.chat_bubble_outline_rounded,
             size: 40,
-            color: ConduitColors.textMuted,
+            color: context.palette.textMuted,
           ),
           const SizedBox(height: 10),
-          const Text(
+          Text(
             '暂无活跃会话',
             textAlign: TextAlign.center,
-            style: TextStyle(color: ConduitColors.textSecondary, fontSize: 14),
+            style: TextStyle(
+              color: context.palette.textSecondary,
+              fontSize: 14,
+            ),
           ),
           const SizedBox(height: 14),
           Center(
@@ -245,7 +248,7 @@ mixin DirectorySections on State<SessionsPage> {
                   ? '⚡ 运行中 · $needsActionCount 待处理'
                   : '⚡ 运行中',
               count: attention.length,
-              accent: ConduitColors.cyan,
+              accent: context.palette.cyan,
             ),
             const SizedBox(height: 8),
             for (final row in attention)
@@ -271,7 +274,7 @@ mixin DirectorySections on State<SessionsPage> {
               key: const Key('section_header_pinned'),
               title: '📌 已置顶',
               count: pinned.length,
-              accent: ConduitColors.accent,
+              accent: context.palette.accent,
             ),
             const SizedBox(height: 8),
             for (final row in pinned)
@@ -304,7 +307,7 @@ mixin DirectorySections on State<SessionsPage> {
                     SectionHeader(
                       title: '🕒 最近活跃',
                       count: recentActive.length,
-                      accent: ConduitColors.textSecondary,
+                      accent: context.palette.textSecondary,
                     ),
                     const Spacer(),
                     Icon(
@@ -312,7 +315,7 @@ mixin DirectorySections on State<SessionsPage> {
                           ? Icons.expand_less_rounded
                           : Icons.expand_more_rounded,
                       size: 18,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                   ],
                 ),
@@ -346,7 +349,7 @@ mixin DirectorySections on State<SessionsPage> {
               key: const Key('section_header_workspace'),
               title: '📁 项目',
               count: workspaces.length,
-              accent: ConduitColors.cyan,
+              accent: context.palette.cyan,
             ),
             const SizedBox(height: 8),
             for (final group in workspaces)
@@ -378,7 +381,7 @@ mixin DirectorySections on State<SessionsPage> {
               key: const Key('section_header_unscoped'),
               title: '💬 独立对话',
               count: unscoped.length,
-              accent: ConduitColors.textSecondary,
+              accent: context.palette.textSecondary,
             ),
             const SizedBox(height: 8),
             for (final row in unscoped)
@@ -413,15 +416,15 @@ mixin DirectorySections on State<SessionsPage> {
                           ? Icons.expand_less_rounded
                           : Icons.expand_more_rounded,
                       size: 18,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                     const SizedBox(width: 6),
                     Text(
                       '后台与系统会话 (${background.length})',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                     ),
                   ],
@@ -454,7 +457,7 @@ mixin DirectorySections on State<SessionsPage> {
               icon: const Icon(Icons.archive_outlined, size: 15),
               label: const Text('查看已归档会话', style: TextStyle(fontSize: 12)),
               style: TextButton.styleFrom(
-                foregroundColor: ConduitColors.textMuted,
+                foregroundColor: context.palette.textMuted,
               ),
             ),
           ),

@@ -129,17 +129,17 @@ class _AutomationsPageState extends State<AutomationsPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.error_outline_rounded,
                           size: 38,
-                          color: ConduitColors.rose,
+                          color: context.palette.rose,
                         ),
                         const SizedBox(height: 10),
                         Text(
                           _error!,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: ConduitColors.textSecondary,
+                          style: TextStyle(
+                            color: context.palette.textSecondary,
                             fontSize: 13,
                           ),
                         ),
@@ -160,19 +160,19 @@ class _AutomationsPageState extends State<AutomationsPage> {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: ConduitColors.surfaceElevated.withValues(
+                          color: context.palette.surfaceElevated.withValues(
                             alpha: 0.7,
                           ),
                           borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: ConduitColors.border),
+                          border: Border.all(color: context.palette.border),
                         ),
-                        child: const Row(
+                        child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Icon(
                               Icons.info_outline_rounded,
                               size: 16,
-                              color: ConduitColors.cyan,
+                              color: context.palette.cyan,
                             ),
                             SizedBox(width: 8),
                             Expanded(
@@ -180,7 +180,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
                                 '可在此查看定时任务与后台服务状态，并对定时任务发起单次立即执行。启停定时计划或修改 Cron 请在电脑端管理面板操作。',
                                 style: TextStyle(
                                   fontSize: 12,
-                                  color: ConduitColors.textSecondary,
+                                  color: context.palette.textSecondary,
                                   height: 1.4,
                                 ),
                               ),
@@ -190,21 +190,21 @@ class _AutomationsPageState extends State<AutomationsPage> {
                       ),
                       const SizedBox(height: 14),
                       if (items.isEmpty)
-                        const Padding(
+                        Padding(
                           padding: EdgeInsets.symmetric(vertical: 48),
                           child: Column(
                             children: [
                               Icon(
                                 Icons.schedule_rounded,
                                 size: 40,
-                                color: ConduitColors.textMuted,
+                                color: context.palette.textMuted,
                               ),
                               SizedBox(height: 10),
                               Text(
                                 '当前主机暂无自动化或后台任务',
                                 style: TextStyle(
                                   fontSize: 14,
-                                  color: ConduitColors.textSecondary,
+                                  color: context.palette.textSecondary,
                                 ),
                               ),
                             ],
@@ -252,7 +252,9 @@ class _AutomationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isSchedule = job.kind == AutomationKind.AUTOMATION_KIND_SCHEDULE;
-    final kindColor = isSchedule ? ConduitColors.cyan : ConduitColors.accent;
+    final kindColor = isSchedule
+        ? context.palette.cyan
+        : context.palette.accent;
     final kindLabel = isSchedule ? '定时任务' : '后台服务';
 
     return Card(
@@ -311,15 +313,15 @@ class _AutomationCard extends StatelessWidget {
                       vertical: 2,
                     ),
                     decoration: BoxDecoration(
-                      color: ConduitColors.emerald.withValues(alpha: 0.14),
+                      color: context.palette.emerald.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(6),
                     ),
-                    child: const Text(
+                    child: Text(
                       '受保护',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.emerald,
+                        color: context.palette.emerald,
                       ),
                     ),
                   ),
@@ -330,9 +332,9 @@ class _AutomationCard extends StatelessWidget {
               const SizedBox(height: 6),
               Text(
                 job.description,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.5,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                   height: 1.4,
                 ),
               ),
@@ -341,10 +343,10 @@ class _AutomationCard extends StatelessWidget {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.repeat_rounded,
                     size: 13,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                   const SizedBox(width: 5),
                   Expanded(
@@ -352,7 +354,7 @@ class _AutomationCard extends StatelessWidget {
                       job.scheduleText,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 11.5,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ),
@@ -369,10 +371,8 @@ class _AutomationCard extends StatelessWidget {
                         key: Key('automation_last_session_${job.id}'),
                         onPressed: onOpenLastSession,
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: ConduitColors.textPrimary,
-                          side: const BorderSide(
-                            color: ConduitColors.borderStrong,
-                          ),
+                          foregroundColor: context.palette.textPrimary,
+                          side: BorderSide(color: context.palette.borderStrong),
                           visualDensity: VisualDensity.compact,
                         ),
                         icon: const Icon(Icons.history_rounded, size: 15),
@@ -392,17 +392,17 @@ class _AutomationCard extends StatelessWidget {
                       key: Key('automation_run_now_${job.id}'),
                       onPressed: isTriggering ? null : onRunNow,
                       style: FilledButton.styleFrom(
-                        backgroundColor: ConduitColors.cyan,
-                        foregroundColor: Colors.black,
+                        backgroundColor: context.palette.cyan,
+                        foregroundColor: context.palette.ctaForeground,
                         visualDensity: VisualDensity.compact,
                       ),
                       icon: isTriggering
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 13,
                               height: 13,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2,
-                                color: Colors.black,
+                                color: context.palette.ctaForeground,
                               ),
                             )
                           : const Icon(Icons.play_arrow_rounded, size: 16),

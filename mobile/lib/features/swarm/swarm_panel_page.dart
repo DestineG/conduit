@@ -115,7 +115,7 @@ class _MemberRowCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = _swarmStatusColor(node.status);
+    final color = _swarmStatusColor(context, node.status);
     final label = _swarmStatusLabel(node.status);
     final clickable = node.sessionId.isNotEmpty;
 
@@ -128,12 +128,12 @@ class _MemberRowCard extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: ConduitColors.surface,
+            color: context.palette.surface,
             borderRadius: BorderRadius.circular(11),
             border: Border.all(
               color: node.isCoordinator
-                  ? ConduitColors.accent.withValues(alpha: 0.5)
-                  : ConduitColors.borderStrong,
+                  ? context.palette.accent.withValues(alpha: 0.5)
+                  : context.palette.borderStrong,
             ),
           ),
           child: Row(
@@ -187,7 +187,7 @@ class _MemberRowCard extends StatelessWidget {
                         node.model,
                         style: ConduitTheme.monoStyle.copyWith(
                           fontSize: 11,
-                          color: ConduitColors.cyan,
+                          color: context.palette.cyan,
                         ),
                       ),
                     ],
@@ -197,9 +197,9 @@ class _MemberRowCard extends StatelessWidget {
                         node.taskSummary,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
-                          color: ConduitColors.textSecondary,
+                          color: context.palette.textSecondary,
                           height: 1.35,
                         ),
                       ),
@@ -209,10 +209,10 @@ class _MemberRowCard extends StatelessWidget {
               ),
               if (clickable) ...[
                 const SizedBox(width: 8),
-                const Icon(
+                Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                 ),
               ],
             ],
@@ -255,21 +255,21 @@ int _statusOrder(SubagentStatus status) {
   }
 }
 
-Color _swarmStatusColor(SubagentStatus status) {
+Color _swarmStatusColor(BuildContext context, SubagentStatus status) {
   switch (status) {
     case SubagentStatus.SUBAGENT_STATUS_WORKING:
-      return ConduitColors.emerald;
+      return context.palette.emerald;
     case SubagentStatus.SUBAGENT_STATUS_WAITING_APPROVAL:
-      return ConduitColors.amber;
+      return context.palette.amber;
     case SubagentStatus.SUBAGENT_STATUS_WAITING:
     case SubagentStatus.SUBAGENT_STATUS_IDLE:
-      return ConduitColors.cyan;
+      return context.palette.cyan;
     case SubagentStatus.SUBAGENT_STATUS_ERROR:
-      return ConduitColors.rose;
+      return context.palette.rose;
     case SubagentStatus.SUBAGENT_STATUS_COMPLETED:
-      return ConduitColors.accent;
+      return context.palette.accent;
     default:
-      return ConduitColors.textMuted;
+      return context.palette.textMuted;
   }
 }
 

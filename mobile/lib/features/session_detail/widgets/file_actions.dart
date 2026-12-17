@@ -23,11 +23,10 @@ Future<void> showFileActionBottomSheet({
 
   final action = await showModalBottomSheet<String>(
     context: context,
-    backgroundColor: ConduitColors.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.65),
-    shape: const RoundedRectangleBorder(
+    barrierColor: context.palette.scrim,
+    shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      side: BorderSide(color: ConduitColors.borderStrong),
+      side: BorderSide(color: context.palette.borderStrong),
     ),
     builder: (sheetCtx) => SafeArea(
       top: false,
@@ -43,7 +42,7 @@ Future<void> showFileActionBottomSheet({
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 10),
                 decoration: BoxDecoration(
-                  color: ConduitColors.borderStrong,
+                  color: sheetCtx.palette.borderStrong,
                   borderRadius: BorderRadius.circular(999),
                 ),
               ),
@@ -55,10 +54,10 @@ Future<void> showFileActionBottomSheet({
                 children: [
                   Text(
                     '${link.displayName}${link.lineSuffix}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
-                      color: ConduitColors.textPrimary,
+                      color: sheetCtx.palette.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -68,7 +67,7 @@ Future<void> showFileActionBottomSheet({
                     link.filePath,
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11,
-                      color: ConduitColors.textMuted,
+                      color: sheetCtx.palette.textMuted,
                     ),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
@@ -76,12 +75,12 @@ Future<void> showFileActionBottomSheet({
                 ],
               ),
             ),
-            const Divider(height: 1, color: ConduitColors.border),
+            Divider(height: 1, color: sheetCtx.palette.border),
             ListTile(
               key: const Key('file_action_preview'),
-              leading: const Icon(
+              leading: Icon(
                 Icons.visibility_outlined,
-                color: ConduitColors.cyan,
+                color: sheetCtx.palette.cyan,
               ),
               title: const Text('在线预览'),
               subtitle: const Text(
@@ -92,9 +91,9 @@ Future<void> showFileActionBottomSheet({
             ),
             ListTile(
               key: const Key('file_action_download'),
-              leading: const Icon(
+              leading: Icon(
                 Icons.download_rounded,
-                color: ConduitColors.emerald,
+                color: sheetCtx.palette.emerald,
               ),
               title: const Text('下载 / 保存到手机'),
               subtitle: const Text(
@@ -106,18 +105,18 @@ Future<void> showFileActionBottomSheet({
             if (onQuoteIntoComposer != null)
               ListTile(
                 key: const Key('file_action_quote'),
-                leading: const Icon(
+                leading: Icon(
                   Icons.format_quote_rounded,
-                  color: ConduitColors.accent,
+                  color: sheetCtx.palette.accent,
                 ),
                 title: const Text('引用到输入框'),
                 onTap: () => Navigator.of(sheetCtx).pop('quote'),
               ),
             ListTile(
               key: const Key('file_action_copy'),
-              leading: const Icon(
+              leading: Icon(
                 Icons.copy_rounded,
-                color: ConduitColors.textSecondary,
+                color: sheetCtx.palette.textSecondary,
               ),
               title: const Text('复制路径'),
               onTap: () => Navigator.of(sheetCtx).pop('copy'),
@@ -178,9 +177,9 @@ Future<void> downloadAndShareOrSaveFile({
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      barrierColor: Colors.black.withValues(alpha: 0.65),
-      builder: (_) => AlertDialog(
-        backgroundColor: ConduitColors.surface,
+      barrierColor: context.palette.scrim,
+      builder: (context) => AlertDialog(
+        backgroundColor: context.palette.surface,
         title: const Text('正在流式下载', style: TextStyle(fontSize: 15)),
         content: ValueListenableBuilder<int>(
           valueListenable: receivedNotifier,
@@ -192,7 +191,10 @@ Future<void> downloadAndShareOrSaveFile({
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                LinearProgressIndicator(value: pct, color: ConduitColors.cyan),
+                LinearProgressIndicator(
+                  value: pct,
+                  color: context.palette.cyan,
+                ),
                 const SizedBox(height: 10),
                 Text(
                   totalBytes > 0
@@ -200,7 +202,7 @@ Future<void> downloadAndShareOrSaveFile({
                       : '已下载 ${formatPreviewBytes(received)}',
                   style: ConduitTheme.monoStyle.copyWith(
                     fontSize: 12,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ),
               ],
@@ -260,17 +262,16 @@ Future<void> downloadAndShareOrSaveFile({
 
   final destAction = await showModalBottomSheet<String>(
     context: context,
-    backgroundColor: ConduitColors.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.65),
+    barrierColor: context.palette.scrim,
     builder: (sheetCtx) => SafeArea(
       top: false,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           ListTile(
-            leading: const Icon(
+            leading: Icon(
               Icons.save_alt_rounded,
-              color: ConduitColors.emerald,
+              color: sheetCtx.palette.emerald,
             ),
             title: const Text('保存到手机'),
             subtitle: Text(
@@ -280,10 +281,7 @@ Future<void> downloadAndShareOrSaveFile({
             onTap: () => Navigator.of(sheetCtx).pop('save'),
           ),
           ListTile(
-            leading: const Icon(
-              Icons.share_outlined,
-              color: ConduitColors.cyan,
-            ),
+            leading: Icon(Icons.share_outlined, color: sheetCtx.palette.cyan),
             title: const Text('分享 / 用其他应用打开'),
             onTap: () => Navigator.of(sheetCtx).pop('share'),
           ),

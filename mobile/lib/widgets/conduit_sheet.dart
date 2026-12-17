@@ -10,11 +10,11 @@ class ConduitSheetFrame extends StatelessWidget {
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
     child: Material(
-      color: ConduitColors.surface,
+      color: context.palette.surface,
       child: DecoratedBox(
-        decoration: const BoxDecoration(
+        decoration: BoxDecoration(
           border: Border(
-            top: BorderSide(color: ConduitColors.borderStrong, width: .8),
+            top: BorderSide(color: context.palette.borderStrong, width: .8),
           ),
         ),
         child: SafeArea(
@@ -27,7 +27,7 @@ class ConduitSheetFrame extends StatelessWidget {
                 height: 4,
                 margin: const EdgeInsets.symmetric(vertical: 10),
                 decoration: BoxDecoration(
-                  color: ConduitColors.borderStrong,
+                  color: context.palette.borderStrong,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),

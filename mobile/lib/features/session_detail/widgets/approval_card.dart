@@ -73,14 +73,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
   @override
   Widget build(BuildContext context) {
     final approval = widget.approval;
-    final risk = riskLevelMeta(approval.riskLevel);
+    final risk = riskLevelMeta(approval.riskLevel, context.palette);
 
     return Container(
       key: Key('approval_card_${approval.approvalId}'),
       decoration: BoxDecoration(
         color: Color.alphaBlend(
           risk.color.withValues(alpha: 0.08),
-          ConduitColors.surface,
+          context.palette.surface,
         ),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
@@ -127,15 +127,15 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: ConduitColors.surfaceElevated,
+                    color: context.palette.surfaceElevated,
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: ConduitColors.border),
+                    border: Border.all(color: context.palette.border),
                   ),
                   child: Text(
                     _kindLabel(approval.kind),
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 10.5,
-                      color: ConduitColors.textSecondary,
+                      color: context.palette.textSecondary,
                     ),
                   ),
                 ),
@@ -144,7 +144,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     approval.toolName,
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11.5,
-                      color: ConduitColors.cyan,
+                      color: context.palette.cyan,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -155,19 +155,19 @@ class _ApprovalCardState extends State<ApprovalCard> {
             // Title & summary
             Text(
               approval.title.isNotEmpty ? approval.title : '请求执行操作',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
-                color: ConduitColors.textPrimary,
+                color: context.palette.textPrimary,
               ),
             ),
             if (approval.summary.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(
                 approval.summary,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                   height: 1.4,
                 ),
               ),
@@ -180,16 +180,16 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: ConduitColors.codeBg,
+                  color: context.palette.codeBg,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: ConduitColors.border),
+                  border: Border.all(color: context.palette.border),
                 ),
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: SelectableText(
                     '\$ ${approval.commandLine}',
                     style: ConduitTheme.monoStyle.copyWith(
-                      color: ConduitColors.amber,
+                      color: context.palette.amber,
                     ),
                   ),
                 ),
@@ -199,10 +199,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.description_outlined,
                     size: 14,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
@@ -210,7 +210,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       approval.filePath,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 12,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -235,14 +235,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
                             ? Icons.expand_less_rounded
                             : Icons.expand_more_rounded,
                         size: 16,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                       const SizedBox(width: 4),
                       Text(
                         _showDetailJson ? '收起参数详情' : '查看参数详情',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
-                          color: ConduitColors.textSecondary,
+                          color: context.palette.textSecondary,
                         ),
                       ),
                     ],
@@ -255,9 +255,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   margin: const EdgeInsets.only(top: 4),
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: ConduitColors.codeBg,
+                    color: context.palette.codeBg,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: ConduitColors.border),
+                    border: Border.all(color: context.palette.border),
                   ),
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -265,7 +265,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       approval.detailJson,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 11.5,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ),
@@ -283,20 +283,20 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   vertical: 8,
                 ),
                 decoration: BoxDecoration(
-                  color: ConduitColors.surfaceElevated,
+                  color: context.palette.surfaceElevated,
                   borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: ConduitColors.border),
+                  border: Border.all(color: context.palette.border),
                 ),
-                child: const Text(
+                child: Text(
                   '当前会话不支持移动端交互审批，请在桌面端处理',
                   style: TextStyle(
                     fontSize: 12.5,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ),
               )
             else if (widget.isSubmitting)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(vertical: 6),
                 child: Wrap(
                   children: [
@@ -310,7 +310,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       '正在幂等提交审批决策...',
                       style: TextStyle(
                         fontSize: 13,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ],
@@ -333,8 +333,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       icon: const Icon(Icons.check_rounded, size: 16),
                       label: const Text('允许本次'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: ConduitColors.emerald,
-                        foregroundColor: Colors.black,
+                        backgroundColor: context.palette.emerald,
+                        foregroundColor: context.palette.ctaForeground,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 9,
@@ -353,10 +353,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       icon: const Icon(Icons.done_all_rounded, size: 16),
                       label: const Text('本会话允许'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: ConduitColors.accent.withValues(
+                        backgroundColor: context.palette.accent.withValues(
                           alpha: 0.2,
                         ),
-                        foregroundColor: ConduitColors.accent,
+                        foregroundColor: context.palette.accent,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 9,
@@ -373,9 +373,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       icon: const Icon(Icons.close_rounded, size: 16),
                       label: const Text('拒绝'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: ConduitColors.rose,
+                        foregroundColor: context.palette.rose,
                         side: BorderSide(
-                          color: ConduitColors.rose.withValues(alpha: 0.55),
+                          color: context.palette.rose.withValues(alpha: 0.55),
                         ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -397,10 +397,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
                       ),
                       label: const Text('交由桌面端'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: ConduitColors.textSecondary,
-                        side: const BorderSide(
-                          color: ConduitColors.borderStrong,
-                        ),
+                        foregroundColor: context.palette.textSecondary,
+                        side: BorderSide(color: context.palette.borderStrong),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
                           vertical: 9,

@@ -42,9 +42,10 @@ class MarkdownBlock extends StatelessWidget {
                   onOpenFileLink?.call(target);
                 }
               },
-              styleSheet: ConduitTheme.markdownStyleSheet(),
+              styleSheet: ConduitTheme.markdownStyleSheet(context.palette),
               builders: {
                 'pre': _CopyableCodeBlockBuilder(
+                  p: context.palette,
                   onCopy: (code) => _copyText(context, code),
                 ),
               },
@@ -57,7 +58,7 @@ class MarkdownBlock extends StatelessWidget {
                 key: Key('copy_markdown_${item.itemId}'),
                 onTap: () => _copyText(context, item.text),
                 borderRadius: BorderRadius.circular(6),
-                child: const Padding(
+                child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -65,14 +66,14 @@ class MarkdownBlock extends StatelessWidget {
                       Icon(
                         Icons.copy_rounded,
                         size: 13,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                       SizedBox(width: 4),
                       Text(
                         '复制',
                         style: TextStyle(
                           fontSize: 11,
-                          color: ConduitColors.textMuted,
+                          color: context.palette.textMuted,
                         ),
                       ),
                     ],
@@ -87,7 +88,8 @@ class MarkdownBlock extends StatelessWidget {
 }
 
 class _CopyableCodeBlockBuilder extends MarkdownElementBuilder {
-  _CopyableCodeBlockBuilder({required this.onCopy});
+  _CopyableCodeBlockBuilder({required this.p, required this.onCopy});
+  final ConduitPalette p;
 
   final Future<void> Function(String code) onCopy;
 
@@ -109,19 +111,19 @@ class _CopyableCodeBlockBuilder extends MarkdownElementBuilder {
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
-        color: ConduitColors.codeBg,
+        color: p.codeBg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: p.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: const BoxDecoration(
-              color: ConduitColors.surfaceElevated,
+            decoration: BoxDecoration(
+              color: p.surfaceElevated,
               borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
-              border: Border(bottom: BorderSide(color: ConduitColors.border)),
+              border: Border(bottom: BorderSide(color: p.border)),
             ),
             child: Row(
               children: [
@@ -129,14 +131,14 @@ class _CopyableCodeBlockBuilder extends MarkdownElementBuilder {
                   language.isNotEmpty ? language : 'code',
                   style: ConduitTheme.monoStyle.copyWith(
                     fontSize: 10.5,
-                    color: ConduitColors.textMuted,
+                    color: p.textMuted,
                   ),
                 ),
                 const Spacer(),
                 InkWell(
                   onTap: () => onCopy(rawCode.trimRight()),
                   borderRadius: BorderRadius.circular(5),
-                  child: const Padding(
+                  child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -144,14 +146,14 @@ class _CopyableCodeBlockBuilder extends MarkdownElementBuilder {
                         Icon(
                           Icons.copy_rounded,
                           size: 12,
-                          color: ConduitColors.textSecondary,
+                          color: p.textSecondary,
                         ),
                         SizedBox(width: 4),
                         Text(
                           '复制代码',
                           style: TextStyle(
                             fontSize: 10.5,
-                            color: ConduitColors.textSecondary,
+                            color: p.textSecondary,
                           ),
                         ),
                       ],
@@ -168,7 +170,7 @@ class _CopyableCodeBlockBuilder extends MarkdownElementBuilder {
               rawCode.trimRight(),
               style: ConduitTheme.monoStyle.copyWith(
                 fontSize: 12.2,
-                color: ConduitColors.textPrimary,
+                color: p.textPrimary,
               ),
             ),
           ),
@@ -188,9 +190,9 @@ class CodeBox extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: ConduitColors.codeBg,
+        color: context.palette.codeBg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
@@ -198,7 +200,7 @@ class CodeBox extends StatelessWidget {
           text,
           style: ConduitTheme.monoStyle.copyWith(
             fontSize: 12,
-            color: ConduitColors.textSecondary,
+            color: context.palette.textSecondary,
           ),
         ),
       ),

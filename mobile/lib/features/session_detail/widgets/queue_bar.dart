@@ -45,7 +45,7 @@ class MessageQueueBar extends StatelessWidget {
   final int actionMask;
   final String actionBlockReason;
   final void Function(List<AttachmentRef> attachments, int initialIndex)?
-      onPreviewAttachments;
+  onPreviewAttachments;
 
   @override
   Widget build(BuildContext context) {
@@ -55,15 +55,17 @@ class MessageQueueBar extends StatelessWidget {
         .where((i) => i.state == QueueItemState.QUEUE_ITEM_STATE_NEEDS_CONFIRM)
         .length;
     final accent = needsConfirmCount > 0 || paused
-        ? ConduitColors.amber
-        : ConduitColors.cyan;
+        ? context.palette.amber
+        : context.palette.cyan;
 
-    final canDispatchNow = (actionMask &
+    final canDispatchNow =
+        (actionMask &
             SessionActionFlag.SESSION_ACTION_FLAG_DISPATCH_NOW.value) !=
         0;
     final canSteer =
         (actionMask & SessionActionFlag.SESSION_ACTION_FLAG_STEER.value) != 0;
-    final canInterruptAndSend = (actionMask &
+    final canInterruptAndSend =
+        (actionMask &
             SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT_AND_SEND.value) !=
         0;
     final IconData flushIcon;
@@ -71,19 +73,19 @@ class MessageQueueBar extends StatelessWidget {
     final String flushTooltip;
     if (canDispatchNow) {
       flushIcon = Icons.send_rounded;
-      flushColor = ConduitColors.cyan;
+      flushColor = context.palette.cyan;
       flushTooltip = '立即发送';
     } else if (canSteer) {
       flushIcon = Icons.bolt_rounded;
-      flushColor = ConduitColors.emerald;
+      flushColor = context.palette.emerald;
       flushTooltip = '运行中直接发送';
     } else if (canInterruptAndSend) {
       flushIcon = Icons.flash_on_rounded;
-      flushColor = ConduitColors.amber;
+      flushColor = context.palette.amber;
       flushTooltip = '中断当前并立即发送';
     } else {
       flushIcon = Icons.send_rounded;
-      flushColor = ConduitColors.textMuted.withValues(alpha: 0.45);
+      flushColor = context.palette.textMuted.withValues(alpha: 0.45);
       flushTooltip = actionBlockReason.isNotEmpty
           ? actionBlockReason
           : '当前暂无法立即发送';
@@ -93,7 +95,7 @@ class MessageQueueBar extends StatelessWidget {
       key: const Key('message_queue_bar'),
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: accent.withValues(alpha: 0.45)),
       ),
@@ -121,8 +123,8 @@ class MessageQueueBar extends StatelessWidget {
                       needsConfirmCount > 0
                           ? '队列有 $needsConfirmCount 项待确认 · 共 ${items.length} 条'
                           : (paused
-                              ? '队列已暂停 (${items.length})${pausedReason.isNotEmpty ? " · $pausedReason" : ""}'
-                              : '待发送队列 (${items.length})'),
+                                ? '队列已暂停 (${items.length})${pausedReason.isNotEmpty ? " · $pausedReason" : ""}'
+                                : '待发送队列 (${items.length})'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -149,14 +151,14 @@ class MessageQueueBar extends StatelessWidget {
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
                     size: 18,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                 ],
               ),
             ),
           ),
           if (expanded) ...[
-            const Divider(height: 1, color: ConduitColors.border),
+            Divider(height: 1, color: context.palette.border),
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 220),
               child: ListView.separated(
@@ -166,20 +168,21 @@ class MessageQueueBar extends StatelessWidget {
                 separatorBuilder: (_, _) => const SizedBox(height: 6),
                 itemBuilder: (_, idx) {
                   final item = items[idx];
-                  final needsConfirm = item.state ==
+                  final needsConfirm =
+                      item.state ==
                       QueueItemState.QUEUE_ITEM_STATE_NEEDS_CONFIRM;
-                  final dispatching = item.state ==
-                      QueueItemState.QUEUE_ITEM_STATE_DISPATCHING;
+                  final dispatching =
+                      item.state == QueueItemState.QUEUE_ITEM_STATE_DISPATCHING;
                   return Container(
                     key: Key('queue_item_${item.itemId}'),
                     padding: const EdgeInsets.fromLTRB(9, 7, 6, 7),
                     decoration: BoxDecoration(
-                      color: ConduitColors.canvas,
+                      color: context.palette.canvas,
                       borderRadius: BorderRadius.circular(9),
                       border: Border.all(
                         color: needsConfirm
-                            ? ConduitColors.amber.withValues(alpha: 0.55)
-                            : ConduitColors.border,
+                            ? context.palette.amber.withValues(alpha: 0.55)
+                            : context.palette.border,
                       ),
                     ),
                     child: Column(
@@ -201,9 +204,9 @@ class MessageQueueBar extends StatelessWidget {
                                 item.text.trim().isNotEmpty
                                     ? item.text.trim()
                                     : '(仅附件)',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12.5,
-                                  color: ConduitColors.textPrimary,
+                                  color: context.palette.textPrimary,
                                 ),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -215,9 +218,9 @@ class MessageQueueBar extends StatelessWidget {
                                 onTap: onPreviewAttachments == null
                                     ? null
                                     : () => onPreviewAttachments!(
-                                          item.attachments,
-                                          0,
-                                        ),
+                                        item.attachments,
+                                        0,
+                                      ),
                                 child: Container(
                                   margin: const EdgeInsets.only(left: 4),
                                   padding: const EdgeInsets.symmetric(
@@ -225,15 +228,16 @@ class MessageQueueBar extends StatelessWidget {
                                     vertical: 2,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: ConduitColors.cyan
-                                        .withValues(alpha: 0.14),
+                                    color: context.palette.cyan.withValues(
+                                      alpha: 0.14,
+                                    ),
                                     borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: Text(
                                     '📎 ${item.attachments.length}',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 10.5,
-                                      color: ConduitColors.cyan,
+                                      color: context.palette.cyan,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
@@ -243,10 +247,10 @@ class MessageQueueBar extends StatelessWidget {
                               IconButton(
                                 key: Key('queue_pull_${item.itemId}'),
                                 tooltip: '拉回编辑',
-                                icon: const Icon(
+                                icon: Icon(
                                   Icons.edit_outlined,
                                   size: 16,
-                                  color: ConduitColors.textSecondary,
+                                  color: context.palette.textSecondary,
                                 ),
                                 visualDensity: VisualDensity.compact,
                                 constraints: const BoxConstraints(),
@@ -256,10 +260,10 @@ class MessageQueueBar extends StatelessWidget {
                               if (idx > 0)
                                 IconButton(
                                   tooltip: '上移',
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.arrow_upward_rounded,
                                     size: 15,
-                                    color: ConduitColors.textMuted,
+                                    color: context.palette.textMuted,
                                   ),
                                   visualDensity: VisualDensity.compact,
                                   constraints: const BoxConstraints(),
@@ -269,10 +273,10 @@ class MessageQueueBar extends StatelessWidget {
                               if (idx < items.length - 1)
                                 IconButton(
                                   tooltip: '下移',
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.arrow_downward_rounded,
                                     size: 15,
-                                    color: ConduitColors.textMuted,
+                                    color: context.palette.textMuted,
                                   ),
                                   visualDensity: VisualDensity.compact,
                                   constraints: const BoxConstraints(),
@@ -294,10 +298,10 @@ class MessageQueueBar extends StatelessWidget {
                               ),
                               IconButton(
                                 tooltip: '删除',
-                                icon: const Icon(
+                                icon: Icon(
                                   Icons.close_rounded,
                                   size: 16,
-                                  color: ConduitColors.rose,
+                                  color: context.palette.rose,
                                 ),
                                 visualDensity: VisualDensity.compact,
                                 constraints: const BoxConstraints(),
@@ -307,15 +311,17 @@ class MessageQueueBar extends StatelessWidget {
                             ],
                           ],
                         ),
-                        if (item.flushOnIdle && !needsConfirm && !dispatching) ...[
+                        if (item.flushOnIdle &&
+                            !needsConfirm &&
+                            !dispatching) ...[
                           const SizedBox(height: 4),
                           Row(
                             key: Key('queue_flush_on_idle_${item.itemId}'),
-                            children: const [
+                            children: [
                               Icon(
                                 Icons.hourglass_top_rounded,
                                 size: 12,
-                                color: ConduitColors.amber,
+                                color: context.palette.amber,
                               ),
                               SizedBox(width: 4),
                               Text(
@@ -323,7 +329,7 @@ class MessageQueueBar extends StatelessWidget {
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
-                                  color: ConduitColors.amber,
+                                  color: context.palette.amber,
                                 ),
                               ),
                             ],
@@ -333,21 +339,23 @@ class MessageQueueBar extends StatelessWidget {
                           const SizedBox(height: 6),
                           Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Text(
                                   '网关重启前该指令正在派发，请确认是否重发：',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: ConduitColors.amber,
+                                    color: context.palette.amber,
                                   ),
                                 ),
                               ),
                               TextButton(
-                                key: Key('queue_confirm_discard_${item.itemId}'),
+                                key: Key(
+                                  'queue_confirm_discard_${item.itemId}',
+                                ),
                                 onPressed: () => onConfirmDiscard(item),
                                 style: TextButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
-                                  foregroundColor: ConduitColors.rose,
+                                  foregroundColor: context.palette.rose,
                                 ),
                                 child: const Text(
                                   '丢弃',
@@ -359,8 +367,9 @@ class MessageQueueBar extends StatelessWidget {
                                 onPressed: () => onConfirmResend(item),
                                 style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
-                                  backgroundColor: ConduitColors.amber,
-                                  foregroundColor: Colors.black,
+                                  backgroundColor: context.palette.amber,
+                                  foregroundColor:
+                                      context.palette.ctaForeground,
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
                                   ),

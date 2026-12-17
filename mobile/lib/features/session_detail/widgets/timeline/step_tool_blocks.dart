@@ -56,9 +56,9 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
     final breakdown = _summaryBreakdown();
     return Container(
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated.withValues(alpha: 0.55),
+        color: context.palette.surfaceElevated.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -71,10 +71,10 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               child: Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.settings_outlined,
                     size: 15,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -82,10 +82,10 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
                       _expanded
                           ? '已执行 ${widget.items.length} 个步骤（点击收起）'
                           : '已执行 ${widget.items.length} 个步骤（点击展开）',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -96,7 +96,7 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
                       breakdown,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 10.5,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                     ),
                   ],
@@ -106,7 +106,7 @@ class _StepGroupBlockState extends State<StepGroupBlock> {
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
                     size: 18,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ],
               ),
@@ -154,12 +154,12 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
 
     return Container(
       decoration: BoxDecoration(
-        color: ConduitColors.surface,
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
           color: isStreaming
-              ? ConduitColors.violet.withValues(alpha: 0.5)
-              : ConduitColors.border,
+              ? context.palette.violet.withValues(alpha: 0.5)
+              : context.palette.border,
         ),
       ),
       child: Column(
@@ -175,26 +175,26 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
                   Icon(
                     Icons.psychology_alt_outlined,
                     size: 16,
-                    color: ConduitColors.violet,
+                    color: context.palette.violet,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       isStreaming ? '正在思考...' : '思考过程 (Thinking)',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.violet,
+                        color: context.palette.violet,
                       ),
                     ),
                   ),
                   if (isStreaming)
-                    const SizedBox(
+                    SizedBox(
                       width: 12,
                       height: 12,
                       child: CircularProgressIndicator(
                         strokeWidth: 1.8,
-                        color: ConduitColors.violet,
+                        color: context.palette.violet,
                       ),
                     ),
                   const SizedBox(width: 6),
@@ -203,7 +203,7 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
                     size: 18,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ],
               ),
@@ -217,7 +217,7 @@ class _ThinkingBlockState extends State<ThinkingBlock> {
                 widget.item.text.isEmpty ? '（暂无内容）' : widget.item.text,
                 style: ConduitTheme.monoStyle.copyWith(
                   fontSize: 12,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                 ),
               ),
             ),
@@ -259,17 +259,17 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
     final tc = widget.item.toolCall;
     final status = widget.item.status;
     final statusColor = switch (status) {
-      ItemStatus.ITEM_STATUS_IN_PROGRESS => ConduitColors.cyan,
-      ItemStatus.ITEM_STATUS_COMPLETED => ConduitColors.emerald,
-      ItemStatus.ITEM_STATUS_FAILED => ConduitColors.rose,
-      _ => ConduitColors.textSecondary,
+      ItemStatus.ITEM_STATUS_IN_PROGRESS => context.palette.cyan,
+      ItemStatus.ITEM_STATUS_COMPLETED => context.palette.emerald,
+      ItemStatus.ITEM_STATUS_FAILED => context.palette.rose,
+      _ => context.palette.textSecondary,
     };
 
     return Container(
       decoration: BoxDecoration(
-        color: ConduitColors.surface,
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -292,7 +292,7 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
                       tc.toolName.isNotEmpty ? tc.toolName : 'ToolCall',
                       style: ConduitTheme.monoStyle.copyWith(
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.textPrimary,
+                        color: context.palette.textPrimary,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -304,7 +304,7 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
                         '${tc.durationMs}ms',
                         style: ConduitTheme.monoStyle.copyWith(
                           fontSize: 11,
-                          color: ConduitColors.textMuted,
+                          color: context.palette.textMuted,
                         ),
                       ),
                     ),
@@ -313,7 +313,7 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
                     size: 18,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ],
               ),
@@ -326,12 +326,12 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (tc.argsJson.isNotEmpty) ...[
-                    const Text(
+                    Text(
                       'ARGS',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -339,12 +339,12 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
                   ],
                   if ((_loadedFullResult ?? tc.resultPreview).isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'RESULT',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -354,8 +354,8 @@ class _ToolCallBlockState extends State<ToolCallBlock> {
                     const SizedBox(height: 8),
                     Text(
                       tc.errorMessage,
-                      style: const TextStyle(
-                        color: ConduitColors.rose,
+                      style: TextStyle(
+                        color: context.palette.rose,
                         fontSize: 12.5,
                       ),
                     ),
@@ -403,26 +403,26 @@ class _TerminalBlockState extends State<TerminalBlock> {
 
     return Container(
       decoration: BoxDecoration(
-        color: ConduitColors.codeBg,
+        color: context.palette.codeBg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: const BoxDecoration(
-              color: ConduitColors.surfaceElevated,
+            decoration: BoxDecoration(
+              color: context.palette.surfaceElevated,
               borderRadius: BorderRadius.vertical(top: Radius.circular(9)),
-              border: Border(bottom: BorderSide(color: ConduitColors.border)),
+              border: Border(bottom: BorderSide(color: context.palette.border)),
             ),
             child: Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.terminal_rounded,
                   size: 15,
-                  color: ConduitColors.emerald,
+                  color: context.palette.emerald,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -446,8 +446,8 @@ class _TerminalBlockState extends State<TerminalBlock> {
                     decoration: BoxDecoration(
                       color:
                           (term.exitCode == 0
-                                  ? ConduitColors.emerald
-                                  : ConduitColors.rose)
+                                  ? context.palette.emerald
+                                  : context.palette.rose)
                               .withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(5),
                     ),
@@ -456,8 +456,8 @@ class _TerminalBlockState extends State<TerminalBlock> {
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 10.5,
                         color: term.exitCode == 0
-                            ? ConduitColors.emerald
-                            : ConduitColors.rose,
+                            ? context.palette.emerald
+                            : context.palette.rose,
                       ),
                     ),
                   ),
@@ -472,7 +472,7 @@ class _TerminalBlockState extends State<TerminalBlock> {
                 output,
                 style: ConduitTheme.monoStyle.copyWith(
                   fontSize: 12,
-                  color: ConduitColors.textPrimary,
+                  color: context.palette.textPrimary,
                 ),
               ),
             ),

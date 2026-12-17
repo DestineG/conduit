@@ -1,7 +1,6 @@
-import 'widgets/conduit_snackbar.dart';
-
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'core/conduit_scope.dart';
@@ -10,6 +9,7 @@ import 'features/session_detail/session_detail_page.dart';
 import 'features/sessions/sessions_page.dart';
 import 'features/settings/settings_page.dart';
 import 'theme/conduit_theme.dart';
+import 'widgets/conduit_snackbar.dart';
 
 /// Root Conduit Mobile v3 application widget.
 /// Isolates `NavigationBar` badge updates inside a narrow `ListenableBuilder`
@@ -24,6 +24,8 @@ class ConduitApp extends StatefulWidget {
 }
 
 class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
+  final _lightTheme = ConduitTheme.light();
+  final _darkTheme = ConduitTheme.dark();
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final ConduitAppScope _scope;
   late final bool _ownsScope;
@@ -41,6 +43,10 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
     _scope.link.addListener(_onSessionDeepLink);
     _onSessionDeepLink();
     if (_ownsScope) {
+      // Hold the first frame only for the saved theme, independent of network startup.
+      final binding = WidgetsBinding.instance;
+      binding.deferFirstFrame();
+      unawaited(_scope.prefs.themeReady.whenComplete(binding.allowFirstFrame));
       unawaited(_scope.initialize());
     }
   }
@@ -129,90 +135,104 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      title: 'Conduit',
-      debugShowCheckedModeBanner: false,
-      theme: ConduitTheme.dark(),
-      home: Scaffold(
-        body: IndexedStack(
-          index: _tabIndex,
-          children: [
-            SessionsPage(
-              scope: _scope,
-              onOpenPairing: () => setState(() => _tabIndex = 1),
+    final home = Scaffold(
+      body: IndexedStack(
+        index: _tabIndex,
+        children: [
+          SessionsPage(
+            scope: _scope,
+            onOpenPairing: () => setState(() => _tabIndex = 1),
+          ),
+          PairingPage(
+            scope: _scope,
+            onPairedSuccess: () => setState(() => _tabIndex = 0),
+          ),
+          SettingsPage(
+            scope: _scope,
+            onOpenPairing: () => setState(() => _tabIndex = 1),
+          ),
+        ],
+      ),
+      bottomNavigationBar: ListenableBuilder(
+        listenable: Listenable.merge([_scope.directory, _scope.link]),
+        builder: (context, _) {
+          final pendingActions =
+              _scope.directory.totalPendingApprovals +
+              _scope.directory.totalPendingInputs;
+          final statusMeta = connectionStatusMeta(
+            _scope.link.status,
+            context.palette,
+          );
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: context.palette.border)),
             ),
-            PairingPage(
-              scope: _scope,
-              onPairedSuccess: () => setState(() => _tabIndex = 0),
-            ),
-            SettingsPage(
-              scope: _scope,
-              onOpenPairing: () => setState(() => _tabIndex = 1),
-            ),
-          ],
-        ),
-        bottomNavigationBar: ListenableBuilder(
-          listenable: Listenable.merge([_scope.directory, _scope.link]),
-          builder: (_, _) {
-            final pendingActions =
-                _scope.directory.totalPendingApprovals +
-                _scope.directory.totalPendingInputs;
-            final statusMeta = connectionStatusMeta(_scope.link.status);
-            return DecoratedBox(
-              decoration: const BoxDecoration(
-                border: Border(top: BorderSide(color: ConduitColors.border)),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: NavigationBar(
+                height: 62,
+                elevation: 0,
+                selectedIndex: _tabIndex,
+                onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+                destinations: [
+                  NavigationDestination(
+                    icon: Badge(
+                      isLabelVisible: pendingActions > 0,
+                      backgroundColor: context.palette.amber,
+                      textColor: context.palette.ctaForeground,
+                      label: Text('$pendingActions'),
+                      child: const Icon(Icons.layers_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      isLabelVisible: pendingActions > 0,
+                      backgroundColor: context.palette.amber,
+                      textColor: context.palette.ctaForeground,
+                      label: Text('$pendingActions'),
+                      child: const Icon(Icons.layers_rounded),
+                    ),
+                    label: '会话',
+                  ),
+                  NavigationDestination(
+                    icon: Badge(
+                      smallSize: 8,
+                      backgroundColor: statusMeta.color,
+                      child: const Icon(Icons.dns_outlined),
+                    ),
+                    selectedIcon: Badge(
+                      smallSize: 8,
+                      backgroundColor: statusMeta.color,
+                      child: const Icon(Icons.dns_rounded),
+                    ),
+                    label: '连接',
+                  ),
+                  const NavigationDestination(
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings_rounded),
+                    label: '设置',
+                  ),
+                ],
               ),
-              child: Padding(
-                padding: const EdgeInsets.only(top: 1),
-                child: NavigationBar(
-                  height: 62,
-                  elevation: 0,
-                  selectedIndex: _tabIndex,
-                  onDestinationSelected: (idx) =>
-                      setState(() => _tabIndex = idx),
-                  destinations: [
-                    NavigationDestination(
-                      icon: Badge(
-                        isLabelVisible: pendingActions > 0,
-                        backgroundColor: ConduitColors.amber,
-                        textColor: Colors.black,
-                        label: Text('$pendingActions'),
-                        child: const Icon(Icons.layers_outlined),
-                      ),
-                      selectedIcon: Badge(
-                        isLabelVisible: pendingActions > 0,
-                        backgroundColor: ConduitColors.amber,
-                        textColor: Colors.black,
-                        label: Text('$pendingActions'),
-                        child: const Icon(Icons.layers_rounded),
-                      ),
-                      label: '会话',
-                    ),
-                    NavigationDestination(
-                      icon: Badge(
-                        smallSize: 8,
-                        backgroundColor: statusMeta.color,
-                        child: const Icon(Icons.dns_outlined),
-                      ),
-                      selectedIcon: Badge(
-                        smallSize: 8,
-                        backgroundColor: statusMeta.color,
-                        child: const Icon(Icons.dns_rounded),
-                      ),
-                      label: '连接',
-                    ),
-                    const NavigationDestination(
-                      icon: Icon(Icons.settings_outlined),
-                      selectedIcon: Icon(Icons.settings_rounded),
-                      label: '设置',
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
+            ),
+          );
+        },
+      ),
+    );
+    return ListenableBuilder(
+      listenable: _scope.prefs,
+      child: home,
+      builder: (context, child) => MaterialApp(
+        navigatorKey: _navigatorKey,
+        title: 'Conduit',
+        debugShowCheckedModeBanner: false,
+        theme: _lightTheme,
+        darkTheme: _darkTheme,
+        themeMode: _scope.prefs.themeMode,
+        themeAnimationDuration: Duration.zero,
+        builder: (context, navigator) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: ConduitTheme.overlay(context.palette),
+          child: navigator!,
         ),
+        home: child,
       ),
     );
   }

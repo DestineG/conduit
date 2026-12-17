@@ -131,7 +131,7 @@ class SlashOverlay extends StatelessWidget {
                 child: loading && empty
                     ? SlashCommandLoadingBar(onDismiss: controller.dismiss)
                     : Material(
-                        color: ConduitColors.surfaceElevated,
+                        color: context.palette.surfaceElevated,
                         child: Row(
                           children: [
                             const SizedBox(width: 16),
@@ -172,27 +172,27 @@ class SlashCommandLoadingBar extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ConduitColors.borderStrong),
+        border: Border.all(color: context.palette.borderStrong),
       ),
       child: Row(
         children: [
-          const SizedBox(
+          SizedBox(
             width: 13,
             height: 13,
             child: CircularProgressIndicator(
               strokeWidth: 1.8,
-              color: ConduitColors.cyan,
+              color: context.palette.cyan,
             ),
           ),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
               '加载命令中...',
               style: TextStyle(
                 fontSize: 12,
-                color: ConduitColors.textSecondary,
+                color: context.palette.textSecondary,
               ),
             ),
           ),
@@ -203,10 +203,7 @@ class SlashCommandLoadingBar extends StatelessWidget {
             constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
             iconSize: 16,
             onPressed: onDismiss,
-            icon: const Icon(
-              Icons.close_rounded,
-              color: ConduitColors.textMuted,
-            ),
+            icon: Icon(Icons.close_rounded, color: context.palette.textMuted),
           ),
         ],
       ),
@@ -252,12 +249,12 @@ class SlashCommandDropdown extends StatelessWidget {
       constraints: const BoxConstraints(maxHeight: 230),
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ConduitColors.borderStrong),
-        boxShadow: const [
+        border: Border.all(color: context.palette.borderStrong),
+        boxShadow: [
           BoxShadow(
-            color: Colors.black45,
+            color: context.palette.scrim,
             blurRadius: 10,
             offset: Offset(0, -3),
           ),
@@ -271,12 +268,12 @@ class SlashCommandDropdown extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(12, 5, 6, 4),
               child: Row(
                 children: [
-                  const Text(
+                  Text(
                     '斜杠命令',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: ConduitColors.textSecondary,
+                      color: context.palette.textSecondary,
                     ),
                   ),
                   const Spacer(),
@@ -290,32 +287,32 @@ class SlashCommandDropdown extends StatelessWidget {
                     ),
                     iconSize: 16,
                     onPressed: onDismiss,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.close_rounded,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                   ),
                 ],
               ),
             ),
-          const Divider(height: 1, color: ConduitColors.border),
+          Divider(height: 1, color: context.palette.border),
           Flexible(
             child: ListView.separated(
               shrinkWrap: true,
               padding: const EdgeInsets.symmetric(vertical: 4),
               itemCount: commands.length,
               separatorBuilder: (_, _) =>
-                  const Divider(height: 1, color: ConduitColors.border),
+                  Divider(height: 1, color: context.palette.border),
               itemBuilder: (_, idx) {
                 final cmd = commands[idx];
                 final isFirst = idx == 0;
-                const srcColor = ConduitColors.accent;
+                final srcColor = context.palette.accent;
                 return InkWell(
                   key: Key('slash_cmd_${cmd.name}'),
                   onTap: () => onSelect(cmd),
                   child: Container(
                     color: isFirst
-                        ? ConduitColors.cyan.withValues(alpha: 0.08)
+                        ? context.palette.cyan.withValues(alpha: 0.08)
                         : null,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -337,7 +334,7 @@ class SlashCommandDropdown extends StatelessWidget {
                                       style: ConduitTheme.monoStyle.copyWith(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
-                                        color: ConduitColors.cyan,
+                                        color: context.palette.cyan,
                                       ),
                                     ),
                                   ),
@@ -348,7 +345,7 @@ class SlashCommandDropdown extends StatelessWidget {
                                         cmd.usageHint,
                                         style: ConduitTheme.monoStyle.copyWith(
                                           fontSize: 11,
-                                          color: ConduitColors.textMuted,
+                                          color: context.palette.textMuted,
                                         ),
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -360,9 +357,9 @@ class SlashCommandDropdown extends StatelessWidget {
                                 const SizedBox(height: 2),
                                 Text(
                                   cmd.description,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 11.5,
-                                    color: ConduitColors.textSecondary,
+                                    color: context.palette.textSecondary,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -378,7 +375,7 @@ class SlashCommandDropdown extends StatelessWidget {
                             key: const Key('slash_first_enter_hint'),
                             style: ConduitTheme.monoStyle.copyWith(
                               fontSize: 11.5,
-                              color: ConduitColors.textMuted,
+                              color: context.palette.textMuted,
                             ),
                           ),
                         ],

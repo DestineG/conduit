@@ -65,7 +65,7 @@ class _PendingInputPanelState extends State<PendingInputPanel> {
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: available * .45),
       child: Material(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         child: SingleChildScrollView(
           controller: _scroll,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -74,9 +74,9 @@ class _PendingInputPanelState extends State<PendingInputPanel> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (inputs.isEmpty)
-                const Text(
+                Text(
                   '检测到等待选择，请查看电脑端（或升级桌面网关）',
-                  style: TextStyle(color: ConduitColors.amber),
+                  style: TextStyle(color: context.palette.amber),
                 )
               else ...[
                 InkWell(
@@ -89,8 +89,8 @@ class _PendingInputPanelState extends State<PendingInputPanel> {
                         Expanded(
                           child: Text(
                             '等待选择 · ${inputs.length}',
-                            style: const TextStyle(
-                              color: ConduitColors.amber,
+                            style: TextStyle(
+                              color: context.palette.amber,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -186,18 +186,18 @@ class _RequestCardState extends State<_RequestCard> {
           Container(
             margin: const EdgeInsets.symmetric(vertical: 6),
             padding: const EdgeInsets.all(8),
-            color: ConduitColors.amber.withValues(alpha: .12),
+            color: context.palette.amber.withValues(alpha: .12),
             child: Text(
               input.desktopHint.trim().isEmpty
                   ? '请在电脑端完成选择，确认后这里会自动同步'
                   : input.desktopHint,
-              style: const TextStyle(color: ConduitColors.amber),
+              style: TextStyle(color: context.palette.amber),
             ),
           ),
         if (input.incomplete)
-          const Text(
+          Text(
             '部分选项内容被截断，请在桌面端查看完整内容',
-            style: TextStyle(color: ConduitColors.amber),
+            style: TextStyle(color: context.palette.amber),
           ),
         for (final (index, q) in input.questions.indexed) ...[
           const SizedBox(height: 8),
@@ -207,14 +207,14 @@ class _RequestCardState extends State<_RequestCard> {
             children: [
               DecoratedBox(
                 decoration: BoxDecoration(
-                  color: ConduitColors.cyan.withValues(alpha: .12),
+                  color: context.palette.cyan.withValues(alpha: .12),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: Text(
                     q.multiSelect ? '多选' : '单选',
-                    style: const TextStyle(color: ConduitColors.cyan),
+                    style: TextStyle(color: context.palette.cyan),
                   ),
                 ),
               ),
@@ -227,15 +227,15 @@ class _RequestCardState extends State<_RequestCard> {
               '${i + 1}. ${option.label}',
               style: TextStyle(
                 color: option.label.contains('(Recommended)')
-                    ? ConduitColors.cyan
-                    : ConduitColors.textPrimary,
+                    ? context.palette.cyan
+                    : context.palette.textPrimary,
                 fontWeight: FontWeight.w600,
               ),
             ),
             if (option.description.isNotEmpty)
               Text(
                 option.description,
-                style: const TextStyle(color: ConduitColors.textSecondary),
+                style: TextStyle(color: context.palette.textSecondary),
               ),
           ],
         ],

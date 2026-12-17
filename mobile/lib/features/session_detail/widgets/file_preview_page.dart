@@ -99,6 +99,7 @@ class ParsedTimelineLink {
 }
 
 ({IconData icon, Color color, String headline}) _classifyPreviewError(
+  BuildContext context,
   Object? error,
 ) {
   if (error is ConduitRpcException) {
@@ -107,26 +108,26 @@ class ParsedTimelineLink {
       case ErrorCode.ERROR_CODE_UNAUTHORIZED:
         return (
           icon: Icons.lock_outline_rounded,
-          color: ConduitColors.rose,
+          color: context.palette.rose,
           headline: '无权限访问该文件',
         );
       case ErrorCode.ERROR_CODE_NOT_FOUND:
         return (
           icon: Icons.find_in_page_outlined,
-          color: ConduitColors.amber,
+          color: context.palette.amber,
           headline: '文件不存在或已被移除',
         );
       default:
         return (
           icon: Icons.error_outline_rounded,
-          color: ConduitColors.textSecondary,
+          color: context.palette.textSecondary,
           headline: '无法加载文件预览',
         );
     }
   }
   return (
     icon: Icons.error_outline_rounded,
-    color: ConduitColors.textSecondary,
+    color: context.palette.textSecondary,
     headline: '无法加载文件预览',
   );
 }
@@ -216,10 +217,12 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
 
     return Scaffold(
       backgroundColor: (meta?.isImage == true)
-          ? Colors.black
-          : ConduitColors.canvas,
+          ? context.palette.canvas
+          : context.palette.canvas,
       appBar: AppBar(
-        backgroundColor: (meta?.isImage == true) ? Colors.black : null,
+        backgroundColor: (meta?.isImage == true)
+            ? context.palette.canvas
+            : null,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -231,9 +234,9 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
             if (meta != null)
               Text(
                 '${formatPreviewBytes(meta.sizeBytes.toInt())} · ${meta.mimeType}',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
-                  color: ConduitColors.textMuted,
+                  color: context.palette.textMuted,
                 ),
               ),
           ],
@@ -282,12 +285,12 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
 
   Widget _buildBody(PrepareFileAccessResponse? meta) {
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: ConduitColors.cyan),
+      return Center(
+        child: CircularProgressIndicator(color: context.palette.cyan),
       );
     }
     if (_error != null) {
-      final errInfo = _classifyPreviewError(_errorObj);
+      final errInfo = _classifyPreviewError(context, _errorObj);
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -304,19 +307,19 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
               Text(
                 errInfo.headline,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: ConduitColors.textPrimary,
+                  color: context.palette.textPrimary,
                 ),
               ),
               const SizedBox(height: 6),
               Text(
                 _error!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
-                  color: ConduitColors.textMuted,
+                  color: context.palette.textMuted,
                 ),
               ),
               const SizedBox(height: 14),
@@ -348,7 +351,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
             child: MarkdownBody(
               data: meta.previewText,
               selectable: false,
-              styleSheet: ConduitTheme.markdownStyleSheet(),
+              styleSheet: ConduitTheme.markdownStyleSheet(context.palette),
             ),
           ),
         );
@@ -369,7 +372,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
                 lineNo <= (hiEnd ?? hiStart);
             return Container(
               color: highlighted
-                  ? ConduitColors.cyan.withValues(alpha: 0.14)
+                  ? context.palette.cyan.withValues(alpha: 0.14)
                   : Colors.transparent,
               padding: const EdgeInsets.symmetric(vertical: 1.5),
               child: Row(
@@ -383,8 +386,8 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 11.5,
                         color: highlighted
-                            ? ConduitColors.cyan
-                            : ConduitColors.textMuted,
+                            ? context.palette.cyan
+                            : context.palette.textMuted,
                       ),
                     ),
                   ),
@@ -394,7 +397,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
                       lines[idx],
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 12,
-                        color: ConduitColors.textPrimary,
+                        color: context.palette.textPrimary,
                         height: 1.45,
                       ),
                     ),
@@ -413,10 +416,10 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(
+            Icon(
               Icons.insert_drive_file_outlined,
               size: 44,
-              color: ConduitColors.cyan,
+              color: context.palette.cyan,
             ),
             const SizedBox(height: 12),
             Text(
@@ -427,9 +430,9 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
             Text(
               '${formatPreviewBytes(meta.sizeBytes.toInt())} · ${meta.mimeType}\n${meta.isText ? '文件超过 512 KiB 预览上限，请下载后查看' : '二进制文件暂不支持在线预览'}',
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
-                color: ConduitColors.textSecondary,
+                color: context.palette.textSecondary,
                 height: 1.45,
               ),
             ),

@@ -44,7 +44,7 @@ class MinimalPairedHostCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final meta = connectionStatusMeta(status);
+    final meta = connectionStatusMeta(status, context.palette);
     final isConnected = isActive && status == ConnectionStatus.connected;
     final addr = _displayHostAddress();
     final fp = formatShortFingerprint(host.hostId);
@@ -58,12 +58,12 @@ class MinimalPairedHostCard extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: ConduitColors.surface,
+            color: context.palette.surface,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: isConnected
-                  ? ConduitColors.emerald.withValues(alpha: 0.45)
-                  : ConduitColors.borderStrong,
+                  ? context.palette.emerald.withValues(alpha: 0.45)
+                  : context.palette.borderStrong,
             ),
           ),
           child: Row(
@@ -94,7 +94,7 @@ class MinimalPairedHostCard extends StatelessWidget {
                       addr.isNotEmpty ? '$addr · $fp' : fp,
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 11.5,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -106,9 +106,9 @@ class MinimalPairedHostCard extends StatelessWidget {
                 OutlinedButton(
                   onPressed: onDisconnect,
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: ConduitColors.emerald,
+                    foregroundColor: context.palette.emerald,
                     side: BorderSide(
-                      color: ConduitColors.emerald.withValues(alpha: 0.5),
+                      color: context.palette.emerald.withValues(alpha: 0.5),
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     visualDensity: VisualDensity.compact,
@@ -194,10 +194,10 @@ class _PinPairDialogState extends State<PinPairDialog> {
         : '';
 
     return AlertDialog(
-      backgroundColor: ConduitColors.surface,
+      backgroundColor: context.palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: ConduitColors.borderStrong),
+        side: BorderSide(color: context.palette.borderStrong),
       ),
       title: Text(
         host.displayName,
@@ -211,7 +211,7 @@ class _PinPairDialogState extends State<PinPairDialog> {
             shortFp.isNotEmpty ? '${host.lanIp} · 指纹 $shortFp' : host.lanIp,
             style: ConduitTheme.monoStyle.copyWith(
               fontSize: 12,
-              color: ConduitColors.textSecondary,
+              color: context.palette.textSecondary,
             ),
           ),
           const SizedBox(height: 12),
@@ -238,7 +238,7 @@ class _PinPairDialogState extends State<PinPairDialog> {
             const SizedBox(height: 8),
             Text(
               _error!,
-              style: const TextStyle(fontSize: 12, color: ConduitColors.rose),
+              style: TextStyle(fontSize: 12, color: context.palette.rose),
             ),
           ],
         ],
@@ -252,12 +252,12 @@ class _PinPairDialogState extends State<PinPairDialog> {
           key: const Key('pin_submit_button'),
           onPressed: _submitting ? null : _submit,
           child: _submitting
-              ? const SizedBox(
+              ? SizedBox(
                   width: 15,
                   height: 15,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
-                    color: Colors.white,
+                    color: context.palette.ctaForeground,
                   ),
                 )
               : const Text('连接'),
@@ -294,10 +294,10 @@ class _EditHostAddressDialogState extends State<EditHostAddressDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: ConduitColors.surface,
+      backgroundColor: context.palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: ConduitColors.borderStrong),
+        side: BorderSide(color: context.palette.borderStrong),
       ),
       title: const Text(
         '修改电脑地址',

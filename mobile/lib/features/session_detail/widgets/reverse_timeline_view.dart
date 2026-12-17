@@ -135,20 +135,20 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         !showActivityBar;
 
     if (isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               Icons.terminal_rounded,
               size: 36,
-              color: ConduitColors.textMuted,
+              color: context.palette.textMuted,
             ),
             SizedBox(height: 10),
             Text(
               '等待会话事件流...',
               style: TextStyle(
-                color: ConduitColors.textSecondary,
+                color: context.palette.textSecondary,
                 fontSize: 14,
               ),
             ),
@@ -185,10 +185,10 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                 onTap: hasSwarmEntry ? widget.onOpenSwarm : null,
                 actionHint: hasSwarmEntry ? '查看协作 ›' : null,
                 accentColor: row.phase.showStopping
-                    ? ConduitColors.amber
+                    ? context.palette.amber
                     : (row.activeChildren > 0
-                          ? ConduitColors.cyan
-                          : ConduitColors.emerald),
+                          ? context.palette.cyan
+                          : context.palette.emerald),
                 isSubagentOnly:
                     row.activeChildren > 0 && row.phaseLabel.contains('子代理'),
               ),
@@ -310,10 +310,10 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
               icon: const Icon(Icons.arrow_downward_rounded, size: 16),
               label: const Text('回到底部', style: TextStyle(fontSize: 12.5)),
               style: FilledButton.styleFrom(
-                backgroundColor: ConduitColors.surfaceElevated,
-                foregroundColor: ConduitColors.cyan,
+                backgroundColor: context.palette.surfaceElevated,
+                foregroundColor: context.palette.cyan,
                 side: BorderSide(
-                  color: ConduitColors.cyan.withValues(alpha: 0.6),
+                  color: context.palette.cyan.withValues(alpha: 0.6),
                 ),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
@@ -364,7 +364,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
   Widget _buildHistoryHeader(SessionMirror m) {
     if (!m.supportsHistoryPagination) return const SizedBox(height: 8);
     if (m.isLoadingOlder) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 14),
         child: Center(
           child: SizedBox(
@@ -372,7 +372,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
             height: 18,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: ConduitColors.cyan,
+              color: context.palette.cyan,
             ),
           ),
         ),
@@ -399,21 +399,21 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         child: Center(
           child: TextButton(
             onPressed: widget.onFetchOlderHistory,
-            child: const Text(
+            child: Text(
               '向上滚动或点击加载更早历史',
-              style: TextStyle(fontSize: 12, color: ConduitColors.textMuted),
+              style: TextStyle(fontSize: 12, color: context.palette.textMuted),
             ),
           ),
         ),
       );
     }
     if (m.olderItems.isNotEmpty) {
-      return const Padding(
+      return Padding(
         padding: EdgeInsets.symmetric(vertical: 12),
         child: Center(
           child: Text(
             '已到达会话起点',
-            style: TextStyle(fontSize: 11.5, color: ConduitColors.textMuted),
+            style: TextStyle(fontSize: 11.5, color: context.palette.textMuted),
           ),
         ),
       );

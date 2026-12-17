@@ -182,7 +182,7 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
             SafeArea(
               top: false,
               child: Container(
-                color: ConduitColors.canvas,
+                color: context.palette.canvas,
                 padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -363,10 +363,10 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
                     Container(
                       key: const Key('unified_composer_card'),
                       decoration: BoxDecoration(
-                        color: ConduitColors.surfaceElevated,
+                        color: context.palette.surfaceElevated,
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(
-                          color: ConduitColors.border,
+                          color: context.palette.border,
                           width: 1,
                         ),
                       ),
@@ -422,9 +422,9 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
                               maxLines: 6,
                               minLines: 1,
                               textInputAction: TextInputAction.newline,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14.5,
-                                color: ConduitColors.textPrimary,
+                                color: context.palette.textPrimary,
                                 height: 1.4,
                               ),
                               decoration: InputDecoration(
@@ -441,15 +441,15 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
                                                       : '输入指令，或输入 / 查看命令...'))),
                                 hintStyle: TextStyle(
                                   color: hasPendingInput
-                                      ? ConduitColors.cyan
+                                      ? context.palette.cyan
                                       : (isUnknown
-                                            ? ConduitColors.amber.withValues(
+                                            ? context.palette.amber.withValues(
                                                 alpha: 0.75,
                                               )
                                             : (willDirectSteer
-                                                  ? ConduitColors.emerald
+                                                  ? context.palette.emerald
                                                         .withValues(alpha: 0.8)
-                                                  : ConduitColors.textMuted)),
+                                                  : context.palette.textMuted)),
                                   fontSize: 14,
                                 ),
                                 filled: false,
@@ -511,23 +511,23 @@ class _QuotaRecoveryBanner extends StatelessWidget {
       key: const Key('quota_recovery_banner'),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: ConduitColors.amber.withValues(alpha: 0.14),
+        color: context.palette.amber.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.amber.withValues(alpha: 0.5)),
+        border: Border.all(color: context.palette.amber.withValues(alpha: 0.5)),
       ),
       child: Row(
         children: [
-          const Icon(Icons.bolt_rounded, size: 16, color: ConduitColors.amber),
+          Icon(Icons.bolt_rounded, size: 16, color: context.palette.amber),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
               suggestion.summary.isNotEmpty
                   ? suggestion.summary
                   : '当前账号额度受限 · 一键切至 ${suggestion.targetAccountLabel} 继续',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: ConduitColors.amber,
+                color: context.palette.amber,
               ),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -538,18 +538,18 @@ class _QuotaRecoveryBanner extends StatelessWidget {
             key: const Key('quota_recovery_switch_button'),
             onPressed: loading ? null : onTap,
             style: FilledButton.styleFrom(
-              backgroundColor: ConduitColors.amber,
-              foregroundColor: Colors.black,
+              backgroundColor: context.palette.amber,
+              foregroundColor: context.palette.ctaForeground,
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
             child: loading
-                ? const SizedBox(
+                ? SizedBox(
                     width: 13,
                     height: 13,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: Colors.black,
+                      color: context.palette.ctaForeground,
                     ),
                   )
                 : const Text(

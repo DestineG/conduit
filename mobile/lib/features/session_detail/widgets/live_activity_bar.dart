@@ -17,7 +17,7 @@ class LiveActivityBar extends StatefulWidget {
     this.nowMsProvider,
     this.onTap,
     this.actionHint,
-    this.accentColor = ConduitColors.emerald,
+    this.accentColor,
     this.isSubagentOnly = false,
   });
 
@@ -27,7 +27,7 @@ class LiveActivityBar extends StatefulWidget {
   final int Function()? nowMsProvider;
   final VoidCallback? onTap;
   final String? actionHint;
-  final Color accentColor;
+  final Color? accentColor;
   final bool isSubagentOnly;
 
   static String formatElapsed(int secs) {
@@ -118,13 +118,13 @@ class _LiveActivityBarState extends State<LiveActivityBar>
                 ? Icon(
                     Icons.contrast_rounded,
                     size: 13,
-                    color: widget.accentColor,
+                    color: widget.accentColor ?? context.palette.emerald,
                   )
                 : Container(
                     width: 7,
                     height: 7,
                     decoration: BoxDecoration(
-                      color: widget.accentColor,
+                      color: widget.accentColor ?? context.palette.emerald,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -133,10 +133,10 @@ class _LiveActivityBarState extends State<LiveActivityBar>
           Expanded(
             child: Text(
               displayText,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
-                color: ConduitColors.textSecondary,
+                color: context.palette.textSecondary,
               ),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -146,10 +146,10 @@ class _LiveActivityBarState extends State<LiveActivityBar>
             const SizedBox(width: 8),
             Text(
               widget.actionHint!,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                color: ConduitColors.cyan,
+                color: context.palette.cyan,
               ),
             ),
           ],
@@ -158,7 +158,7 @@ class _LiveActivityBarState extends State<LiveActivityBar>
             LiveActivityBar.formatElapsed(_elapsedSeconds),
             style: ConduitTheme.tabularMonoStyle.copyWith(
               fontSize: 11,
-              color: widget.accentColor,
+              color: widget.accentColor ?? context.palette.emerald,
             ),
           ),
         ],

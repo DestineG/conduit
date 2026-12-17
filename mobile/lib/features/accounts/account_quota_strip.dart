@@ -35,9 +35,9 @@ class AccountQuotaStrip extends StatelessWidget {
               padding: const EdgeInsets.only(top: 5, bottom: 3),
               child: Text(
                 group.key,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 10.5,
-                  color: ConduitColors.textMuted,
+                  color: context.palette.textMuted,
                 ),
               ),
             ),
@@ -47,11 +47,11 @@ class AccountQuotaStrip extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: _tile(group.value[i], official)),
+                  Expanded(child: _tile(context, group.value[i], official)),
                   const SizedBox(width: 8),
                   Expanded(
                     child: i + 1 < group.value.length
-                        ? _tile(group.value[i + 1], official)
+                        ? _tile(context, group.value[i + 1], official)
                         : const SizedBox.shrink(),
                   ),
                 ],
@@ -63,37 +63,40 @@ class AccountQuotaStrip extends StatelessWidget {
             stale ? '配额快照可能已过期 · 点刷新更新' : _formatAsOf(asOfMs),
             style: ConduitTheme.tabularMonoStyle.copyWith(
               fontSize: 10,
-              color: stale ? ConduitColors.amber : ConduitColors.textMuted,
+              color: stale ? context.palette.amber : context.palette.textMuted,
             ),
           ),
         if (!official && localWindows.isNotEmpty)
-          const Text(
+          Text(
             '本机统计 · 无官方余量',
-            style: TextStyle(fontSize: 10, color: ConduitColors.textMuted),
+            style: TextStyle(fontSize: 10, color: context.palette.textMuted),
           ),
       ],
     );
   }
 
-  Widget _tile(QuotaWindow w, bool official) {
+  Widget _tile(BuildContext context, QuotaWindow w, bool official) {
     final rem = w.remainingPercent.clamp(0.0, 100.0);
     final color = rem == 0
-        ? ConduitColors.rose
+        ? context.palette.rose
         : rem <= 25
-        ? ConduitColors.amber
-        : ConduitColors.accent;
+        ? context.palette.amber
+        : context.palette.accent;
     final label = w.label.isNotEmpty ? w.label : w.windowId;
     final total = _fmtTokens(
       (w.inputTokens + w.cacheReadTokens + w.outputTokens).toInt(),
     );
     final style = ConduitTheme.tabularMonoStyle.copyWith(
       fontSize: 11,
-      color: ConduitColors.textPrimary,
+      color: context.palette.textPrimary,
     );
-    final muted = style.copyWith(color: ConduitColors.textMuted, fontSize: 10);
+    final muted = style.copyWith(
+      color: context.palette.textMuted,
+      fontSize: 10,
+    );
     return Container(
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
@@ -146,7 +149,7 @@ class AccountQuotaStrip extends StatelessWidget {
                 LinearProgressIndicator(
                   value: rem / 100,
                   color: color,
-                  backgroundColor: ConduitColors.borderStrong,
+                  backgroundColor: context.palette.borderStrong,
                   minHeight: 3,
                   borderRadius: BorderRadius.circular(3),
                 ),
@@ -164,7 +167,7 @@ class AccountQuotaStrip extends StatelessWidget {
               ],
               if (w.stale)
                 Container(
-                  color: ConduitColors.surfaceHover,
+                  color: context.palette.surfaceHover,
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Text('已过期', style: muted),
                 ),

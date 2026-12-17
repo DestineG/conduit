@@ -238,12 +238,12 @@ class PendingAttachmentChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(6, 6, 4, 6),
         decoration: BoxDecoration(
-          color: ConduitColors.surfaceElevated,
+          color: context.palette.surfaceElevated,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
             color: attachment.uploadError != null
-                ? ConduitColors.rose
-                : ConduitColors.border,
+                ? context.palette.rose
+                : context.palette.border,
           ),
         ),
         child: Row(
@@ -260,12 +260,12 @@ class PendingAttachmentChip extends StatelessWidget {
                 ),
               )
             else
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(horizontal: 6),
                 child: Icon(
                   Icons.insert_drive_file_outlined,
                   size: 20,
-                  color: ConduitColors.cyan,
+                  color: context.palette.cyan,
                 ),
               ),
             const SizedBox(width: 6),
@@ -277,9 +277,9 @@ class PendingAttachmentChip extends StatelessWidget {
                 children: [
                   Text(
                     attachment.filename,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
-                      color: ConduitColors.textPrimary,
+                      color: context.palette.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -289,13 +289,16 @@ class PendingAttachmentChip extends StatelessWidget {
                       '上传 ${(attachment.uploadProgress * 100).toStringAsFixed(0)}%',
                       style: ConduitTheme.tabularMonoStyle.copyWith(
                         fontSize: 10,
-                        color: ConduitColors.cyan,
+                        color: context.palette.cyan,
                       ),
                     )
                   else if (attachment.uploadError != null)
-                    const Text(
+                    Text(
                       '上传失败',
-                      style: TextStyle(fontSize: 10, color: ConduitColors.rose),
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: context.palette.rose,
+                      ),
                     ),
                 ],
               ),

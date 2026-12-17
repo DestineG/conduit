@@ -73,12 +73,12 @@ class SlashCommandOverlay extends StatelessWidget {
       constraints: const BoxConstraints(maxHeight: 240),
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: ConduitColors.borderStrong),
-        boxShadow: const [
+        border: Border.all(color: context.palette.borderStrong),
+        boxShadow: [
           BoxShadow(
-            color: Colors.black54,
+            color: context.palette.scrim,
             blurRadius: 12,
             offset: Offset(0, -4),
           ),
@@ -91,12 +91,12 @@ class SlashCommandOverlay extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 6, 6, 4),
             child: Row(
               children: [
-                const Text(
+                Text(
                   '斜杠命令',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ),
                 const Spacer(),
@@ -109,9 +109,9 @@ class SlashCommandOverlay extends StatelessWidget {
                   ),
                   iconSize: 16,
                   onPressed: onDismiss,
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.close_rounded,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                 ),
               ],
@@ -128,10 +128,10 @@ class SlashCommandOverlay extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(12, 6, 12, 3),
                     child: Text(
                       _sourceLabel(entry.key),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                     ),
                   ),
@@ -144,7 +144,7 @@ class SlashCommandOverlay extends StatelessWidget {
                           onTap: () => onSelect(cmd),
                           child: Container(
                             color: isFirst
-                                ? ConduitColors.cyan.withValues(alpha: 0.08)
+                                ? context.palette.cyan.withValues(alpha: 0.08)
                                 : null,
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -164,7 +164,7 @@ class SlashCommandOverlay extends StatelessWidget {
                                             style: ConduitTheme.monoStyle
                                                 .copyWith(
                                                   fontWeight: FontWeight.w700,
-                                                  color: ConduitColors.cyan,
+                                                  color: context.palette.cyan,
                                                   fontSize: 12.5,
                                                 ),
                                           ),
@@ -176,7 +176,8 @@ class SlashCommandOverlay extends StatelessWidget {
                                                 style: ConduitTheme.monoStyle
                                                     .copyWith(
                                                       fontSize: 11,
-                                                      color: ConduitColors
+                                                      color: context
+                                                          .palette
                                                           .textMuted,
                                                     ),
                                                 overflow: TextOverflow.ellipsis,
@@ -191,9 +192,10 @@ class SlashCommandOverlay extends StatelessWidget {
                                           cmd.description,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 11.5,
-                                            color: ConduitColors.textSecondary,
+                                            color:
+                                                context.palette.textSecondary,
                                           ),
                                         ),
                                       ],
@@ -207,7 +209,7 @@ class SlashCommandOverlay extends StatelessWidget {
                                     key: const Key('slash_first_enter_hint'),
                                     style: ConduitTheme.monoStyle.copyWith(
                                       fontSize: 11.5,
-                                      color: ConduitColors.textMuted,
+                                      color: context.palette.textMuted,
                                     ),
                                   ),
                                 ],
@@ -222,8 +224,8 @@ class SlashCommandOverlay extends StatelessWidget {
                                         (cmd.executionMode ==
                                                     SlashCommandExecutionMode
                                                         .SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION
-                                                ? ConduitColors.amber
-                                                : ConduitColors.accent)
+                                                ? context.palette.amber
+                                                : context.palette.accent)
                                             .withValues(alpha: 0.14),
                                     borderRadius: BorderRadius.circular(5),
                                   ),
@@ -240,8 +242,8 @@ class SlashCommandOverlay extends StatelessWidget {
                                           cmd.executionMode ==
                                               SlashCommandExecutionMode
                                                   .SLASH_COMMAND_EXECUTION_MODE_CONTROL_ACTION
-                                          ? ConduitColors.amber
-                                          : ConduitColors.accent,
+                                          ? context.palette.amber
+                                          : context.palette.accent,
                                     ),
                                   ),
                                 ),

@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../platform/notification_service.dart';
@@ -16,6 +16,37 @@ class DevicePrefs extends ChangeNotifier {
       'conduit.pref.recent_active_expanded.v1';
 
   final NotificationService _notificationService;
+
+  static const _themeKey = 'conduit.pref.theme_mode.v1';
+  ThemeMode _themeMode = ThemeMode.dark;
+  ThemeMode get themeMode => _themeMode;
+
+  late final Future<void> themeReady = _loadThemeMode();
+
+  Future<void> _loadThemeMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _themeMode = switch (prefs.getString(_themeKey)) {
+        'system' => ThemeMode.system,
+        'light' => ThemeMode.light,
+        _ => ThemeMode.dark,
+      };
+      _notify();
+    } catch (_) {
+      // Keep the current mode when platform storage is unavailable.
+    }
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    _themeMode = mode;
+    _notify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_themeKey, mode.name);
+    } catch (_) {
+      // The selection remains usable for this session.
+    }
+  }
 
   static const _keepAliveKey = 'conduit.pref.bg_keepalive.v1';
   bool _keepAlive = false;
@@ -99,6 +130,7 @@ class DevicePrefs extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    await themeReady;
     await refreshPermission();
     try {
       final prefs = await SharedPreferences.getInstance();

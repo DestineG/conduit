@@ -97,10 +97,9 @@ class _PairingPageState extends State<PairingPage> {
   Future<void> _showHostLongPressActions(PairedHost host) async {
     final action = await showModalBottomSheet<String>(
       context: context,
-      backgroundColor: ConduitColors.surface,
-      shape: const RoundedRectangleBorder(
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        side: BorderSide(color: ConduitColors.borderStrong),
+        side: BorderSide(color: context.palette.borderStrong),
       ),
       builder: (sheetCtx) {
         return SafeArea(
@@ -110,22 +109,22 @@ class _PairingPageState extends State<PairingPage> {
             children: [
               ListTile(
                 key: Key('host_action_edit_${host.hostId}'),
-                leading: const Icon(
+                leading: Icon(
                   Icons.edit_outlined,
-                  color: ConduitColors.cyan,
+                  color: sheetCtx.palette.cyan,
                 ),
                 title: const Text('修改地址'),
                 onTap: () => Navigator.of(sheetCtx).pop('edit'),
               ),
               ListTile(
                 key: Key('host_action_remove_${host.hostId}'),
-                leading: const Icon(
+                leading: Icon(
                   Icons.delete_outline_rounded,
-                  color: ConduitColors.rose,
+                  color: sheetCtx.palette.rose,
                 ),
-                title: const Text(
+                title: Text(
                   '移除电脑',
-                  style: TextStyle(color: ConduitColors.rose),
+                  style: TextStyle(color: sheetCtx.palette.rose),
                 ),
                 onTap: () => Navigator.of(sheetCtx).pop('remove'),
               ),
@@ -269,9 +268,9 @@ class _PairingPageState extends State<PairingPage> {
                 key: const Key('qr_scan_button'),
                 tooltip: '扫码配对',
                 onPressed: _isPairing ? null : _openQrScanner,
-                icon: const Icon(
+                icon: Icon(
                   Icons.qr_code_scanner_rounded,
-                  color: ConduitColors.cyan,
+                  color: context.palette.cyan,
                 ),
               ),
             ],
@@ -283,14 +282,14 @@ class _PairingPageState extends State<PairingPage> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
                 if (pairedHosts.isNotEmpty) ...[
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(left: 2, bottom: 8),
                     child: Text(
                       '已配对',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ),
@@ -313,14 +312,14 @@ class _PairingPageState extends State<PairingPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(left: 2, bottom: 8),
                     child: Text(
                       '添加新电脑',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ),
@@ -363,12 +362,12 @@ class _PairingPageState extends State<PairingPage> {
                           padding: const EdgeInsets.symmetric(horizontal: 20),
                         ),
                         child: _isPairing
-                            ? const SizedBox(
+                            ? SizedBox(
                                 width: 16,
                                 height: 16,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: Colors.white,
+                                  color: context.palette.ctaForeground,
                                 ),
                               )
                             : const Text('连接'),
@@ -382,8 +381,8 @@ class _PairingPageState extends State<PairingPage> {
                   Text(
                     _localError!,
                     key: const Key('pair_error_text'),
-                    style: const TextStyle(
-                      color: ConduitColors.rose,
+                    style: TextStyle(
+                      color: context.palette.rose,
                       fontSize: 12.5,
                     ),
                   ),
@@ -393,8 +392,8 @@ class _PairingPageState extends State<PairingPage> {
                   const SizedBox(height: 8),
                   Text(
                     ctrl.error!,
-                    style: const TextStyle(
-                      color: ConduitColors.amber,
+                    style: TextStyle(
+                      color: context.palette.amber,
                       fontSize: 12,
                     ),
                   ),
@@ -402,11 +401,11 @@ class _PairingPageState extends State<PairingPage> {
 
                 if (pairedHosts.isEmpty) ...[
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                     '电脑运行 conduit pair 获取短码，或点右上角扫码 / 选相册二维码。',
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: ConduitColors.textSecondary,
+                      color: context.palette.textSecondary,
                       height: 1.45,
                     ),
                   ),
@@ -415,14 +414,14 @@ class _PairingPageState extends State<PairingPage> {
                 // Nearby unpaired computers (only shown when found)
                 if (nearbyUnpaired.isNotEmpty) ...[
                   const SizedBox(height: 22),
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(left: 2, bottom: 8),
                     child: Text(
                       '附近电脑',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ),
@@ -439,14 +438,14 @@ class _PairingPageState extends State<PairingPage> {
                             vertical: 12,
                           ),
                           decoration: BoxDecoration(
-                            color: ConduitColors.surface,
+                            color: context.palette.surface,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: host.pairingActive
-                                  ? ConduitColors.emerald.withValues(
+                                  ? context.palette.emerald.withValues(
                                       alpha: 0.45,
                                     )
-                                  : ConduitColors.borderStrong,
+                                  : context.palette.borderStrong,
                             ),
                           ),
                           child: Row(
@@ -456,8 +455,8 @@ class _PairingPageState extends State<PairingPage> {
                                 height: 8,
                                 decoration: BoxDecoration(
                                   color: host.pairingActive
-                                      ? ConduitColors.emerald
-                                      : ConduitColors.cyan,
+                                      ? context.palette.emerald
+                                      : context.palette.cyan,
                                   shape: BoxShape.circle,
                                 ),
                               ),
@@ -477,14 +476,14 @@ class _PairingPageState extends State<PairingPage> {
                                 host.lanIp,
                                 style: ConduitTheme.monoStyle.copyWith(
                                   fontSize: 12,
-                                  color: ConduitColors.textSecondary,
+                                  color: context.palette.textSecondary,
                                 ),
                               ),
                               const SizedBox(width: 4),
-                              const Icon(
+                              Icon(
                                 Icons.chevron_right_rounded,
                                 size: 18,
-                                color: ConduitColors.textMuted,
+                                color: context.palette.textMuted,
                               ),
                             ],
                           ),

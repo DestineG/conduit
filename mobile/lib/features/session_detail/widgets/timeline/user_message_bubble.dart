@@ -22,11 +22,12 @@ final RegExp validSlashTokenRegex = RegExp(
 /// `UserMessageBlock` and in-flight `GhostSubmitBubble`), turning valid slash
 /// command tokens into cyan monospace pills with zero layout jump on settle.
 List<InlineSpan> buildUserMessageTextSpans(
+  BuildContext context,
   String text,
   Set<String> validSlashCommands,
 ) {
-  const baseStyle = TextStyle(
-    color: ConduitColors.textPrimary,
+  final baseStyle = TextStyle(
+    color: context.palette.textPrimary,
     fontSize: 14,
     height: 1.45,
   );
@@ -54,10 +55,10 @@ List<InlineSpan> buildUserMessageTextSpans(
           key: Key('user_slash_pill_$name'),
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
           decoration: BoxDecoration(
-            color: ConduitColors.accent.withValues(alpha: 0.14),
+            color: context.palette.accent.withValues(alpha: 0.14),
             borderRadius: BorderRadius.circular(6),
             border: Border.all(
-              color: ConduitColors.cyan.withValues(alpha: 0.55),
+              color: context.palette.cyan.withValues(alpha: 0.55),
             ),
           ),
           child: Text(
@@ -65,7 +66,7 @@ List<InlineSpan> buildUserMessageTextSpans(
             style: ConduitTheme.monoStyle.copyWith(
               fontSize: 12.5,
               fontWeight: FontWeight.w700,
-              color: ConduitColors.cyan,
+              color: context.palette.cyan,
               height: 1.2,
             ),
           ),
@@ -123,7 +124,7 @@ class UserMessageBlock extends StatelessWidget {
     return _UserMessageContentStack(
       bodyText: bodyText,
       textSpans: bodyText.trim().isNotEmpty
-          ? buildUserMessageTextSpans(bodyText, validSlashCommands)
+          ? buildUserMessageTextSpans(context, bodyText, validSlashCommands)
           : const [],
       attachments: item.attachments,
       isFailed: isFailed,
@@ -132,7 +133,7 @@ class UserMessageBlock extends StatelessWidget {
       onPreviewImageGallery: onPreviewImageGallery,
       onFetchThumbnail: onFetchThumbnail,
       footer: isFailed
-          ? const Padding(
+          ? Padding(
               padding: EdgeInsets.only(top: 4),
               child: Row(
                 key: Key('user_msg_failed_badge'),
@@ -141,7 +142,7 @@ class UserMessageBlock extends StatelessWidget {
                   Icon(
                     Icons.error_outline_rounded,
                     size: 13,
-                    color: ConduitColors.rose,
+                    color: context.palette.rose,
                   ),
                   SizedBox(width: 4),
                   Text(
@@ -149,7 +150,7 @@ class UserMessageBlock extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      color: ConduitColors.rose,
+                      color: context.palette.rose,
                     ),
                   ),
                 ],
@@ -216,8 +217,8 @@ class _UserMessageContentStack extends StatelessWidget {
     final screenW = MediaQuery.of(context).size.width;
     final mediaMaxW = math.min(screenW * 0.78, 296.0);
     final borderColor = highlightErrorBorder
-        ? ConduitColors.rose.withValues(alpha: 0.75)
-        : ConduitColors.borderStrong;
+        ? context.palette.rose.withValues(alpha: 0.75)
+        : context.palette.borderStrong;
 
     void openGalleryAt(int idx) {
       final att = images[idx];
@@ -350,8 +351,8 @@ class _UserMessageContentStack extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
               color: isFailed
-                  ? ConduitColors.rose.withValues(alpha: 0.14)
-                  : ConduitColors.surfaceElevated,
+                  ? context.palette.rose.withValues(alpha: 0.14)
+                  : context.palette.surfaceElevated,
               borderRadius: BorderRadius.only(
                 topLeft: const Radius.circular(16),
                 topRight: const Radius.circular(16),
@@ -360,8 +361,8 @@ class _UserMessageContentStack extends StatelessWidget {
               ),
               border: Border.all(
                 color: isFailed
-                    ? ConduitColors.rose.withValues(alpha: 0.55)
-                    : ConduitColors.borderStrong,
+                    ? context.palette.rose.withValues(alpha: 0.55)
+                    : context.palette.borderStrong,
               ),
             ),
             child: SelectionArea(
@@ -372,8 +373,8 @@ class _UserMessageContentStack extends StatelessWidget {
                       : [
                           TextSpan(
                             text: bodyText,
-                            style: const TextStyle(
-                              color: ConduitColors.textPrimary,
+                            style: TextStyle(
+                              color: context.palette.textPrimary,
                               fontSize: 14.5,
                               height: 1.45,
                             ),
@@ -442,7 +443,11 @@ class GhostSubmitBubble extends StatelessWidget {
       child: _UserMessageContentStack(
         bodyText: intent.text,
         textSpans: intent.text.trim().isNotEmpty
-            ? buildUserMessageTextSpans(intent.text, validSlashCommands)
+            ? buildUserMessageTextSpans(
+                context,
+                intent.text,
+                validSlashCommands,
+              )
             : const [],
         attachments: intent.attachments,
         localPreviewFiles: intent.localPreviewFiles,
@@ -459,24 +464,24 @@ class GhostSubmitBubble extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!isFailed)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(right: 5),
                     child: SizedBox(
                       width: 11,
                       height: 11,
                       child: CircularProgressIndicator(
                         strokeWidth: 1.6,
-                        color: ConduitColors.accent,
+                        color: context.palette.accent,
                       ),
                     ),
                   )
                 else
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(right: 4),
                     child: Icon(
                       Icons.warning_amber_rounded,
                       size: 13,
-                      color: ConduitColors.rose,
+                      color: context.palette.rose,
                     ),
                   ),
                 Flexible(
@@ -487,8 +492,8 @@ class GhostSubmitBubble extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11,
                       color: isFailed
-                          ? ConduitColors.rose
-                          : ConduitColors.textSecondary,
+                          ? context.palette.rose
+                          : context.palette.textSecondary,
                     ),
                   ),
                 ),
@@ -496,24 +501,24 @@ class GhostSubmitBubble extends StatelessWidget {
                   const SizedBox(width: 8),
                   InkWell(
                     onTap: onRetry,
-                    child: const Text(
+                    child: Text(
                       '重试',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: ConduitColors.cyan,
+                        color: context.palette.cyan,
                       ),
                     ),
                   ),
                   const SizedBox(width: 8),
                   InkWell(
                     onTap: onRestoreToDraft,
-                    child: const Text(
+                    child: Text(
                       '回填',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                       ),
                     ),
                   ),

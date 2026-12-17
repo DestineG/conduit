@@ -24,7 +24,7 @@ class SessionRowCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final meta = sessionPhaseMeta(row.phase, row.attentionFlags);
+    final meta = sessionPhaseMeta(context, row.phase, row.attentionFlags);
     final hasError =
         (row.attentionFlags & AttentionFlag.ATTENTION_FLAG_ERROR.value) != 0;
     final hasQuota =
@@ -44,10 +44,10 @@ class SessionRowCard extends StatelessWidget {
         ),
         decoration: BoxDecoration(
           color: compact
-              ? ConduitColors.surfaceElevated
-              : ConduitColors.surface,
+              ? context.palette.surfaceElevated
+              : context.palette.surface,
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: ConduitColors.border),
+          border: Border.all(color: context.palette.border),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -59,22 +59,22 @@ class SessionRowCard extends StatelessWidget {
                 Expanded(
                   child: Text(
                     row.title.isNotEmpty ? row.title : '未命名会话',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: ConduitColors.textPrimary,
+                      color: context.palette.textPrimary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 if (row.pinned)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(left: 4),
                     child: Icon(
                       Icons.push_pin_rounded,
                       size: 13,
-                      color: ConduitColors.accent,
+                      color: context.palette.accent,
                     ),
                   ),
                 const SizedBox(width: 6),
@@ -82,7 +82,7 @@ class SessionRowCard extends StatelessWidget {
                   formatRelativeTime(row.updatedAtMs.toInt()),
                   style: ConduitTheme.tabularMonoStyle.copyWith(
                     fontSize: 11,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                 ),
               ],
@@ -102,9 +102,9 @@ class SessionRowCard extends StatelessWidget {
                 if (row.phaseReason.isNotEmpty)
                   Text(
                     row.phaseReason,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10.5,
-                      color: ConduitColors.textSecondary,
+                      color: context.palette.textSecondary,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -112,48 +112,45 @@ class SessionRowCard extends StatelessWidget {
                 if (row.pendingInputCount > 0)
                   MiniBadge(
                     label: '待选择 ${row.pendingInputCount}',
-                    color: ConduitColors.amber,
+                    color: context.palette.amber,
                   ),
                 if (row.pendingApprovalCount > 0)
                   MiniBadge(
                     label: '待审批 ${row.pendingApprovalCount}',
-                    color: ConduitColors.amber,
+                    color: context.palette.amber,
                   ),
                 if (hasQuota)
-                  const MiniBadge(label: '额度受限', color: ConduitColors.amber),
+                  MiniBadge(label: '额度受限', color: context.palette.amber),
                 if (hasError)
-                  const MiniBadge(label: '出错', color: ConduitColors.rose),
+                  MiniBadge(label: '出错', color: context.palette.rose),
                 if (row.queueCount > 0)
                   MiniBadge(
                     label: row.queuePaused
                         ? '队列已暂停(${row.queueCount})'
                         : '排队 ${row.queueCount}',
-                    color: ConduitColors.cyan,
+                    color: context.palette.cyan,
                   ),
                 if (row.hasDraft)
-                  const MiniBadge(
-                    label: '草稿',
-                    color: ConduitColors.textSecondary,
-                  ),
+                  MiniBadge(label: '草稿', color: context.palette.textSecondary),
                 if (showWorkspaceBadge && row.workspaceName.isNotEmpty)
                   Text(
                     row.workspaceName,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                   ),
                 if (showAccountBadge && row.accountLabel.isNotEmpty)
                   MiniBadge(
                     label: row.accountLabel,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 if (row.activeModelLabel.isNotEmpty)
                   Text(
                     row.activeModelLabel,
                     style: ConduitTheme.tabularMonoStyle.copyWith(
                       fontSize: 10.5,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),

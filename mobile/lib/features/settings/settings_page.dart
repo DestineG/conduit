@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/conduit_scope.dart';
 import '../../core/intent/device_prefs.dart';
 import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../accounts/accounts_page.dart';
 import '../automations/automations_page.dart';
@@ -27,7 +28,10 @@ class SettingsPage extends StatelessWidget {
       listenable: Listenable.merge([scope.prefs, scope.link, scope.accounts]),
       builder: (context, _) {
         final prefs = scope.prefs;
-        final statusMeta = connectionStatusMeta(scope.link.status);
+        final statusMeta = connectionStatusMeta(
+          scope.link.status,
+          context.palette,
+        );
         final hostLabel = scope.link.activeHost?.displayName ?? '未配对电脑';
         final accountCount = scope.accounts.allAccounts.length;
 
@@ -36,15 +40,27 @@ class SettingsPage extends StatelessWidget {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 32),
             children: [
+              const _SettingsSectionLabel('外观'),
+              ConduitSegmentedControl<ThemeMode>(
+                value: prefs.themeMode,
+                options: const {
+                  ThemeMode.system: '跟随系统',
+                  ThemeMode.dark: '深色',
+                  ThemeMode.light: '浅色',
+                },
+                segmentKey: (mode) => Key('theme_mode_${mode.name}'),
+                onChanged: prefs.setThemeMode,
+              ),
+              const SizedBox(height: 16),
               const _SettingsSectionLabel('算力与自动化'),
               Card(
                 child: Column(
                   children: [
                     ListTile(
                       key: const Key('settings_accounts_tile'),
-                      leading: const Icon(
+                      leading: Icon(
                         Icons.manage_accounts_outlined,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                         size: 20,
                       ),
                       title: const Text(
@@ -58,14 +74,14 @@ class SettingsPage extends StatelessWidget {
                         accountCount > 0
                             ? '已配置 $accountCount 个账号 · 查看 5h/7d 余量与默认号'
                             : '请在电脑端添加或登录账号',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
-                          color: ConduitColors.textSecondary,
+                          color: context.palette.textSecondary,
                         ),
                       ),
-                      trailing: const Icon(
+                      trailing: Icon(
                         Icons.chevron_right_rounded,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
@@ -76,9 +92,9 @@ class SettingsPage extends StatelessWidget {
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       key: const Key('settings_usage_stats_tile'),
-                      leading: const Icon(
+                      leading: Icon(
                         Icons.bar_chart_rounded,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                         size: 20,
                       ),
                       title: const Text(
@@ -88,9 +104,9 @@ class SettingsPage extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      trailing: const Icon(
+                      trailing: Icon(
                         Icons.chevron_right_rounded,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                       onTap: () => Navigator.push(
                         context,
@@ -102,9 +118,9 @@ class SettingsPage extends StatelessWidget {
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       key: const Key('settings_automations_tile'),
-                      leading: const Icon(
+                      leading: Icon(
                         Icons.schedule_rounded,
-                        color: ConduitColors.textSecondary,
+                        color: context.palette.textSecondary,
                         size: 20,
                       ),
                       title: const Text(
@@ -114,16 +130,16 @@ class SettingsPage extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      subtitle: const Text(
+                      subtitle: Text(
                         '查看定时任务与后台服务状态，单次立即执行',
                         style: TextStyle(
                           fontSize: 12,
-                          color: ConduitColors.textSecondary,
+                          color: context.palette.textSecondary,
                         ),
                       ),
-                      trailing: const Icon(
+                      trailing: Icon(
                         Icons.chevron_right_rounded,
-                        color: ConduitColors.textMuted,
+                        color: context.palette.textMuted,
                       ),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
@@ -150,15 +166,14 @@ class SettingsPage extends StatelessWidget {
                       ),
                       subtitle: Text(
                         '任务完成、等待审批或选择 · 系统权限：${prefs.permissionStatus}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
-                          color: ConduitColors.textSecondary,
+                          color: context.palette.textSecondary,
                         ),
                       ),
                       value: prefs.notificationsEnabled,
                       onChanged: (val) => prefs.setNotificationsEnabled(val),
                     ),
-                    _KeepAliveToggle(prefs),
                     if (prefs.notificationsEnabled &&
                         prefs.permissionStatus != '已授权')
                       Padding(
@@ -188,6 +203,7 @@ class SettingsPage extends StatelessWidget {
                           ],
                         ),
                       ),
+                    _KeepAliveToggle(prefs),
                   ],
                 ),
               ),
@@ -209,14 +225,14 @@ class SettingsPage extends StatelessWidget {
                   ),
                   subtitle: Text(
                     '${statusMeta.label} · Conduit v3.3.0',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
-                      color: ConduitColors.textSecondary,
+                      color: context.palette.textSecondary,
                     ),
                   ),
-                  trailing: const Icon(
+                  trailing: Icon(
                     Icons.chevron_right_rounded,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                   onTap: onOpenPairing,
                 ),
@@ -240,10 +256,10 @@ class _SettingsSectionLabel extends StatelessWidget {
       padding: const EdgeInsets.only(left: 4, bottom: 8),
       child: Text(
         title,
-        style: const TextStyle(
+        style: TextStyle(
           fontSize: 12,
           fontWeight: FontWeight.w700,
-          color: ConduitColors.textMuted,
+          color: context.palette.textMuted,
         ),
       ),
     );
@@ -288,9 +304,9 @@ class _KeepAliveToggleState extends State<_KeepAliveToggle> {
       const Divider(height: 1, indent: 16, endIndent: 16),
       SwitchListTile(
         title: const Text('后台实时通知保活', style: TextStyle(fontSize: 14)),
-        subtitle: const Text(
+        subtitle: Text(
           '开启后切后台或锁屏也能实时收到完成与审批通知，状态栏会显示可折叠静音保活条',
-          style: TextStyle(fontSize: 12, color: ConduitColors.textSecondary),
+          style: TextStyle(fontSize: 12, color: context.palette.textSecondary),
         ),
         value: widget.preferences.backgroundKeepAliveEnabled,
         onChanged: busy ? null : toggle,

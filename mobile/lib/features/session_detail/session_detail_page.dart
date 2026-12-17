@@ -264,6 +264,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         final title = (row?.title.isNotEmpty == true) ? row!.title : '会话详情';
         final phaseMeta = sessionPhaseIconMeta(
           row?.phase ?? SessionPhase.SESSION_PHASE_IDLE,
+          context.palette,
         );
         final agentId = row?.agentId ?? '';
         final catalog = agentId.isNotEmpty
@@ -334,19 +335,19 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                       ),
                     ],
                     if (secondaryText.isNotEmpty) ...[
-                      const Text(
+                      Text(
                         ' · ',
                         style: TextStyle(
                           fontSize: 11,
-                          color: ConduitColors.textMuted,
+                          color: context.palette.textMuted,
                         ),
                       ),
                       Flexible(
                         child: Text(
                           secondaryText,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: ConduitColors.textMuted,
+                            color: context.palette.textMuted,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),

@@ -157,7 +157,7 @@ class ComposerControlBar extends StatelessWidget {
 
     // Pick primary permission/sandbox label & risk color for compact pill
     String permPillLabel = '权限';
-    Color permPillColor = ConduitColors.textSecondary;
+    Color permPillColor = context.palette.textSecondary;
     if (visibleSettings.isNotEmpty) {
       SettingDescriptor primary = visibleSettings.first;
       for (final s in visibleSettings) {
@@ -174,13 +174,13 @@ class ComposerControlBar extends StatelessWidget {
         switch (val.riskLevel) {
           case RiskLevel.RISK_LEVEL_CRITICAL:
           case RiskLevel.RISK_LEVEL_HIGH:
-            permPillColor = ConduitColors.rose;
+            permPillColor = context.palette.rose;
           case RiskLevel.RISK_LEVEL_MEDIUM:
-            permPillColor = ConduitColors.amber;
+            permPillColor = context.palette.amber;
           case RiskLevel.RISK_LEVEL_LOW:
-            permPillColor = ConduitColors.emerald;
+            permPillColor = context.palette.emerald;
           default:
-            permPillColor = ConduitColors.textSecondary;
+            permPillColor = context.palette.textSecondary;
         }
       }
     }
@@ -202,8 +202,8 @@ class ComposerControlBar extends StatelessWidget {
                     : accountLabel,
                 badgeText: pendingAccountLabel.isNotEmpty ? '待切换' : null,
                 accentColor: canSwitchAccount
-                    ? ConduitColors.cyan
-                    : ConduitColors.textMuted,
+                    ? context.palette.cyan
+                    : context.palette.textMuted,
                 muted: !canSwitchAccount,
                 onTap: canSwitchAccount ? (onTapAccount ?? () {}) : () {},
               ),
@@ -218,8 +218,8 @@ class ComposerControlBar extends StatelessWidget {
                 label: modelLabel.isNotEmpty ? modelLabel : '模型',
                 badgeText: pendingNextTurnModel != null ? '下轮' : null,
                 accentColor: modelEditable
-                    ? ConduitColors.accent
-                    : ConduitColors.textMuted,
+                    ? context.palette.accent
+                    : context.palette.textMuted,
                 muted: !modelEditable,
                 onTap: () async {
                   FocusManager.instance.primaryFocus?.unfocus();
@@ -286,7 +286,7 @@ class ComposerControlBar extends StatelessWidget {
                 label: permPillLabel,
                 accentColor: anySettingEditable
                     ? permPillColor
-                    : ConduitColors.textMuted,
+                    : context.palette.textMuted,
                 muted: !anySettingEditable,
                 onTap: () async {
                   FocusManager.instance.primaryFocus?.unfocus();
@@ -333,11 +333,11 @@ class _ControlPill extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
-          color: ConduitColors.surfaceElevated,
+          color: context.palette.surfaceElevated,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: muted
-                ? ConduitColors.border
+                ? context.palette.border
                 : accentColor.withValues(alpha: 0.35),
           ),
         ),
@@ -352,8 +352,8 @@ class _ControlPill extends StatelessWidget {
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: muted
-                    ? ConduitColors.textMuted
-                    : ConduitColors.textPrimary,
+                    ? context.palette.textMuted
+                    : context.palette.textPrimary,
               ),
             ),
             if (badgeText != null) ...[
@@ -361,15 +361,15 @@ class _ControlPill extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                 decoration: BoxDecoration(
-                  color: ConduitColors.cyan.withValues(alpha: 0.2),
+                  color: context.palette.cyan.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(
                   badgeText!,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 9.5,
                     fontWeight: FontWeight.w700,
-                    color: ConduitColors.cyan,
+                    color: context.palette.cyan,
                   ),
                 ),
               ),

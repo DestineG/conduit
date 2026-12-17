@@ -172,8 +172,7 @@ mixin SubmitQueueActions
 
     final mode = await showModalBottomSheet<SubmitInputMode>(
       context: context,
-      backgroundColor: ConduitColors.surface,
-      barrierColor: Colors.black.withValues(alpha: 0.65),
+      barrierColor: context.palette.scrim,
       builder: (ctx) => ConduitSheetFrame(
         child: SingleChildScrollView(
           child: Padding(
@@ -184,9 +183,9 @@ mixin SubmitQueueActions
                 if (canDispatchNow)
                   ListTile(
                     key: const Key('submit_mode_dispatch_now'),
-                    leading: const Icon(
+                    leading: Icon(
                       Icons.send_rounded,
-                      color: ConduitColors.accent,
+                      color: ctx.palette.accent,
                     ),
                     title: const Text('立即发送（跳过排队 / 不等子代理）'),
                     subtitle: const Text(
@@ -199,9 +198,9 @@ mixin SubmitQueueActions
                 if (canSteer)
                   ListTile(
                     key: const Key('submit_mode_steer'),
-                    leading: const Icon(
+                    leading: Icon(
                       Icons.bolt_rounded,
-                      color: ConduitColors.emerald,
+                      color: ctx.palette.emerald,
                     ),
                     title: const Text('运行中直接发送'),
                     subtitle: const Text(
@@ -215,9 +214,9 @@ mixin SubmitQueueActions
                 if (canInterruptAndSend)
                   ListTile(
                     key: const Key('submit_mode_interrupt'),
-                    leading: const Icon(
+                    leading: Icon(
                       Icons.flash_on_rounded,
-                      color: ConduitColors.amber,
+                      color: ctx.palette.amber,
                     ),
                     title: const Text('中断当前并立即发送'),
                     subtitle: const Text(
@@ -231,9 +230,9 @@ mixin SubmitQueueActions
                 if (canEnqueue)
                   ListTile(
                     key: const Key('submit_mode_enqueue'),
-                    leading: const Icon(
+                    leading: Icon(
                       Icons.playlist_add_rounded,
-                      color: ConduitColors.cyan,
+                      color: ctx.palette.cyan,
                     ),
                     title: const Text('暂存到待发队列'),
                     subtitle: const Text(
@@ -292,11 +291,10 @@ mixin SubmitQueueActions
       FocusManager.instance.primaryFocus?.unfocus();
       final confirmed = await showModalBottomSheet<bool>(
         context: context,
-        backgroundColor: ConduitColors.surface,
-        barrierColor: Colors.black.withValues(alpha: 0.65),
-        shape: const RoundedRectangleBorder(
+        barrierColor: context.palette.scrim,
+        shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-          side: BorderSide(color: ConduitColors.borderStrong),
+          side: BorderSide(color: context.palette.borderStrong),
         ),
         builder: (ctx) => SafeArea(
           top: false,
@@ -313,25 +311,25 @@ mixin SubmitQueueActions
                     height: 4,
                     margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
-                      color: ConduitColors.borderStrong,
+                      color: ctx.palette.borderStrong,
                       borderRadius: BorderRadius.circular(999),
                     ),
                   ),
                 ),
-                const Text(
+                Text(
                   '主对话正在回复中',
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
-                    color: ConduitColors.textPrimary,
+                    color: ctx.palette.textPrimary,
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
+                Text(
                   '是否中断当前回复并在停止后立即发送这条排队消息？队列中的附件与顺序不会丢失。',
                   style: TextStyle(
                     fontSize: 12.5,
-                    color: ConduitColors.textSecondary,
+                    color: ctx.palette.textSecondary,
                     height: 1.4,
                   ),
                 ),
@@ -349,8 +347,8 @@ mixin SubmitQueueActions
                       child: FilledButton(
                         key: const Key('confirm_interrupt_flush_button'),
                         style: FilledButton.styleFrom(
-                          backgroundColor: ConduitColors.amber,
-                          foregroundColor: Colors.black,
+                          backgroundColor: ctx.palette.amber,
+                          foregroundColor: ctx.palette.ctaForeground,
                         ),
                         onPressed: () => Navigator.of(ctx).pop(true),
                         child: const Text(

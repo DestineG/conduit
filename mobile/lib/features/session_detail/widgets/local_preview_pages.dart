@@ -60,8 +60,10 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
   void initState() {
     super.initState();
     _items = List<LocalPreviewItem>.of(widget.images);
-    _currentIndex =
-        widget.initialIndex.clamp(0, _items.isEmpty ? 0 : _items.length - 1);
+    _currentIndex = widget.initialIndex.clamp(
+      0,
+      _items.isEmpty ? 0 : _items.length - 1,
+    );
     _pageController = PageController(initialPage: _currentIndex);
   }
 
@@ -90,12 +92,14 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_items.isEmpty) return const Scaffold(backgroundColor: Colors.black);
+    if (_items.isEmpty) {
+      return Scaffold(backgroundColor: context.palette.canvas);
+    }
     final current = _items[_currentIndex];
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: context.palette.canvas,
       appBar: AppBar(
-        backgroundColor: Colors.black,
+        backgroundColor: context.palette.canvas,
         surfaceTintColor: Colors.transparent,
         title: Text(
           '${_currentIndex + 1} / ${_items.length}',
@@ -106,9 +110,9 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
             IconButton(
               key: const Key('local_image_preview_delete'),
               tooltip: '移除这张图片',
-              icon: const Icon(
+              icon: Icon(
                 Icons.delete_outline_rounded,
-                color: ConduitColors.rose,
+                color: context.palette.rose,
               ),
               onPressed: _handleDelete,
             ),
@@ -129,10 +133,10 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
                 } else if (item.bytes != null) {
                   img = Image.memory(item.bytes!, fit: BoxFit.contain);
                 } else {
-                  img = const Icon(
+                  img = Icon(
                     Icons.broken_image_outlined,
                     size: 48,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   );
                 }
                 return Center(
@@ -150,7 +154,7 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
             child: Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              color: Colors.black.withValues(alpha: 0.78),
+              color: context.palette.canvas.withValues(alpha: 0.92),
               child: Text(
                 current.sizeBytes > 0
                     ? '${current.filename} · ${formatPreviewBytes(current.sizeBytes)}'
@@ -158,9 +162,9 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
                 textAlign: TextAlign.center,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12.5,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                 ),
               ),
             ),
@@ -174,11 +178,7 @@ class _LocalImagePreviewPageState extends State<LocalImagePreviewPage> {
 /// Dark local preview page for an unsent non-image file attachment (<=512 KiB
 /// UTF-8 text/Markdown preview or metadata card + top-right delete action).
 class LocalFilePreviewPage extends StatefulWidget {
-  const LocalFilePreviewPage({
-    super.key,
-    required this.item,
-    this.onDelete,
-  });
+  const LocalFilePreviewPage({super.key, required this.item, this.onDelete});
 
   final LocalPreviewItem item;
   final VoidCallback? onDelete;
@@ -232,7 +232,7 @@ class _LocalFilePreviewPageState extends State<LocalFilePreviewPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: ConduitColors.canvas,
+      backgroundColor: context.palette.canvas,
       appBar: AppBar(
         title: Text(
           widget.item.filename,
@@ -256,9 +256,9 @@ class _LocalFilePreviewPageState extends State<LocalFilePreviewPage> {
             IconButton(
               key: const Key('local_file_preview_delete'),
               tooltip: '移除该附件',
-              icon: const Icon(
+              icon: Icon(
                 Icons.delete_outline_rounded,
-                color: ConduitColors.rose,
+                color: context.palette.rose,
               ),
               onPressed: () {
                 widget.onDelete!();
@@ -270,63 +270,65 @@ class _LocalFilePreviewPageState extends State<LocalFilePreviewPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
           : _textContent != null
-              ? (_isMarkdown && _showMarkdownRendered
-                  ? SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
-                      child: SelectionArea(
-                        child: MarkdownBody(
-                          data: _textContent!,
-                          selectable: false,
-                          styleSheet: ConduitTheme.markdownStyleSheet(),
+          ? (_isMarkdown && _showMarkdownRendered
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: SelectionArea(
+                      child: MarkdownBody(
+                        data: _textContent!,
+                        selectable: false,
+                        styleSheet: ConduitTheme.markdownStyleSheet(
+                          context.palette,
                         ),
                       ),
-                    )
-                  : SelectionArea(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(14),
-                        child: Text(
-                          _textContent!,
-                          style: ConduitTheme.monoStyle.copyWith(
-                            fontSize: 12.5,
-                            color: ConduitColors.textPrimary,
-                            height: 1.5,
-                          ),
-                        ),
-                      ),
-                    ))
-              : Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.insert_drive_file_outlined,
-                          size: 44,
-                          color: ConduitColors.cyan,
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          widget.item.filename,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${widget.item.sizeBytes > 0 ? '${formatPreviewBytes(widget.item.sizeBytes)} · ' : ''}${widget.item.mimeType}\n暂不支持本地在线预览，发送后可下载查看',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            color: ConduitColors.textSecondary,
-                            height: 1.45,
-                          ),
-                        ),
-                      ],
                     ),
-                  ),
+                  )
+                : SelectionArea(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(14),
+                      child: Text(
+                        _textContent!,
+                        style: ConduitTheme.monoStyle.copyWith(
+                          fontSize: 12.5,
+                          color: context.palette.textPrimary,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                  ))
+          : Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.insert_drive_file_outlined,
+                      size: 44,
+                      color: context.palette.cyan,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      widget.item.filename,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${widget.item.sizeBytes > 0 ? '${formatPreviewBytes(widget.item.sizeBytes)} · ' : ''}${widget.item.mimeType}\n暂不支持本地在线预览，发送后可下载查看',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: context.palette.textSecondary,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
                 ),
+              ),
+            ),
     );
   }
 }

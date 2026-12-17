@@ -38,27 +38,27 @@ class ModelList extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(10, 14, 0, 4),
               child: Text(
                 g.key,
-                style: const TextStyle(
-                  color: ConduitColors.textMuted,
+                style: TextStyle(
+                  color: context.palette.textMuted,
                   fontSize: 12,
                 ),
               ),
             ),
-          for (final m in g.value) _row(m),
+          for (final m in g.value) _row(context, m),
         ],
       ],
     );
   }
 
-  Widget _row(ModelDescriptor m) {
+  Widget _row(BuildContext context, ModelDescriptor m) {
     final active = m.modelId == selected;
     final enabled = m.available && !readOnly;
     return Material(
-      color: active ? ConduitColors.surfaceHover : Colors.transparent,
+      color: active ? context.palette.surfaceHover : Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: active
-            ? const BorderSide(color: ConduitColors.borderStrong)
+            ? BorderSide(color: context.palette.borderStrong)
             : BorderSide.none,
       ),
       child: Column(
@@ -76,16 +76,16 @@ class ModelList extends StatelessWidget {
                       m.displayName.isEmpty ? m.modelId : m.displayName,
                       style: TextStyle(
                         color: m.available
-                            ? ConduitColors.textPrimary
-                            : ConduitColors.textMuted,
+                            ? context.palette.textPrimary
+                            : context.palette.textMuted,
                         fontSize: 14,
                       ),
                     ),
                   ),
                   if (active)
-                    const Icon(
+                    Icon(
                       Icons.check_rounded,
-                      color: ConduitColors.accent,
+                      color: context.palette.accent,
                       size: 19,
                     ),
                 ],

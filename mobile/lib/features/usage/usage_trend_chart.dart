@@ -26,10 +26,7 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
       children: [
         Text(
           label,
-          style: const TextStyle(
-            color: ConduitColors.textSecondary,
-            fontSize: 11,
-          ),
+          style: TextStyle(color: context.palette.textSecondary, fontSize: 11),
         ),
         FittedBox(
           fit: BoxFit.scaleDown,
@@ -55,10 +52,10 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               '总用量 · tokens',
               style: TextStyle(
-                color: ConduitColors.textSecondary,
+                color: context.palette.textSecondary,
                 fontSize: 12,
               ),
             ),
@@ -110,7 +107,7 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
                           onTap: () => setState(() => selected = b),
                           child: ColoredBox(
                             color: b == selected
-                                ? ConduitColors.surfaceHover
+                                ? context.palette.surfaceHover
                                 : Colors.transparent,
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.end,
@@ -118,14 +115,14 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
                                 Container(
                                   width: 22,
                                   height: 96 * cache / peak,
-                                  color: ConduitColors.accent.withValues(
+                                  color: context.palette.accent.withValues(
                                     alpha: .32,
                                   ),
                                 ),
                                 Container(
                                   width: 22,
                                   height: 96 * (total - cache) / peak,
-                                  color: ConduitColors.accent,
+                                  color: context.palette.accent,
                                 ),
                                 SizedBox(
                                   height: 24,

@@ -17,11 +17,10 @@ Future<String?> showCreateSessionSheet({
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: ConduitColors.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.65),
-    shape: const RoundedRectangleBorder(
+    barrierColor: context.palette.scrim,
+    shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      side: BorderSide(color: ConduitColors.borderStrong),
+      side: BorderSide(color: context.palette.borderStrong),
     ),
     builder: (ctx) => _CreateSessionSheetBody(scope: scope),
   );
@@ -111,7 +110,8 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
           accountId: _accountId,
           workspaceId: _selectedWorkspaceId,
           workspaceRoot: _workspaceCtrl.text.trim(),
-          initialConfig: (_selectedModel != null || _selectedSettings.isNotEmpty)
+          initialConfig:
+              (_selectedModel != null || _selectedSettings.isNotEmpty)
               ? config
               : null,
         ),
@@ -155,7 +155,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                   height: 4,
                   margin: const EdgeInsets.only(bottom: 12),
                   decoration: BoxDecoration(
-                    color: ConduitColors.borderStrong,
+                    color: context.palette.borderStrong,
                     borderRadius: BorderRadius.circular(999),
                   ),
                 ),
@@ -191,11 +191,11 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                 const SizedBox(height: 10),
               ],
               if (accounts.length > 1) ...[
-                const Text(
+                Text(
                   '算力账号',
                   style: TextStyle(
                     fontSize: 12,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -219,11 +219,11 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                 const SizedBox(height: 10),
               ],
               if (workspaces.isNotEmpty) ...[
-                const Text(
+                Text(
                   '快捷项目目录',
                   style: TextStyle(
                     fontSize: 12,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -297,12 +297,12 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                   key: const Key('create_session_submit_button'),
                   onPressed: _creating ? null : _submit,
                   child: _creating
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.white,
+                            color: context.palette.ctaForeground,
                           ),
                         )
                       : const Text('创建并开始'),

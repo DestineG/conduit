@@ -54,11 +54,11 @@ mixin ComposerToolbar
     return '';
   }
 
-  static Color _primaryPermissionColor(
+  Color _primaryPermissionColor(
     List<SettingDescriptor> visibleSettings,
     List<SettingValue> activeSettings,
   ) {
-    if (visibleSettings.isEmpty) return ConduitColors.textSecondary;
+    if (visibleSettings.isEmpty) return context.palette.textSecondary;
     SettingDescriptor primary = visibleSettings.first;
     for (final s in visibleSettings) {
       if (s.category == SettingCategory.SETTING_CATEGORY_PERMISSION) {
@@ -85,17 +85,17 @@ mixin ComposerToolbar
         }
       }
     }
-    if (val == null) return ConduitColors.textSecondary;
+    if (val == null) return context.palette.textSecondary;
     switch (val.riskLevel) {
       case RiskLevel.RISK_LEVEL_CRITICAL:
       case RiskLevel.RISK_LEVEL_HIGH:
-        return ConduitColors.rose;
+        return context.palette.rose;
       case RiskLevel.RISK_LEVEL_MEDIUM:
-        return ConduitColors.amber;
+        return context.palette.amber;
       case RiskLevel.RISK_LEVEL_LOW:
-        return ConduitColors.emerald;
+        return context.palette.emerald;
       default:
-        return ConduitColors.textSecondary;
+        return context.palette.textSecondary;
     }
   }
 
@@ -275,8 +275,8 @@ mixin ComposerToolbar
                   Icons.add_circle_outline_rounded,
                   size: 22,
                   color: isReadOnlySession
-                      ? ConduitColors.textMuted
-                      : ConduitColors.textSecondary,
+                      ? context.palette.textMuted
+                      : context.palette.textSecondary,
                 ),
                 onPressed: isReadOnlySession ? null : showAttachPickerSheet,
               ),
@@ -308,8 +308,8 @@ mixin ComposerToolbar
                                 Icons.auto_awesome_outlined,
                                 size: 13.5,
                                 color: modelEditable
-                                    ? ConduitColors.textSecondary
-                                    : ConduitColors.textMuted,
+                                    ? context.palette.textSecondary
+                                    : context.palette.textMuted,
                               ),
                               const SizedBox(width: 4),
                               Flexible(
@@ -321,16 +321,16 @@ mixin ComposerToolbar
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: modelEditable
-                                        ? ConduitColors.textPrimary
-                                        : ConduitColors.textSecondary,
+                                        ? context.palette.textPrimary
+                                        : context.palette.textSecondary,
                                   ),
                                 ),
                               ),
                               const SizedBox(width: 2),
-                              const Icon(
+                              Icon(
                                 Icons.keyboard_arrow_down_rounded,
                                 size: 15,
-                                color: ConduitColors.textMuted,
+                                color: context.palette.textMuted,
                               ),
                             ],
                           ),
@@ -358,8 +358,8 @@ mixin ComposerToolbar
                         Icons.person_outline_rounded,
                         size: 19,
                         color: pendingSwitch != null
-                            ? ConduitColors.cyan
-                            : ConduitColors.textSecondary,
+                            ? context.palette.cyan
+                            : context.palette.textSecondary,
                       ),
                       if (pendingSwitch != null)
                         Positioned(
@@ -368,8 +368,8 @@ mixin ComposerToolbar
                           child: Container(
                             width: 6,
                             height: 6,
-                            decoration: const BoxDecoration(
-                              color: ConduitColors.cyan,
+                            decoration: BoxDecoration(
+                              color: context.palette.cyan,
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -473,16 +473,16 @@ mixin ComposerToolbar
             width: 34,
             height: 34,
             decoration: BoxDecoration(
-              color: ConduitColors.amber.withValues(alpha: 0.16),
+              color: context.palette.amber.withValues(alpha: 0.16),
               shape: BoxShape.circle,
             ),
-            child: const Center(
+            child: Center(
               child: SizedBox(
                 width: 16,
                 height: 16,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: ConduitColors.amber,
+                  color: context.palette.amber,
                 ),
               ),
             ),
@@ -500,7 +500,7 @@ mixin ComposerToolbar
             width: 34,
             height: 34,
             child: Material(
-              color: ConduitColors.rose,
+              color: context.palette.rose,
               shape: const CircleBorder(),
               child: InkWell(
                 key: const Key('composer_stop_button'),
@@ -508,18 +508,18 @@ mixin ComposerToolbar
                 onTap: cancellingRequest ? null : handleCancelTurn,
                 child: Center(
                   child: cancellingRequest
-                      ? const SizedBox(
+                      ? SizedBox(
                           width: 15,
                           height: 15,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.white,
+                            color: context.palette.ctaForeground,
                           ),
                         )
-                      : const Icon(
+                      : Icon(
                           Icons.stop_rounded,
                           size: 18,
-                          color: Colors.white,
+                          color: context.palette.ctaForeground,
                         ),
                 ),
               ),
@@ -537,12 +537,12 @@ mixin ComposerToolbar
     final willEnqueueOnAuto =
         enabled && !hasPendingInput && !canSendNow && !willDirectSteer;
     final bgColor = !enabled
-        ? ConduitColors.border.withValues(alpha: 0.7)
+        ? context.palette.border.withValues(alpha: 0.7)
         : (directSteerActive
-              ? ConduitColors.emerald
+              ? context.palette.emerald
               : (willEnqueueOnAuto
-                    ? ConduitColors.cyan
-                    : ConduitColors.ctaFill));
+                    ? context.palette.cyan
+                    : context.palette.ctaFill));
 
     return SizedBox(
       width: 36,
@@ -576,12 +576,12 @@ mixin ComposerToolbar
                       : null,
                   child: Center(
                     child: submitting
-                        ? const SizedBox(
+                        ? SizedBox(
                             width: 16,
                             height: 16,
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: Colors.white,
+                              color: context.palette.ctaForeground,
                             ),
                           )
                         : Icon(
@@ -592,10 +592,8 @@ mixin ComposerToolbar
                                       : Icons.arrow_upward_rounded),
                             size: willEnqueueOnAuto ? 17 : 19,
                             color: enabled
-                                ? ((willEnqueueOnAuto || directSteerActive)
-                                      ? Colors.black
-                                      : ConduitColors.ctaForeground)
-                                : ConduitColors.textMuted,
+                                ? context.palette.ctaForeground
+                                : context.palette.textMuted,
                           ),
                   ),
                 ),
@@ -610,15 +608,15 @@ mixin ComposerToolbar
                   width: 13,
                   height: 13,
                   decoration: BoxDecoration(
-                    color: ConduitColors.surfaceElevated,
+                    color: context.palette.surfaceElevated,
                     shape: BoxShape.circle,
-                    border: Border.all(color: ConduitColors.cyan, width: 1.2),
+                    border: Border.all(color: context.palette.cyan, width: 1.2),
                   ),
-                  child: const Center(
+                  child: Center(
                     child: Icon(
                       Icons.queue_rounded,
                       size: 8,
-                      color: ConduitColors.cyan,
+                      color: context.palette.cyan,
                     ),
                   ),
                 ),

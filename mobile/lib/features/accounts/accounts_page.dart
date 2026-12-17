@@ -86,10 +86,10 @@ class _AccountsPageState extends State<AccountsPage> {
           final accounts = widget.scope.accounts.allAccounts;
 
           if (agents.isEmpty && accounts.isEmpty) {
-            return const Center(
+            return Center(
               child: Text(
                 '连接主机后将自动同步算力账号池',
-                style: TextStyle(color: ConduitColors.textSecondary),
+                style: TextStyle(color: context.palette.textSecondary),
               ),
             );
           }
@@ -138,18 +138,18 @@ class _AccountsPageState extends State<AccountsPage> {
             children: [
               Text(
                 title,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w700,
-                  color: ConduitColors.textPrimary,
+                  color: context.palette.textPrimary,
                 ),
               ),
               const SizedBox(width: 8),
               Text(
                 '${list.length} 个账号',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11.5,
-                  color: ConduitColors.textMuted,
+                  color: context.palette.textMuted,
                 ),
               ),
             ],
@@ -160,13 +160,16 @@ class _AccountsPageState extends State<AccountsPage> {
             width: double.infinity,
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: ConduitColors.surface,
+              color: context.palette.surface,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: ConduitColors.border),
+              border: Border.all(color: context.palette.border),
             ),
-            child: const Text(
+            child: Text(
               '请在电脑端添加或登录账号',
-              style: TextStyle(fontSize: 12.5, color: ConduitColors.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: context.palette.textMuted,
+              ),
             ),
           )
         else
@@ -201,7 +204,7 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isHostManaged = account.kind == AccountKind.ACCOUNT_KIND_HOST_MANAGED;
-    final stateInfo = _accountStateMeta(account.state);
+    final stateInfo = _accountStateMeta(context, account.state);
     final officialQuotas = account.quotaWindows
         .where(
           (w) =>
@@ -216,12 +219,12 @@ class _AccountCard extends StatelessWidget {
       key: Key('account_card_${account.accountId}'),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: ConduitColors.surface,
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: account.isDefault
-              ? ConduitColors.accent.withValues(alpha: 0.45)
-              : ConduitColors.border,
+              ? context.palette.accent.withValues(alpha: 0.45)
+              : context.palette.border,
         ),
       ),
       child: Column(
@@ -241,10 +244,10 @@ class _AccountCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   account.label.isNotEmpty ? account.label : account.accountId,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
-                    color: ConduitColors.textPrimary,
+                    color: context.palette.textPrimary,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -256,15 +259,15 @@ class _AccountCard extends StatelessWidget {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: ConduitColors.accent.withValues(alpha: 0.16),
+                    color: context.palette.accent.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: const Text(
+                  child: Text(
                     '默认',
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w700,
-                      color: ConduitColors.accent,
+                      color: context.palette.accent,
                     ),
                   ),
                 ),
@@ -301,15 +304,15 @@ class _AccountCard extends StatelessWidget {
                     account.identityHint,
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11.5,
-                      color: ConduitColors.textSecondary,
+                      color: context.palette.textSecondary,
                     ),
                   ),
                 if (account.plan.isNotEmpty)
                   Text(
                     account.plan,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
-                      color: ConduitColors.cyan,
+                      color: context.palette.cyan,
                     ),
                   ),
                 if (account.baseUrl.isNotEmpty)
@@ -317,15 +320,15 @@ class _AccountCard extends StatelessWidget {
                     account.baseUrl,
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                   ),
                 if (isHostManaged)
-                  const Text(
+                  Text(
                     '跟随桌面端全局登录（只读）',
                     style: TextStyle(
                       fontSize: 11.5,
-                      color: ConduitColors.textMuted,
+                      color: context.palette.textMuted,
                     ),
                   ),
               ],
@@ -335,10 +338,7 @@ class _AccountCard extends StatelessWidget {
             const SizedBox(height: 5),
             Text(
               account.stateReason,
-              style: const TextStyle(
-                fontSize: 11.5,
-                color: ConduitColors.amber,
-              ),
+              style: TextStyle(fontSize: 11.5, color: context.palette.amber),
             ),
           ],
           if (officialQuotas.isNotEmpty) ...[
@@ -396,23 +396,26 @@ class _AccountCard extends StatelessWidget {
   }
 }
 
-({String label, Color color}) _accountStateMeta(AccountState state) {
+({String label, Color color}) _accountStateMeta(
+  BuildContext context,
+  AccountState state,
+) {
   switch (state) {
     case AccountState.ACCOUNT_STATE_READY:
-      return (label: '就绪', color: ConduitColors.emerald);
+      return (label: '就绪', color: context.palette.emerald);
     case AccountState.ACCOUNT_STATE_LOGGING_IN:
-      return (label: '登录中', color: ConduitColors.cyan);
+      return (label: '登录中', color: context.palette.cyan);
     case AccountState.ACCOUNT_STATE_QUOTA_EXHAUSTED:
-      return (label: '额度耗尽', color: ConduitColors.amber);
+      return (label: '额度耗尽', color: context.palette.amber);
     case AccountState.ACCOUNT_STATE_LOGGED_OUT:
-      return (label: '未登录', color: ConduitColors.textMuted);
+      return (label: '未登录', color: context.palette.textMuted);
     case AccountState.ACCOUNT_STATE_EXPIRED:
-      return (label: '凭证过期', color: ConduitColors.rose);
+      return (label: '凭证过期', color: context.palette.rose);
     case AccountState.ACCOUNT_STATE_ERROR:
-      return (label: '异常', color: ConduitColors.rose);
+      return (label: '异常', color: context.palette.rose);
     case AccountState.ACCOUNT_STATE_DISABLED:
-      return (label: '已停用', color: ConduitColors.textMuted);
+      return (label: '已停用', color: context.palette.textMuted);
     default:
-      return (label: '未知', color: ConduitColors.textMuted);
+      return (label: '未知', color: context.palette.textMuted);
   }
 }

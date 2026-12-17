@@ -74,15 +74,15 @@ void _composerCases() {
 
     final bgMeta = sessionPhaseIconMeta(SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND);
     expect(bgMeta.label, equals('运行中'));
-    expect(bgMeta.color, equals(ConduitColors.emerald));
+    expect(bgMeta.color, equals(ConduitPalette.dark.emerald));
 
     final cancellingMeta = sessionPhaseIconMeta(SessionPhase.SESSION_PHASE_CANCELLING);
     expect(cancellingMeta.label, equals('正在停止…'));
-    expect(cancellingMeta.color, equals(ConduitColors.amber));
+    expect(cancellingMeta.color, equals(ConduitPalette.dark.amber));
 
     final unknownMeta = sessionPhaseIconMeta(SessionPhase.SESSION_PHASE_UNKNOWN);
     expect(unknownMeta.label, equals('未同步'));
-    expect(unknownMeta.color, equals(ConduitColors.textMuted));
+    expect(unknownMeta.color, equals(ConduitPalette.dark.textMuted));
 
     await tester.pumpWidget(const SizedBox.shrink());
     ctrl.dispose();
@@ -418,7 +418,7 @@ void _composerCases() {
     );
     expect(find.byKey(const Key('prompt_send_queue_badge')), findsOneWidget);
     final flushIconA = tester.widget<IconButton>(find.byKey(const Key('queue_flush_q1')));
-    expect((flushIconA.icon as Icon).color, equals(ConduitColors.cyan));
+    expect((flushIconA.icon as Icon).color, equals(ConduitPalette.dark.cyan));
 
     // Long-press send shows DISPATCH_NOW option
     await tester.longPress(find.byKey(const Key('prompt_send_button')));
@@ -447,7 +447,7 @@ void _composerCases() {
     );
     expect(find.byKey(const Key('queue_flush_on_idle_q1')), findsOneWidget);
     final flushIconC = tester.widget<IconButton>(find.byKey(const Key('queue_flush_q1')));
-    expect((flushIconC.icon as Icon).color, equals(ConduitColors.amber));
+    expect((flushIconC.icon as Icon).color, equals(ConduitPalette.dark.amber));
     await tester.tap(find.byKey(const Key('queue_flush_q1')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('confirm_interrupt_flush_sheet')), findsOneWidget);
@@ -572,7 +572,7 @@ void _composerCases() {
     ctrl.text = '补充一条细节';
     await pumpSteer();
     final bg = tester.widget<Material>(find.byKey(const Key('prompt_send_button_bg')));
-    expect(bg.color, equals(ConduitColors.emerald));
+    expect(bg.color, equals(ConduitPalette.dark.emerald));
     expect(find.byKey(const Key('prompt_send_queue_badge')), findsNothing);
 
     await tester.longPress(find.byKey(const Key('prompt_send_button')));
@@ -602,7 +602,7 @@ void _composerCases() {
     expect(find.byKey(const Key('prompt_send_queue_badge')), findsOneWidget);
     final flushBtn = tester.widget<IconButton>(find.byKey(const Key('queue_flush_q_s1')));
     expect(flushBtn.tooltip, equals('运行中直接发送'));
-    expect((flushBtn.icon as Icon).color, equals(ConduitColors.emerald));
+    expect((flushBtn.icon as Icon).color, equals(ConduitPalette.dark.emerald));
 
     await tester.pumpWidget(const SizedBox.shrink());
     ctrl.dispose();

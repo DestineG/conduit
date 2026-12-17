@@ -76,8 +76,7 @@ Future<ModelSelection?> showModelPickerSheet({
   return showModalBottomSheet<ModelSelection>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: ConduitColors.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.65),
+    barrierColor: context.palette.scrim,
     builder: (sheetCtx) {
       return _ModelPickerSheetBody(
         models: models,
@@ -295,16 +294,19 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
               ),
             ),
             if (_isDirty) ...[
-              const Text(
+              Text(
                 '待应用',
-                style: TextStyle(fontSize: 11, color: ConduitColors.textMuted),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: context.palette.textMuted,
+                ),
               ),
               const SizedBox(width: 8),
               FilledButton(
                 key: const Key('model_picker_done_button'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: ConduitColors.ctaFill,
-                  foregroundColor: ConduitColors.ctaForeground,
+                  backgroundColor: context.palette.ctaFill,
+                  foregroundColor: context.palette.ctaForeground,
                 ),
                 onPressed: _isApplying ? null : _applyDraft,
                 child: Text(widget.isNextTurn ? '下轮应用' : '应用'),
@@ -348,9 +350,9 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
                 Text(
                   widget.footerNote,
                   key: const Key('model_picker_footer_note'),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
-                    color: ConduitColors.textMuted,
+                    color: context.palette.textMuted,
                   ),
                 ),
             ],

@@ -28,7 +28,7 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
     final quotas = widget.official.isNotEmpty || widget.local.isNotEmpty;
     if (s == null && !quotas) return const SizedBox.shrink();
     return Material(
-      color: ConduitColors.surfaceElevated,
+      color: context.palette.surfaceElevated,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
         padding: const EdgeInsets.all(10),
@@ -57,8 +57,8 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
               const SizedBox(height: 6),
               LinearProgressIndicator(
                 minHeight: 3,
-                color: ConduitColors.accent,
-                backgroundColor: ConduitColors.borderStrong,
+                color: context.palette.accent,
+                backgroundColor: context.palette.borderStrong,
                 value: pct / 100,
               ),
               if (expanded)
@@ -70,10 +70,10 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
                   ),
                 ),
               if (quotas)
-                const Divider(
+                Divider(
                   height: 16,
                   thickness: 1,
-                  color: ConduitColors.border,
+                  color: context.palette.border,
                 ),
             ],
             if (quotas)

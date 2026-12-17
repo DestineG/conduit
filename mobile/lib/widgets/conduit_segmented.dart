@@ -16,7 +16,7 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
   final ValueChanged<T>? onChanged;
   final bool scroll;
   final Key Function(T)? segmentKey;
-  Widget segment(T key, String label) {
+  Widget segment(ConduitPalette p, T key, String label) {
     final active = value == key;
     return Semantics(
       key: segmentKey?.call(key),
@@ -25,11 +25,21 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onChanged == null ? null : () => onChanged!(key),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
+        child: Container(
           decoration: BoxDecoration(
-            color: active ? ConduitColors.surfaceHover : Colors.transparent,
+            color: active ? p.segmentActive : Colors.transparent,
+            border: active && p.brightness == Brightness.dark
+                ? Border.all(color: p.borderStrong)
+                : null,
+            boxShadow: active && p.brightness == Brightness.light
+                ? const [
+                    BoxShadow(
+                      color: Color(0x14000000),
+                      blurRadius: 4,
+                      offset: Offset(0, 1),
+                    ),
+                  ]
+                : null,
             borderRadius: BorderRadius.circular(7),
           ),
           padding: EdgeInsets.symmetric(horizontal: scroll ? 10 : 3),
@@ -42,9 +52,7 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: active
-                    ? ConduitColors.textPrimary
-                    : ConduitColors.textSecondary,
+                color: active ? p.textPrimary : p.textSecondary,
               ),
             ),
           ),
@@ -55,10 +63,11 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: options.entries.map((entry) {
-        final item = segment(entry.key, entry.value);
+        final item = segment(p, entry.key, entry.value);
         return scroll ? item : Expanded(child: item);
       }).toList(),
     );
@@ -66,9 +75,9 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
       height: 40,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: p.surfaceElevated,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: p.border),
       ),
       child: scroll
           ? SingleChildScrollView(scrollDirection: Axis.horizontal, child: row)

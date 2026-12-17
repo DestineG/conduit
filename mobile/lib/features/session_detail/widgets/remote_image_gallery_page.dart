@@ -84,8 +84,10 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
   void initState() {
     super.initState();
     _items = List<GalleryImageItem>.of(widget.images);
-    _currentIndex =
-        widget.initialIndex.clamp(0, _items.isEmpty ? 0 : _items.length - 1);
+    _currentIndex = widget.initialIndex.clamp(
+      0,
+      _items.isEmpty ? 0 : _items.length - 1,
+    );
     _pageController = PageController(initialPage: _currentIndex);
     _prefetchAround(_currentIndex);
   }
@@ -182,14 +184,16 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
   Widget build(BuildContext context) {
     final current = _items.isEmpty ? null : _items[_currentIndex];
     final canDownload =
-        current != null && current.localFile == null && current.filePath.isNotEmpty;
+        current != null &&
+        current.localFile == null &&
+        current.filePath.isNotEmpty;
 
     return Scaffold(
       key: const Key('remote_image_gallery_page'),
-      backgroundColor: Colors.black,
+      backgroundColor: context.palette.canvas,
       appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
+        backgroundColor: context.palette.canvas,
+        foregroundColor: context.palette.textPrimary,
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -205,7 +209,7 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
                 key: const Key('gallery_page_counter'),
                 style: ConduitTheme.monoStyle.copyWith(
                   fontSize: 11,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                 ),
               ),
           ],
@@ -225,10 +229,10 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
           if (widget.onDeleteAt != null)
             IconButton(
               tooltip: '移除图片',
-              icon: const Icon(
+              icon: Icon(
                 Icons.delete_outline_rounded,
                 size: 21,
-                color: ConduitColors.rose,
+                color: context.palette.rose,
               ),
               onPressed: _handleDelete,
             ),
@@ -333,9 +337,11 @@ class _ZoomableGallerySlideState extends State<_ZoomableGallerySlide> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.loading && widget.bytes == null && widget.item.localFile == null) {
-      return const Center(
-        child: CircularProgressIndicator(color: ConduitColors.cyan),
+    if (widget.loading &&
+        widget.bytes == null &&
+        widget.item.localFile == null) {
+      return Center(
+        child: CircularProgressIndicator(color: context.palette.cyan),
       );
     }
     if (widget.error != null) {
@@ -345,18 +351,18 @@ class _ZoomableGallerySlideState extends State<_ZoomableGallerySlide> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
+              Icon(
                 Icons.broken_image_outlined,
                 size: 40,
-                color: ConduitColors.amber,
+                color: context.palette.amber,
               ),
               const SizedBox(height: 10),
               Text(
                 widget.error!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
-                  color: ConduitColors.textSecondary,
+                  color: context.palette.textSecondary,
                 ),
               ),
               const SizedBox(height: 12),
@@ -377,8 +383,8 @@ class _ZoomableGallerySlideState extends State<_ZoomableGallerySlide> {
     } else if (widget.bytes != null) {
       imageWidget = Image.memory(widget.bytes!, fit: BoxFit.contain);
     } else {
-      return const Center(
-        child: CircularProgressIndicator(color: ConduitColors.cyan),
+      return Center(
+        child: CircularProgressIndicator(color: context.palette.cyan),
       );
     }
 

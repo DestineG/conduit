@@ -10,51 +10,48 @@ Future<String?> showAttachPickerSheet(BuildContext context) {
     context: context,
     isScrollControlled: true,
     builder: (ctx) {
-      Widget tile(String value, IconData icon, String title, String hint) =>
-          Material(
-            color: ConduitColors.surfaceElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: ConduitColors.border),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              key: Key('attach_pick_$value'),
-              onTap: () {
-                if (picked) return;
-                picked = true;
-                HapticFeedback.selectionClick();
-                Navigator.pop(ctx, value);
-              },
-              child: Container(
-                width: double.infinity,
-                constraints: const BoxConstraints(minHeight: 92),
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: [
-                    CircleAvatar(
-                      radius: 18,
-                      backgroundColor: ConduitColors.surfaceHover,
-                      child: Icon(
-                        icon,
-                        size: 20,
-                        color: ConduitColors.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(title),
-                    Text(
-                      hint,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: ConduitColors.textMuted,
-                      ),
-                    ),
-                  ],
+      Widget tile(
+        String value,
+        IconData icon,
+        String title,
+        String hint,
+      ) => Material(
+        color: ctx.palette.surfaceElevated,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: ctx.palette.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: Key('attach_pick_$value'),
+          onTap: () {
+            if (picked) return;
+            picked = true;
+            HapticFeedback.selectionClick();
+            Navigator.pop(ctx, value);
+          },
+          child: Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 92),
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: ctx.palette.surfaceHover,
+                  child: Icon(icon, size: 20, color: ctx.palette.textPrimary),
                 ),
-              ),
+                const SizedBox(height: 8),
+                Text(title),
+                Text(
+                  hint,
+                  style: TextStyle(fontSize: 11, color: ctx.palette.textMuted),
+                ),
+              ],
             ),
-          );
+          ),
+        ),
+      );
       return ConduitSheetFrame(
         header: const Row(
           children: [

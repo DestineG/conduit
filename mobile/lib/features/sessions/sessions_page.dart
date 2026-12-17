@@ -87,10 +87,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                 child: Text(
                   labels[group.key] ?? group.key,
-                  style: const TextStyle(
-                    color: ConduitColors.textMuted,
-                    fontSize: 12,
-                  ),
+                  style: TextStyle(color: ctx.palette.textMuted, fontSize: 12),
                 ),
               ),
               for (final acc in group.value)
@@ -127,7 +124,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
           for (final a in agents)
             a.agentId: a.displayName.isEmpty ? a.agentId : a.displayName,
         };
-        final statusMeta = connectionStatusMeta(link.status);
+        final statusMeta = connectionStatusMeta(link.status, context.palette);
 
         final selectedAgent = dir.selectedAgentFilter;
         final accountOptions = selectedAgent != null
@@ -255,15 +252,13 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                           child: TextButton(
                             key: const Key('account_filter_chip'),
                             style: TextButton.styleFrom(
-                              backgroundColor: ConduitColors.surfaceElevated,
+                              backgroundColor: context.palette.surfaceElevated,
                               foregroundColor: selected == null
-                                  ? ConduitColors.textSecondary
-                                  : ConduitColors.accent,
+                                  ? context.palette.textSecondary
+                                  : context.palette.accent,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(10),
-                                side: const BorderSide(
-                                  color: ConduitColors.border,
-                                ),
+                                side: BorderSide(color: context.palette.border),
                               ),
                             ),
                             onPressed: () => _pickAccount(groups, labels),
@@ -290,7 +285,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                 ),
               Expanded(
                 child: RefreshIndicator(
-                  color: ConduitColors.cyan,
+                  color: context.palette.cyan,
                   onRefresh: () async {
                     if (link.isConnected) {
                       await widget.scope.refreshDirectory();
@@ -319,21 +314,21 @@ class UpgradeBanner extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      color: ConduitColors.amber.withValues(alpha: 0.16),
+      color: context.palette.amber.withValues(alpha: 0.16),
       child: Row(
         children: [
-          const Icon(
+          Icon(
             Icons.system_update_rounded,
             size: 18,
-            color: ConduitColors.amber,
+            color: context.palette.amber,
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
-                color: ConduitColors.amber,
+                color: context.palette.amber,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -354,24 +349,24 @@ class ArchivedBanner extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: ConduitColors.surfaceElevated,
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: Row(
         children: [
-          const Icon(
+          Icon(
             Icons.archive_outlined,
             size: 16,
-            color: ConduitColors.textSecondary,
+            color: context.palette.textSecondary,
           ),
           const SizedBox(width: 8),
-          const Expanded(
+          Expanded(
             child: Text(
               '正在浏览已归档会话',
               style: TextStyle(
                 fontSize: 12.5,
-                color: ConduitColors.textSecondary,
+                color: context.palette.textSecondary,
               ),
             ),
           ),
@@ -387,30 +382,31 @@ class ArchivedBanner extends StatelessWidget {
 }
 
 ({String label, Color color}) sessionPhaseMeta(
+  BuildContext context,
   SessionPhase phase,
   int attentionFlags,
 ) {
   switch (phase) {
     case SessionPhase.SESSION_PHASE_BLOCKED:
-      return (label: '已阻塞', color: ConduitColors.rose);
+      return (label: '已阻塞', color: context.palette.rose);
     case SessionPhase.SESSION_PHASE_WAITING_APPROVAL:
-      return (label: '待审批', color: ConduitColors.amber);
+      return (label: '待审批', color: context.palette.amber);
     case SessionPhase.SESSION_PHASE_WAITING_INPUT:
-      return (label: '待回复', color: ConduitColors.amber);
+      return (label: '待回复', color: context.palette.amber);
     case SessionPhase.SESSION_PHASE_STARTING:
-      return (label: '启动中', color: ConduitColors.cyan);
+      return (label: '启动中', color: context.palette.cyan);
     case SessionPhase.SESSION_PHASE_RUNNING:
     case SessionPhase.SESSION_PHASE_RUNNING_BACKGROUND:
-      return (label: '运行中', color: ConduitColors.cyan);
+      return (label: '运行中', color: context.palette.cyan);
     case SessionPhase.SESSION_PHASE_CANCELLING:
-      return (label: '正在停止…', color: ConduitColors.amber);
+      return (label: '正在停止…', color: context.palette.amber);
     case SessionPhase.SESSION_PHASE_UNKNOWN:
-      return (label: '未同步', color: ConduitColors.textMuted);
+      return (label: '未同步', color: context.palette.textMuted);
     case SessionPhase.SESSION_PHASE_IDLE:
     default:
       if ((attentionFlags & AttentionFlag.ATTENTION_FLAG_ERROR.value) != 0) {
-        return (label: '异常', color: ConduitColors.rose);
+        return (label: '异常', color: context.palette.rose);
       }
-      return (label: '空闲', color: ConduitColors.emerald);
+      return (label: '空闲', color: context.palette.emerald);
   }
 }

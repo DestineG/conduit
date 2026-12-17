@@ -16,11 +16,10 @@ Future<void> showSessionActionsSheet({
   final messenger = ScaffoldMessenger.of(context);
   final action = await showModalBottomSheet<String>(
     context: context,
-    backgroundColor: ConduitColors.surface,
-    barrierColor: Colors.black.withValues(alpha: 0.65),
-    shape: const RoundedRectangleBorder(
+    barrierColor: context.palette.scrim,
+    shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      side: BorderSide(color: ConduitColors.borderStrong),
+      side: BorderSide(color: context.palette.borderStrong),
     ),
     builder: (ctx) => SafeArea(
       top: false,
@@ -32,31 +31,31 @@ Future<void> showSessionActionsSheet({
             height: 4,
             margin: const EdgeInsets.only(top: 10, bottom: 8),
             decoration: BoxDecoration(
-              color: ConduitColors.borderStrong,
+              color: ctx.palette.borderStrong,
               borderRadius: BorderRadius.circular(999),
             ),
           ),
           ListTile(
             leading: Icon(
               row.pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
-              color: ConduitColors.accent,
+              color: ctx.palette.accent,
             ),
             title: Text(row.pinned ? '取消置顶' : '置顶会话'),
             onTap: () => Navigator.of(ctx).pop('pin'),
           ),
           ListTile(
-            leading: const Icon(
+            leading: Icon(
               Icons.drive_file_rename_outline_rounded,
-              color: ConduitColors.cyan,
+              color: ctx.palette.cyan,
             ),
             title: const Text('重命名'),
             onTap: () => Navigator.of(ctx).pop('rename'),
           ),
           if (row.attentionFlags != 0)
             ListTile(
-              leading: const Icon(
+              leading: Icon(
                 Icons.notifications_off_outlined,
-                color: ConduitColors.amber,
+                color: ctx.palette.amber,
               ),
               title: const Text('清除异常提醒角标'),
               onTap: () => Navigator.of(ctx).pop('ack_attention'),
@@ -64,20 +63,17 @@ Future<void> showSessionActionsSheet({
           ListTile(
             leading: Icon(
               row.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
-              color: ConduitColors.textSecondary,
+              color: ctx.palette.textSecondary,
             ),
             title: Text(row.archived ? '取消归档' : '归档会话'),
             onTap: () => Navigator.of(ctx).pop('archive'),
           ),
           ListTile(
-            leading: const Icon(
+            leading: Icon(
               Icons.delete_outline_rounded,
-              color: ConduitColors.rose,
+              color: ctx.palette.rose,
             ),
-            title: const Text(
-              '删除会话',
-              style: TextStyle(color: ConduitColors.rose),
-            ),
+            title: Text('删除会话', style: TextStyle(color: ctx.palette.rose)),
             onTap: () => Navigator.of(ctx).pop('delete'),
           ),
           const SizedBox(height: 6),
@@ -116,7 +112,7 @@ Future<void> showSessionActionsSheet({
         final nextTitle = await showDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
-            backgroundColor: ConduitColors.surface,
+            backgroundColor: ctx.palette.surface,
             title: const Text('重命名会话', style: TextStyle(fontSize: 16)),
             content: TextField(
               controller: ctrl,
@@ -149,11 +145,11 @@ Future<void> showSessionActionsSheet({
         final ok = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
-            backgroundColor: ConduitColors.surface,
+            backgroundColor: ctx.palette.surface,
             title: const Text('删除会话', style: TextStyle(fontSize: 16)),
             content: Text(
               '确认移除会话「${row.title.isNotEmpty ? row.title : row.sessionId}」？',
-              style: const TextStyle(color: ConduitColors.textSecondary),
+              style: TextStyle(color: ctx.palette.textSecondary),
             ),
             actions: [
               TextButton(
@@ -162,7 +158,7 @@ Future<void> showSessionActionsSheet({
               ),
               FilledButton(
                 style: FilledButton.styleFrom(
-                  backgroundColor: ConduitColors.rose,
+                  backgroundColor: ctx.palette.rose,
                 ),
                 onPressed: () => Navigator.of(ctx).pop(true),
                 child: const Text('确认删除'),

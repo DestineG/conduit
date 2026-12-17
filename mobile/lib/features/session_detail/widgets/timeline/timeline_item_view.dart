@@ -109,9 +109,9 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
 
     return Container(
       decoration: BoxDecoration(
-        color: ConduitColors.surface,
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.border),
+        border: Border.all(color: context.palette.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -129,7 +129,7 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                       vertical: 2,
                     ),
                     decoration: BoxDecoration(
-                      color: ConduitColors.accent.withValues(alpha: 0.16),
+                      color: context.palette.accent.withValues(alpha: 0.16),
                       borderRadius: BorderRadius.circular(5),
                     ),
                     child: Text(
@@ -137,7 +137,7 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                       style: ConduitTheme.monoStyle.copyWith(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
-                        color: ConduitColors.accent,
+                        color: context.palette.accent,
                       ),
                     ),
                   ),
@@ -156,7 +156,7 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                     '+${diff.additions}',
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11.5,
-                      color: ConduitColors.diffAddText,
+                      color: context.palette.diffAddText,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -165,7 +165,7 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                     '-${diff.deletions}',
                     style: ConduitTheme.monoStyle.copyWith(
                       fontSize: 11.5,
-                      color: ConduitColors.diffDelText,
+                      color: context.palette.diffDelText,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -176,12 +176,12 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                       key: Key('diff_open_file_${widget.item.itemId}'),
                       borderRadius: BorderRadius.circular(6),
                       onTap: () => widget.onOpenFileLink!(diff.filePath),
-                      child: const Padding(
+                      child: Padding(
                         padding: EdgeInsets.all(3),
                         child: Icon(
                           Icons.open_in_new_rounded,
                           size: 14,
-                          color: ConduitColors.cyan,
+                          color: context.palette.cyan,
                         ),
                       ),
                     ),
@@ -192,7 +192,7 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                         ? Icons.expand_less_rounded
                         : Icons.expand_more_rounded,
                     size: 18,
-                    color: ConduitColors.textSecondary,
+                    color: context.palette.textSecondary,
                   ),
                 ],
               ),
@@ -201,12 +201,12 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
           if (_expanded && lines.isNotEmpty)
             Container(
               width: double.infinity,
-              decoration: const BoxDecoration(
-                color: ConduitColors.codeBg,
+              decoration: BoxDecoration(
+                color: context.palette.codeBg,
                 borderRadius: BorderRadius.vertical(
                   bottom: Radius.circular(10),
                 ),
-                border: Border(top: BorderSide(color: ConduitColors.border)),
+                border: Border(top: BorderSide(color: context.palette.border)),
               ),
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -215,18 +215,18 @@ class _FileDiffBlockState extends State<FileDiffBlock> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: lines.map((line) {
                     Color bg = Colors.transparent;
-                    Color fg = ConduitColors.textSecondary;
+                    Color fg = context.palette.textSecondary;
                     if (line.startsWith('+++') || line.startsWith('---')) {
-                      fg = ConduitColors.textMuted;
+                      fg = context.palette.textMuted;
                     } else if (line.startsWith('+')) {
-                      bg = ConduitColors.diffAddBg;
-                      fg = ConduitColors.diffAddText;
+                      bg = context.palette.diffAddBg;
+                      fg = context.palette.diffAddText;
                     } else if (line.startsWith('-')) {
-                      bg = ConduitColors.diffDelBg;
-                      fg = ConduitColors.diffDelText;
+                      bg = context.palette.diffDelBg;
+                      fg = context.palette.diffDelText;
                     } else if (line.startsWith('@@')) {
-                      bg = ConduitColors.diffHunkBg;
-                      fg = ConduitColors.diffHunkText;
+                      bg = context.palette.diffHunkBg;
+                      fg = context.palette.diffHunkText;
                     }
                     return Container(
                       color: bg,
@@ -284,19 +284,19 @@ class SystemNoticeBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isErr = item.status == ItemStatus.ITEM_STATUS_FAILED;
-    final color = isErr ? ConduitColors.rose : ConduitColors.textSecondary;
+    final color = isErr ? context.palette.rose : context.palette.textSecondary;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
         color: isErr
-            ? ConduitColors.rose.withValues(alpha: 0.1)
-            : ConduitColors.surfaceElevated.withValues(alpha: 0.75),
+            ? context.palette.rose.withValues(alpha: 0.1)
+            : context.palette.surfaceElevated.withValues(alpha: 0.75),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
           color: isErr
-              ? ConduitColors.rose.withValues(alpha: 0.38)
-              : ConduitColors.border,
+              ? context.palette.rose.withValues(alpha: 0.38)
+              : context.palette.border,
         ),
       ),
       child: Row(
@@ -307,7 +307,7 @@ class SystemNoticeBlock extends StatelessWidget {
             child: Icon(
               isErr ? Icons.error_outline_rounded : Icons.history_rounded,
               size: 15,
-              color: isErr ? ConduitColors.rose : ConduitColors.textMuted,
+              color: isErr ? context.palette.rose : context.palette.textMuted,
             ),
           ),
           const SizedBox(width: 8),
@@ -339,21 +339,21 @@ class AccountSwitchedDivider extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: ConduitColors.cyan.withValues(alpha: 0.1),
+        color: context.palette.cyan.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: ConduitColors.cyan.withValues(alpha: 0.35)),
+        border: Border.all(color: context.palette.cyan.withValues(alpha: 0.35)),
       ),
       child: Row(
         children: [
-          const Icon(Icons.bolt_rounded, size: 16, color: ConduitColors.cyan),
+          Icon(Icons.bolt_rounded, size: 16, color: context.palette.cyan),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
               '已切换算力账号：$from → $to（已承接上下文）',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: ConduitColors.cyan,
+                color: context.palette.cyan,
               ),
             ),
           ),
@@ -375,8 +375,8 @@ class RetryNoticeBlock extends StatelessWidget {
     final isFailed =
         !isRetrying && item.status == ItemStatus.ITEM_STATUS_FAILED;
     final color = isRetrying
-        ? ConduitColors.amber
-        : (isFailed ? ConduitColors.rose : ConduitColors.emerald);
+        ? context.palette.amber
+        : (isFailed ? context.palette.rose : context.palette.emerald);
     final icon = isRetrying
         ? Icons.sync_rounded
         : (isFailed
