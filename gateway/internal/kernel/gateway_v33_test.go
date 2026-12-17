@@ -105,7 +105,7 @@ func TestCatalogQuotaIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"inv/acc1", "inv/acc2"} {
-		cat, err := k.GetControlCatalog(t.Context(), "inv", "", id, "")
+		cat, err := k.GetControlCatalog(t.Context(), "inv", "", id, "", "")
 		if err != nil || cat.AccountID != id || len(cat.QuotaWindows) == 0 {
 			t.Fatal(cat, err)
 		}
@@ -152,7 +152,7 @@ func TestCatalogUnavailableAccount(t *testing.T) {
 	}
 	rt.catalog.AccountID = rt.accID
 	rt.catalog.QuotaWindows = acc.QuotaWindows
-	if cat, err := k.GetControlCatalog(t.Context(), "inv", "", "inv/missing", ""); err != nil || cat == nil || cat.AccountID != "inv/missing" || len(cat.QuotaWindows) != 0 {
+	if cat, err := k.GetControlCatalog(t.Context(), "inv", "", "inv/missing", "", ""); err != nil || cat == nil || cat.AccountID != "inv/missing" || len(cat.QuotaWindows) != 0 {
 		t.Fatal(cat, err)
 	}
 }

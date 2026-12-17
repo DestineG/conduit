@@ -27,7 +27,11 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		if err != nil {
 			return model.SessionConfig{}, 0, err
 		}
-		cat, err := rt.GetControlCatalog(ctx, rec.NativeID, rec.WorkspaceRoot)
+		root := rec.WorkspaceRoot
+		if strings.HasPrefix(root, "agy-project:") {
+			root = ""
+		}
+		cat, err := rt.GetControlCatalog(ctx, rec.NativeID, root)
 		if err != nil {
 			return model.SessionConfig{}, 0, err
 		}
@@ -69,7 +73,12 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 	return cfg, rev, nil
 }
 
-func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, accountID, wsRoot string) (*model.ControlCatalog, error) {
+func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, accountID, wsID, wsRoot string) (*model.ControlCatalog, error) {
+	ws, err := k.resolveSelection(wsID, wsRoot)
+	if err != nil {
+		return nil, err
+	}
+	wsRoot = ws.CanonicalPath
 	requestedAccountID := accountID
 	var nativeID string
 	var cu *model.ContextUsage
@@ -79,7 +88,12 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 			agentID = actor.state.Record.AgentID
 			accountID = actor.state.Record.AccountID
 			nativeID = actor.state.Record.NativeID
-			wsRoot = actor.state.Record.WorkspaceRoot
+			if wsID == "" {
+				wsRoot = actor.state.Record.WorkspaceRoot
+				if strings.HasPrefix(wsRoot, "agy-project:") {
+					wsRoot = ""
+				}
+			}
 			cu = actor.state.ContextUsage
 			actor.mu.Unlock()
 		}

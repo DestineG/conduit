@@ -411,7 +411,7 @@ func TestV316GetControlCatalogFallsBackToDefaultAccountOnDeletedAccount(t *testi
 		Capabilities: &caps,
 	})
 
-	cat, err := k.GetControlCatalog(ctx, "inv", "inv:stale_acc", "inv/deleted_acc", "")
+	cat, err := k.GetControlCatalog(ctx, "inv", "inv:stale_acc", "inv/deleted_acc", "", "")
 	if err != nil || cat == nil || cat.SessionID != "inv:stale_acc" {
 		t.Fatalf("expected GetControlCatalog to fall back to default account inv/acc1, got cat=%+v err=%v", cat, err)
 	}

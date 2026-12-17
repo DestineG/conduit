@@ -434,3 +434,18 @@ func TestLegacyQueuePauseMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyHostManagedPlan(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	a := model.Account{AccountID: "antigravity/default", AgentID: "antigravity", Kind: model.AccountKindHostManaged, Plan: "host_managed"}
+	if err := st.UpsertAccount(&a); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.GetAccount(a.AccountID); err != nil || got.Plan != "" || got.Kind != a.Kind {
+		t.Fatal(got, err)
+	}
+}

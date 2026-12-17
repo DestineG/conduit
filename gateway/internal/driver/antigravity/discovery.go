@@ -577,3 +577,31 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int) (*model
 
 	return graph, nil
 }
+
+func (c *projectCache) FindByWorkspacePath(rootPath string) (string, bool) {
+	if c == nil || rootPath == "" {
+		return "", false
+	}
+	normalize := func(p string) string {
+		p = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(p, "\\", "/")))
+		if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, "//") {
+			return strings.ToLower(p)
+		}
+		return p
+	}
+	root := normalize(rootPath)
+	c.refreshIfNeeded()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var match string
+	for id, p := range c.projectsByID {
+		if p.WorkspacePath == "" || normalize(p.WorkspacePath) != root {
+			continue
+		}
+		if match != "" {
+			return "", false
+		}
+		match = id
+	}
+	return match, match != ""
+}

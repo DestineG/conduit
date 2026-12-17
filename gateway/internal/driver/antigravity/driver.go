@@ -96,7 +96,7 @@ func (d *Driver) Capabilities() model.Capabilities {
 		Interrupt:             model.InterruptCapabilityNone,
 		Steer:                 client.CanSend(),
 		SendMessage:           client.CanSend(),
-		CreateSession:         client.CanSend(),
+		CreateSession:         client.HasLS() || client.HasAgentAPI(),
 		AttachExistingDesktop: true,
 		HistoryPagination:     true,
 		MessageQueue:          true,
@@ -402,7 +402,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 }
 
 func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, string, string) {
-	return model.AccountStateReady, "", "host_managed", "桌面端全局账号"
+	return model.AccountStateReady, "", "", "桌面端全局账号"
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
@@ -410,17 +410,40 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 	if err := r.validateSelection(ctx, req.InitialConfig.Model); err != nil {
 		return driver.CreateSessionResult{}, err
 	}
-	id, err := r.client.CreateConversation(ctx, req.Title, foldedModel, "")
+	var projectID string
+	if strings.HasPrefix(req.WorkspaceID, "agy-project:") {
+		projectID = strings.TrimSpace(strings.TrimPrefix(req.WorkspaceID, "agy-project:"))
+		if projectID == "" {
+			return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "所选项目目录已失效，请重新选择")
+		}
+	} else if req.WorkspaceRoot != "" {
+		var ok bool
+		projectID, ok = r.driver.projects.FindByWorkspacePath(req.WorkspaceRoot)
+		if !ok {
+			return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "无法唯一匹配 Antigravity 项目，请重新选择")
+		}
+	}
+	var id string
+	var err error
+	switch {
+	case r.client.HasLS():
+		id, err = r.client.CreateConversation(ctx, req.Title, foldedModel, projectID)
+	case r.client.HasAgentAPI():
+		id, err = r.client.NewConversationViaAgentAPI(ctx, req.Title, foldedModel, req.InitialPrompt)
+	default:
+		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeAgentUnavailable, "Antigravity 服务不可用")
+	}
 	if err != nil {
 		return driver.CreateSessionResult{}, err
 	}
 	return driver.CreateSessionResult{
-		SessionID:     CanonicalSessionID(id),
-		NativeID:      id,
-		Title:         req.Title,
-		WorkspaceRoot: req.WorkspaceRoot,
-		Capabilities:  r.driver.Capabilities(),
-		Model:         req.InitialConfig.Model,
+		InitialPromptDispatched: !r.client.HasLS(),
+		SessionID:               CanonicalSessionID(id),
+		NativeID:                id,
+		Title:                   req.Title,
+		WorkspaceRoot:           req.WorkspaceRoot,
+		Capabilities:            r.driver.Capabilities(),
+		Model:                   req.InitialConfig.Model,
 	}, nil
 }
 

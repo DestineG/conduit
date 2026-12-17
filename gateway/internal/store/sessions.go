@@ -40,6 +40,15 @@ func (s *Store) UpsertWorkspace(w *model.Workspace) error {
 	return err
 }
 
+func (s *Store) GetWorkspace(id string) (*model.Workspace, error) {
+	var w model.Workspace
+	err := s.readDB.QueryRow("SELECT workspace_id, canonical_path, display_name, kind, hidden FROM workspaces WHERE workspace_id = ?", id).Scan(&w.WorkspaceID, &w.CanonicalPath, &w.DisplayName, &w.Kind, &w.Hidden)
+	if err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
 func (s *Store) ListWorkspaces(includeHidden bool) ([]model.Workspace, error) {
 	q := `SELECT workspace_id, canonical_path, display_name, root_display, kind, git_branch, sort_key, hidden, created_at_ms, updated_at_ms FROM workspaces`
 	if !includeHidden {

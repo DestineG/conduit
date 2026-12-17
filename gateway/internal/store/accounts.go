@@ -182,6 +182,10 @@ func scanAccountRow(sc scannable) (*model.Account, error) {
 		return nil, err
 	}
 	a.Kind = model.AccountKind(kind)
+	// Older health snapshots stored the account kind as a subscription plan.
+	if a.Kind == model.AccountKindHostManaged && a.Plan == "host_managed" {
+		a.Plan = ""
+	}
 	a.State = model.AccountState(state)
 	a.IsDefault = isDef != 0
 	a.SwitchMode = model.AccountSwitchMode(switchMode)

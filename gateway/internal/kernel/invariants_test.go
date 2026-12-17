@@ -40,6 +40,8 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 }
 
 type invFakeRuntime struct {
+	onCreate         func(driver.CreateSessionReq) driver.CreateSessionResult
+	catalogRoot      func(string)
 	catalog          model.ControlCatalog
 	quota            []model.QuotaWindow
 	onQuota          func()
@@ -73,7 +75,10 @@ func (r *invFakeRuntime) Health(context.Context) (model.AccountState, string, st
 func (r *invFakeRuntime) Discover(context.Context) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
 }
-func (r *invFakeRuntime) CreateSession(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+func (r *invFakeRuntime) CreateSession(_ context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+	if r.onCreate != nil {
+		return r.onCreate(req), nil
+	}
 	return driver.CreateSessionResult{SessionID: "inv:new", NativeID: "new"}, nil
 }
 func (r *invFakeRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
@@ -124,7 +129,10 @@ func (r *invFakeRuntime) ScanReferencedFiles(ctx context.Context, nativeID strin
 	r.scanCalls.Add(1)
 	return append([]string(nil), r.scannedRefPaths...), 999, true
 }
-func (r *invFakeRuntime) GetControlCatalog(context.Context, string, string) (*model.ControlCatalog, error) {
+func (r *invFakeRuntime) GetControlCatalog(_ context.Context, _, root string) (*model.ControlCatalog, error) {
+	if r.catalogRoot != nil {
+		r.catalogRoot(root)
+	}
 	if r.onCatalog != nil {
 		r.onCatalog()
 	}
