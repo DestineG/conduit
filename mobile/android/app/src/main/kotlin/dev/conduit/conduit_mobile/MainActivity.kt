@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -84,6 +85,20 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestPermission" -> handleRequestNotificationPermission(result)
+                    "openNotificationSettings" -> {
+                        val settings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        }
+                        try {
+                            startActivity(settings)
+                            result.success(null)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            result.error("UNAVAILABLE", "无法打开系统通知设置", null)
+                        }
+                    }
                     "permissionStatus" -> result.success(notificationStatus())
                     "cancelNotification" -> {
                         val tag = requireNotNull(call.argument<String>("tag"))

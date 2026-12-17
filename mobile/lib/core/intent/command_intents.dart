@@ -640,6 +640,7 @@ class CommandIntents {
     bool autoContinueAfterInterrupt = false,
   }) async {
     final conn = _requireConn();
+    final generation = sessions.generation;
     final res = await conn.sendCommandOrThrow(
       Command(
         switchSessionAccount: SwitchSessionAccountRequest(
@@ -653,8 +654,8 @@ class CommandIntents {
       fallbackError: '切换算力账号失败',
     );
     final resp = res.switchSessionAccount;
-    if (resp.hasDetail()) {
-      sessions.existingFor(sessionId)?.applyDetail(resp.detail);
+    if (generation == sessions.generation && resp.hasDetail() &&
+        (sessions.existingFor(sessionId)?.applyDetail(resp.detail) ?? true)) {
       if (resp.detail.hasRow()) {
         directory.upsertSessionRow(resp.detail.row);
       }

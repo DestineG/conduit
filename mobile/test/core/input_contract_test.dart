@@ -57,15 +57,19 @@ void main() {
   test(
     'preview contains only the latest fifty allowlisted rows and no cursor',
     () async {
-      FlutterSecureStorage.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({
+        'conduit.preview.v1.host': '[{"title":"old secret"}]',
+      });
       final cache = DirectoryPreview();
+      expect(await cache.load('host'), isEmpty);
+      expect(await const FlutterSecureStorage().readAll(), isEmpty);
       await cache.save(
         'host',
         List.generate(
           55,
           (i) => SessionRow(
             sessionId: 's$i',
-            title: 'Title',
+            title: 'please summarize these private records',
             workspaceId: '/secret',
             workspaceName: 'workspace',
             actionMask: 63,
@@ -76,6 +80,8 @@ void main() {
       );
       final raw = (await const FlutterSecureStorage().readAll()).values.single;
       expect(raw, isNot(contains('secret')));
+      expect(raw, isNot(contains('private records')));
+      expect(raw, contains('最近会话'));
       expect(
         (jsonDecode(raw) as List).first.keys,
         unorderedEquals([

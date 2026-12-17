@@ -34,7 +34,9 @@ class SessionRowCard extends StatelessWidget {
       key: Key('session_card_${row.sessionId}'),
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
-      onLongPress: onLongPress,
+      onLongPress: row.kind == SessionKind.SESSION_KIND_SUBAGENT
+          ? null
+          : onLongPress,
       child: Container(
         padding: EdgeInsets.symmetric(
           horizontal: 12,

@@ -30,10 +30,12 @@ class SessionDetailPage extends StatefulWidget {
     super.key,
     required this.scope,
     required this.sessionId,
+    this.forceReadOnly = false,
   });
 
   final ConduitAppScope scope;
   final String sessionId;
+  final bool forceReadOnly;
 
   @override
   State<SessionDetailPage> createState() => _SessionDetailPageState();
@@ -43,6 +45,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   final TextEditingController _promptController = TextEditingController();
   final FocusNode _promptFocusNode = FocusNode();
   late final SessionMirror _mirror;
+
+  bool get _readOnly =>
+      widget.forceReadOnly ||
+      _mirror.row?.kind == SessionKind.SESSION_KIND_SUBAGENT ||
+      widget.scope.directory.sessionById(widget.sessionId)?.kind ==
+          SessionKind.SESSION_KIND_SUBAGENT;
 
   @override
   void initState() {
@@ -76,7 +84,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   }
 
   void _ensureCatalogLoaded({bool force = false}) {
-    if (!mounted || !widget.scope.link.isConnected) return;
+    if (!mounted || _readOnly || !widget.scope.link.isConnected) return;
     final detail = _mirror.detail;
     final row = detail?.hasRow() == true
         ? detail!.row
@@ -126,6 +134,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     Approval approval,
     ApprovalAction action,
   ) async {
+    if (_readOnly) return;
     final messenger = ScaffoldMessenger.of(context);
     try {
       final resp = await widget.scope.sessions.decideApproval(
@@ -171,11 +180,14 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       media: widget.scope.vfs,
       sessionId: widget.sessionId,
       link: parsed,
-      onQuoteIntoComposer: (quoted) {
-        final cur = _promptController.text;
-        _promptController.text = cur.isEmpty ? quoted : '$cur $quoted';
-        _promptFocusNode.requestFocus();
-      },
+      onQuoteIntoComposer: _readOnly
+          ? null
+          : (quoted) {
+              if (_readOnly || !mounted) return;
+              final cur = _promptController.text;
+              _promptController.text = cur.isEmpty ? quoted : '$cur $quoted';
+              _promptFocusNode.requestFocus();
+            },
     );
   }
 
@@ -370,9 +382,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                   child: ReverseTimelineView(
                     mirror: _mirror,
                     detail: detail,
-                    pendingIntents: widget.scope.intents.pendingForSession(
-                      widget.sessionId,
-                    ),
+                    readOnly: _readOnly,
+                    pendingIntents: _readOnly
+                        ? const []
+                        : widget.scope.intents.pendingForSession(
+                            widget.sessionId,
+                          ),
                     validSlashCommands: validSlashes,
                     isSubmittingApproval:
                         widget.scope.sessions.isSubmittingApproval,
@@ -383,6 +398,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                         builder: (_) => SessionDetailPage(
                           scope: widget.scope,
                           sessionId: childId,
+                          forceReadOnly: true,
                         ),
                       ),
                     ),
@@ -441,10 +457,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     maxHeight: bounds.maxHeight * .45,
                   ),
                   child: PendingInputPanel(
+                    readOnly: _readOnly,
                     inputs: detail?.pendingInputs ?? const [],
                     pendingCount: row?.pendingInputCount ?? 0,
                     expandSignal: widget.scope.expandInputs.value,
                     onReply: (id, text) async {
+                      if (_readOnly) return;
                       if (_mirror.isReplaying) {
                         throw StateError("正在同步，请稍后重试");
                       }
@@ -456,20 +474,25 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     },
                   ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: bounds.maxHeight * .4),
-                  child: SingleChildScrollView(
-                    child: SessionComposerPanel(
-                      scope: widget.scope,
-                      sessionId: widget.sessionId,
-                      mirror: _mirror,
-                      catalog: catalog,
-                      promptController: _promptController,
-                      promptFocusNode: _promptFocusNode,
-                      onEnsureCatalog: _ensureCatalogLoaded,
+                if (_readOnly)
+                  const ReadOnlySubagentBar()
+                else
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: bounds.maxHeight * .4,
+                    ),
+                    child: SingleChildScrollView(
+                      child: SessionComposerPanel(
+                        scope: widget.scope,
+                        sessionId: widget.sessionId,
+                        mirror: _mirror,
+                        catalog: catalog,
+                        promptController: _promptController,
+                        promptFocusNode: _promptFocusNode,
+                        onEnsureCatalog: _ensureCatalogLoaded,
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
           ),

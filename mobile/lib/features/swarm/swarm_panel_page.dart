@@ -54,8 +54,11 @@ class _SwarmPanelPageState extends State<SwarmPanelPage> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         settings: sessionRouteSettings(widget.scope, sessionId),
-        builder: (_) =>
-            SessionDetailPage(scope: widget.scope, sessionId: sessionId),
+        builder: (_) => SessionDetailPage(
+          scope: widget.scope,
+          sessionId: sessionId,
+          forceReadOnly: true,
+        ),
       ),
     );
   }

@@ -63,6 +63,9 @@ class DirectoryMirror extends ChangeNotifier {
   SessionRow? sessionById(String sessionId) => _sessions[sessionId];
   WorkspaceRow? workspaceById(String workspaceId) => _workspaces[workspaceId];
 
+  int get totalPendingInputs =>
+      _sessions.values.fold(0, (total, s) => total + s.pendingInputCount);
+
   int get totalPendingApprovals {
     var total = 0;
     for (final s in _sessions.values) {

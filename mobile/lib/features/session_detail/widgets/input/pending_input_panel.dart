@@ -14,12 +14,14 @@ class PendingInputPanel extends StatefulWidget {
     required this.pendingCount,
     required this.onReply,
     this.expandSignal = 0,
+    this.readOnly = false,
   });
 
   final List<PendingInput> inputs;
   final int pendingCount;
   final InputReply onReply;
   final int expandSignal;
+  final bool readOnly;
 
   @override
   State<PendingInputPanel> createState() => _PendingInputPanelState();
@@ -107,6 +109,7 @@ class _PendingInputPanelState extends State<PendingInputPanel> {
                         _RequestCard(
                           key: ValueKey(input.requestId),
                           input: input,
+                          readOnly: widget.readOnly,
                           onReply: widget.onReply,
                         ),
                     ],
@@ -122,7 +125,13 @@ class _PendingInputPanelState extends State<PendingInputPanel> {
 }
 
 class _RequestCard extends StatefulWidget {
-  const _RequestCard({super.key, required this.input, required this.onReply});
+  final bool readOnly;
+  const _RequestCard({
+    required this.readOnly,
+    super.key,
+    required this.input,
+    required this.onReply,
+  });
   final PendingInput input;
   final InputReply onReply;
 
@@ -161,6 +170,7 @@ class _RequestCardState extends State<_RequestCard> {
   Widget build(BuildContext context) {
     final input = widget.input;
     final canReply =
+        !widget.readOnly &&
         input.replyMode == InputReplyMode.INPUT_REPLY_MODE_TEXT &&
         input.requestId.isNotEmpty;
     return Column(
@@ -179,7 +189,7 @@ class _RequestCardState extends State<_RequestCard> {
             color: ConduitColors.amber.withValues(alpha: .12),
             child: Text(
               input.desktopHint.trim().isEmpty
-                  ? '请在电脑端 Antigravity 完成选择，确认后这里会自动同步'
+                  ? '请在电脑端完成选择，确认后这里会自动同步'
                   : input.desktopHint,
               style: const TextStyle(color: ConduitColors.amber),
             ),

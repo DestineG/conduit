@@ -92,11 +92,12 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
           host == null ||
           !_scope.link.isConnected ||
           !_scope.directory.hasSnapshot ||
-          _scope.snapshotHost != host ||
-          (_scope.pendingLinkHost != null && _scope.pendingLinkHost != host)) {
+          _scope.snapshotHost != host) {
         return;
       }
-      if (_scope.directory.sessionById(target) == null) {
+      if (_scope.pendingLinkHost != null && _scope.pendingLinkHost != host) {
+        showConduitSnackBar(ScaffoldMessenger.of(nav.context), '该通知属于另一台主机');
+      } else if (_scope.directory.sessionById(target) == null) {
         showConduitSnackBar(ScaffoldMessenger.of(nav.context), '此会话已不在当前主机目录中');
       } else {
         if (_tabIndex != 0) setState(() => _tabIndex = 0);
@@ -154,7 +155,9 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
         bottomNavigationBar: ListenableBuilder(
           listenable: Listenable.merge([_scope.directory, _scope.link]),
           builder: (_, _) {
-            final pendingApprovals = _scope.directory.totalPendingApprovals;
+            final pendingActions =
+                _scope.directory.totalPendingApprovals +
+                _scope.directory.totalPendingInputs;
             final statusMeta = connectionStatusMeta(_scope.link.status);
             return NavigationBar(
               selectedIndex: _tabIndex,
@@ -162,17 +165,17 @@ class _ConduitAppState extends State<ConduitApp> with WidgetsBindingObserver {
               destinations: [
                 NavigationDestination(
                   icon: Badge(
-                    isLabelVisible: pendingApprovals > 0,
+                    isLabelVisible: pendingActions > 0,
                     backgroundColor: ConduitColors.amber,
                     textColor: Colors.black,
-                    label: Text('$pendingApprovals'),
+                    label: Text('$pendingActions'),
                     child: const Icon(Icons.layers_outlined),
                   ),
                   selectedIcon: Badge(
-                    isLabelVisible: pendingApprovals > 0,
+                    isLabelVisible: pendingActions > 0,
                     backgroundColor: ConduitColors.amber,
                     textColor: Colors.black,
-                    label: Text('$pendingApprovals'),
+                    label: Text('$pendingActions'),
                     child: const Icon(Icons.layers_rounded),
                   ),
                   label: '会话',

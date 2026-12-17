@@ -22,6 +22,18 @@ import 'composer/submit_queue_actions.dart';
 import 'composer/composer_toolbar.dart';
 export 'composer/slash_token_menu.dart';
 
+class ReadOnlySubagentBar extends StatelessWidget {
+  const ReadOnlySubagentBar({super.key});
+  @override
+  Widget build(BuildContext context) => const SafeArea(
+    top: false,
+    child: Padding(
+      padding: EdgeInsets.all(10),
+      child: Text('子代理会话 · 只读', key: Key('subagent_read_only')),
+    ),
+  );
+}
+
 /// Thin L3 Session Composer Panel:
 /// - **NEVER** branches send vs enqueue on `phase == ...`! Primary send tap
 ///   ALWAYS sends `SubmitInput(SUBMIT_INPUT_MODE_AUTO)` so the gateway actor
@@ -70,11 +82,17 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
     return ListenableBuilder(
       listenable: Listenable.merge([
         widget.mirror,
+        widget.scope.directory,
         widget.scope.composer,
         widget.scope.accounts,
         widget.scope.notifications,
       ]),
       builder: (context, _) {
+        if (widget.mirror.row?.kind == SessionKind.SESSION_KIND_SUBAGENT ||
+            widget.scope.directory.sessionById(widget.sessionId)?.kind ==
+                SessionKind.SESSION_KIND_SUBAGENT) {
+          return const ReadOnlySubagentBar();
+        }
         final detail = widget.mirror.detail;
         final row = detail?.hasRow() == true ? detail!.row : null;
         final caps = detail?.hasCapabilities() == true

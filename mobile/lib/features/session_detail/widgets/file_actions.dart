@@ -16,7 +16,7 @@ Future<void> showFileActionBottomSheet({
   required VfsClient media,
   required String sessionId,
   required ParsedTimelineLink link,
-  required ValueChanged<String> onQuoteIntoComposer,
+  ValueChanged<String>? onQuoteIntoComposer,
 }) async {
   FocusManager.instance.primaryFocus?.unfocus();
   final messenger = ScaffoldMessenger.of(context);
@@ -103,15 +103,16 @@ Future<void> showFileActionBottomSheet({
               ),
               onTap: () => Navigator.of(sheetCtx).pop('download'),
             ),
-            ListTile(
-              key: const Key('file_action_quote'),
-              leading: const Icon(
-                Icons.format_quote_rounded,
-                color: ConduitColors.accent,
+            if (onQuoteIntoComposer != null)
+              ListTile(
+                key: const Key('file_action_quote'),
+                leading: const Icon(
+                  Icons.format_quote_rounded,
+                  color: ConduitColors.accent,
+                ),
+                title: const Text('引用到输入框'),
+                onTap: () => Navigator.of(sheetCtx).pop('quote'),
               ),
-              title: const Text('引用到输入框'),
-              onTap: () => Navigator.of(sheetCtx).pop('quote'),
-            ),
             ListTile(
               key: const Key('file_action_copy'),
               leading: const Icon(
@@ -150,7 +151,7 @@ Future<void> showFileActionBottomSheet({
         filePath: link.filePath,
       );
     case 'quote':
-      onQuoteIntoComposer('`${link.filePath}${link.lineSuffix}` ');
+      onQuoteIntoComposer?.call('`${link.filePath}${link.lineSuffix}` ');
     case 'copy':
       await Clipboard.setData(
         ClipboardData(text: '${link.filePath}${link.lineSuffix}'),

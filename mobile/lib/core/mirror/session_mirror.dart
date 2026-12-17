@@ -1,15 +1,12 @@
-import 'dart:async';
-
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../gen/proto/conduit/v3/approval.pb.dart';
-import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
-import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
-import '../link/link_store.dart';
+
+export 'session_mirror_hub.dart';
 
 /// Per-session L2 mirror: holds hot live timeline items with per-item
 /// `ValueNotifier<Item>` (20 Hz `ItemDelta` updates repaint ONLY that single
@@ -40,6 +37,42 @@ class SessionMirror extends ChangeNotifier {
   Int64 _lastAckedSeq = Int64.ZERO;
   bool _isReplaying = false;
   bool _disposed = false;
+  bool _outOfSync = false;
+  bool get outOfSync => _outOfSync;
+  VoidCallback? onSequenceGap;
+
+  void _requireSnapshot() {
+    if (_outOfSync) return;
+    _outOfSync = true;
+    _isReplaying = true;
+    _notify();
+    onSequenceGap?.call();
+  }
+
+  // Preserve the notifier identity held by a mounted session page.
+  void resetEpoch() {
+    _detail = null;
+    _queue = null;
+    _draft = null;
+    _subagentGraph = null;
+    _liveItems.clear();
+    _liveIndexById.clear();
+    for (final notifier in _itemNotifiers.values) {
+      notifier.dispose();
+    }
+    _itemNotifiers.clear();
+    _approvalsById.clear();
+    _olderItems.clear();
+    _olderIds.clear();
+    _hasOlderHistory = false;
+    _oldestCursor = '';
+    _isLoadingOlder = false;
+    _olderLoadError = null;
+    _lastAckedSeq = Int64.ZERO;
+    _outOfSync = true;
+    _isReplaying = true;
+    _notify();
+  }
 
   /// Optional callback fired whenever the server pushes an updated `SessionDraft`.
   void Function(SessionDraft draft)? onServerDraftUpdated;
@@ -60,7 +93,7 @@ class SessionMirror extends ChangeNotifier {
       _detail?.capabilities.historyPagination == true;
 
   Int64 get lastAckedSeq => _lastAckedSeq;
-  bool get isReplaying => _isReplaying;
+  bool get isReplaying => _isReplaying || _outOfSync;
 
   List<Approval> get pendingApprovals {
     final list =
@@ -118,14 +151,15 @@ class SessionMirror extends ChangeNotifier {
     _notify();
   }
 
-  void applyDetail(SessionDetail detail) {
-    if (_isStale(detail)) return;
+  bool applyDetail(SessionDetail detail) {
+    if (_disposed || _outOfSync || _isStale(detail)) return false;
     _detail = detail.deepCopy();
     if (_detail!.hasHistory()) {
       _hasOlderHistory = _detail!.history.hasOlder;
       _oldestCursor = _detail!.history.oldestCursor;
     }
     _notify();
+    return true;
   }
 
   void applyApproval(Approval approval) {
@@ -141,17 +175,23 @@ class SessionMirror extends ChangeNotifier {
 
   void notifyApprovalSubmittingChanged() => _notify();
 
-  void applySnapshot(SessionSnapshot snap) {
-    if (snap.hasDetail() && !_isStale(snap.detail)) {
+  bool applySnapshot(SessionSnapshot snap) {
+    if (_disposed ||
+        snap.snapshotSeq < _lastAckedSeq ||
+        snap.snapshotSeq < (_detail?.headSeq ?? Int64.ZERO) ||
+        (snap.hasDetail() && _isStale(snap.detail))) {
+      return false;
+    }
+    _outOfSync = false;
+    if (snap.hasDetail()) {
       _detail = snap.detail.deepCopy();
       if (_detail!.hasHistory()) {
         _hasOlderHistory = _detail!.history.hasOlder;
         _oldestCursor = _detail!.history.oldestCursor;
       }
     }
-    if (snap.hasQueue()) {
-      _queue = snap.queue.deepCopy();
-    }
+    _queue = snap.hasQueue() ? snap.queue.deepCopy() : null;
+    _draft = null;
     if (snap.hasDraft()) {
       _draft = snap.draft.deepCopy();
       onServerDraftUpdated?.call(_draft!);
@@ -180,13 +220,6 @@ class SessionMirror extends ChangeNotifier {
       _itemNotifiers.remove(id)?.dispose();
     }
 
-    // Reset cold pages if snapshot seq rolled back (e.g. fresh session replay)
-    if (snap.snapshotSeq < _lastAckedSeq) {
-      _olderItems.clear();
-      _olderIds.clear();
-      _olderLoadError = null;
-    }
-
     _approvalsById.clear();
     for (final a in snap.pendingApprovals) {
       _approvalsById[a.approvalId] = a.deepCopy();
@@ -194,6 +227,7 @@ class SessionMirror extends ChangeNotifier {
 
     _lastAckedSeq = snap.snapshotSeq;
     _notify();
+    return true;
   }
 
   void prependOlderItems(
@@ -218,18 +252,32 @@ class SessionMirror extends ChangeNotifier {
     _notify();
   }
 
-  void markReplayComplete(Int64 replayToSeq) {
+  bool markReplayComplete(Int64 replayToSeq) {
+    if (_outOfSync || replayToSeq < _lastAckedSeq) return false;
     if (replayToSeq > _lastAckedSeq) {
-      _lastAckedSeq = replayToSeq;
+      _requireSnapshot();
+      return false;
     }
     _isReplaying = false;
     _notify();
+    return true;
   }
 
   /// Applies a live or replayed `SessionEvent`. Returns whether state changed
   /// and whether the change was structural (list-level) vs delta-only (item-level).
   ({bool changed, bool structural}) applyEvent(SessionEvent ev) {
-    if (ev.seq > Int64.ZERO && ev.seq <= _lastAckedSeq) {
+    if (_disposed ||
+        _outOfSync ||
+        (ev.seq > Int64.ZERO && ev.seq <= _lastAckedSeq)) {
+      return (changed: false, structural: false);
+    }
+    if (ev.seq > _lastAckedSeq + Int64.ONE) {
+      _requireSnapshot();
+      return (changed: false, structural: false);
+    }
+    if (ev.hasDetailPatch() &&
+        ((ev.detailPatch.hasDetail() && _isStale(ev.detailPatch.detail)) ||
+            ev.seq < (_detail?.headSeq ?? Int64.ZERO))) {
       return (changed: false, structural: false);
     }
     if (ev.seq > _lastAckedSeq) {
@@ -367,10 +415,10 @@ class SessionMirror extends ChangeNotifier {
   }
 
   bool _isStale(SessionDetail next) =>
-      next.headSeq < (_detail?.headSeq ?? Int64.ZERO);
+      next.headSeq < (_detail?.headSeq ?? Int64.ZERO) ||
+      next.headSeq < _lastAckedSeq;
 
   void _applyDetailPatch(SessionDetailPatch patch) {
-    if (patch.hasDetail() && _isStale(patch.detail)) return;
     if (patch.hasDetail()) {
       _detail = patch.detail.deepCopy();
       if (_detail!.hasHistory()) {
@@ -431,222 +479,5 @@ class SessionMirror extends ChangeNotifier {
     }
     _itemNotifiers.clear();
     super.dispose();
-  }
-}
-
-/// Manages up to 24 LRU [SessionMirror] instances, `AttachSession`/`DetachSession`
-/// subscriptions, upward history pagination, and debounced `EventAck`.
-class SessionMirrorHub {
-  SessionMirrorHub({required this.linkStore});
-
-  static const int maxCachedMirrors = 24;
-
-  final LinkStore linkStore;
-
-  final Map<String, SessionMirror> _mirrors = {};
-  final Set<String> _attachedIds = {};
-  final Map<String, Timer> _ackTimers = {};
-  final Set<String> _submittingApprovalIds = {};
-  bool _disposed = false;
-
-  bool isSubmittingApproval(String approvalId) =>
-      _submittingApprovalIds.contains(approvalId);
-
-  /// Read-only lookup without allocating or evicting LRU entries.
-  SessionMirror? existingFor(String sessionId) => _mirrors[sessionId];
-
-  /// Gets or creates a [SessionMirror] and marks it most-recently-used.
-  SessionMirror mirrorFor(String sessionId) {
-    final existing = _mirrors.remove(sessionId);
-    if (existing != null) {
-      _mirrors[sessionId] = existing;
-      return existing;
-    }
-    final created = SessionMirror(sessionId);
-    _mirrors[sessionId] = created;
-    _evictIfNeeded();
-    return created;
-  }
-
-  void _evictIfNeeded() {
-    while (_mirrors.length > maxCachedMirrors) {
-      final oldestKey = _mirrors.keys.firstWhere(
-        (k) => !_attachedIds.contains(k),
-        orElse: () => _mirrors.keys.first,
-      );
-      _ackTimers.remove(oldestKey)?.cancel();
-      _mirrors.remove(oldestKey)?.dispose();
-    }
-  }
-
-  Future<void> attachSession(
-    String sessionId, {
-    bool preferSnapshot = true,
-  }) async {
-    _attachedIds.add(sessionId);
-    final mirror = mirrorFor(sessionId);
-    final conn = linkStore.activeConnection;
-    if (conn == null || !conn.isConnected) return;
-
-    final hostId = linkStore.activeHost?.hostId ?? '';
-    var afterSeq = mirror.lastAckedSeq;
-    if (afterSeq == Int64.ZERO && hostId.isNotEmpty) {
-      afterSeq = await linkStore.store.loadLastAckedSeq(hostId, sessionId);
-    }
-
-    mirror.setReplaying(true);
-    try {
-      final res = await conn.sendCommand(
-        Command(
-          attachSession: AttachSessionRequest(
-            sessionId: sessionId,
-            afterSeq: afterSeq,
-            preferSnapshot: preferSnapshot,
-          ),
-        ),
-      );
-      if (!res.ok) {
-        mirror.setReplaying(false);
-        return;
-      }
-      final resp = res.attachSession;
-      if (resp.hasDetail()) {
-        mirror.applyDetail(resp.detail);
-      }
-      if (!resp.willSendSnapshot &&
-          (resp.replayToSeq == Int64.ZERO ||
-              resp.replayFromSeq > resp.replayToSeq)) {
-        mirror.setReplaying(false);
-      }
-    } catch (_) {
-      mirror.setReplaying(false);
-    }
-  }
-
-  Future<void> detachSession(String sessionId) async {
-    _attachedIds.remove(sessionId);
-    final conn = linkStore.activeConnection;
-    if (conn == null || !conn.isConnected) return;
-    try {
-      await conn.sendCommand(
-        Command(detachSession: DetachSessionRequest(sessionId: sessionId)),
-      );
-    } catch (_) {}
-  }
-
-  Future<void> reattachAll() async {
-    final ids = List<String>.of(_attachedIds);
-    for (final sid in ids) {
-      if (_disposed) return;
-      await attachSession(sid, preferSnapshot: true);
-    }
-  }
-
-  Future<void> fetchOlderHistory(String sessionId, {int limit = 60}) async {
-    final mirror = existingFor(sessionId);
-    if (mirror == null || !mirror.hasOlderHistory || mirror.isLoadingOlder) {
-      return;
-    }
-    final conn = linkStore.activeConnection;
-    if (conn == null || !conn.isConnected) return;
-
-    mirror.setLoadingOlder(true);
-    try {
-      final res = await conn.sendCommandOrThrow(
-        Command(
-          fetchHistoryPage: FetchHistoryPageRequest(
-            sessionId: sessionId,
-            beforeCursor: mirror.oldestCursor,
-            limit: limit,
-          ),
-        ),
-        fallbackError: '加载更早历史失败',
-      );
-      final page = res.fetchHistoryPage;
-      mirror.prependOlderItems(
-        page.items,
-        hasMore: page.hasMore,
-        nextCursor: page.nextCursor,
-      );
-    } catch (e) {
-      mirror.setLoadingOlder(false, error: e.toString());
-    }
-  }
-
-  Future<DecideApprovalResponse> decideApproval({
-    required Approval approval,
-    required ApprovalAction action,
-    String reason = '',
-    String overwriteArgsJson = '',
-  }) async {
-    final conn = linkStore.activeConnection;
-    if (conn == null || !conn.isConnected) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INTERNAL,
-        message: '未连接到主机',
-        retryable: true,
-      );
-    }
-    _submittingApprovalIds.add(approval.approvalId);
-    existingFor(approval.sessionId)?.notifyApprovalSubmittingChanged();
-    try {
-      final res = await conn.sendCommandOrThrow(
-        Command(
-          decideApproval: DecideApprovalRequest(
-            decision: ApprovalDecision(
-              approvalId: approval.approvalId,
-              sessionId: approval.sessionId,
-              action: action,
-              expectedVersion: approval.version,
-              reason: reason,
-              overwriteArgsJson: overwriteArgsJson,
-            ),
-          ),
-        ),
-        fallbackError: '审批提交失败',
-      );
-      final resp = res.decideApproval;
-      if (resp.hasApproval()) {
-        existingFor(approval.sessionId)?.applyApproval(resp.approval);
-      }
-      return resp;
-    } finally {
-      _submittingApprovalIds.remove(approval.approvalId);
-      existingFor(approval.sessionId)?.notifyApprovalSubmittingChanged();
-    }
-  }
-
-  void scheduleAckAndPersist(String sessionId, Int64 seq) {
-    if (seq <= Int64.ZERO) return;
-    _ackTimers[sessionId]?.cancel();
-    _ackTimers[sessionId] = Timer(const Duration(milliseconds: 500), () {
-      if (_disposed) return;
-      final conn = linkStore.activeConnection;
-      if (conn != null && conn.isConnected) {
-        unawaited(conn.sendEventAck(sessionId: sessionId, ackedSeq: seq));
-      }
-      final hostId = linkStore.activeHost?.hostId;
-      if (hostId != null && hostId.isNotEmpty) {
-        unawaited(linkStore.store.saveLastAckedSeq(hostId, sessionId, seq));
-      }
-    });
-  }
-
-  void clearAll() {
-    for (final t in _ackTimers.values) {
-      t.cancel();
-    }
-    _ackTimers.clear();
-    for (final m in _mirrors.values) {
-      m.dispose();
-    }
-    _mirrors.clear();
-    _attachedIds.clear();
-    _submittingApprovalIds.clear();
-  }
-
-  void dispose() {
-    _disposed = true;
-    clearAll();
   }
 }

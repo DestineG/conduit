@@ -58,7 +58,7 @@ void main() {
       expect(find.textContaining('Recommended'), findsOneWidget);
       expect(find.text('完整说明'), findsOneWidget);
       expect(find.textContaining('部分选项'), findsOneWidget);
-      expect(find.textContaining('Antigravity'), findsOneWidget);
+      expect(find.text('请在电脑端完成选择，确认后这里会自动同步'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
       expect(find.byType(FilledButton), findsNothing);
       await tester.tap(find.byKey(const Key('pending_input_toggle')));

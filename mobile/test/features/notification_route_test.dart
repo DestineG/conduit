@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:conduit_mobile/features/swarm/swarm_panel_page.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/control.pb.dart';
+
 import 'package:conduit_mobile/app.dart';
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
@@ -23,6 +26,82 @@ class _Connected extends ConduitConnection {
 }
 
 void main() {
+  testWidgets(
+    'subagents stay read-only even with writable capabilities and TEXT requests',
+    (tester) async {
+      final scope = ConduitAppScope(store: InMemoryDeviceStore());
+      final row = SessionRow(
+        sessionId: 'child',
+        kind: SessionKind.SESSION_KIND_SUBAGENT,
+        actionMask: 63,
+        pendingInputCount: 1,
+      );
+      scope.directory.applySnapshot(DirectorySnapshot(sessions: [row]));
+      final mirror = scope.sessions.mirrorFor('child');
+      mirror.applyDetail(
+        SessionDetail(
+          row: row,
+          capabilities: Capabilities(sendMessage: true),
+          pendingInputs: [
+            PendingInput(
+              requestId: 'id',
+              title: 'Pick',
+              replyMode: InputReplyMode.INPUT_REPLY_MODE_TEXT,
+            ),
+          ],
+        ),
+      );
+      mirror.applyApproval(
+        Approval(approvalId: 'a', state: ApprovalState.APPROVAL_STATE_PENDING),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionDetailPage(scope: scope, sessionId: 'child'),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('subagent_read_only')), findsOneWidget);
+      expect(find.text('Pick'), findsOneWidget);
+      expect(find.text('提交回复'), findsNothing);
+      expect(find.byType(TextField), findsNothing);
+      for (final key in [
+        'prompt_send_button',
+        'control_model_pill',
+        'approve_once_a',
+        'control_account_pill',
+      ]) {
+        expect(find.byKey(Key(key)), findsNothing);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      scope.dispose();
+    },
+  );
+
+  testWidgets('swarm enters read only before the child detail arrives', (
+    tester,
+  ) async {
+    final scope = ConduitAppScope(store: InMemoryDeviceStore());
+    scope.controls.applySubagentGraphUpdate(
+      SubagentGraph(
+        parentSessionId: 'p',
+        nodes: [SubagentNode(name: 'worker', sessionId: 'sub')],
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SwarmPanelPage(scope: scope, parentSessionId: 'p'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('swarm_member_worker')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byKey(const Key('subagent_read_only')), findsOneWidget);
+    expect(find.byKey(const Key('prompt_input_field')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    scope.dispose();
+  });
+
   testWidgets(
     'small session screen with approval, keyboard and large text stays bounded',
     (tester) async {
@@ -114,8 +193,29 @@ void main() {
       await tester.pump();
       expect(scope.pendingSessionDeepLink.value, 's');
       scope.snapshotHost = 'h';
+      scope.pendingLinkHost = 'different';
+      row.pendingApprovalCount = 2;
       scope.directory.applySnapshot(DirectorySnapshot(sessions: [row]));
       await tester.pumpAndSettle();
+      expect(find.textContaining('该通知属于另一台主机'), findsOneWidget);
+      expect(scope.pendingSessionDeepLink.value, isNull);
+      expect(scope.pendingLinkHost, isNull);
+      expect(find.byType(SessionDetailPage), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('3'),
+        ),
+        findsWidgets,
+      );
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      row.kind = SessionKind.SESSION_KIND_SUBAGENT;
+      scope.directory.applySnapshot(DirectorySnapshot(sessions: [row]));
+      scope.pendingLinkHost = 'h';
+      scope.pendingSessionDeepLink.value = 's';
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('subagent_read_only')), findsOneWidget);
       expect(find.text('Choose one'), findsOneWidget);
       expect(find.byKey(const Key('approval_card_a')), findsOneWidget);
       final state = tester.state(find.byType(SessionDetailPage));

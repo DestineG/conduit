@@ -79,13 +79,23 @@ class NotificationService {
   final MethodChannel _channel;
 
   /// Requests Android 13+ `POST_NOTIFICATIONS` runtime permission.
-  /// Returns `true` if granted or on older Android versions / test environments.
+  /// Returns `true` if granted or on older Android versions.
   Future<bool> requestPermission() async {
     try {
       final granted = await _channel.invokeMethod<bool>('requestPermission');
-      return granted ?? true;
+      return granted ?? false;
     } catch (_) {
-      return true;
+      return false;
+    }
+  }
+
+  Future<void> openNotificationSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openNotificationSettings');
+    } on PlatformException {
+      // The settings page also includes manual recovery directions.
+    } on MissingPluginException {
+      // No Android settings available.
     }
   }
 

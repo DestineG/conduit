@@ -962,11 +962,7 @@ void main() {
       if (normPath.contains('/gen/') || normPath.startsWith('lib/gen/')) continue;
 
       final content = entity.readAsStringSync();
-      // Only the specified fallback display copy can name the desktop app.
-      final logic = normPath.endsWith('/input/pending_input_panel.dart')
-          ? content.replaceFirst("'请在电脑端 Antigravity 完成选择，确认后这里会自动同步'", "''")
-          : content;
-      if (vendorRe.hasMatch(logic)) {
+      if (vendorRe.hasMatch(content)) {
         violations.add('Vendor hardcode in $normPath');
       }
       if (sidecarRe.hasMatch(content)) {

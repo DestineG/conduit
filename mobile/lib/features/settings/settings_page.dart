@@ -129,6 +129,35 @@ class SettingsPage extends StatelessWidget {
                       value: prefs.notificationsEnabled,
                       onChanged: (val) => prefs.setNotificationsEnabled(val),
                     ),
+                    if (prefs.notificationsEnabled &&
+                        prefs.permissionStatus != '已授权')
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (prefs.permissionRequested ||
+                                prefs.permissionStatus == '部分通知渠道已关闭')
+                              const Text('如未弹出授权窗口，请在系统设置中打开 Conduit 通知和所需渠道。'),
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                if (prefs.permissionStatus != '部分通知渠道已关闭')
+                                  TextButton(
+                                    onPressed: prefs.requestingPermission
+                                        ? null
+                                        : prefs.requestNotifications,
+                                    child: const Text('授予通知权限'),
+                                  ),
+                                TextButton(
+                                  onPressed: prefs.openNotificationSettings,
+                                  child: const Text('打开系统通知设置'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),
