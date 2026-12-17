@@ -163,12 +163,23 @@ func ReadLatestRolloutQuota(codexHome string) []model.QuotaWindow {
 				continue
 			}
 			var ev struct {
-				Payload struct {
+				Timestamp string `json:"timestamp"`
+				Payload   struct {
 					RateLimits *rateLimitPayload `json:"rate_limits"`
 				} `json:"payload"`
 			}
 			if json.Unmarshal([]byte(line), &ev) == nil && ev.Payload.RateLimits != nil {
-				wins := convertRateLimitPayload(ev.Payload.RateLimits, m.UpdatedAtMs)
+				asOf := m.UpdatedAtMs
+				if ts, err := time.Parse(time.RFC3339Nano, ev.Timestamp); err == nil {
+					asOf = ts.UnixMilli()
+				}
+				if asOf <= 0 {
+					continue
+				}
+				wins := convertRateLimitPayload(ev.Payload.RateLimits, asOf)
+				for i := range wins {
+					wins[i].Stale = true
+				}
 				if len(wins) > 0 {
 					return wins
 				}

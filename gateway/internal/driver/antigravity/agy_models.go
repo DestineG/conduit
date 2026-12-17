@@ -77,6 +77,8 @@ type agyCatalog struct {
 	next    time.Time
 	good    []model.ModelDescriptor
 	loading chan struct{}
+	cancel  context.CancelFunc
+	stopped bool
 }
 
 func (c *agyCatalog) snapshot() []model.ModelDescriptor {
@@ -93,36 +95,70 @@ func (c *agyCatalog) snapshot() []model.ModelDescriptor {
 func (r *Runtime) models(ctx context.Context) []model.ModelDescriptor {
 	c := &r.catalog
 	c.mu.Lock()
-	if done := c.loading; done != nil {
+	defer c.mu.Unlock()
+	if c.stopped || time.Now().Before(c.next) || ctx.Err() != nil {
+		return c.snapshot()
+	}
+	warm := len(c.good) > 0
+	if c.loading == nil {
+		c.loading = make(chan struct{})
+		parent := ctx
+		if warm {
+			r.mu.Lock()
+			if r.rtCtx != nil {
+				parent = r.rtCtx
+			}
+			r.mu.Unlock()
+		}
+		child, cancel := context.WithTimeout(parent, 15*time.Second)
+		c.cancel = cancel
+		go r.refreshModels(child, cancel)
+	}
+	if !warm {
+		done := c.loading
 		c.mu.Unlock()
 		select {
-		case <-ctx.Done():
 		case <-done:
+		case <-ctx.Done():
 		}
 		c.mu.Lock()
-	} else if !time.Now().Before(c.next) {
-		c.loading = make(chan struct{})
-		c.mu.Unlock()
-		child, cancel := context.WithTimeout(ctx, 5*time.Second)
-		raw, err := r.client.runAgy(child, "models")
-		cancel()
-		var models []model.ModelDescriptor
-		if err == nil {
-			models, err = parseAgyModels(raw)
-		}
-		c.mu.Lock()
-		if err == nil {
-			c.good = models
-			publishModels(models)
-			c.next = time.Now().Add(5 * time.Minute)
-		} else {
-			c.next = time.Now().Add(30 * time.Second)
-		}
-		close(c.loading)
-		c.loading = nil
 	}
-	defer c.mu.Unlock()
 	return c.snapshot()
+}
+
+func (r *Runtime) refreshModels(ctx context.Context, cancel context.CancelFunc) {
+	defer cancel()
+	raw, err := r.client.runAgy(ctx, "models")
+	var models []model.ModelDescriptor
+	if err == nil {
+		models, err = parseAgyModels(raw)
+	}
+	c := &r.catalog
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.good = models
+		publishModels(models)
+		c.next = time.Now().Add(15 * time.Minute)
+	} else if !errors.Is(ctx.Err(), context.Canceled) {
+		c.next = time.Now().Add(30 * time.Second)
+	}
+	close(c.loading)
+	c.loading = nil
+	c.cancel = nil
+}
+
+func (c *agyCatalog) stop() {
+	c.mu.Lock()
+	c.stopped = true
+	done := c.loading
+	if done != nil {
+		c.cancel()
+	}
+	c.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 func (r *Runtime) validateSelection(ctx context.Context, sel *model.ModelSelection) error {
@@ -133,22 +169,5 @@ func (r *Runtime) validateSelection(ctx context.Context, sel *model.ModelSelecti
 	if explicit := strings.ToLower(strings.TrimSpace(sel.ReasoningEffort)); explicit != "" {
 		eff = explicit
 	}
-	if eff == "" {
-		return nil
-	}
-	if base == "" || !slices.ContainsFunc(effortSuffixes, func(e effortSuffix) bool { return e.id == eff }) {
-		return model.NewError(model.ErrorCodeInvalidArgument, "invalid model or reasoning effort")
-	}
-	for _, m := range r.models(ctx) {
-		if !strings.EqualFold(m.ModelID, base) {
-			continue
-		}
-		for _, e := range m.ReasoningEfforts {
-			if e.ID == eff {
-				return nil
-			}
-		}
-		return model.NewError(model.ErrorCodeInvalidArgument, "unsupported reasoning effort for "+base+": "+eff)
-	}
-	return nil
+	return model.ValidateModelSelection(r.models(ctx), base, eff)
 }

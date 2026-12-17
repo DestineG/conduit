@@ -71,7 +71,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AccountBlockReason = firstNonEmpty(errMsg, "当前账号额度已耗尽")
 		s.AttentionFlags |= model.AttentionQuota
 		s.AttentionSummary = s.AccountBlockReason
-		if len(s.Queue.Items) > 0 {
+		if len(s.Queue.Items) > 0 && !s.Queue.Paused {
 			s.Queue.Paused = true
 			s.QueuePausedBySystem = true
 			s.Queue.PausedReason = "账号额度受限，队列已暂停"

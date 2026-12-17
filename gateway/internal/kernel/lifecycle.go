@@ -67,6 +67,7 @@ func New(
 	}
 	k.quota.ctx, k.quota.cancel = context.WithCancel(context.Background())
 	k.quota.last = make(map[string]time.Time)
+	accSvc.SetQuotaRecoveryHook(k.OnAccountQuotaRecovered)
 	accSvc.SetCallbacks(
 		func(ch model.AccountLoginChallenge) {
 			proj.PublishAccountLogin(ch)

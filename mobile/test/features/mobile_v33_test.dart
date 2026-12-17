@@ -3,6 +3,7 @@ import 'package:conduit_mobile/features/session_detail/widgets/composer/attach_p
 import 'dart:async';
 
 import 'package:conduit_mobile/core/conduit_scope.dart';
+import 'package:conduit_mobile/core/intent/composer_local.dart';
 import 'package:conduit_mobile/core/intent/device_prefs.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
@@ -12,6 +13,7 @@ import 'package:conduit_mobile/features/session_detail/session_detail_page.dart'
 import 'package:conduit_mobile/features/session_detail/widgets/composer_panel.dart';
 import 'package:conduit_mobile/features/sessions/sessions_page.dart';
 import 'package:conduit_mobile/features/usage/usage_stats_page.dart';
+import 'package:conduit_mobile/features/usage/usage_trend_chart.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/control.pb.dart';
@@ -23,7 +25,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+part 'mobile_v33_regressions.dart';
+
 class _Connection extends ConduitConnection {
+  Completer<CommandResult>? submit;
   final put = Completer<CommandResult>();
   SessionDraft draft = SessionDraft();
   final history = Completer<CommandResult>();
@@ -39,6 +44,7 @@ class _Connection extends ConduitConnection {
     if (command.hasFetchHistoryPage()) return history.future;
     if (command.hasPutDraft()) return put.future;
     if (command.hasSubmitInput()) {
+      if (submit != null) return submit!.future;
       return CommandResult(
         ok: true,
         submitInput: SubmitInputResponse(draft: draft),
@@ -99,6 +105,7 @@ void portrait(WidgetTester tester) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  _auditRegressions();
   testWidgets(
     'catalog updates retain the pending model and revalidate effort',
     (tester) async {
@@ -342,6 +349,7 @@ void main() {
     );
     await preparing;
     expect(c.draftRevFor('s'), Int64(8));
+    expect(c.adoptedBaseRevFor('s'), Int64(8));
     c.clearLocal('s');
     for (final text in [' sent ', 'another draft']) {
       conn.draft = SessionDraft(
@@ -395,13 +403,19 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.byType(SlashCommandDropdown), findsNothing);
-    await tester.enterText(editor, '/');
-    await tester.pump();
+    expect(scope.composer.textFor('s'), '/p');
     expect(find.byType(SlashCommandDropdown).hitTestable(), findsOneWidget);
     await tester.tap(find.byKey(const Key('slash_cmd_plan')));
     await tester.pump();
     expect(scope.composer.textFor('s'), '/plan ');
+    expect(
+      tester
+          .widget<EditableText>(find.byType(EditableText))
+          .controller
+          .value
+          .composing,
+      TextRange.empty,
+    );
     await tester.enterText(editor, '／none');
     await tester.pump();
     expect(find.text('无匹配命令'), findsOneWidget);

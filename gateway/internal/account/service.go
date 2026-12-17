@@ -29,13 +29,14 @@ type Service struct {
 	box     *secrets.Box
 	dataDir string
 
-	refreshing    map[string]chan struct{}
-	refreshSlots  chan struct{}
-	mu            sync.Mutex
-	activeLogins  map[string]driver.LoginSession
-	onLoginUpdate LoginUpdateCallback
-	onAccountsChg AccountsChangedCallback
-	autoFailover  map[string]bool
+	refreshing       map[string]chan struct{}
+	refreshSlots     chan struct{}
+	mu               sync.Mutex
+	activeLogins     map[string]driver.LoginSession
+	onLoginUpdate    LoginUpdateCallback
+	onAccountsChg    AccountsChangedCallback
+	onQuotaRecovered func(string, string)
+	autoFailover     map[string]bool
 }
 
 func NewService(st *store.Store, pool *RuntimePool, ledger *QuotaLedger, box *secrets.Box, dataDir string) *Service {
@@ -62,6 +63,12 @@ func (s *Service) SetCallbacks(onLogin LoginUpdateCallback, onAccounts AccountsC
 	defer s.mu.Unlock()
 	s.onLoginUpdate = onLogin
 	s.onAccountsChg = onAccounts
+}
+
+func (s *Service) SetQuotaRecoveryHook(hook func(string, string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onQuotaRecovered = hook
 }
 
 func (s *Service) Pool() *RuntimePool   { return s.pool }
@@ -499,6 +506,7 @@ func (s *Service) RefreshQuota(ctx context.Context, accountID string) (*model.Ac
 	if err != nil {
 		return nil, model.NewError(model.ErrorCodeNotFound, "account not found")
 	}
+	previousState, previousReason := acc.State, acc.StateReason
 	now := time.Now().UnixMilli()
 	rt, err := s.AcquireRuntime(ctx, accountID)
 	if err == nil {
@@ -514,17 +522,43 @@ func (s *Service) RefreshQuota(ctx context.Context, accountID string) (*model.Ac
 			acc.IdentityHint = hint
 		}
 		if wins, qErr := rt.RefreshQuota(ctx); qErr == nil && len(wins) > 0 {
-			refreshed = true
-			acc.QuotaWindows = wins
-			acc.AsOfMs = now
-			acc.Stale = false
-			if state := quotaState(*acc); state != acc.State {
-				acc.State = state
-				acc.StateReason = ""
+			var asOf int64
+			for _, w := range wins {
+				asOf = max(asOf, w.AsOfMs)
+				refreshed = refreshed || !w.Stale
+			}
+			if refreshed {
+				acc.QuotaWindows = wins
+				acc.AsOfMs = now
+				acc.Stale = false
+				if state := quotaState(*acc); state != acc.State {
+					acc.State = state
+					acc.StateReason = ""
+				}
+			} else {
+				// Re-read after the RPC in case a newer live observation arrived.
+				if latest, e := s.st.GetAccount(accountID); e == nil {
+					acc.QuotaWindows, acc.AsOfMs = latest.QuotaWindows, latest.AsOfMs
+					previousState, previousReason = latest.State, latest.StateReason
+				}
+				keep := false
+				for _, w := range acc.QuotaWindows {
+					if w.HasOfficialQuota && w.AsOfMs >= asOf {
+						keep = true
+						break
+					}
+				}
+				if !keep {
+					acc.QuotaWindows = wins
+					acc.AsOfMs = asOf
+				}
 			}
 		}
 	}
 	if !refreshed {
+		if previousState == model.AccountStateQuotaExhausted && acc.State == model.AccountStateReady {
+			acc.State, acc.StateReason = previousState, previousReason
+		}
 		official := false
 		for i, w := range acc.QuotaWindows {
 			if w.HasOfficialQuota {
@@ -547,6 +581,16 @@ func (s *Service) RefreshQuota(ctx context.Context, accountID string) (*model.Ac
 		return nil, err
 	}
 	s.notifyAccountsChanged([]model.Account{*acc}, nil)
+	if refreshed && !acc.Stale && !acc.Disabled && acc.State == model.AccountStateReady {
+		if rem, ok := availableQuota(acc.QuotaWindows); ok && rem > 0 {
+			s.mu.Lock()
+			hook := s.onQuotaRecovered
+			s.mu.Unlock()
+			if hook != nil {
+				hook(acc.AgentID, accountID)
+			}
+		}
+	}
 	return acc, nil
 }
 

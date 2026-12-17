@@ -40,6 +40,9 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 }
 
 type invFakeRuntime struct {
+	catalog          model.ControlCatalog
+	quota            []model.QuotaWindow
+	onCatalog        func()
 	accID            string
 	sink             driver.FactSink
 	sendCalls        atomic.Int32
@@ -121,7 +124,12 @@ func (r *invFakeRuntime) ScanReferencedFiles(ctx context.Context, nativeID strin
 	return append([]string(nil), r.scannedRefPaths...), 999, true
 }
 func (r *invFakeRuntime) GetControlCatalog(context.Context, string, string) (*model.ControlCatalog, error) {
-	return &model.ControlCatalog{AgentID: "inv"}, nil
+	if r.onCatalog != nil {
+		r.onCatalog()
+	}
+	cat := r.catalog
+	cat.AgentID = "inv"
+	return &cat, nil
 }
 func (r *invFakeRuntime) SetSessionConfig(context.Context, string, model.SessionConfig) error {
 	return nil
@@ -132,8 +140,10 @@ func (r *invFakeRuntime) ExecuteSlashCommand(context.Context, string, string, st
 func (r *invFakeRuntime) GetSubagentGraph(context.Context, string, int) (*model.SubagentGraph, error) {
 	return nil, nil
 }
-func (r *invFakeRuntime) RefreshQuota(context.Context) ([]model.QuotaWindow, error) { return nil, nil }
-func (r *invFakeRuntime) DeleteSession(context.Context, string) error               { return nil }
+func (r *invFakeRuntime) RefreshQuota(context.Context) ([]model.QuotaWindow, error) {
+	return r.quota, nil
+}
+func (r *invFakeRuntime) DeleteSession(context.Context, string) error { return nil }
 func (r *invFakeRuntime) ListAutomations(context.Context) ([]model.AutomationJob, error) {
 	return nil, nil
 }

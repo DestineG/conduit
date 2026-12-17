@@ -88,7 +88,16 @@ func TestAgyModels(t *testing.T) {
 	}
 	r.catalog.good = models[:1]
 	r.catalog.next = time.Time{}
-	if len(r.models(ctx)) != 1 || !r.catalog.next.After(time.Now()) {
+	if len(r.models(ctx)) != 1 {
+		t.Fatal("missing warm cache")
+	}
+	r.catalog.mu.Lock()
+	done := r.catalog.loading
+	r.catalog.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+	if !r.catalog.next.After(time.Now()) {
 		t.Fatal("warm fallback")
 	}
 	if _, err := r.client.runAgy(ctx, "invalid"); err == nil {
@@ -125,4 +134,61 @@ func TestAgyTranscriptSystemRows(t *testing.T) {
 			t.Fatal(row)
 		}
 	}
+}
+
+func TestRealUsageEnvelope(t *testing.T) {
+	raw := []byte(`{
+    "conversation_id": "",
+    "status": "SUCCESS",
+    "usage": {"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},
+    "command": {
+      "name": "usage",
+      "data": {
+        "groups": [
+          {
+            "name": "Gemini Models",
+            "buckets": [
+              {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.929,"reset_time":"2026-12-24T08:07:10Z"},
+              {"id":"gemini-5h","window":"5h","remaining_fraction":0.965,"reset_time":"2026-12-18T01:07:10Z"}
+            ]
+          },
+          {
+            "name": "Claude and GPT models",
+            "buckets": [
+              {"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-19T02:37:01Z"},
+              {"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}
+            ]
+          }
+        ]
+      }
+    }
+  }`)
+	wins, err := parseAgyUsage(raw, 123)
+	if err != nil || len(wins) != 4 {
+		t.Fatal(wins, err)
+	}
+	for i, id := range []string{"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"} {
+		w := wins[i]
+		if w.WindowID != id || w.GroupLabel != []string{"Gemini", "Claude & GPT"}[i/2] || w.Disabled != (i == 2) || w.RemainingPercent != []float64{96.5, 92.9, 0, 0}[i] {
+			t.Fatal(w)
+		}
+	}
+}
+
+func TestWarmModelsDuringRefresh(t *testing.T) {
+	r := &Runtime{}
+	done := make(chan struct{})
+	r.catalog.loading = done
+	r.catalog.good = []model.ModelDescriptor{{ModelID: "fixed"}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if got := r.models(ctx); len(got) != 1 || got[0].ModelID != "fixed" || ctx.Err() != nil || r.catalog.loading != done {
+		t.Fatal(got, ctx.Err())
+	}
+	for _, id := range []string{"fixed", "unknown"} {
+		if r.validateSelection(ctx, &model.ModelSelection{ModelID: id, ReasoningEffort: "high"}) == nil {
+			t.Fatal(id)
+		}
+	}
+	close(done)
 }

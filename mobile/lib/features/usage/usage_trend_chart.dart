@@ -12,6 +12,13 @@ class UsageTrendChart extends StatefulWidget {
 
 class _UsageTrendChartState extends State<UsageTrendChart> {
   UsageBucket? selected;
+
+  String tokens(int n) {
+    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+    return '$n';
+  }
+
   final style = ConduitTheme.tabularMonoStyle.copyWith(fontSize: 12);
   Widget metric(String label, Object value) => Expanded(
     child: Column(
@@ -58,7 +65,7 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                '${r.totalTokens}',
+                tokens(r.totalTokens.toInt()),
                 style: style.copyWith(
                   fontSize: 32,
                   fontWeight: FontWeight.w600,
@@ -69,9 +76,9 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
             const Divider(height: 26),
             Row(
               children: [
-                metric('输入', r.inputTokens),
-                metric('缓存读取', r.cacheReadTokens),
-                metric('输出', r.outputTokens),
+                metric('输入', tokens(r.inputTokens.toInt())),
+                metric('缓存读取', tokens(r.cacheReadTokens.toInt())),
+                metric('输出', tokens(r.outputTokens.toInt())),
               ],
             ),
             if (r.buckets.isNotEmpty) ...[

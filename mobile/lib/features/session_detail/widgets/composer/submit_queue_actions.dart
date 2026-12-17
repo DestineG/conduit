@@ -38,7 +38,7 @@ mixin SubmitQueueActions
     final messenger = ScaffoldMessenger.of(context);
     final composer = widget.scope.composer;
     final sid = widget.sessionId;
-    var clearedLocal = false;
+    int? postClearGen;
     try {
       // Ensure all pending files are uploaded before submitting (awaiting any in-flight uploadFuture).
       for (final att in atts) {
@@ -76,13 +76,13 @@ mixin SubmitQueueActions
           !listEquals(atts, composer.attachmentsFor(sid))) {
         return;
       }
-      final baseRev = widget.scope.composer.draftRevFor(widget.sessionId);
+      final baseRev = composer.adoptedBaseRevFor(sid);
 
       // Clear local composer immediately so user feels instant responsiveness;
       // IntentLedger renders the ghost bubble while RPC completes.
       clearSubmittedEditor();
       widget.scope.composer.clearLocal(widget.sessionId);
-      clearedLocal = true;
+      postClearGen = composer.editGenFor(sid);
 
       final resp = await widget.scope.commands.submitToSession(
         sessionId: widget.sessionId,
@@ -134,9 +134,11 @@ mixin SubmitQueueActions
       }
     } catch (e) {
       if (mounted) {
-        if (clearedLocal) {
-          if (widget.promptController.text.isEmpty &&
-              originalRawText.isNotEmpty) {
+        if (widget.sessionId == sid &&
+            composer.editGenFor(sid) == postClearGen &&
+            widget.promptController.text.isEmpty &&
+            composer.attachmentsFor(sid).isEmpty) {
+          if (originalRawText.isNotEmpty) {
             widget.promptController.value = TextEditingValue(
               text: originalRawText,
               selection: TextSelection.collapsed(
@@ -144,8 +146,7 @@ mixin SubmitQueueActions
               ),
             );
           }
-          if (originalAtts.isNotEmpty &&
-              widget.scope.composer.attachmentsFor(widget.sessionId).isEmpty) {
+          if (originalAtts.isNotEmpty) {
             widget.scope.composer.addAttachments(
               widget.sessionId,
               originalAtts,

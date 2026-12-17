@@ -82,7 +82,7 @@ class AccountQuotaStrip extends StatelessWidget {
         : rem <= 25
         ? ConduitColors.amber
         : ConduitColors.accent;
-    final label = w.windowId.isEmpty ? w.label : w.windowId;
+    final label = w.label.isNotEmpty ? w.label : w.windowId;
     final total = _fmtTokens(
       (w.inputTokens + w.cacheReadTokens + w.outputTokens).toInt(),
     );

@@ -57,7 +57,9 @@ class LocalPendingAttachment {
 class _SessionComposerState {
   String text = '';
   final List<LocalPendingAttachment> attachments = [];
-  Int64 serverDraftRev = Int64.ZERO;
+  int editGen = 0;
+  Int64 adoptedBaseRev = Int64.ZERO;
+  Int64 seenRev = Int64.ZERO;
   bool dirty = false;
   bool composingIme = false;
   Timer? debounceTimer;
@@ -97,7 +99,12 @@ class ComposerLocal extends ChangeNotifier {
   String textFor(String sessionId) => _states[sessionId]?.text ?? '';
 
   Int64 draftRevFor(String sessionId) =>
-      _states[sessionId]?.serverDraftRev ?? Int64.ZERO;
+      _states[sessionId]?.seenRev ?? Int64.ZERO;
+
+  Int64 adoptedBaseRevFor(String sessionId) =>
+      _states[sessionId]?.adoptedBaseRev ?? Int64.ZERO;
+
+  int editGenFor(String sessionId) => _states[sessionId]?.editGen ?? 0;
 
   bool isDirtyFor(String sessionId) => _states[sessionId]?.dirty ?? false;
 
@@ -119,6 +126,7 @@ class ComposerLocal extends ChangeNotifier {
   void setLocalText(String sessionId, String text, {bool scheduleSync = true}) {
     final s = _stateFor(sessionId);
     if (s.text == text) return;
+    s.editGen++;
     s.text = text;
     s.dirty = true;
     if (scheduleSync) {
@@ -134,6 +142,7 @@ class ComposerLocal extends ChangeNotifier {
   }) {
     if (items.isEmpty) return;
     final s = _stateFor(sessionId);
+    s.editGen++;
     s.attachments.addAll(items);
     s.dirty = true;
     if (scheduleSync) {
@@ -145,6 +154,7 @@ class ComposerLocal extends ChangeNotifier {
   void removeAttachment(String sessionId, String attachmentId) {
     final s = _states[sessionId];
     if (s == null) return;
+    s.editGen++;
     s.attachments.removeWhere((a) => a.id == attachmentId);
     s.dirty = true;
     _schedulePutDraft(sessionId);
@@ -178,12 +188,22 @@ class ComposerLocal extends ChangeNotifier {
   }) {
     finishSubmit(sessionId);
     final s = _stateFor(sessionId);
-    if (draft.rev < s.serverDraftRev) return;
-    s.serverDraftRev = draft.rev;
-    if (draft.text.trim().isEmpty ||
-        draft.updatedByDevice.isEmpty ||
+    if (draft.rev < s.seenRev) return;
+    s.seenRev = draft.rev;
+    if (draft.text.isEmpty && draft.attachments.isEmpty) {
+      // A successful submit confirms the empty editor as the next save base.
+      if (!s.dirty &&
+          !s.composingIme &&
+          s.text.isEmpty &&
+          s.attachments.isEmpty) {
+        s.adoptedBaseRev = draft.rev;
+      }
+      return;
+    }
+    if ((draft.updatedByDevice.isEmpty && draft.attachments.isEmpty) ||
         draft.updatedByDevice == selfDeviceIdGetter?.call() ||
-        draft.text.trim() == submittedText.trim() ||
+        (draft.text.trim() == submittedText.trim() &&
+            draft.attachments.isEmpty) ||
         s.dirty ||
         s.composingIme ||
         s.text.isNotEmpty) {
@@ -197,14 +217,16 @@ class ComposerLocal extends ChangeNotifier {
     if (s == null) return;
     s.debounceTimer?.cancel();
     s.debounceTimer = null;
+    s.editGen++;
     s.clearEpoch++;
+    s.adoptedBaseRev = Int64.ZERO;
     s.inFlightPut = null;
     s.composingIme = false;
     s.text = '';
     s.attachments.clear();
     s.dirty = false;
-    if (nextServerRev != null && nextServerRev > s.serverDraftRev) {
-      s.serverDraftRev = nextServerRev;
+    if (nextServerRev != null && nextServerRev > s.seenRev) {
+      s.seenRev = nextServerRev;
     }
     _notify();
   }
@@ -218,11 +240,9 @@ class ComposerLocal extends ChangeNotifier {
   }) {
     if (draft.sessionId.isEmpty) return;
     final s = _stateFor(draft.sessionId);
-    if (s.submitting) {
-      if (draft.rev > s.serverDraftRev) s.serverDraftRev = draft.rev;
-      return;
-    }
-    if (!forceAdopt && draft.rev < s.serverDraftRev) return;
+    if (draft.rev < s.seenRev && !forceAdopt) return;
+    if (draft.rev > s.seenRev) s.seenRev = draft.rev;
+    if (s.submitting) return;
 
     // Filter self-device echo: advance rev only without disturbing local cursor.
     final selfId = selfDeviceIdGetter?.call();
@@ -230,9 +250,6 @@ class ComposerLocal extends ChangeNotifier {
         selfId != null &&
         selfId.isNotEmpty &&
         draft.updatedByDevice == selfId) {
-      if (draft.rev > s.serverDraftRev) {
-        s.serverDraftRev = draft.rev;
-      }
       return;
     }
 
@@ -244,7 +261,7 @@ class ComposerLocal extends ChangeNotifier {
 
     s.debounceTimer?.cancel();
     s.debounceTimer = null;
-    s.serverDraftRev = draft.rev;
+    s.adoptedBaseRev = draft.rev;
     s.text = draft.text;
     s.dirty = false;
 
@@ -316,7 +333,7 @@ class ComposerLocal extends ChangeNotifier {
         .map((a) => a.uploadedBlobId!)
         .toList();
     final sentText = s.text;
-    final baseRev = s.serverDraftRev;
+    final baseRev = s.adoptedBaseRev;
 
     try {
       final res = await conn.sendCommand(
@@ -334,34 +351,42 @@ class ComposerLocal extends ChangeNotifier {
       if (resp.hasDraft()) {
         final serverDraft = resp.draft;
         // Late acknowledgements still advance the revision, including merges.
-        if (serverDraft.rev > s.serverDraftRev) {
-          s.serverDraftRev = serverDraft.rev;
+        if (serverDraft.rev > s.seenRev) {
+          s.seenRev = serverDraft.rev;
         }
         if (s.clearEpoch != epochAtStart ||
-            s.submitting ||
-            serverDraft.rev < s.serverDraftRev ||
+            serverDraft.rev < s.seenRev ||
             _states[sessionId] != s) {
           return resp;
         }
-        if (s.text == sentText &&
+        final unchanged =
+            s.text == sentText &&
             listEquals(
               blobIds,
-              s.attachments
-                  .where((a) => a.isUploaded)
-                  .map((a) => a.uploadedBlobId!)
-                  .toList(),
-            )) {
-          s.dirty = false;
-          if (resp.merged && serverDraft.text != s.text) {
-            s.text = serverDraft.text;
-            onTextSyncedFromServer?.call(sessionId, s.text, merged: true);
+              s.attachments.map((a) => a.uploadedBlobId).toList(),
+            );
+        if (!unchanged) {
+          if (!s.submitting && s.attachments.every((a) => a.isUploaded)) {
+            _schedulePutDraft(sessionId);
           }
+        } else if (!resp.merged &&
+            serverDraft.text == sentText &&
+            listEquals(
+              blobIds,
+              serverDraft.attachments.map((a) => a.blobId).toList(),
+            )) {
+          s.adoptedBaseRev = serverDraft.rev;
+          s.dirty = false;
           _notify();
-        } else {
-          // User typed more while PutDraft was in-flight: keep dirty and flush
-          // the newer text against the updated serverDraftRev.
-          s.dirty = true;
-          _schedulePutDraft(sessionId);
+        } else if (resp.merged &&
+            !s.submitting &&
+            !s.composingIme &&
+            serverDraft.text.isNotEmpty) {
+          applyServerDraft(
+            serverDraft.deepCopy()..sessionId = sessionId,
+            forceAdopt: true,
+            merged: true,
+          );
         }
       }
       return resp;

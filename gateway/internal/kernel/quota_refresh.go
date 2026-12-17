@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
 type quotaRefresh struct {
@@ -54,4 +56,48 @@ func (k *Kernel) scheduleQuota(id string, postTurn bool) {
 		defer cancel()
 		_, _ = k.accounts.RefreshQuota(ctx, id)
 	}()
+}
+
+// OnAccountQuotaRecovered releases only quota blocks confirmed by a live read.
+func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
+	k.mu.RLock()
+	actors := make([]*SessionActor, 0, len(k.actors))
+	for _, a := range k.actors {
+		actors = append(actors, a)
+	}
+	k.mu.RUnlock()
+	now := k.clk.NowMs()
+	for _, a := range actors {
+		a.mu.Lock()
+		s := a.state
+		if s.Record.AgentID != agentID || s.Record.AccountID != accountID || !s.AccountBlocked || s.AttentionFlags&model.AttentionQuota == 0 || s.AttentionFlags&model.AttentionAuthRequired != 0 {
+			a.mu.Unlock()
+			continue
+		}
+		s.AccountBlocked = false
+		if s.AttentionSummary == s.AccountBlockReason {
+			s.AttentionSummary = ""
+		}
+		s.AccountBlockReason = ""
+		s.AttentionFlags &^= model.AttentionQuota
+		s.AccountSwitchSugg = nil
+		if s.Queue.Paused && s.QueuePausedBySystem && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
+			s.Queue.Paused = false
+			s.QueuePausedBySystem = false
+			s.Queue.PausedReason = ""
+			s.Queue.Version++
+			_ = k.st.SaveQueueState(s.Queue)
+
+		}
+		updatePhase(s, now, &ReduceResult{})
+		detail := a.DetailLocked()
+		detail.HeadSeq++
+		q := s.Queue
+		q.Items = append([]model.QueueItem(nil), q.Items...)
+		a.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Detail: &detail, Queue: &q}}})
+		a.ensureDequeueScheduledLocked(now)
+		row, canSend := BuildSessionRow(s), s.Record.Capabilities.SendMessage
+		a.mu.Unlock()
+		k.proj.UpsertSessionRow(row, canSend, true)
+	}
 }

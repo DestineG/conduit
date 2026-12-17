@@ -224,6 +224,7 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 }
 
 func (r *Runtime) Stop() error {
+	r.catalog.stop()
 	r.mu.Lock()
 	if !r.stopped {
 		r.stopped = true

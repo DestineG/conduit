@@ -350,7 +350,7 @@ func scrubLeakedCompactionItems(agentID string, items []model.Item) []model.Item
 	clean := items[:0]
 	for _, it := range items {
 		text := strings.TrimSpace(it.Text)
-		if it.Kind == model.ItemKindMarkdown && (strings.HasPrefix(text, "# Resuming from a compaction") || strings.Contains(text, "<CONTEXT_SUMMARY>") || (strings.Contains(text, "[ARTIFACT:") && strings.Contains(text, "NOTE: The output was truncated"))) {
+		if it.Kind == model.ItemKindMarkdown && (strings.HasPrefix(text, "# Resuming from a compaction") || strings.HasPrefix(text, "<CONTEXT_SUMMARY>") || (strings.Contains(text, "[ARTIFACT:") && strings.Contains(text, "Path: file:///") && strings.Contains(text, "NOTE: The output was truncated"))) {
 			continue
 		}
 		clean = append(clean, it)
@@ -361,8 +361,9 @@ func scrubLeakedCompactionItems(agentID string, items []model.Item) []model.Item
 
 // MergeDraftCAS implements lockless non-destructive CAS draft merging.
 func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.AttachmentRef, baseRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
-	// An empty revision after submit fences delayed writes, including same-device saves.
-	if cur.Rev > 0 && baseRev < cur.Rev && cur.Text == "" && len(cur.Attachments) == 0 {
+	sameDevice := deviceID != "" && cur.UpdatedByDevice == deviceID
+	empty := cur.Text == "" && len(cur.Attachments) == 0
+	if cur.Rev > 0 && baseRev > 0 && baseRev < cur.Rev && empty && sameDevice {
 		return cur, true
 	}
 	next := cur
@@ -370,14 +371,15 @@ func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.Attac
 	next.UpdatedByDevice = deviceID
 	next.UpdatedAtMs = nowMs
 
-	sameDevice := deviceID != "" && cur.UpdatedByDevice == deviceID
-	if baseRev == 0 || baseRev == cur.Rev || sameDevice {
+	if empty || baseRev == cur.Rev || sameDevice {
 		next.Text = reqText
 		next.Attachments = append([]model.AttachmentRef(nil), reqAtts...)
 		return next, false
 	}
 
-	merged := true
+	// A merge belongs to both writers. A delayed save from the submitting
+	// device must not treat unseen peer attachments as its own.
+	next.UpdatedByDevice = ""
 	curT := strings.TrimSpace(cur.Text)
 	reqT := strings.TrimSpace(reqText)
 	switch {
@@ -404,7 +406,7 @@ func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.Attac
 		}
 	}
 	next.Attachments = union
-	return next, merged
+	return next, true
 }
 
 // ClearDraftOnSubmit also accepts a racing save of the submitted text by this device.
@@ -412,7 +414,7 @@ func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev ui
 	if !clearDraft {
 		return cur, false
 	}
-	if baseDraftRev != 0 && baseDraftRev != cur.Rev && !(deviceID != "" && cur.UpdatedByDevice == deviceID && strings.TrimSpace(cur.Text) == strings.TrimSpace(submittedText)) {
+	if baseDraftRev != cur.Rev && !(baseDraftRev == 0 && cur.Text == "" && len(cur.Attachments) == 0) && !(deviceID != "" && cur.UpdatedByDevice == deviceID && strings.TrimSpace(cur.Text) == strings.TrimSpace(submittedText)) {
 		return cur, false
 	}
 	return model.SessionDraft{

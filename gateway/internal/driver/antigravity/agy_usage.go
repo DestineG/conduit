@@ -14,7 +14,7 @@ import (
 )
 
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	raw, err := r.client.runAgy(ctx, "usage", "--json")
 	if err != nil {
@@ -29,6 +29,23 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 	var root any
 	if err := json.Unmarshal(data, &root); err != nil {
 		return nil, err
+	}
+	containers := []string{"groups", "quota_groups", "model_groups", "usage_groups", "buckets", "windows", "quota_windows", "quota_buckets"}
+	if obj, ok := root.(map[string]any); ok {
+		if cmd, exists := obj["command"]; exists {
+			command, _ := cmd.(map[string]any)
+			data, _ := command["data"].(map[string]any)
+			// Wrapper names describe the command, never the quota group.
+			root = nil
+			for _, key := range containers {
+				if child, ok := data[key]; ok {
+					root = child
+					break
+				}
+			}
+		} else if usage, ok := obj["usage"].(map[string]any); ok && (usage["groups"] != nil || usage["buckets"] != nil) {
+			root = usage
+		}
 	}
 	var windows []model.QuotaWindow
 	var walk func(any, string) error
@@ -47,7 +64,7 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 			if label := strField(v, "group_label", "group_name", "group", "display_name", "name", "label"); label != "" && group == "" {
 				group = label
 			}
-			for _, key := range []string{"groups", "quota_groups", "model_groups", "usage_groups", "buckets", "windows", "quota_windows", "quota_buckets", "usage"} {
+			for _, key := range containers {
 				if child, ok := v[key]; ok {
 					return walk(child, group)
 				}

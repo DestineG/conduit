@@ -15,9 +15,31 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 	if !ok {
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
+	var accountID string
+	if mdl != nil {
+		actor.mu.Lock()
+		rec := actor.state.Record
+		actor.mu.Unlock()
+		accountID = rec.AccountID
+		rt, err := k.accounts.AcquireRuntime(ctx, accountID)
+		if err != nil {
+			return model.SessionConfig{}, 0, err
+		}
+		cat, err := rt.GetControlCatalog(ctx, rec.NativeID, rec.WorkspaceRoot)
+		if err != nil {
+			return model.SessionConfig{}, 0, err
+		}
+		if err := model.ValidateModelSelection(cat.Models, mdl.ModelID, mdl.ReasoningEffort); err != nil {
+			return model.SessionConfig{}, 0, err
+		}
+	}
 	now := k.clk.NowMs()
 	if err := actor.lockForWrite(); err != nil {
 		return model.SessionConfig{}, 0, err
+	}
+	if current, ok := k.getActor(sessionID); !ok || current != actor || actor.state.Record.SessionID != sessionID || (mdl != nil && actor.state.Record.AccountID != accountID) {
+		actor.mu.Unlock()
+		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "session binding changed")
 	}
 	if expectedRev > 0 && actor.state.Record.ActiveConfig.ConfigRev != expectedRev {
 		actor.mu.Unlock()
@@ -45,6 +67,7 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 }
 
 func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, accountID, wsRoot string) (*model.ControlCatalog, error) {
+	requestedAccountID := accountID
 	var nativeID string
 	var cu *model.ContextUsage
 	if sessionID != "" {
@@ -58,16 +81,17 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 			actor.mu.Unlock()
 		}
 	}
+	if requestedAccountID == "" {
+		requestedAccountID = accountID
+	}
 	if accountID == "" && agentID != "" {
 		accountID = k.accounts.DefaultAccountID(agentID)
 	}
 	rt, err := k.accounts.AcquireRuntime(ctx, accountID)
 	if err != nil && agentID != "" {
-		if fallbackAcc := k.accounts.DefaultAccountID(agentID); fallbackAcc != "" && fallbackAcc != accountID {
-			if fbRT, fbErr := k.accounts.AcquireRuntime(ctx, fallbackAcc); fbErr == nil {
-				rt = fbRT
-				err = nil
-				accountID = fallbackAcc
+		if fallback := k.accounts.DefaultAccountID(agentID); fallback != "" && fallback != accountID {
+			if other, e := k.accounts.AcquireRuntime(ctx, fallback); e == nil {
+				rt, accountID, err = other, fallback, nil
 			}
 		}
 	}
@@ -83,6 +107,11 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 	cat.SessionID = sessionID
 	if cat.ContextUsage == nil {
 		cat.ContextUsage = cu
+	}
+	if requestedAccountID != "" && requestedAccountID != accountID {
+		cat.AccountID = requestedAccountID
+		cat.QuotaWindows = nil
+		return cat, nil
 	}
 	driverQuota := cat.QuotaWindows
 	if cat.AccountID != accountID {

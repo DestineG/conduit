@@ -231,7 +231,7 @@ class CommandIntents {
         pullQueueItemToDraft: PullQueueItemToDraftRequest(
           sessionId: sessionId,
           itemId: itemId,
-          baseDraftRev: composer.draftRevFor(sessionId),
+          baseDraftRev: composer.adoptedBaseRevFor(sessionId),
         ),
       ),
       fallbackError: '拉回编辑失败',

@@ -69,7 +69,19 @@ class ControlCache extends ChangeNotifier {
       accountId: accountId,
       workspaceId: workspaceId,
     );
-    if (exact != null) return exact;
+    ControlCatalog scoped(ControlCatalog cat) {
+      if (accountId.isEmpty || cat.accountId == accountId) return cat;
+      // Shared controls can bridge account switches while the new quota loads.
+      return ControlCatalog(
+        agentId: agentId,
+        accountId: accountId,
+        revision: cat.revision,
+        models: cat.models.map((m) => m.deepCopy()),
+        slashCommands: cat.slashCommands.map((c) => c.deepCopy()),
+      );
+    }
+
+    if (exact != null) return scoped(exact);
 
     if (sessionId.isNotEmpty) {
       final sessionPrefix = '$agentId|$sessionId|';
@@ -79,7 +91,7 @@ class ControlCache extends ChangeNotifier {
           sessionMatch = entry.value;
         }
       }
-      if (sessionMatch != null) return sessionMatch;
+      if (sessionMatch != null) return scoped(sessionMatch);
     }
 
     final agentPrefix = '$agentId|';
@@ -89,7 +101,7 @@ class ControlCache extends ChangeNotifier {
         agentMatch = entry.value;
       }
     }
-    return agentMatch;
+    return agentMatch == null ? null : scoped(agentMatch);
   }
 
   /// Whether a fetch for the exact catalog key is currently in flight.
@@ -206,6 +218,11 @@ class ControlCache extends ChangeNotifier {
         final cat = res.getControlCatalog.catalog;
         _failedCatalogAt.remove(key);
         if (cat.notModified && cached != null) return cached;
+        if (accountId.isNotEmpty &&
+            cat.accountId.isNotEmpty &&
+            accountId != cat.accountId) {
+          return null;
+        }
         _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
         return _catalogs[key];
       } catch (_) {

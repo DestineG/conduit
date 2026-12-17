@@ -150,9 +150,7 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
 
     // Slash command detection at collapsed cursor (supports start, mid-line,
     // after newline, or directly after CJK/punctuation, while ignoring paths/URLs).
-    final token = isComposing
-        ? null
-        : detectActiveSlashToken(val.text, val.selection);
+    final token = detectActiveSlashToken(val.text, val.selection);
     if (token != null) {
       if (widget.catalog == null) {
         widget.onEnsureCatalog?.call();
@@ -192,7 +190,6 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
     ActiveSlashToken? tokenOverride,
   }) async {
     final curVal = widget.promptController.value;
-    if (curVal.composing.isValid && !curVal.composing.isCollapsed) return;
     final token =
         tokenOverride ?? detectActiveSlashToken(curVal.text, curVal.selection);
     if (token == null ||
@@ -244,6 +241,7 @@ mixin ComposerEditorDraft on State<SessionComposerPanel> {
       widget.promptController.value = TextEditingValue(
         text: nextText,
         selection: TextSelection.collapsed(offset: nextOffset),
+        composing: TextRange.empty,
       );
       _prevTextValue = widget.promptController.value;
     } finally {

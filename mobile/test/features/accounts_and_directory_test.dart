@@ -28,7 +28,7 @@ ConduitAppScope _createTestScope() => ConduitAppScope(
     );
 
 void main() {
-  testWidgets('Scheme B model picker uses draft mode and renders LOCAL_TELEMETRY 5h/7d with compact windowId', (WidgetTester tester) async {
+  testWidgets('Scheme B model picker uses draft mode and renders LOCAL_TELEMETRY 5h/7d with quota labels', (WidgetTester tester) async {
     ModelSelection? applied;
     var shouldThrow = true;
 
@@ -96,8 +96,8 @@ void main() {
     await tester.tap(find.byKey(const Key('control_model_pill')));
     await tester.pumpAndSettle();
     expect(find.text('关闭'), findsOneWidget);
-    expect(find.text('5h 消耗 1.20M · 18次'), findsOneWidget);
-    expect(find.text('7d 消耗 48.00M · 312次'), findsOneWidget);
+    expect(find.text('5 小时本地统计 消耗 1.20M · 18次'), findsOneWidget);
+    expect(find.text('7 天本地统计 消耗 48.00M · 312次'), findsOneWidget);
     expect(find.text('本机统计 · 无官方余量'), findsOneWidget);
     expect(find.textContaining('剩 '), findsNothing);
 

@@ -5,7 +5,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
+import androidx.core.app.ServiceCompat
 import androidx.core.app.NotificationCompat
 
 class ConduitKeepAliveService : Service() {
@@ -33,7 +35,10 @@ class ConduitKeepAliveService : Service() {
                 .setSilent(true)
                 .setShowWhen(false)
                 .build()
-            startForeground(42011, notification)
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else 0
+            ServiceCompat.startForeground(this, 42011, notification, type)
         } catch (_: RuntimeException) {
             stopSelf(startId)
         }

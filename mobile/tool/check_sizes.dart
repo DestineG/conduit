@@ -12,7 +12,7 @@ final featureImport = RegExp(
 );
 
 void main() {
-  for (final root in ['lib', 'android/app/src/main']) {
+  for (final root in ['lib', 'test', 'tool', 'android/app/src/main']) {
     for (final file in Directory(
       root,
     ).listSync(recursive: true, followLinks: false).whereType<File>()) {
@@ -27,6 +27,7 @@ void main() {
       if (!generated && lines.length > limit) {
         fail('$path has ${lines.length} lines (limit $limit)');
       }
+      if (root == 'test' || root == 'tool') continue;
       if (path.startsWith('lib/core/') &&
           featureImport.hasMatch(lines.join('\n'))) {
         fail('$path imports features from core');
