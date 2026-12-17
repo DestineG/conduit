@@ -6,6 +6,7 @@ import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../session_detail/session_detail_page.dart';
+import 'compact_tokens.dart';
 
 class UsageBreakdownCard extends StatefulWidget {
   const UsageBreakdownCard({
@@ -36,7 +37,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
     );
   }
 
-  Widget entry(String label, Object tokens, {VoidCallback? onTap}) => InkWell(
+  Widget entry(String label, int tokens, {VoidCallback? onTap}) => InkWell(
     onTap: onTap,
     child: Padding(
       padding: const EdgeInsets.symmetric(vertical: 11),
@@ -50,7 +51,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
             child: FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                '$tokens',
+                formatCompactTokens(tokens),
                 style: ConduitTheme.tabularMonoStyle.copyWith(fontSize: 12),
               ),
             ),
@@ -90,12 +91,15 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
               const Text('模型'),
             if (multi && accounts)
               for (final a in r.availableAccounts)
-                entry(a.label.isEmpty ? '未命名账号' : a.label, a.totalTokens)
+                entry(
+                  a.label.isEmpty ? '未命名账号' : a.label,
+                  a.totalTokens.toInt(),
+                )
             else
               for (final m in r.byModel)
                 entry(
                   m.displayLabel.isEmpty ? m.modelId : m.displayLabel,
-                  m.inputTokens + m.cacheReadTokens + m.outputTokens,
+                  (m.inputTokens + m.cacheReadTokens + m.outputTokens).toInt(),
                 ),
             if (r.topSessions.isNotEmpty) ...[
               const Divider(height: 28),
@@ -104,7 +108,11 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
                 style: TextStyle(fontWeight: FontWeight.w600),
               ),
               for (final s in r.topSessions.take(expanded ? 20 : 5))
-                entry(title(s), s.totalTokens, onTap: () => open(s.sessionId)),
+                entry(
+                  title(s),
+                  s.totalTokens.toInt(),
+                  onTap: () => open(s.sessionId),
+                ),
               if (r.topSessions.length > 5)
                 TextButton(
                   onPressed: () => setState(() => expanded = !expanded),

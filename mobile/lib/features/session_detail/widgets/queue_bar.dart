@@ -367,7 +367,7 @@ class MessageQueueBar extends StatelessWidget {
                                 onPressed: () => onConfirmResend(item),
                                 style: FilledButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
-                                  backgroundColor: context.palette.amber,
+                                  backgroundColor: context.palette.ctaFill,
                                   foregroundColor:
                                       context.palette.ctaForeground,
                                   padding: const EdgeInsets.symmetric(

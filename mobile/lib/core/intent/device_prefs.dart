@@ -17,6 +17,20 @@ class DevicePrefs extends ChangeNotifier {
 
   final NotificationService _notificationService;
 
+  static const _agentKey = 'conduit.pref.last_agent_filter.v1';
+  String _lastAgentFilter = '';
+  String get lastAgentFilter => _lastAgentFilter;
+  Future<void> setLastAgentFilter(String agentId) async {
+    _lastAgentFilter = agentId;
+    _notify();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_agentKey, agentId);
+    } catch (_) {
+      // The current selection still works without platform storage.
+    }
+  }
+
   static const _themeKey = 'conduit.pref.theme_mode.v1';
   ThemeMode _themeMode = ThemeMode.dark;
   ThemeMode get themeMode => _themeMode;
@@ -134,6 +148,7 @@ class DevicePrefs extends ChangeNotifier {
     await refreshPermission();
     try {
       final prefs = await SharedPreferences.getInstance();
+      _lastAgentFilter = prefs.getString(_agentKey) ?? '';
       _keepAlive = prefs.getBool(_keepAliveKey) ?? false;
       _notificationsEnabled = prefs.getBool(_notificationsKey) ?? true;
       permissionRequested = prefs.getBool(_askedKey) ?? false;

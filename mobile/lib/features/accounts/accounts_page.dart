@@ -10,6 +10,7 @@ import '../../widgets/conduit_snackbar.dart';
 import '../usage/usage_stats_page.dart';
 
 import 'account_quota_strip.dart';
+import 'account_presentation.dart';
 export 'account_quota_strip.dart';
 
 class AccountsPage extends StatefulWidget {
@@ -31,7 +32,7 @@ class _AccountsPageState extends State<AccountsPage> {
     try {
       await widget.scope.commands.refreshAccountQuota(account.accountId);
       if (mounted) {
-        showConduitSnackBar(messenger, '已刷新「${account.label}」配额');
+        showConduitSnackBar(messenger, '已刷新「${accountTitle(account)}」配额');
       }
     } catch (e) {
       if (mounted) {
@@ -50,7 +51,7 @@ class _AccountsPageState extends State<AccountsPage> {
         accountId: account.accountId,
       );
       if (mounted) {
-        showConduitSnackBar(messenger, '已将「${account.label}」设为新建默认');
+        showConduitSnackBar(messenger, '已将「${accountTitle(account)}」设为新建默认');
       }
     } catch (e) {
       if (mounted) showConduitSnackBar(messenger, '设置默认失败: $e');
@@ -136,12 +137,14 @@ class _AccountsPageState extends State<AccountsPage> {
           padding: const EdgeInsets.only(bottom: 8, left: 2, right: 2),
           child: Row(
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: context.palette.textPrimary,
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: context.palette.textPrimary,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -178,6 +181,7 @@ class _AccountsPageState extends State<AccountsPage> {
               padding: const EdgeInsets.only(bottom: 10),
               child: _AccountCard(
                 account: acc,
+                multiple: list.length > 1,
                 isRefreshing: _refreshingIds.contains(acc.accountId),
                 onRefreshQuota: () => _refreshQuota(acc),
                 onSetDefault: () => _setDefault(acc),
@@ -191,12 +195,14 @@ class _AccountsPageState extends State<AccountsPage> {
 class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.account,
+    required this.multiple,
     required this.isRefreshing,
     required this.onRefreshQuota,
     required this.onSetDefault,
   });
 
   final AccountRow account;
+  final bool multiple;
   final bool isRefreshing;
   final VoidCallback onRefreshQuota;
   final VoidCallback onSetDefault;
@@ -204,6 +210,23 @@ class _AccountCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isHostManaged = account.kind == AccountKind.ACCOUNT_KIND_HOST_MANAGED;
+    final p = context.palette;
+    final title = accountTitle(account);
+    Widget pill(String label) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: p.surfaceElevated,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          color: p.textSecondary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
     final stateInfo = _accountStateMeta(context, account.state);
     final officialQuotas = account.quotaWindows
         .where(
@@ -221,11 +244,7 @@ class _AccountCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: context.palette.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: account.isDefault
-              ? context.palette.accent.withValues(alpha: 0.45)
-              : context.palette.border,
-        ),
+        border: Border.all(color: p.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -243,151 +262,109 @@ class _AccountCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  account.label.isNotEmpty ? account.label : account.accountId,
+                  title,
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                     color: context.palette.textPrimary,
                   ),
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (account.isDefault) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.palette.accent.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '默认',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: context.palette.accent,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-              ],
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: stateInfo.color.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  stateInfo.label,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                    color: stateInfo.color,
-                  ),
-                ),
+              Text(
+                stateInfo.label,
+                style: TextStyle(fontSize: 11, color: stateInfo.color),
               ),
             ],
           ),
-          if (account.identityHint.isNotEmpty ||
-              account.plan.isNotEmpty ||
-              account.baseUrl.isNotEmpty ||
-              isHostManaged) ...[
-            const SizedBox(height: 5),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                if (account.identityHint.isNotEmpty)
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (multiple && account.isDefault) pill('默认'),
+              if (account.plan.isNotEmpty &&
+                  account.plan.trim().toLowerCase() != 'host_managed')
+                pill(account.plan),
+              if (isHostManaged)
+                Text(
+                  '跟随桌面端登录 · 只读管理',
+                  style: TextStyle(fontSize: 12, color: p.textSecondary),
+                )
+              else ...[
+                if (account.identityHint.isNotEmpty &&
+                    account.identityHint.trim() != title)
                   Text(
                     account.identityHint,
-                    style: ConduitTheme.monoStyle.copyWith(
-                      fontSize: 11.5,
-                      color: context.palette.textSecondary,
-                    ),
-                  ),
-                if (account.plan.isNotEmpty)
-                  Text(
-                    account.plan,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: context.palette.cyan,
-                    ),
+                    style: TextStyle(fontSize: 12, color: p.textSecondary),
                   ),
                 if (account.baseUrl.isNotEmpty)
                   Text(
                     account.baseUrl,
-                    style: ConduitTheme.monoStyle.copyWith(
-                      fontSize: 11,
-                      color: context.palette.textMuted,
-                    ),
-                  ),
-                if (isHostManaged)
-                  Text(
-                    '跟随桌面端全局登录（只读）',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: context.palette.textMuted,
-                    ),
+                    style: TextStyle(fontSize: 11, color: p.textMuted),
                   ),
               ],
-            ),
-          ],
-          if (account.stateReason.isNotEmpty) ...[
+            ],
+          ),
+          if (!isHostManaged && account.stateReason.isNotEmpty) ...[
             const SizedBox(height: 5),
             Text(
               account.stateReason,
               style: TextStyle(fontSize: 11.5, color: context.palette.amber),
             ),
           ],
-          if (officialQuotas.isNotEmpty) ...[
-            const SizedBox(height: 10),
+          if (officialQuotas.isNotEmpty || localQuotas.isNotEmpty) ...[
+            const SizedBox(height: 8),
             AccountQuotaStrip(
               officialWindows: officialQuotas,
-              localWindows: const [],
-              asOfMs: account.asOfMs.toInt(),
-              stale: account.stale,
-            ),
-          ] else if (localQuotas.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            AccountQuotaStrip(
-              officialWindows: const [],
               localWindows: localQuotas,
-              asOfMs: account.asOfMs.toInt(),
-              stale: account.stale,
             ),
           ],
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
+          Row(
             children: [
-              OutlinedButton.icon(
-                onPressed: isRefreshing ? null : onRefreshQuota,
-                icon: isRefreshing
-                    ? const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 1.8),
-                      )
-                    : const Icon(Icons.refresh_rounded, size: 14),
-                label: const Text('刷新配额', style: TextStyle(fontSize: 12)),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+              Expanded(
+                child: Text(
+                  account.stale
+                      ? '快照已过期'
+                      : quotaUpdated(account.asOfMs.toInt()),
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: account.stale ? p.amber : p.textMuted,
+                  ),
                 ),
               ),
-              if (!account.isDefault &&
+              if (multiple &&
+                  !account.isDefault &&
                   account.state != AccountState.ACCOUNT_STATE_DISABLED)
-                OutlinedButton(
-                  onPressed: onSetDefault,
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                Flexible(
+                  child: TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: p.textSecondary,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
+                    onPressed: onSetDefault,
+                    child: const Text('设为默认', style: TextStyle(fontSize: 12)),
                   ),
-                  child: const Text('设为新建默认', style: TextStyle(fontSize: 12)),
                 ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  foregroundColor: p.textSecondary,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                onPressed: isRefreshing ? null : onRefreshQuota,
+                icon: isRefreshing
+                    ? SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: p.textMuted,
+                        ),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('刷新', style: TextStyle(fontSize: 12)),
+              ),
             ],
           ),
         ],

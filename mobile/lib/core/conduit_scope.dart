@@ -145,6 +145,7 @@ class ConduitAppScope {
   Future<void> initialize() async {
     await notifications.load();
     await prefs.load();
+    directory.setAgentFilter(prefs.lastAgentFilter);
     await prefs.notificationService.setBackgroundKeepAlive(
       prefs.backgroundKeepAliveEnabled,
     );
@@ -325,6 +326,13 @@ class ConduitAppScope {
     _savePreview();
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
+    final selected = directory.selectedAgentFilter;
+    if (selected != null &&
+        agents.allAgents.isNotEmpty &&
+        agents.agentById(selected) == null) {
+      directory.setAgentFilter('');
+      unawaited(prefs.setLastAgentFilter(''));
+    }
     notifications.reconcileRows(snap.sessions, completeDirectory: true);
     notifications.applySnapshot(snap.unreadNotifications);
     if (snap.hasSummary()) {

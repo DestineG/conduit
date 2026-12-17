@@ -96,8 +96,8 @@ void main() {
     await tester.tap(find.byKey(const Key('control_model_pill')));
     await tester.pumpAndSettle();
     expect(find.text('关闭'), findsOneWidget);
-    expect(find.text('5 小时本地统计 消耗 1.20M · 18次'), findsOneWidget);
-    expect(find.text('7 天本地统计 消耗 48.00M · 312次'), findsOneWidget);
+    expect(find.text('5 小时本地统计 消耗 1.2M · 18次'), findsOneWidget);
+    expect(find.text('7 天本地统计 消耗 48.0M · 312次'), findsOneWidget);
     expect(find.text('本机统计 · 无官方余量'), findsOneWidget);
     expect(find.textContaining('剩 '), findsNothing);
 
@@ -353,9 +353,9 @@ void main() {
 
     expect(find.byKey(const Key('account_card_acc_1')), findsOneWidget);
     expect(find.byKey(const Key('account_card_acc_2')), findsOneWidget);
-    expect(find.text('5h 剩 80%'), findsOneWidget);
+    expect(find.text('80%'), findsOneWidget);
 
-    expect(find.text('7d 剩 42%'), findsOneWidget);
+    expect(find.text('42%'), findsOneWidget);
     expect(find.byKey(const Key('accounts_add_button')), findsNothing);
     expect(find.text('设备码登录'), findsNothing);
 

@@ -125,12 +125,14 @@ class CommandIntents {
   /// Atomically creates a new session and sends its initial prompt.
   Future<SubmitInputResponse> createSessionAndSubmit({
     required NewSessionTarget target,
+    String? cmdId,
     required String text,
     List<String> blobIds = const [],
   }) async {
     final conn = _requireConn();
     final res = await conn.sendCommandOrThrow(
       Command(
+        cmdId: cmdId == null || cmdId.isEmpty ? _uuid.v4() : cmdId,
         submitInput: SubmitInputRequest(
           newSession: target,
           text: text,

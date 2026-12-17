@@ -315,6 +315,9 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
               TextButton(
                 key: const Key('model_picker_done_button'),
                 onPressed: () => widget.onClose(null),
+                style: TextButton.styleFrom(
+                  foregroundColor: context.palette.textSecondary,
+                ),
                 child: const Text('关闭'),
               ),
           ],
@@ -327,6 +330,8 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
               if (widget.readOnly && widget.readOnlyReason.isNotEmpty)
                 Text(widget.readOnlyReason),
               ContextQuotaCard(
+                draftModelId: _draftModelId,
+                knownModel: _models.any((m) => m.modelId == _draftModelId),
                 snapshot: _contextUsage,
                 official: _officialQuotas,
                 local: _localTelemetryQuotas,

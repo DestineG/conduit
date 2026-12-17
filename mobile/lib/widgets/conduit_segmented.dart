@@ -10,14 +10,17 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
     required this.onChanged,
     this.scroll = false,
     this.segmentKey,
+    this.badges,
   });
   final Map<T, String> options;
   final T value;
   final ValueChanged<T>? onChanged;
+  final Map<T, int>? badges;
   final bool scroll;
   final Key Function(T)? segmentKey;
   Widget segment(ConduitPalette p, T key, String label) {
     final active = value == key;
+    final count = badges?[key] ?? 0;
     return Semantics(
       key: segmentKey?.call(key),
       selected: active,
@@ -32,11 +35,11 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
                 ? Border.all(color: p.borderStrong)
                 : null,
             boxShadow: active && p.brightness == Brightness.light
-                ? const [
+                ? [
                     BoxShadow(
-                      color: Color(0x14000000),
+                      color: p.scrim.withValues(alpha: .08),
                       blurRadius: 4,
-                      offset: Offset(0, 1),
+                      offset: const Offset(0, 1),
                     ),
                   ]
                 : null,
@@ -46,14 +49,31 @@ class ConduitSegmentedControl<T> extends StatelessWidget {
           alignment: Alignment.center,
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text(
-              label,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: active ? p.textPrimary : p.textSecondary,
-              ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                    color: active ? p.textPrimary : p.textSecondary,
+                  ),
+                ),
+                if (!active && count > 0) ...[
+                  const SizedBox(width: 4),
+                  Icon(Icons.circle, size: 6, color: p.emerald),
+                  Text(
+                    ' $count',
+                    key: ValueKey('attention_$key'),
+                    style: ConduitTheme.tabularMonoStyle.copyWith(
+                      fontSize: 11,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ),

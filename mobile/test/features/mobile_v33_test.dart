@@ -472,12 +472,12 @@ void main() {
           ),
         ),
       );
-      expect(find.text('Gemini'), findsOneWidget);
-      expect(find.text('Claude & GPT'), findsOneWidget);
+      expect(find.text('Gemini 模型'), findsOneWidget);
+      expect(find.text('第三方模型（Claude）'), findsOneWidget);
       expect(find.text('暂不适用'), findsNWidgets(2));
       expect(find.textContaining('100%'), findsNothing);
       expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
-      expect(find.text('12.35M tokens'), findsNWidgets(2));
+      expect(find.text('12.3M tokens'), findsNWidgets(2));
       expect(tester.takeException(), isNull);
     },
   );

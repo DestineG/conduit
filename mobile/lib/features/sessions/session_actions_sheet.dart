@@ -121,10 +121,17 @@ Future<void> showSessionActionsSheet({
             ),
             actions: [
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: ctx.palette.textSecondary,
+                ),
                 onPressed: () => Navigator.of(ctx).pop(),
                 child: const Text('取消'),
               ),
               FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: ctx.palette.ctaFill,
+                  foregroundColor: ctx.palette.ctaForeground,
+                ),
                 onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
                 child: const Text('保存'),
               ),
@@ -153,12 +160,16 @@ Future<void> showSessionActionsSheet({
             ),
             actions: [
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: ctx.palette.textSecondary,
+                ),
                 onPressed: () => Navigator.of(ctx).pop(false),
                 child: const Text('取消'),
               ),
               FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: ctx.palette.rose,
+                  foregroundColor: ctx.palette.ctaForeground,
                 ),
                 onPressed: () => Navigator.of(ctx).pop(true),
                 child: const Text('确认删除'),

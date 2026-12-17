@@ -1,10 +1,18 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/conduit_scope.dart';
+import '../../core/link/rpc_exception.dart';
+import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_segmented.dart';
+import '../../widgets/conduit_sheet.dart';
 import '../../widgets/conduit_snackbar.dart';
+import '../accounts/account_presentation.dart';
 import '../controls/control_bar.dart';
 
 /// Opens the v3 Create Session sheet backed by `SubmitInput(NewSessionTarget)`
@@ -18,10 +26,7 @@ Future<String?> showCreateSessionSheet({
     context: context,
     isScrollControlled: true,
     barrierColor: context.palette.scrim,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      side: BorderSide(color: context.palette.borderStrong),
-    ),
+    backgroundColor: Colors.transparent,
     builder: (ctx) => _CreateSessionSheetBody(scope: scope),
   );
 }
@@ -47,6 +52,44 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   ModelSelection? _selectedModel;
   final Map<String, SettingValue> _selectedSettings = {};
   bool _creating = false;
+  String? _pendingCmdId;
+  NewSessionTarget? _pendingTarget;
+  String? _pendingPrompt;
+  String? _error;
+  int _generation = 0;
+  Timer? _debounce;
+  bool _catalogFailed = false;
+
+  List<AccountRow> get _accounts => widget.scope.accounts
+      .accountsForAgent(_agentId)
+      .where(
+        (a) =>
+            a.state != AccountState.ACCOUNT_STATE_DISABLED &&
+            a.state != AccountState.ACCOUNT_STATE_LOGGED_OUT &&
+            a.state != AccountState.ACCOUNT_STATE_EXPIRED,
+      )
+      .toList();
+
+  String get _root =>
+      _selectedWorkspaceId.isEmpty ? _workspaceCtrl.text.trim() : '';
+
+  void _changeTarget(VoidCallback update, {bool typing = false}) {
+    _debounce?.cancel();
+    setState(() {
+      update();
+      _generation++;
+      _selectedModel = null;
+      _selectedSettings.clear();
+      _catalog = null;
+      _catalogFailed = false;
+      _error = null;
+    });
+    if (typing) {
+      _debounce = Timer(const Duration(milliseconds: 300), _loadCatalog);
+    } else {
+      _loadCatalog();
+    }
+  }
 
   @override
   void initState() {
@@ -55,37 +98,48 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
         .where((a) => a.defaultCapabilities.createSession)
         .toList();
     if (agents.isNotEmpty) {
-      _agentId = agents.first.agentId;
+      final preferred = widget.scope.directory.selectedAgentFilter;
+      _agentId =
+          agents.where((a) => a.agentId == preferred).firstOrNull?.agentId ??
+          agents.first.agentId;
       _syncDefaultAccount();
       _loadCatalog();
     }
   }
 
   void _syncDefaultAccount() {
-    final def = widget.scope.accounts.defaultAccountForAgent(_agentId);
-    _accountId = def?.accountId ?? '';
+    // The mirror sorts the default account first.
+    _accountId = _accounts.firstOrNull?.accountId ?? '';
   }
 
-  Future<void> _loadCatalog() async {
+  Future<void> _loadCatalog({bool retry = false}) async {
     if (_agentId.isEmpty) return;
+    final generation = ++_generation;
+    if (retry) setState(() => _catalogFailed = false);
     final cat = await widget.scope.controls.getControlCatalog(
       _agentId,
       accountId: _accountId,
       workspaceId: _selectedWorkspaceId,
-      workspaceRoot: _workspaceCtrl.text.trim(),
+      workspaceRoot: _root,
+      forceRefresh: retry,
     );
-    if (!mounted) return;
-    setState(() => _catalog = cat);
+    if (!mounted || generation != _generation) return;
+    setState(() {
+      _catalog = cat;
+      _catalogFailed = cat == null;
+    });
   }
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _promptCtrl.dispose();
     _workspaceCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (_creating) return;
     final prompt = _promptCtrl.text.trim();
     if (_agentId.isEmpty) {
       showConduitSnackBar(ScaffoldMessenger.of(context), '没有可用的 Agent');
@@ -96,33 +150,44 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
       return;
     }
 
-    setState(() => _creating = true);
-    final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _creating = true;
+      _error = null;
+    });
     final nav = Navigator.of(context);
     try {
       final config = SessionConfig(
         model: _selectedModel,
         settings: _selectedSettings.values,
       );
+      final target = NewSessionTarget(
+        agentId: _agentId,
+        accountId: _accountId,
+        workspaceId: _selectedWorkspaceId.isEmpty ? null : _selectedWorkspaceId,
+        workspaceRoot: _root.isEmpty ? null : _root,
+        initialConfig: _selectedModel != null || _selectedSettings.isNotEmpty
+            ? config
+            : null,
+      );
+      // Compare the actual protobuf payload to keep retries idempotent even after editing back.
+      if (_pendingTarget != target || _pendingPrompt != prompt) {
+        _pendingTarget = target.deepCopy();
+        _pendingPrompt = prompt;
+        _pendingCmdId = const Uuid().v4();
+      }
       final resp = await widget.scope.commands.createSessionAndSubmit(
-        target: NewSessionTarget(
-          agentId: _agentId,
-          accountId: _accountId,
-          workspaceId: _selectedWorkspaceId,
-          workspaceRoot: _workspaceCtrl.text.trim(),
-          initialConfig:
-              (_selectedModel != null || _selectedSettings.isNotEmpty)
-              ? config
-              : null,
-        ),
+        target: target,
+        cmdId: _pendingCmdId,
         text: prompt,
       );
       if (!mounted) return;
       nav.pop(resp.sessionId);
     } catch (e) {
       if (mounted) {
-        setState(() => _creating = false);
-        showConduitSnackBar(messenger, '创建会话失败: $e');
+        setState(() {
+          _creating = false;
+          _error = e is ConduitRpcException ? e.message : '创建会话失败，请重试';
+        });
       }
     }
   }
@@ -132,170 +197,195 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
     final agents = widget.scope.agents.availableAgents
         .where((a) => a.defaultCapabilities.createSession)
         .toList();
-    final accounts = widget.scope.accounts.accountsForAgent(_agentId);
+    final accounts = _accounts;
     final workspaces = widget.scope.directory.allWorkspaces;
 
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          12,
-          16,
-          MediaQuery.of(context).viewInsets.bottom + 16,
-        ),
-        child: SingleChildScrollView(
+    final p = context.palette;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: ConduitSheetFrame(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: context.palette.borderStrong,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const Text(
-                '新建会话',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 12),
-              if (agents.isNotEmpty) ...[
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    for (final a in agents)
-                      ChoiceChip(
-                        label: Text(
-                          a.displayName.isNotEmpty ? a.displayName : a.agentId,
+              Flexible(
+                child: SingleChildScrollView(
+                  child: AbsorbPointer(
+                    absorbing: _creating,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          '新建会话',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        selected: _agentId == a.agentId,
-                        onSelected: (_) {
-                          setState(() {
-                            _agentId = a.agentId;
-                            _selectedModel = null;
-                            _selectedSettings.clear();
-                            _syncDefaultAccount();
-                          });
-                          _loadCatalog();
-                        },
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-              ],
-              if (accounts.length > 1) ...[
-                Text(
-                  '算力账号',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: context.palette.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    for (final acc in accounts)
-                      ChoiceChip(
-                        label: Text(
-                          acc.label.isNotEmpty ? acc.label : acc.accountId,
+                        const SizedBox(height: 12),
+                        if (agents.isNotEmpty) ...[
+                          ConduitSegmentedControl<String>(
+                            options: {
+                              for (final a in agents)
+                                a.agentId: a.displayName.isEmpty
+                                    ? a.agentId
+                                    : a.displayName,
+                            },
+                            value: _agentId,
+                            scroll: agents.length > 3,
+                            onChanged: (id) {
+                              if (id != _agentId) {
+                                _changeTarget(() {
+                                  _agentId = id;
+                                  _syncDefaultAccount();
+                                  _selectedWorkspaceId = '';
+                                  _workspaceCtrl.clear();
+                                });
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                        if (accounts.length > 1) ...[
+                          Text(
+                            '算力账号',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          ConduitSegmentedControl<String>(
+                            options: {
+                              for (final a in accounts)
+                                a.accountId: accountTitle(a),
+                            },
+                            value: _accountId,
+                            scroll: true,
+                            onChanged: (id) {
+                              if (id != _accountId) {
+                                _changeTarget(() => _accountId = id);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                        if (workspaces.isNotEmpty) ...[
+                          Text(
+                            '快捷项目目录',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: context.palette.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          SizedBox(
+                            height: 52,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: workspaces.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 6),
+                              itemBuilder: (_, idx) {
+                                final ws = workspaces[idx];
+                                final sel =
+                                    _selectedWorkspaceId == ws.workspaceId;
+                                return ChoiceChip(
+                                  label: Text(
+                                    ws.displayName.replaceFirst(
+                                      RegExp(r'^agy-project:'),
+                                      '',
+                                    ),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  selected: sel,
+                                  onSelected: (_) => _changeTarget(() {
+                                    _selectedWorkspaceId = sel
+                                        ? ''
+                                        : ws.workspaceId;
+                                    _workspaceCtrl.clear();
+                                  }),
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        TextField(
+                          key: const Key('create_workspace_path'),
+                          controller: _workspaceCtrl,
+                          onChanged: (_) => _changeTarget(
+                            () => _selectedWorkspaceId = '',
+                            typing: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: '工作目录路径（可选）',
+                            prefixIcon: Icon(Icons.folder_outlined, size: 18),
+                          ),
                         ),
-                        selected: _accountId == acc.accountId,
-                        onSelected: (_) {
-                          setState(() => _accountId = acc.accountId);
-                          _loadCatalog();
-                        },
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-              ],
-              if (workspaces.isNotEmpty) ...[
-                Text(
-                  '快捷项目目录',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: context.palette.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                SizedBox(
-                  height: 34,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: workspaces.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 6),
-                    itemBuilder: (_, idx) {
-                      final ws = workspaces[idx];
-                      final sel = _selectedWorkspaceId == ws.workspaceId;
-                      return ChoiceChip(
-                        label: Text(
-                          ws.displayName,
-                          style: const TextStyle(fontSize: 12),
+                        const SizedBox(height: 10),
+                        TextField(
+                          key: const Key('create_session_prompt_field'),
+                          controller: _promptCtrl,
+                          onChanged: (_) {
+                            if (_error != null) setState(() => _error = null);
+                          },
+                          maxLines: 4,
+                          minLines: 2,
+                          decoration: const InputDecoration(
+                            labelText: '首条任务指令',
+                            hintText: '描述你想让 Agent 完成的工作...',
+                          ),
                         ),
-                        selected: sel,
-                        onSelected: (_) {
-                          setState(() {
-                            if (sel) {
-                              _selectedWorkspaceId = '';
-                            } else {
-                              _selectedWorkspaceId = ws.workspaceId;
-                              _workspaceCtrl.text = ws.rootDisplay;
-                            }
-                          });
-                          _loadCatalog();
-                        },
-                      );
-                    },
+                        if (_catalogFailed)
+                          TextButton(
+                            onPressed: () => _loadCatalog(retry: true),
+                            child: const Text('模型选项加载失败，重试'),
+                          ),
+                        if (_catalog != null)
+                          ComposerControlBar(
+                            catalog: _catalog,
+                            isCreateMode: true,
+                            activeModel: _selectedModel,
+                            activeSettings: _selectedSettings.values.toList(),
+                            onModelSelected: (sel) async {
+                              setState(() => _selectedModel = sel);
+                            },
+                            onSettingSelected:
+                                (val, {required confirmed}) async {
+                                  setState(
+                                    () => _selectedSettings[val.key] = val,
+                                  );
+                                },
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-              ],
-              TextField(
-                controller: _workspaceCtrl,
-                decoration: const InputDecoration(
-                  labelText: '工作目录路径（可选，留空为独立对话）',
-                  prefixIcon: Icon(Icons.folder_outlined, size: 18),
                 ),
               ),
-              const SizedBox(height: 10),
-              TextField(
-                key: const Key('create_session_prompt_field'),
-                controller: _promptCtrl,
-                maxLines: 4,
-                minLines: 2,
-                decoration: const InputDecoration(
-                  labelText: '首条任务指令',
-                  hintText: '描述你想让 Agent 完成的工作...',
+              if (_error != null)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 56),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      _error!,
+                      style: TextStyle(fontSize: 12, color: p.rose),
+                    ),
+                  ),
                 ),
-              ),
-              if (_catalog != null)
-                ComposerControlBar(
-                  catalog: _catalog,
-                  isCreateMode: true,
-                  activeModel: _selectedModel,
-                  activeSettings: _selectedSettings.values.toList(),
-                  onModelSelected: (sel) async {
-                    setState(() => _selectedModel = sel);
-                  },
-                  onSettingSelected: (val, {required confirmed}) async {
-                    setState(() => _selectedSettings[val.key] = val);
-                  },
-                ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
                   key: const Key('create_session_submit_button'),
-                  onPressed: _creating ? null : _submit,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(48, 48),
+                    backgroundColor: p.ctaFill,
+                    foregroundColor: p.ctaForeground,
+                  ),
+                  onPressed: _creating || _agentId.isEmpty ? null : _submit,
                   child: _creating
                       ? SizedBox(
                           width: 18,
