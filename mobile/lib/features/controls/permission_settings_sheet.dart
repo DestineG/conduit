@@ -318,6 +318,9 @@ Future<void> showPermissionSettingsSheet({
         ),
         actions: [
           TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: dialogCtx.palette.textSecondary,
+            ),
             onPressed: () => Navigator.of(dialogCtx).pop(false),
             child: const Text('取消'),
           ),

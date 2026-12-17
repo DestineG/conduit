@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
+import 'compact_tokens.dart';
 
 class UsageTrendChart extends StatefulWidget {
   const UsageTrendChart({super.key, required this.report});
@@ -12,12 +13,6 @@ class UsageTrendChart extends StatefulWidget {
 
 class _UsageTrendChartState extends State<UsageTrendChart> {
   UsageBucket? selected;
-
-  String tokens(int n) {
-    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
-    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
-    return '$n';
-  }
 
   final style = ConduitTheme.tabularMonoStyle.copyWith(fontSize: 12);
   Widget metric(String label, Object value) => Expanded(
@@ -62,7 +57,7 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
             FittedBox(
               fit: BoxFit.scaleDown,
               child: Text(
-                tokens(r.totalTokens.toInt()),
+                formatCompactTokens(r.totalTokens.toInt()),
                 style: style.copyWith(
                   fontSize: 32,
                   fontWeight: FontWeight.w600,
@@ -73,9 +68,9 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
             const Divider(height: 26),
             Row(
               children: [
-                metric('输入', tokens(r.inputTokens.toInt())),
-                metric('缓存读取', tokens(r.cacheReadTokens.toInt())),
-                metric('输出', tokens(r.outputTokens.toInt())),
+                metric('输入', formatCompactTokens(r.inputTokens.toInt())),
+                metric('缓存读取', formatCompactTokens(r.cacheReadTokens.toInt())),
+                metric('输出', formatCompactTokens(r.outputTokens.toInt())),
               ],
             ),
             if (r.buckets.isNotEmpty) ...[
@@ -83,7 +78,7 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
               Text(
                 bucket == null
                     ? '用量趋势 · 浅色为缓存读取'
-                    : '${bucket.label} · ${bucket.totalTokens} tokens',
+                    : '${bucket.label} · ${formatCompactTokens(bucket.totalTokens.toInt())} tokens',
                 style: style,
               ),
               SizedBox(

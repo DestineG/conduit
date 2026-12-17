@@ -392,7 +392,7 @@ class _AutomationCard extends StatelessWidget {
                       key: Key('automation_run_now_${job.id}'),
                       onPressed: isTriggering ? null : onRunNow,
                       style: FilledButton.styleFrom(
-                        backgroundColor: context.palette.cyan,
+                        backgroundColor: context.palette.ctaFill,
                         foregroundColor: context.palette.ctaForeground,
                         visualDensity: VisualDensity.compact,
                       ),

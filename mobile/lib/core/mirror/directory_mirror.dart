@@ -123,6 +123,18 @@ class DirectoryMirror extends ChangeNotifier {
     return list;
   }
 
+  Map<String, int> get attentionCountByAgent {
+    final counts = <String, int>{};
+    for (final s in _sessions.values) {
+      if (s.visibleInMain &&
+          !s.archived &&
+          s.section == DirectorySection.DIRECTORY_SECTION_ATTENTION) {
+        counts[s.agentId] = (counts[s.agentId] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }
+
   /// Section 1: Running / Needs Attention (`DIRECTORY_SECTION_ATTENTION`).
   List<SessionRow> get attentionSessions => _sortedFiltered(
     (s) =>

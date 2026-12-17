@@ -169,27 +169,31 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                 : InkWell(
                     borderRadius: BorderRadius.circular(8),
                     onTap: widget.onOpenPairing,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text(
-                          'Conduit',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.3,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'Conduit',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.3,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: statusMeta.color,
-                            shape: BoxShape.circle,
+                          const SizedBox(width: 8),
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: statusMeta.color,
+                              shape: BoxShape.circle,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
             actions: [
@@ -239,7 +243,11 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                           scroll: true,
                           options: {'': '全部', ...labels},
                           value: selectedAgent ?? '',
-                          onChanged: dir.setAgentFilter,
+                          badges: dir.attentionCountByAgent,
+                          onChanged: (v) {
+                            dir.setAgentFilter(v);
+                            widget.scope.prefs.setLastAgentFilter(v);
+                          },
                         ),
                       ),
                       if (showAccountBar) ...[

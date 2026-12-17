@@ -35,25 +35,28 @@ class ControlCache extends ChangeNotifier {
     String sessionId = '',
     String accountId = '',
     String workspaceId = '',
-  }) => '$agentId|$sessionId|$accountId|$workspaceId';
+    String workspaceRoot = '',
+  }) => '$agentId|$sessionId|$accountId|$workspaceId|$workspaceRoot';
 
   ControlCatalog? cachedCatalog(
     String agentId, {
     String sessionId = '',
     String accountId = '',
     String workspaceId = '',
+    String workspaceRoot = '',
   }) =>
       _catalogs[_catalogKey(
         agentId,
         sessionId: sessionId,
         accountId: accountId,
         workspaceId: workspaceId,
+        workspaceRoot: workspaceRoot,
       )];
 
   /// 3-level fallback lookup so account switches, workspaceId hydration, or
   /// freshly opened sessions of the same agent never flash missing slash menus
   /// or lose slash command pills while the exact key refreshes in background:
-  ///   1. Exact 4-tuple `agentId|sessionId|accountId|workspaceId`
+  ///   1. Exact agent, session, account and workspace (ID or manual root)
   ///   2. Latest cached entry for `agentId|sessionId|*`
   ///   3. Latest cached entry for `agentId|*`
   ControlCatalog? cachedCatalogWithFallback(
@@ -180,6 +183,7 @@ class ControlCache extends ChangeNotifier {
       sessionId: sessionId,
       accountId: accountId,
       workspaceId: workspaceId,
+      workspaceRoot: workspaceRoot,
     );
     final cached = _catalogs[key];
     final conn = _getConn();

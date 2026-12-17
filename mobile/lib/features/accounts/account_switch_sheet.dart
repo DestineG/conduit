@@ -5,8 +5,10 @@ import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_sheet.dart';
 import '../../widgets/conduit_snackbar.dart';
+import 'account_presentation.dart';
 import 'accounts_page.dart';
 
 /// In-session account switcher bottom sheet showing all accounts for [agentId]
@@ -110,13 +112,15 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   const Text(
                     '切换算力账号',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                   ),
-                  const Spacer(),
+
                   TextButton(
                     onPressed: () {
                       Navigator.of(context).pop();
@@ -156,32 +160,21 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                 ),
               ],
               if (widget.sessionBusy) ...[
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ChoiceChip(
-                      key: const Key('switch_mode_after_current'),
-                      label: const Text('本轮结束后切换（推荐）'),
-                      selected:
-                          _mode ==
-                          SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT,
-                      onSelected: (_) => setState(
-                        () => _mode =
-                            SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT,
-                      ),
-                    ),
-                    ChoiceChip(
-                      key: const Key('switch_mode_interrupt'),
-                      label: const Text('中断当前并立即切换'),
-                      selected:
-                          _mode ==
-                          SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
-                      onSelected: (_) => setState(
-                        () => _mode =
-                            SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
-                      ),
-                    ),
-                  ],
+                ConduitSegmentedControl<SwitchAccountMode>(
+                  value: _mode,
+                  options: const {
+                    SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT:
+                        '本轮结束后切换',
+                    SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT: '中断并立即切换',
+                  },
+                  segmentKey: (mode) => Key(
+                    mode == SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT
+                        ? 'switch_mode_after_current'
+                        : 'switch_mode_interrupt',
+                  ),
+                  onChanged: _switching
+                      ? null
+                      : (mode) => setState(() => _mode = mode),
                 ),
                 const SizedBox(height: 10),
               ],
@@ -238,9 +231,7 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    acc.label.isNotEmpty
-                                        ? acc.label
-                                        : acc.accountId,
+                                    accountTitle(acc),
                                     style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w700,
@@ -250,7 +241,19 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                                     ),
                                   ),
                                 ),
-                                if (isCurrent)
+                                if (!isCurrent)
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: context.palette.ctaFill,
+                                      foregroundColor:
+                                          context.palette.ctaForeground,
+                                    ),
+                                    onPressed: disabled || _switching
+                                        ? null
+                                        : () => _select(acc),
+                                    child: const Text('切换'),
+                                  )
+                                else
                                   Text(
                                     '当前使用',
                                     style: TextStyle(
@@ -261,7 +264,8 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                                   ),
                               ],
                             ),
-                            if (acc.identityHint.isNotEmpty) ...[
+                            if (acc.identityHint.isNotEmpty &&
+                                acc.identityHint != accountTitle(acc)) ...[
                               const SizedBox(height: 2),
                               Text(
                                 acc.identityHint,
@@ -274,6 +278,8 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                             if (official.isNotEmpty || local.isNotEmpty) ...[
                               const SizedBox(height: 8),
                               AccountQuotaStrip(
+                                tileColor: context.palette.surface,
+                                tileBorderColor: context.palette.border,
                                 officialWindows: official,
                                 localWindows: local,
                                 asOfMs: acc.asOfMs.toInt(),
