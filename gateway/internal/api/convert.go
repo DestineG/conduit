@@ -122,6 +122,50 @@ func toProtoQuotaWindows(ws []model.QuotaWindow) []*conduitv3.QuotaWindow {
 			Note:             w.Note,
 			AsOfMs:           w.AsOfMs,
 			Stale:            w.Stale,
+			GroupLabel:       w.GroupLabel,
+			Disabled:         w.Disabled,
+		})
+	}
+	return out
+}
+
+func fromProtoQuotaWindows(ws []*conduitv3.QuotaWindow) []model.QuotaWindow {
+	out := make([]model.QuotaWindow, 0, len(ws))
+	for _, w := range ws {
+		var byModel []model.ModelUsageBreakdown
+		for _, m := range w.GetByModel() {
+			byModel = append(byModel, model.ModelUsageBreakdown{
+				ModelID:         m.GetModelId(),
+				DisplayLabel:    m.GetDisplayLabel(),
+				Group:           m.GetGroup(),
+				Calls:           m.GetCalls(),
+				InputTokens:     m.GetInputTokens(),
+				CacheReadTokens: m.GetCacheReadTokens(),
+				OutputTokens:    m.GetOutputTokens(),
+				CacheHitRate:    m.GetCacheHitRate(),
+				AgentID:         m.GetAgentId(),
+				AccountID:       m.GetAccountId(),
+			})
+		}
+		out = append(out, model.QuotaWindow{
+			WindowID:         w.GetWindowId(),
+			Label:            w.GetLabel(),
+			Source:           model.QuotaSource(w.GetSource()),
+			HasOfficialQuota: w.GetHasOfficialQuota(),
+			UsedPercent:      w.GetUsedPercent(),
+			RemainingPercent: w.GetRemainingPercent(),
+			ResetAtMs:        w.GetResetAtMs(),
+			Calls:            w.GetCalls(),
+			InputTokens:      w.GetInputTokens(),
+			CacheReadTokens:  w.GetCacheReadTokens(),
+			OutputTokens:     w.GetOutputTokens(),
+			CacheHitRate:     w.GetCacheHitRate(),
+			ByModel:          byModel,
+			Note:             w.GetNote(),
+			AsOfMs:           w.GetAsOfMs(),
+			Stale:            w.GetStale(),
+			GroupLabel:       w.GetGroupLabel(),
+			Disabled:         w.GetDisabled(),
 		})
 	}
 	return out

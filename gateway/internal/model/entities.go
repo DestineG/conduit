@@ -238,6 +238,8 @@ type QuotaWindow struct {
 	Note             string
 	AsOfMs           int64
 	Stale            bool
+	GroupLabel       string `json:"group_label,omitempty"`
+	Disabled         bool   `json:"disabled,omitempty"`
 }
 
 type UsageBucket struct {

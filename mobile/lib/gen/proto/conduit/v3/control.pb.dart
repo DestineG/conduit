@@ -1980,6 +1980,8 @@ class QuotaWindow extends $pb.GeneratedMessage {
     $core.String? note,
     $fixnum.Int64? asOfMs,
     $core.bool? stale,
+    $core.String? groupLabel,
+    $core.bool? disabled,
   }) {
     final result = QuotaWindow._();
     if (windowId != null) result.windowId = windowId;
@@ -1998,6 +2000,8 @@ class QuotaWindow extends $pb.GeneratedMessage {
     if (note != null) result.note = note;
     if (asOfMs != null) result.asOfMs = asOfMs;
     if (stale != null) result.stale = stale;
+    if (groupLabel != null) result.groupLabel = groupLabel;
+    if (disabled != null) result.disabled = disabled;
     return result;
   }
 
@@ -2032,6 +2036,8 @@ class QuotaWindow extends $pb.GeneratedMessage {
     ..aOS(14, _omitFieldNames ? '' : 'note')
     ..aInt64(15, _omitFieldNames ? '' : 'asOfMs')
     ..aOB(16, _omitFieldNames ? '' : 'stale')
+    ..aOS(17, _omitFieldNames ? '' : 'groupLabel')
+    ..aOB(18, _omitFieldNames ? '' : 'disabled')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -2193,6 +2199,26 @@ class QuotaWindow extends $pb.GeneratedMessage {
   $core.bool hasStale() => $_has(15);
   @$pb.TagNumber(16)
   void clearStale() => $_clearField(16);
+
+  /// Optional provider quota group label (e.g. "Gemini", "Claude & GPT"); empty for single-group providers.
+  @$pb.TagNumber(17)
+  $core.String get groupLabel => $_getSZ(16);
+  @$pb.TagNumber(17)
+  set groupLabel($core.String value) => $_setString(16, value);
+  @$pb.TagNumber(17)
+  $core.bool hasGroupLabel() => $_has(16);
+  @$pb.TagNumber(17)
+  void clearGroupLabel() => $_clearField(17);
+
+  /// True when the provider explicitly marks this quota window disabled/not-applicable (e.g. 5h window when weekly quota is exhausted).
+  @$pb.TagNumber(18)
+  $core.bool get disabled => $_getBF(17);
+  @$pb.TagNumber(18)
+  set disabled($core.bool value) => $_setBool(17, value);
+  @$pb.TagNumber(18)
+  $core.bool hasDisabled() => $_has(17);
+  @$pb.TagNumber(18)
+  void clearDisabled() => $_clearField(18);
 }
 
 /// SubagentNode represents one participant in a multi-agent collaboration topology.

@@ -260,6 +260,10 @@ message QuotaWindow {
   string note = 14;
   int64 as_of_ms = 15;
   bool stale = 16;
+  // Optional provider quota group label (e.g. "Gemini", "Claude & GPT"); empty for single-group providers.
+  string group_label = 17;
+  // True when the provider explicitly marks this quota window disabled/not-applicable (e.g. 5h window when weekly quota is exhausted).
+  bool disabled = 18;
 }
 
 // SubagentStatus represents the strongly-typed execution state of a participant in a multi-agent graph.

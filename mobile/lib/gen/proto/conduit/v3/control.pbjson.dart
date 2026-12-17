@@ -740,6 +740,8 @@ const QuotaWindow$json = {
     {'1': 'note', '3': 14, '4': 1, '5': 9, '10': 'note'},
     {'1': 'as_of_ms', '3': 15, '4': 1, '5': 3, '10': 'asOfMs'},
     {'1': 'stale', '3': 16, '4': 1, '5': 8, '10': 'stale'},
+    {'1': 'group_label', '3': 17, '4': 1, '5': 9, '10': 'groupLabel'},
+    {'1': 'disabled', '3': 18, '4': 1, '5': 8, '10': 'disabled'},
   ],
 };
 
@@ -755,7 +757,8 @@ final $typed_data.Uint8List quotaWindowDescriptor = $convert.base64Decode(
     'MYCyABKANSDG91dHB1dFRva2VucxIkCg5jYWNoZV9oaXRfcmF0ZRgMIAEoAVIMY2FjaGVIaXRS'
     'YXRlEjoKCGJ5X21vZGVsGA0gAygLMh8uY29uZHVpdC52My5Nb2RlbFVzYWdlQnJlYWtkb3duUg'
     'dieU1vZGVsEhIKBG5vdGUYDiABKAlSBG5vdGUSGAoIYXNfb2ZfbXMYDyABKANSBmFzT2ZNcxIU'
-    'CgVzdGFsZRgQIAEoCFIFc3RhbGU=');
+    'CgVzdGFsZRgQIAEoCFIFc3RhbGUSHwoLZ3JvdXBfbGFiZWwYESABKAlSCmdyb3VwTGFiZWwSGg'
+    'oIZGlzYWJsZWQYEiABKAhSCGRpc2FibGVk');
 
 @$core.Deprecated('Use subagentNodeDescriptor instead')
 const SubagentNode$json = {

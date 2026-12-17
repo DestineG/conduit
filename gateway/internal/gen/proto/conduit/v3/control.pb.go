@@ -1887,8 +1887,12 @@ type QuotaWindow struct {
 	Note             string                 `protobuf:"bytes,14,opt,name=note,proto3" json:"note,omitempty"`
 	AsOfMs           int64                  `protobuf:"varint,15,opt,name=as_of_ms,json=asOfMs,proto3" json:"as_of_ms,omitempty"`
 	Stale            bool                   `protobuf:"varint,16,opt,name=stale,proto3" json:"stale,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Optional provider quota group label (e.g. "Gemini", "Claude & GPT"); empty for single-group providers.
+	GroupLabel string `protobuf:"bytes,17,opt,name=group_label,json=groupLabel,proto3" json:"group_label,omitempty"`
+	// True when the provider explicitly marks this quota window disabled/not-applicable (e.g. 5h window when weekly quota is exhausted).
+	Disabled      bool `protobuf:"varint,18,opt,name=disabled,proto3" json:"disabled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QuotaWindow) Reset() {
@@ -2029,6 +2033,20 @@ func (x *QuotaWindow) GetAsOfMs() int64 {
 func (x *QuotaWindow) GetStale() bool {
 	if x != nil {
 		return x.Stale
+	}
+	return false
+}
+
+func (x *QuotaWindow) GetGroupLabel() string {
+	if x != nil {
+		return x.GroupLabel
+	}
+	return ""
+}
+
+func (x *QuotaWindow) GetDisabled() bool {
+	if x != nil {
+		return x.Disabled
 	}
 	return false
 }
@@ -2665,7 +2683,7 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\abuckets\x18\f \x03(\v2\x17.conduit.v3.UsageBucketR\abuckets\x12:\n" +
 	"\bby_model\x18\r \x03(\v2\x1f.conduit.v3.ModelUsageBreakdownR\abyModel\x12B\n" +
 	"\ftop_sessions\x18\x0e \x03(\v2\x1f.conduit.v3.SessionUsageSummaryR\vtopSessions\x12&\n" +
-	"\x0fgenerated_at_ms\x18\x0f \x01(\x03R\rgeneratedAtMs\"\xbf\x04\n" +
+	"\x0fgenerated_at_ms\x18\x0f \x01(\x03R\rgeneratedAtMs\"\xfc\x04\n" +
 	"\vQuotaWindow\x12\x1b\n" +
 	"\twindow_id\x18\x01 \x01(\tR\bwindowId\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12/\n" +
@@ -2683,7 +2701,10 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\bby_model\x18\r \x03(\v2\x1f.conduit.v3.ModelUsageBreakdownR\abyModel\x12\x12\n" +
 	"\x04note\x18\x0e \x01(\tR\x04note\x12\x18\n" +
 	"\bas_of_ms\x18\x0f \x01(\x03R\x06asOfMs\x12\x14\n" +
-	"\x05stale\x18\x10 \x01(\bR\x05stale\"\x8d\x02\n" +
+	"\x05stale\x18\x10 \x01(\bR\x05stale\x12\x1f\n" +
+	"\vgroup_label\x18\x11 \x01(\tR\n" +
+	"groupLabel\x12\x1a\n" +
+	"\bdisabled\x18\x12 \x01(\bR\bdisabled\"\x8d\x02\n" +
 	"\fSubagentNode\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x12\n" +
