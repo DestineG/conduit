@@ -99,6 +99,7 @@ type SessionState struct {
 	Queue                 model.QueueState
 	QueuePausedBySystem   bool
 	Draft                 model.SessionDraft
+	LastPullRev           uint64
 	PendingAccountSwitch  *model.PendingAccountSwitch
 	Items                 []model.Item
 	ItemIndex             map[string]int
@@ -111,6 +112,7 @@ type SessionState struct {
 	History               model.HistoryWindow
 	Hydrated              bool
 	AccountBlocked        bool
+	AccountBlockKind      string
 	AccountBlockReason    string
 	AccountSwitchSugg     *model.AccountSwitchSuggestion
 

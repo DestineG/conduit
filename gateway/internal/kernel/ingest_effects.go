@@ -22,14 +22,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		_ = k.accounts.Ledger().Record(f)
 		return
 	case model.FactQuotaUpdated:
-		if acc, err := k.st.GetAccount(f.AccountID); err == nil {
-			acc.QuotaWindows = f.Windows
-			acc.AsOfMs = f.AsOfMs
-			acc.Stale = f.Stale
-			acc.UpdatedAtMs = now
-			_ = k.st.UpsertAccount(acc)
-			k.proj.SetAccounts([]model.Account{*acc}, nil)
-		}
+		_ = k.accounts.UpdateAccountQuota(f)
 		return
 	case model.FactAccountStatusChanged:
 		if acc, err := k.st.GetAccount(f.AccountID); err == nil {
@@ -64,7 +57,12 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 			}
 			prevBlocked := a.state.AccountBlocked
 			a.state.AccountBlocked = blocked
+			a.state.AccountBlockKind = ""
 			if blocked {
+				a.state.AccountBlockKind = "auth"
+				if f.State == model.AccountStateQuotaExhausted {
+					a.state.AccountBlockKind = "quota"
+				}
 				a.state.AccountBlockReason = f.Reason
 			} else {
 				a.state.AccountBlockReason = ""

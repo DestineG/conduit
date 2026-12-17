@@ -70,11 +70,13 @@ func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
 	for _, a := range actors {
 		a.mu.Lock()
 		s := a.state
-		if s.Record.AgentID != agentID || s.Record.AccountID != accountID || !s.AccountBlocked || s.AttentionFlags&model.AttentionQuota == 0 || s.AttentionFlags&model.AttentionAuthRequired != 0 {
+		quotaBlocked := s.AccountBlockKind == "quota" || (s.AccountBlockKind == "" && s.AttentionFlags&model.AttentionAuthRequired == 0)
+		if s.Record.AgentID != agentID || s.Record.AccountID != accountID || !s.AccountBlocked || !quotaBlocked {
 			a.mu.Unlock()
 			continue
 		}
 		s.AccountBlocked = false
+		s.AccountBlockKind = ""
 		if s.AttentionSummary == s.AccountBlockReason {
 			s.AttentionSummary = ""
 		}

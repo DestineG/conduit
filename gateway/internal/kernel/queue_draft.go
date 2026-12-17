@@ -22,7 +22,13 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	}
 	now := k.clk.NowMs()
 
-	next, merged := MergeDraftCAS(actor.state.Draft, text, atts, baseRev, deviceID, now)
+	cur := actor.state.Draft
+	// A delayed autosave cannot claim ownership of unseen pulled content,
+	// even if this device wrote the original draft.
+	if baseRev < actor.state.LastPullRev && (cur.Text != "" || len(cur.Attachments) != 0) {
+		cur.UpdatedByDevice = ""
+	}
+	next, merged := MergeDraftCAS(cur, text, atts, baseRev, deviceID, now)
 	if next.Rev == actor.state.Draft.Rev {
 		actor.mu.Unlock()
 		return next, merged, nil
@@ -203,6 +209,12 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	if err := actor.lockForWrite(); err != nil {
 		return model.QueueState{}, model.SessionDraft{}, 0, err
 	}
+	draft := actor.state.Draft
+	hasDraft := draft.Text != "" || len(draft.Attachments) != 0
+	if hasDraft && baseDraftRev != 0 && draft.Rev != 0 && baseDraftRev != draft.Rev {
+		actor.mu.Unlock()
+		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeConflict, "草稿已更新，请先同步后再拉回编辑")
+	}
 	var pulled *model.QueueItem
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
@@ -248,7 +260,11 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		UpdatedByDevice: deviceID,
 		UpdatedAtMs:     now,
 	}
+	if hasDraft {
+		nextDraft.UpdatedByDevice = draft.UpdatedByDevice
+	}
 	actor.state.Draft = nextDraft
+	actor.state.LastPullRev = nextDraft.Rev
 	_ = k.st.SaveDraft(&nextDraft)
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)

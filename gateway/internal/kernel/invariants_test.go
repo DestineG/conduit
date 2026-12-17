@@ -42,6 +42,7 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 type invFakeRuntime struct {
 	catalog          model.ControlCatalog
 	quota            []model.QuotaWindow
+	onQuota          func()
 	onCatalog        func()
 	accID            string
 	sink             driver.FactSink
@@ -141,6 +142,9 @@ func (r *invFakeRuntime) GetSubagentGraph(context.Context, string, int) (*model.
 	return nil, nil
 }
 func (r *invFakeRuntime) RefreshQuota(context.Context) ([]model.QuotaWindow, error) {
+	if r.onQuota != nil {
+		r.onQuota()
+	}
 	return r.quota, nil
 }
 func (r *invFakeRuntime) DeleteSession(context.Context, string) error { return nil }

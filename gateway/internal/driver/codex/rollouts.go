@@ -169,7 +169,7 @@ func ReadLatestRolloutQuota(codexHome string) []model.QuotaWindow {
 				} `json:"payload"`
 			}
 			if json.Unmarshal([]byte(line), &ev) == nil && ev.Payload.RateLimits != nil {
-				asOf := m.UpdatedAtMs
+				var asOf int64
 				if ts, err := time.Parse(time.RFC3339Nano, ev.Timestamp); err == nil {
 					asOf = ts.UnixMilli()
 				}

@@ -1,6 +1,45 @@
 part of 'mobile_v33_test.dart';
 
 void _auditRegressions() {
+  test('pull flushes the draft and preserves typing during the RPC', () async {
+    final conn = _Connection();
+    final scope = _makeScope(conn);
+    final c = scope.composer;
+    c.setLocalText('s', 'before');
+    final pending = scope.commands.pullQueueItemToDraft(
+      sessionId: 's',
+      itemId: 'q',
+    );
+    expect(conn.pulling.isCompleted, isFalse);
+    conn.put.complete(
+      CommandResult(
+        ok: true,
+        putDraft: PutDraftResponse(
+          draft: SessionDraft(sessionId: 's', text: 'before', rev: Int64(3)),
+        ),
+      ),
+    );
+    expect((await conn.pulling.future).baseDraftRev, Int64(3));
+    c.setLocalText('s', 'before plus typing');
+    conn.pull.complete(
+      CommandResult(
+        ok: true,
+        pullQueueItemToDraft: PullQueueItemToDraftResponse(
+          draft: SessionDraft(
+            sessionId: 's',
+            text: 'before\nqueued',
+            rev: Int64(4),
+          ),
+        ),
+      ),
+    );
+    await pending;
+    expect(c.textFor('s'), 'before plus typing');
+    expect(c.isDirtyFor('s'), isTrue);
+    expect(c.adoptedBaseRevFor('s'), Int64(3));
+    expect(c.draftRevFor('s'), Int64(4));
+  });
+
   testWidgets('token KPIs use compact units', (tester) async {
     await tester.pumpWidget(
       app(

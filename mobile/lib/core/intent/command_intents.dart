@@ -226,6 +226,14 @@ class CommandIntents {
   }) async {
     final conn = _requireConn();
     await composer.flushDraft(sessionId);
+    if (composer.isDirtyFor(sessionId)) {
+      throw const ConduitRpcException(
+        code: ErrorCode.ERROR_CODE_CONFLICT,
+        message: '草稿尚未同步，请稍后重试',
+        retryable: true,
+      );
+    }
+    final editGen = composer.editGenFor(sessionId);
     final res = await conn.sendCommandOrThrow(
       Command(
         pullQueueItemToDraft: PullQueueItemToDraftRequest(
@@ -241,7 +249,7 @@ class CommandIntents {
       sessions.existingFor(sessionId)?.applyQueueState(resp.queue);
     }
     if (resp.hasDraft()) {
-      composer.applyServerDraft(resp.draft, forceAdopt: true);
+      composer.applyPulledDraft(sessionId, resp.draft, editGen);
     }
     return resp;
   }

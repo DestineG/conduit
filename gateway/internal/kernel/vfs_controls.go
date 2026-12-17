@@ -16,9 +16,11 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	var accountID string
+	var capturedRev uint64
 	if mdl != nil {
 		actor.mu.Lock()
 		rec := actor.state.Record
+		capturedRev = rec.ActiveConfig.ConfigRev
 		actor.mu.Unlock()
 		accountID = rec.AccountID
 		rt, err := k.accounts.AcquireRuntime(ctx, accountID)
@@ -41,7 +43,8 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		actor.mu.Unlock()
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "session binding changed")
 	}
-	if expectedRev > 0 && actor.state.Record.ActiveConfig.ConfigRev != expectedRev {
+	curRev := actor.state.Record.ActiveConfig.ConfigRev
+	if (expectedRev != 0 && curRev != expectedRev) || (mdl != nil && curRev != capturedRev) {
 		actor.mu.Unlock()
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "config_rev mismatch")
 	}

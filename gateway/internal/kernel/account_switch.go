@@ -206,6 +206,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	actor.state.PendingAccountSwitch = nil
 	actor.state.AccountSwitchSugg = nil
 	actor.state.AccountBlocked = false
+	actor.state.AccountBlockKind = ""
 	actor.state.AccountBlockReason = ""
 	actor.state.PortPendingCheck = (resolvedMode == model.AccountSwitchModePort)
 	actor.state.AttentionFlags &^= (model.AttentionQuota | model.AttentionAuthRequired | model.AttentionError)

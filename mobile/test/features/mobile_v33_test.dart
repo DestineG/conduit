@@ -29,6 +29,8 @@ part 'mobile_v33_regressions.dart';
 
 class _Connection extends ConduitConnection {
   Completer<CommandResult>? submit;
+  final pull = Completer<CommandResult>();
+  final pulling = Completer<PullQueueItemToDraftRequest>();
   final put = Completer<CommandResult>();
   SessionDraft draft = SessionDraft();
   final history = Completer<CommandResult>();
@@ -42,6 +44,10 @@ class _Connection extends ConduitConnection {
     Duration timeout = const Duration(seconds: 25),
   }) async {
     if (command.hasFetchHistoryPage()) return history.future;
+    if (command.hasPullQueueItemToDraft()) {
+      pulling.complete(command.pullQueueItemToDraft);
+      return pull.future;
+    }
     if (command.hasPutDraft()) return put.future;
     if (command.hasSubmitInput()) {
       if (submit != null) return submit!.future;

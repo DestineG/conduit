@@ -231,6 +231,17 @@ class ComposerLocal extends ChangeNotifier {
     _notify();
   }
 
+  void applyPulledDraft(String sessionId, SessionDraft draft, int editGen) {
+    final s = _stateFor(sessionId);
+    if (draft.rev < s.seenRev) return;
+    if (s.editGen != editGen || s.composingIme || s.dirty) {
+      // Keep the old base so the next save merges with the pulled content.
+      s.seenRev = draft.rev;
+      return;
+    }
+    applyServerDraft(draft, forceAdopt: true);
+  }
+
   /// Adopts a server-pushed `SessionDraft` from `SessionSnapshot` or
   /// `SessionDetailPatch`. Silently applies when clean and not IME-composing.
   void applyServerDraft(

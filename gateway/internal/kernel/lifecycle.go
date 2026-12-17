@@ -443,6 +443,13 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	}
 	if qs, err := k.st.LoadQueueState(rec.SessionID); err == nil {
 		st.Queue = qs
+		st.QueuePausedBySystem = qs.Paused && (strings.Contains(qs.PausedReason, "额度") || strings.Contains(qs.PausedReason, "系统"))
+		if qs.Paused && strings.Contains(qs.PausedReason, "额度") {
+			st.AccountBlocked = true
+			st.AccountBlockKind = "quota"
+			st.AccountBlockReason = qs.PausedReason
+			st.Phase = model.SessionPhaseBlocked
+		}
 	}
 	if dr, err := k.st.GetDraft(rec.SessionID); err == nil && dr != nil {
 		st.Draft = *dr

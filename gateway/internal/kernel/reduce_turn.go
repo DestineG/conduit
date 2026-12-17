@@ -68,6 +68,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	case "quota_exhausted":
 		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AccountBlocked = true
+		s.AccountBlockKind = "quota"
 		s.AccountBlockReason = firstNonEmpty(errMsg, "当前账号额度已耗尽")
 		s.AttentionFlags |= model.AttentionQuota
 		s.AttentionSummary = s.AccountBlockReason
@@ -91,6 +92,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	case "auth_required":
 		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AccountBlocked = true
+		s.AccountBlockKind = "auth"
 		s.AccountBlockReason = firstNonEmpty(errMsg, "账号需要重新认证")
 		s.AttentionFlags |= model.AttentionAuthRequired
 		s.AttentionSummary = s.AccountBlockReason
