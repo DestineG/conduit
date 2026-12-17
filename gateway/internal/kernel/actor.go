@@ -220,29 +220,32 @@ func (a *SessionActor) SnapshotLocked(nowMs int64) model.SessionSnapshot {
 	}
 }
 
-func (a *SessionActor) DetailLocked() model.SessionDetail {
-	row := BuildSessionRow(a.state)
-	runs := DeriveRunsFromChildrenBusy(a.state)
+func (a *SessionActor) DetailLocked() model.SessionDetail { return sessionDetail(a.state) }
+
+func sessionDetail(s *SessionState) model.SessionDetail {
+	row := BuildSessionRow(s)
+	runs := DeriveRunsFromChildrenBusy(s)
 	return model.SessionDetail{
-		Row:                     row,
-		NativeID:                a.state.Record.NativeID,
-		Capabilities:            a.state.Record.Capabilities,
-		ReadonlyHint:            a.state.Record.ReadonlyHint,
-		Config:                  a.state.Record.ActiveConfig,
-		PendingAccountSwitch:    a.state.PendingAccountSwitch,
-		Runs:                    runs,
-		History:                 a.state.History,
+		PendingInputs:        sortedInputs(s),
+		Row:                  row,
+		NativeID:             s.Record.NativeID,
+		Capabilities:         s.Record.Capabilities,
+		ReadonlyHint:         s.Record.ReadonlyHint,
+		Config:               s.Record.ActiveConfig,
+		PendingAccountSwitch: s.PendingAccountSwitch,
+		Runs:                 runs,
+		History:              s.History,
 		Collaboration: model.CollaborationSummary{
-			HasSubagentGraph: a.state.SubagentGraph != nil,
-			BranchCount:      a.state.BranchCount,
-			ParentSessionID:  a.state.Lineage.ParentSessionID,
-			RootSessionID:    a.state.Lineage.RootSessionID,
-			ParentTitle:      a.state.Lineage.ParentTitle,
+			HasSubagentGraph: s.SubagentGraph != nil,
+			BranchCount:      s.BranchCount,
+			ParentSessionID:  s.Lineage.ParentSessionID,
+			RootSessionID:    s.Lineage.RootSessionID,
+			ParentTitle:      s.Lineage.ParentTitle,
 		},
-		Usage:                   a.state.Usage,
-		ContextUsage:            a.state.ContextUsage,
-		Tags:                    append([]string(nil), a.state.Record.Tags...),
-		AccountSwitchSuggestion: a.state.AccountSwitchSugg,
-		HeadSeq:                 a.state.Record.HeadSeq,
+		Usage:                   s.Usage,
+		ContextUsage:            s.ContextUsage,
+		Tags:                    append([]string(nil), s.Record.Tags...),
+		AccountSwitchSuggestion: s.AccountSwitchSugg,
+		HeadSeq:                 s.Record.HeadSeq,
 	}
 }

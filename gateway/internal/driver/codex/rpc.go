@@ -263,7 +263,13 @@ func (c *RPCClient) dispatch(env rpcEnvelope) {
 	if env.Method != "" {
 		if hasID {
 			if c.onServerRequest != nil {
-				go c.onServerRequest(env.ID, env.Method, env.Params)
+				// Preserve request order relative to turn/completed. The input
+				// handler publishes a fact and never waits for the user here.
+				if env.Method == "item/tool/requestUserInput" {
+					c.onServerRequest(env.ID, env.Method, env.Params)
+				} else {
+					go c.onServerRequest(env.ID, env.Method, env.Params)
+				}
 			}
 			return
 		}

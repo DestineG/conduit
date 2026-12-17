@@ -1,0 +1,476 @@
+package kernel
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
+const MaxReferencedFilesPerSession = 512
+
+const (
+	SettleWindowLifecycleMs         int64 = 800
+	SettleWindowSnapshotMs          int64 = 2_000
+	ExternalTurnNoEvidenceTimeoutMs int64 = 10 * 60 * 1000
+	SnapshotCloseConfirm            int   = 2
+	StartingTimeoutLifecycle        int64 = 15_000
+	StartingTimeoutExternal         int64 = 30_000
+	CancellingTimeoutMs             int64 = 10_000
+)
+
+// StartingDeadlineFor computes the DISPATCHING timeout deadline based on driver capability (#459).
+func StartingDeadlineFor(caps model.Capabilities, nowMs int64) int64 {
+	if caps.TurnLifecycleEvents {
+		return nowMs + StartingTimeoutLifecycle
+	}
+	return nowMs + StartingTimeoutExternal
+}
+
+// SettleWindowFor returns max(800ms, poll) for snapshot drivers and 800ms for lifecycle drivers (#459).
+func SettleWindowFor(caps model.Capabilities) int64 {
+	if caps.TurnLifecycleEvents {
+		return SettleWindowLifecycleMs
+	}
+	return SettleWindowSnapshotMs
+}
+
+// ForegroundKind represents the single authoritative foreground execution slot of a session (#459).
+type ForegroundKind int
+
+const (
+	FGNone ForegroundKind = iota
+	FGDispatching
+	FGActive
+	FGCancelling
+	FGUnknown
+)
+
+// TurnProvenance distinguishes gateway-dispatched turns from externally observed desktop turns.
+type TurnProvenance int
+
+const (
+	ProvenanceNone TurnProvenance = iota
+	ProvenanceOurs
+	ProvenanceObserved
+)
+
+// ForegroundSlot is the single unified foreground state machine replacing ActiveTurn + Runs[ExternalTurn].
+type ForegroundSlot struct {
+	Kind                     ForegroundKind
+	Provenance               TurnProvenance
+	TurnID                   string
+	NativeTurnID             string
+	ClientTurnToken          string
+	AccountID                string
+	QueueItemID              string
+	UserItemID               string
+	Dispatched               bool
+	HasEvidenceAfterDispatch bool
+	IdleConfirmCount         int
+	StartedAtMs              int64
+	DeadlineMs               int64 // Dispatching deadline (15s/30s) or Cancelling deadline (10s)
+	LastEvidenceMs           int64
+	Reason                   string
+	Saved                    *ForegroundSlot // Saved prior state while in FGCancelling or FGUnknown
+}
+
+func (f ForegroundSlot) clone() *ForegroundSlot {
+	cp := f
+	cp.Saved = nil
+	return &cp
+}
+
+// SessionState is the single-writer authoritative in-memory state of one SessionActor.
+type SessionState struct {
+	Record                model.SessionRecord
+	Annotation            *model.SessionAnnotation
+	Lineage               model.SessionLineage
+	Foreground            ForegroundSlot
+	ChildrenBusy          map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
+	LiveTasks             map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
+	ChildrenTasks         map[string][]model.LiveTask // childSessionID -> aggregated display-only tasks (5-hop; #476/#478)
+	DriverUnhealthy       bool                        // true while backing driver/LS is unreachable (freezes dequeue)
+	PendingApprovals      map[string]model.Approval
+	PendingInputs         map[string]model.PendingInput
+	Queue                 model.QueueState
+	QueuePausedBySystem   bool
+	Draft                 model.SessionDraft
+	PendingAccountSwitch  *model.PendingAccountSwitch
+	Items                 []model.Item
+	ItemIndex             map[string]int
+	AbsorbedUserItems     map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
+	ReferencedFiles       map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
+	ReferencedScanMtimeNs int64               // #557: mtime cache for lazy transcript referenced-file scan
+	Usage                 model.UsageMetrics
+	ContextUsage          *model.ContextUsage
+	SubagentGraph         *model.SubagentGraph
+	History               model.HistoryWindow
+	Hydrated              bool
+	AccountBlocked        bool
+	AccountBlockReason    string
+	AccountSwitchSugg     *model.AccountSwitchSuggestion
+
+	Phase            model.SessionPhase
+	PhaseSinceMs     int64
+	AttentionFlags   model.AttentionFlag
+	AttentionSummary string
+	SettleUntilMs    int64
+	AccountLabel     string
+	WorkspaceName    string
+	BranchCount      int32
+	PortPendingCheck bool // true after PORT switch until first turn succeeds or downgrades to REBIND
+	RemotePinned     bool
+	RemoteStarred    bool
+	RemoteArchived   bool
+}
+
+func NewSessionState(rec model.SessionRecord) *SessionState {
+	return &SessionState{
+		Record:            rec,
+		ChildrenBusy:      make(map[string]string),
+		LiveTasks:         make(map[string]model.LiveTask),
+		ChildrenTasks:     make(map[string][]model.LiveTask),
+		PendingApprovals:  make(map[string]model.Approval),
+		PendingInputs:     make(map[string]model.PendingInput),
+		Queue:             model.QueueState{SessionID: rec.SessionID},
+		Draft:             model.SessionDraft{SessionID: rec.SessionID},
+		ItemIndex:         make(map[string]int),
+		AbsorbedUserItems: make(map[string]bool),
+		ReferencedFiles:   make(map[string]struct{}),
+		Phase:             model.SessionPhaseIdle,
+		PhaseSinceMs:      rec.UpdatedAtMs,
+	}
+}
+
+// IsExternallyBusy reports whether this session should count as busy in its parent's ChildrenBusy map (#459, #466 P0a).
+// Conservatively keeps FGUnknown busy when its Saved state was busy (or had ChildrenBusy) so LS flickers
+// never drop a child from its parent's ChildrenBusy or trigger premature parent dequeue!
+func (s *SessionState) IsExternallyBusy() bool {
+	if s.Foreground.Kind == FGUnknown {
+		return (s.Foreground.Saved != nil && s.Foreground.Saved.Kind != FGNone) || len(s.ChildrenBusy) > 0
+	}
+	if s.Foreground.Kind != FGNone {
+		return true
+	}
+	return len(s.ChildrenBusy) > 0
+}
+
+// ReduceResult describes pure side-effect outputs produced by Reduce.
+type ReduceResult struct {
+	PreviousInputs     map[string]model.PendingInput
+	PhaseChanged       bool
+	OldPhase           model.SessionPhase
+	NewPhase           model.SessionPhase
+	DirectoryDirty     bool
+	DirectoryImmediate bool
+	QueueDirty         bool
+	Events             []model.SessionEvent
+	Notification       *model.HostNotification
+	TriggerSwitchCheck bool
+	TriggerFlushOnIdle bool
+}
+
+type AttachResult struct {
+	Detail           model.SessionDetail
+	HeadSeq          uint64
+	WillSendSnapshot bool
+	ReplayFromSeq    uint64
+	ReplayToSeq      uint64
+	Snapshot         *model.SessionSnapshot
+	ReplayEvents     []model.SessionEvent
+	Sub              *SessionSubscriber
+}
+
+func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferSnapshot bool, maxReplay uint32) (*AttachResult, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return nil, model.NewError(model.ErrorCodeNotFound, "session not found: "+sessionID)
+	}
+	actor.FlushEvents()
+	now := k.clk.NowMs()
+
+	// #378 P1-A & #383 P0-2: Always hydrate cold sessions (migrated or discovered) with empty Items
+	// on first attach (5s timeout, outside lock) so opening any existing session shows history immediately!
+	actor.mu.Lock()
+	needHydrate := !actor.state.Hydrated && len(actor.state.Items) == 0 && actor.state.Record.NativeID != ""
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	actor.mu.Unlock()
+
+	if needHydrate {
+		hCtx, hCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if rt, err := k.accounts.AcquireRuntime(hCtx, accID); err == nil {
+			if page, pErr := rt.FetchHistoryPage(hCtx, driver.HistoryPageReq{
+				SessionID: sessionID,
+				NativeID:  nativeID,
+				Limit:     40,
+			}); pErr == nil {
+				actor.mu.Lock()
+				if len(actor.state.Items) == 0 && len(page.Items) > 0 {
+					actor.state.Items = append([]model.Item(nil), page.Items...)
+					for i, it := range actor.state.Items {
+						actor.state.ItemIndex[it.ItemID] = i
+						recordReferencedFilesFromItem(actor.state, it)
+					}
+				} else {
+					for _, it := range page.Items {
+						recordReferencedFilesFromItem(actor.state, it)
+					}
+				}
+				actor.state.History = model.HistoryWindow{
+					HasOlder:     page.HasMore,
+					OldestCursor: page.NextCursor,
+				}
+				actor.state.Hydrated = true
+				actor.mu.Unlock()
+			}
+		}
+		hCancel()
+	}
+
+	actor.mu.Lock()
+	sub := &SessionSubscriber{
+		ID:   subID,
+		Ch:   make(chan model.SessionEvent, 256),
+		done: make(chan struct{}),
+	}
+	actor.subs[subID] = sub
+	headSeq := actor.state.Record.HeadSeq
+	detail := actor.DetailLocked()
+
+	needSnap := preferSnapshot || afterSeq == 0 || (maxReplay > 0 && headSeq > afterSeq && headSeq-afterSeq > uint64(maxReplay))
+	var snap *model.SessionSnapshot
+	var replay []model.SessionEvent
+	var replayFrom, replayTo uint64
+
+	if needSnap {
+		s := actor.SnapshotLocked(now)
+		snap = &s
+		replayFrom = headSeq
+		replayTo = headSeq
+	} else if afterSeq < headSeq {
+		actor.mu.Unlock()
+		k.syncHotSessions()
+		evs, _ := k.st.ListEventsAfter(sessionID, afterSeq, int(maxReplay))
+		// Attach already captured authoritative live input. Historical patches
+		// retain their sequence numbers without restoring expired RPC handles.
+		for i := range evs {
+			if patch := evs[i].DetailPatch; patch != nil && patch.Detail != nil {
+				patch.Detail = &detail
+			}
+		}
+		return &AttachResult{
+			Detail:           detail,
+			HeadSeq:          headSeq,
+			WillSendSnapshot: false,
+			ReplayFromSeq:    afterSeq + 1,
+			ReplayToSeq:      headSeq,
+			ReplayEvents:     evs,
+			Sub:              sub,
+		}, nil
+	}
+	actor.mu.Unlock()
+	k.syncHotSessions()
+
+	return &AttachResult{
+		Detail:           detail,
+		HeadSeq:          headSeq,
+		WillSendSnapshot: needSnap,
+		ReplayFromSeq:    replayFrom,
+		ReplayToSeq:      replayTo,
+		Snapshot:         snap,
+		ReplayEvents:     replay,
+		Sub:              sub,
+	}, nil
+}
+
+func (k *Kernel) DetachSession(subID, sessionID string) {
+	if actor, ok := k.getActor(sessionID); ok {
+		actor.Unsubscribe(subID)
+		k.syncHotSessions()
+	}
+}
+
+func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor string, limit int) (driver.HistoryPageResult, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return driver.HistoryPageResult{}, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	actor.mu.Lock()
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	actor.mu.Unlock()
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return driver.HistoryPageResult{}, err
+	}
+	page, err := rt.FetchHistoryPage(ctx, driver.HistoryPageReq{
+		SessionID:    sessionID,
+		NativeID:     nativeID,
+		BeforeCursor: beforeCursor,
+		Limit:        limit,
+	})
+	if err == nil && len(page.Items) > 0 {
+		actor.mu.Lock()
+		for _, it := range page.Items {
+			recordReferencedFilesFromItem(actor.state, it)
+		}
+		actor.mu.Unlock()
+	}
+	return page, err
+}
+
+// MergeDraftCAS implements lockless non-destructive CAS draft merging.
+func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.AttachmentRef, baseRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
+	next := cur
+	next.Rev = cur.Rev + 1
+	next.UpdatedByDevice = deviceID
+	next.UpdatedAtMs = nowMs
+
+	sameDevice := deviceID != "" && cur.UpdatedByDevice == deviceID
+	if baseRev == 0 || baseRev == cur.Rev || sameDevice {
+		next.Text = reqText
+		next.Attachments = append([]model.AttachmentRef(nil), reqAtts...)
+		return next, false
+	}
+
+	merged := true
+	curT := strings.TrimSpace(cur.Text)
+	reqT := strings.TrimSpace(reqText)
+	switch {
+	case curT == "":
+		next.Text = reqText
+	case reqT == "" || curT == reqT:
+		next.Text = cur.Text
+	default:
+		next.Text = cur.Text + "\n---\n" + reqText
+	}
+
+	seen := make(map[string]bool, len(cur.Attachments)+len(reqAtts))
+	union := make([]model.AttachmentRef, 0, len(cur.Attachments)+len(reqAtts))
+	for _, a := range cur.Attachments {
+		if !seen[a.BlobID] {
+			seen[a.BlobID] = true
+			union = append(union, a)
+		}
+	}
+	for _, a := range reqAtts {
+		if !seen[a.BlobID] {
+			seen[a.BlobID] = true
+			union = append(union, a)
+		}
+	}
+	next.Attachments = union
+	return next, merged
+}
+
+// ClearDraftOnSubmit clears draft iff clearDraft && (baseDraftRev == 0 || baseDraftRev == cur.Rev).
+func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev uint64, deviceID string, nowMs int64) (model.SessionDraft, bool) {
+	if !clearDraft {
+		return cur, false
+	}
+	if baseDraftRev != 0 && baseDraftRev != cur.Rev {
+		return cur, false
+	}
+	if cur.Text == "" && len(cur.Attachments) == 0 {
+		return cur, false
+	}
+	return model.SessionDraft{
+		SessionID:       cur.SessionID,
+		Text:            "",
+		Attachments:     nil,
+		Rev:             cur.Rev + 1,
+		UpdatedByDevice: deviceID,
+		UpdatedAtMs:     nowMs,
+	}, true
+}
+
+func removeQueueItemByID(q *model.QueueState, itemID string) bool {
+	for i, it := range q.Items {
+		if it.ItemID == itemID {
+			q.Items = append(q.Items[:i], q.Items[i+1:]...)
+			for j := range q.Items {
+				q.Items[j].Position = int64(j)
+			}
+			q.Version++
+			return true
+		}
+	}
+	return false
+}
+
+func restoreQueueItemQueued(q *model.QueueState, itemID string, nowMs int64) bool {
+	for i := range q.Items {
+		if q.Items[i].ItemID == itemID {
+			q.Items[i].State = model.QueueItemStateQueued
+			q.Items[i].TurnID = ""
+			q.Items[i].UpdatedAtMs = nowMs
+			q.Version++
+			return true
+		}
+	}
+	return false
+}
+
+func clearFlushOnIdle(q *model.QueueState, nowMs int64) bool {
+	changed := false
+	for i := range q.Items {
+		if q.Items[i].FlushOnIdle {
+			q.Items[i].FlushOnIdle = false
+			q.Items[i].UpdatedAtMs = nowMs
+			changed = true
+		}
+	}
+	if changed {
+		q.Version++
+	}
+	return changed
+}
+
+// FindPendingFlushItem returns the index of the first QUEUED item marked FlushOnIdle (#520).
+func FindPendingFlushItem(s *SessionState) (int, bool) {
+	for i, it := range s.Queue.Items {
+		if it.FlushOnIdle && it.State == model.QueueItemStateQueued {
+			return i, true
+		}
+	}
+	return -1, false
+}
+
+func capabilitiesEqual(a, b model.Capabilities) bool {
+	if a.InteractiveInput != b.InteractiveInput || a.InteractiveApproval != b.InteractiveApproval ||
+		a.StreamingGranularity != b.StreamingGranularity ||
+		a.StructuredDiff != b.StructuredDiff ||
+		a.SubagentGraph != b.SubagentGraph ||
+		a.Artifacts != b.Artifacts ||
+		a.Interrupt != b.Interrupt ||
+		a.Steer != b.Steer ||
+		a.SendMessage != b.SendMessage ||
+		a.CreateSession != b.CreateSession ||
+		a.AttachExistingDesktop != b.AttachExistingDesktop ||
+		a.HistoryPagination != b.HistoryPagination ||
+		a.MessageQueue != b.MessageQueue ||
+		a.FileAccess != b.FileAccess ||
+		a.Automations != b.Automations ||
+		a.CanRenameSession != b.CanRenameSession ||
+		a.CanPinSession != b.CanPinSession ||
+		a.CanArchiveSession != b.CanArchiveSession ||
+		a.CanDeleteSession != b.CanDeleteSession ||
+		a.ModelScope != b.ModelScope ||
+		a.SlashCommandScope != b.SlashCommandScope ||
+		a.PermissionScope != b.PermissionScope ||
+		a.AccountSwitchMode != b.AccountSwitchMode ||
+		a.TurnLifecycleEvents != b.TurnLifecycleEvents ||
+		len(a.SupportedAttachments) != len(b.SupportedAttachments) {
+		return false
+	}
+	for i := range a.SupportedAttachments {
+		if a.SupportedAttachments[i] != b.SupportedAttachments[i] {
+			return false
+		}
+	}
+	return true
+}

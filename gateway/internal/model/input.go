@@ -50,12 +50,15 @@ type PendingInput struct {
 	CreatedAtMs       int64
 	Incomplete        bool
 	Source            InputSource
+	StepIndex         int64  // Local transcript position.
+	Generation        uint64 // Local live RPC generation.
 }
 
 // FactInputsObserved replaces the current input snapshot, including an empty one.
 type FactInputsObserved struct {
 	FactMeta
 	Inputs []PendingInput
+	Replay bool // Initial transcript scan, suppress new notifications.
 }
 
 func (FactInputsObserved) factMarker() {}

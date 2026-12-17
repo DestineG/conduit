@@ -1,0 +1,294 @@
+package codex
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
+func (r *Runtime) emitFact(f model.Fact) {
+	r.mu.Lock()
+	sink := r.sink
+	r.mu.Unlock()
+	if sink != nil {
+		sink(f)
+	}
+}
+
+func (r *Runtime) resolveSessionID(threadID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sid, ok := r.threadToSession[threadID]; ok && sid != "" {
+		return sid
+	}
+	return CanonicalSessionID(threadID)
+}
+
+func (r *Runtime) handleNotification(method string, params json.RawMessage) {
+	now := time.Now().UnixMilli()
+	switch method {
+	case "turn/started":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.mu.Lock()
+			r.activeRPCTurns[p.ThreadID] = true
+			r.mu.Unlock()
+			r.emitFact(model.FactTurnStarted{
+				FactMeta:     model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				TurnID:       p.Turn.ID,
+				NativeTurnID: p.Turn.ID,
+				AccountID:    r.env.AccountID,
+			})
+		}
+	case "turn/completed":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Turn     struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Error  *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.mu.Lock()
+			delete(r.activeRPCTurns, p.ThreadID)
+			for key, in := range r.pendingInputs {
+				if key.thread == p.ThreadID && (in.input.TurnID == "" || in.input.TurnID == p.Turn.ID) && !in.inFlight {
+					delete(r.pendingInputs, key)
+				}
+			}
+			r.mu.Unlock()
+			outcome := "completed"
+			errMsg := ""
+			errClass := ""
+			if strings.EqualFold(p.Turn.Status, "interrupted") || strings.EqualFold(p.Turn.Status, "cancelled") {
+				outcome = "cancelled"
+			} else if strings.EqualFold(p.Turn.Status, "failed") || p.Turn.Error != nil {
+				outcome = "failed"
+				if p.Turn.Error != nil {
+					errMsg = p.Turn.Error.Message
+				}
+				errClass = classifyErrorMessage(errMsg)
+				if errClass == "quota" {
+					outcome = "quota_exhausted"
+				} else if errClass == "auth" {
+					outcome = "auth_required"
+				}
+			}
+			r.emitFact(model.FactTurnCompleted{
+				FactMeta:     model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				TurnID:       p.Turn.ID,
+				NativeTurnID: p.Turn.ID,
+				Outcome:      outcome,
+				ErrorClass:   errClass,
+				ErrorMessage: errMsg,
+			})
+		}
+	case "item/agentMessage/delta":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
+			ItemID   string `json:"itemId"`
+			Delta    string `json:"delta"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.emitFact(model.FactItemDelta{
+				FactMeta:  model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				TurnID:    p.TurnID,
+				ItemID:    p.ItemID,
+				Kind:      model.ItemKindMarkdown,
+				TextDelta: p.Delta,
+			})
+		}
+	case "item/reasoning/summaryTextDelta":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
+			ItemID   string `json:"itemId"`
+			Delta    string `json:"delta"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.emitFact(model.FactItemDelta{
+				FactMeta:  model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				TurnID:    p.TurnID,
+				ItemID:    p.ItemID,
+				Kind:      model.ItemKindThinking,
+				TextDelta: p.Delta,
+			})
+		}
+	case "item/commandExecution/outputDelta":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
+			ItemID   string `json:"itemId"`
+			Delta    string `json:"delta"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.emitFact(model.FactItemDelta{
+				FactMeta:      model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				TurnID:        p.TurnID,
+				ItemID:        p.ItemID,
+				Kind:          model.ItemKindTerminalOutput,
+				TerminalChunk: p.Delta,
+			})
+		}
+	case "item/started":
+		var p struct {
+			ThreadID string        `json:"threadId"`
+			TurnID   string        `json:"turnId"`
+			Item     codexWireItem `json:"item"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" && p.Item.ID != "" {
+			sid := r.resolveSessionID(p.ThreadID)
+			for _, it := range convertCodexWireItem(p.TurnID, p.Item, model.ItemStatusInProgress, now) {
+				r.emitFact(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+			}
+		}
+	case "item/completed":
+		var p struct {
+			ThreadID string        `json:"threadId"`
+			TurnID   string        `json:"turnId"`
+			Item     codexWireItem `json:"item"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" && p.Item.ID != "" {
+			sid := r.resolveSessionID(p.ThreadID)
+			for _, it := range convertCodexWireItem(p.TurnID, p.Item, model.ItemStatusCompleted, now) {
+				r.emitFact(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+			}
+		}
+	case "thread/tokenUsage/updated":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			TurnID     string `json:"turnId"`
+			TokenUsage struct {
+				ModelContextWindow int64 `json:"modelContextWindow"`
+				Total              struct {
+					TotalTokens           int64 `json:"totalTokens"`
+					InputTokens           int64 `json:"inputTokens"`
+					CachedInputTokens     int64 `json:"cachedInputTokens"`
+					OutputTokens          int64 `json:"outputTokens"`
+					ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
+				} `json:"total"`
+				Last struct {
+					TotalTokens           int64 `json:"totalTokens"`
+					InputTokens           int64 `json:"inputTokens"`
+					CachedInputTokens     int64 `json:"cachedInputTokens"`
+					OutputTokens          int64 `json:"outputTokens"`
+					ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
+				} `json:"last"`
+			} `json:"tokenUsage"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			sid := r.resolveSessionID(p.ThreadID)
+			win := p.TokenUsage.ModelContextWindow
+			if win <= 0 {
+				win = 200_000
+			}
+			last := p.TokenUsage.Last
+			used := last.TotalTokens
+			if used <= 0 {
+				used = last.InputTokens + last.CachedInputTokens + last.OutputTokens
+			}
+			pct := float64(used) * 100 / float64(win)
+			if pct > 100 {
+				pct = 100
+			}
+			r.emitFact(model.FactContextUsageUpdated{
+				FactMeta: model.FactMeta{SID: sid, TsMs: now},
+				Usage: model.ContextUsage{
+					ContextWindowTokens:         win,
+					UsedTokens:                  used,
+					RemainingTokens:             max(int64(0), win-used),
+					UsedPercent:                 pct,
+					RemainingPercent:            100 - pct,
+					InputTokens:                 last.InputTokens,
+					CacheReadTokens:             last.CachedInputTokens,
+					OutputTokens:                last.OutputTokens,
+					ReasoningTokens:             last.ReasoningOutputTokens,
+					ReasoningTokensAvailable:    last.ReasoningOutputTokens > 0,
+					SessionTotalInputTokens:     p.TokenUsage.Total.InputTokens,
+					SessionTotalCacheReadTokens: p.TokenUsage.Total.CachedInputTokens,
+					SessionTotalOutputTokens:    p.TokenUsage.Total.OutputTokens,
+				},
+			})
+			if last.InputTokens > 0 || last.OutputTokens > 0 || last.CachedInputTokens > 0 {
+				r.mu.Lock()
+				mdl := r.threadModels[p.ThreadID]
+				r.mu.Unlock()
+				if mdl == "" {
+					mdl = readDefaultModelFromConfigTOML(r.homeDir)
+				}
+				r.emitFact(model.FactUsageObserved{
+					FactMeta:        model.FactMeta{SID: sid, TsMs: now},
+					AgentID:         AgentID,
+					AccountID:       r.env.AccountID,
+					TurnID:          p.TurnID,
+					ModelID:         mdl,
+					ModelLabel:      mdl,
+					ModelGroup:      "codex",
+					InputTokens:     last.InputTokens,
+					CacheReadTokens: last.CachedInputTokens,
+					OutputTokens:    last.OutputTokens,
+					ReasoningTokens: last.ReasoningOutputTokens,
+					Calls:           1,
+				})
+			}
+		}
+	case "account/login/completed":
+		var p struct {
+			LoginID string `json:"loginId"`
+			Success bool   `json:"success"`
+			Error   string `json:"error"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			r.mu.Lock()
+			sess := r.loginSessions[p.LoginID]
+			delete(r.loginSessions, p.LoginID)
+			r.mu.Unlock()
+			if sess != nil {
+				ch := sess.Challenge()
+				if p.Success {
+					ch.Status = model.AccountLoginStatusCompleted
+					ch.Message = "登录成功"
+				} else {
+					ch.Status = model.AccountLoginStatusFailed
+					ch.Message = p.Error
+				}
+				sess.emit(ch)
+			}
+			if p.Success {
+				r.emitFact(model.FactAccountStatusChanged{
+					FactMeta:  model.FactMeta{TsMs: now},
+					AgentID:   AgentID,
+					AccountID: r.env.AccountID,
+					State:     model.AccountStateReady,
+				})
+			}
+		}
+	case "account/rateLimits/updated":
+		var p struct {
+			RateLimits *rateLimitPayload `json:"rateLimits"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.RateLimits != nil {
+			wins := convertRateLimitPayload(p.RateLimits, now)
+			if len(wins) > 0 {
+				r.emitFact(model.FactQuotaUpdated{
+					FactMeta:  model.FactMeta{TsMs: now},
+					AgentID:   AgentID,
+					AccountID: r.env.AccountID,
+					Windows:   wins,
+					AsOfMs:    now,
+				})
+			}
+		}
+	}
+}

@@ -385,3 +385,24 @@ func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestTryInsertNotificationDoesNotReviveAck(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	n := model.HostNotification{NotifID: "input:demo:1", SessionID: "demo", Kind: model.NotificationKindNeedsInput, HighPriority: true}
+	if inserted, err := st.TryInsertNotification(&n); !inserted || err != nil {
+		t.Fatal(inserted, err)
+	}
+	if err := st.AckNotification(n.NotifID, n.SessionID, false); err != nil {
+		t.Fatal(err)
+	}
+	if inserted, err := st.TryInsertNotification(&n); inserted || err != nil {
+		t.Fatal(inserted, err)
+	}
+	if got, err := st.ListUnreadNotifications(5); len(got) != 0 || err != nil {
+		t.Fatal(got, err)
+	}
+}

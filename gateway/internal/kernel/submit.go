@@ -1,0 +1,418 @@
+package kernel
+
+import (
+	"context"
+	"strings"
+
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+)
+
+type SubmitInputParams struct {
+	SessionID    string
+	NewSession   *NewSessionParams
+	Text         string
+	BlobIDs      []string
+	Mode         model.SubmitInputMode
+	BaseDraftRev uint64
+	ClearDraft   bool
+	DeviceID     string
+	SkipUserItem bool
+}
+
+type NewSessionParams struct {
+	AgentID       string
+	WorkspaceID   string
+	WorkspaceRoot string
+	AccountID     string
+	Title         string
+	InitialConfig model.SessionConfig
+}
+
+type SubmitInputResult struct {
+	Disposition   model.SubmitDisposition
+	SessionID     string
+	TurnID        string
+	QueueItemID   string
+	QueuePosition int32
+	AppliedRev    uint64
+	Queue         model.QueueState
+	Draft         model.SessionDraft
+	Downgraded    bool
+}
+
+func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
+	now := k.clk.NowMs()
+	var actor *SessionActor
+	var err error
+
+	if p.NewSession != nil {
+		actor, err = k.createManagedSession(ctx, *p.NewSession, p.Text)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var ok bool
+		actor, ok = k.getActor(p.SessionID)
+		if !ok {
+			return nil, model.NewError(model.ErrorCodeNotFound, "session not found: "+p.SessionID)
+		}
+	}
+
+	atts := k.resolveAttachmentRefs(p.BlobIDs)
+	mode := p.Mode
+	if mode == model.SubmitInputModeUnspecified {
+		mode = model.SubmitInputModeAuto
+	}
+
+	actor.mu.Lock()
+	caps := actor.state.Record.Capabilities
+
+	// #520 N7: Pre-validate BEFORE clearing draft so rejected submissions NEVER lose draft text!
+	if !CanEnqueue(actor.state) {
+		reason := firstNonEmpty(actor.state.Record.ReadonlyHint, "只读会话，不支持发送消息")
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeUnsupported, reason)
+	}
+	if mode == model.SubmitInputModeSteer && !caps.Steer {
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
+	}
+	if mode == model.SubmitInputModeDispatchNow && !CanAcceptForegroundTurn(actor.state) {
+		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法立即发送")
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeConflict, reason)
+	}
+
+	sid := actor.state.Record.SessionID
+
+	// Only a single unambiguous plain-text request can consume AUTO.
+	// Clear draft ONLY AFTER RespondInput RPC succeeds so failed replies never lose draft text!
+	if id := uniqueTextRequest(actor.state); mode == model.SubmitInputModeAuto && id != "" && len(p.BlobIDs) == 0 {
+		actor.mu.Unlock()
+		_, _, rErr := k.RespondInput(ctx, sid, id, p.Text)
+		if rErr == errNoResponder {
+			// A misdeclared capability cannot authorize a send or discard the draft.
+			p.NewSession = nil
+			p.SessionID = sid
+			p.Mode = model.SubmitInputModeEnqueue
+			p.ClearDraft = false
+			return k.SubmitInput(ctx, p)
+		}
+		if rErr != nil {
+			return nil, rErr
+		}
+		actor.mu.Lock()
+		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+			actor.state.Draft = nextDraft
+			_ = k.st.SaveDraft(&nextDraft)
+		}
+		draftCopy := actor.state.Draft
+		qCopy := actor.state.Queue
+		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+		actor.appendEventsLocked([]model.SessionEvent{{
+			TsMs:        now,
+			Kind:        model.EventDetailPatch,
+			DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
+		}})
+		row := BuildSessionRow(actor.state)
+		actor.mu.Unlock()
+		rev := k.proj.UpsertSessionRow(row, caps.SendMessage, true)
+		return &SubmitInputResult{
+			Disposition: model.SubmitDispositionInputAnswered,
+			SessionID:   sid,
+			AppliedRev:  rev,
+			Queue:       qCopy,
+			Draft:       draftCopy,
+		}, nil
+	}
+
+	// Clear dismissible error attention when user actively submits.
+	actor.state.AttentionFlags &^= model.AttentionError
+	if actor.state.AttentionFlags&model.AttentionError == 0 {
+		actor.state.AttentionSummary = ""
+	}
+	// #373 P1-8: Resume auto-paused queue on AUTO submit when account is not blocked.
+	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && !actor.state.AccountBlocked {
+		actor.state.Queue.Paused = false
+		actor.state.QueuePausedBySystem = false
+		actor.state.Queue.PausedReason = ""
+		actor.state.Queue.Version++
+		_ = k.st.SaveQueueState(actor.state.Queue)
+	}
+
+	downgraded := false
+
+	// #534/#535: Handle explicit STEER OR AUTO direct steer (when queue is empty & unpaused & CanSteer)!
+	// Draft is cleared ONLY AFTER steerSync succeeds so timeouts/errors NEVER lose draft text!
+	tryDirectSteer := mode == model.SubmitInputModeSteer ||
+		(mode == model.SubmitInputModeAuto && !CanAutoDispatch(actor.state) && CanSteer(actor.state) && !actor.state.Queue.Paused && len(actor.state.Queue.Items) == 0)
+	if tryDirectSteer {
+		if !CanSteer(actor.state) {
+			mode = model.SubmitInputModeAuto
+			downgraded = true
+		} else {
+			nativeTurnID := actor.state.Foreground.NativeTurnID
+			turnID := actor.state.Foreground.TurnID
+			nativeID := actor.state.Record.NativeID
+			accID := actor.state.Record.AccountID
+			cfg := actor.state.Record.ActiveConfig
+			isLifecycle := caps.TurnLifecycleEvents
+			actor.mu.Unlock()
+
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, "", p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			if sErr != nil {
+				return nil, sErr
+			}
+			if !shouldDowngrade {
+				return &SubmitInputResult{
+					Disposition: model.SubmitDispositionSteered,
+					SessionID:   sid,
+					TurnID:      firstNonEmpty(nativeTurnID, turnID),
+					AppliedRev:  rev,
+					Queue:       qCopy,
+					Draft:       draftOut,
+				}, nil
+			}
+			// Explicit Conflict/Unsupported (e.g. turn just ended): atomically downgrade to AUTO.
+			mode = model.SubmitInputModeAuto
+			downgraded = true
+			actor.mu.Lock()
+		}
+	}
+
+	// Handle INTERRUPT_AND_SEND (#520 N3 + #535 synchronous cancelTurnSync).
+	if mode == model.SubmitInputModeInterruptAndSend {
+		if !HardGate(actor.state) || len(actor.state.PendingApprovals) > 0 || len(actor.state.PendingInputs) > 0 {
+			mode = model.SubmitInputModeEnqueue
+			downgraded = true
+		} else if CanAcceptForegroundTurn(actor.state) {
+			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+				actor.state.Draft = nextDraft
+				_ = k.st.SaveDraft(&nextDraft)
+			}
+			draftCopy := actor.state.Draft
+			dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
+				Text:         p.Text,
+				Attachments:  atts,
+				Draft:        &draftCopy,
+				SkipUserItem: p.SkipUserItem,
+			}, now)
+			actor.mu.Unlock()
+			if dErr != nil {
+				return nil, dErr
+			}
+			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			return &SubmitInputResult{
+				Disposition: model.SubmitDispositionDispatching,
+				SessionID:   sid,
+				TurnID:      dr.TurnID,
+				AppliedRev:  rev,
+				Queue:       dr.Queue,
+				Draft:       draftCopy,
+			}, nil
+		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
+			// Do NOT clear draft until cancelTurnSync succeeds!
+			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
+			row := BuildSessionRow(actor.state)
+			canSend := caps.SendMessage
+			actor.mu.Unlock()
+			k.proj.UpsertSessionRow(row, canSend, true)
+			if needCancel {
+				if cErr := k.cancelTurnSync(ctx, actor, accID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
+					return nil, cErr
+				}
+			}
+			actor.mu.Lock()
+			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+				actor.state.Draft = nextDraft
+				_ = k.st.SaveDraft(&nextDraft)
+			}
+			draftCopy := actor.state.Draft
+			qCopy := actor.state.Queue
+			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			actor.appendEventsLocked([]model.SessionEvent{{
+				TsMs:        now,
+				Kind:        model.EventDetailPatch,
+				DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
+			}})
+			actor.mu.Unlock()
+			return &SubmitInputResult{
+				Disposition:   model.SubmitDispositionQueued,
+				SessionID:     sid,
+				QueueItemID:   item.ItemID,
+				QueuePosition: int32(item.Position),
+				AppliedRev:    k.proj.CurrentRev(),
+				Queue:         qCopy,
+				Draft:         draftCopy,
+			}, nil
+		} else {
+			mode = model.SubmitInputModeEnqueue
+			downgraded = true
+		}
+	}
+
+	// Clear draft atomically for DISPATCH_NOW / AUTO dispatch / ENQUEUE paths.
+	if mode == model.SubmitInputModeAuto && len(actor.state.PendingInputs) > 0 {
+		p.ClearDraft = false
+	}
+	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, now); cleared {
+		actor.state.Draft = nextDraft
+		_ = k.st.SaveDraft(&nextDraft)
+	}
+	draftCopy := actor.state.Draft
+
+	// Explicit DISPATCH_NOW or AUTO immediate dispatch via unique beginDispatchLocked primitive!
+	if mode == model.SubmitInputModeDispatchNow || (mode == model.SubmitInputModeAuto && CanAutoDispatch(actor.state)) {
+		dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
+			Text:         p.Text,
+			Attachments:  atts,
+			Draft:        &draftCopy,
+			SkipUserItem: p.SkipUserItem,
+		}, now)
+		actor.mu.Unlock()
+		if dErr != nil {
+			return nil, dErr
+		}
+		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+		go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+		return &SubmitInputResult{
+			Disposition: model.SubmitDispositionDispatching,
+			SessionID:   sid,
+			TurnID:      dr.TurnID,
+			AppliedRev:  rev,
+			Queue:       dr.Queue,
+			Draft:       draftCopy,
+			Downgraded:  downgraded,
+		}, nil
+	}
+
+	// Enqueue (explicit ENQUEUE, or AUTO when CanAutoDispatch == false).
+	item := model.QueueItem{
+		ItemID:          ids.NewPrefixed("qi"),
+		SessionID:       sid,
+		Position:        int64(len(actor.state.Queue.Items)),
+		Text:            p.Text,
+		Attachments:     atts,
+		ConfigMode:      model.QueueConfigModeInherit,
+		State:           model.QueueItemStateQueued,
+		CreatedByDevice: p.DeviceID,
+		CreatedAtMs:     now,
+		UpdatedAtMs:     now,
+	}
+	actor.state.Queue.Items = append(actor.state.Queue.Items, item)
+	actor.state.Queue.Version++
+	_ = k.st.SaveQueueState(actor.state.Queue)
+	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	actor.appendEventsLocked([]model.SessionEvent{{
+		TsMs:        now,
+		Kind:        model.EventDetailPatch,
+		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: &draftCopy},
+	}})
+	RefreshDerivedFlags(actor.state)
+	actor.ensureDequeueScheduledLocked(now)
+	row := BuildSessionRow(actor.state)
+	canSend := caps.SendMessage
+	actor.mu.Unlock()
+
+	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	return &SubmitInputResult{
+		Disposition:   model.SubmitDispositionQueued,
+		SessionID:     sid,
+		QueueItemID:   item.ItemID,
+		QueuePosition: int32(item.Position),
+		AppliedRev:    rev,
+		Queue:         qCopy,
+		Draft:         draftCopy,
+		Downgraded:    downgraded,
+	}, nil
+}
+
+func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string) (*SessionActor, error) {
+	if p.AgentID == "" {
+		return nil, model.NewError(model.ErrorCodeInvalidArgument, "agent_id is required")
+	}
+	accID := p.AccountID
+	if accID == "" {
+		accID = k.accounts.DefaultAccountID(p.AgentID)
+	}
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return nil, err
+	}
+	wsRoot := p.WorkspaceRoot
+	var wsID, wsName string
+	if ws := k.resolver.Resolve(wsRoot); ws != nil {
+		wsID = ws.WorkspaceID
+		wsRoot = ws.CanonicalPath
+		wsName = ws.DisplayName
+		_ = k.st.UpsertWorkspace(ws)
+		k.proj.SetWorkspace(*ws)
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		title = truncateTitle(prompt, 48)
+	}
+	created, err := rt.CreateSession(ctx, driver.CreateSessionReq{
+		Title:         title,
+		WorkspaceRoot: wsRoot,
+		InitialConfig: p.InitialConfig,
+	})
+	if err != nil {
+		return nil, err
+	}
+	now := k.clk.NowMs()
+	sid := firstNonEmpty(created.SessionID, p.AgentID+":"+created.NativeID)
+	cfg := p.InitialConfig
+	if cfg.Model == nil && created.Model != nil {
+		cfg.Model = created.Model
+	}
+	rec := model.SessionRecord{
+		SessionID:     sid,
+		AgentID:       p.AgentID,
+		AccountID:     accID,
+		NativeID:      created.NativeID,
+		WorkspaceID:   wsID,
+		WorkspaceRoot: firstNonEmpty(created.WorkspaceRoot, wsRoot),
+		Title:         firstNonEmpty(created.Title, title),
+		Origin:        model.SessionOriginManaged,
+		Kind:          model.SessionKindUser,
+		ActiveConfig:  cfg,
+		Capabilities:  created.Capabilities,
+		CreatedAtMs:   now,
+		UpdatedAtMs:   now,
+	}
+	if err := k.st.UpsertSession(&rec); err != nil {
+		return nil, err
+	}
+	_ = k.st.AddSessionBinding(&model.SessionBinding{
+		SessionID:   sid,
+		Ordinal:     0,
+		AccountID:   accID,
+		NativeID:    created.NativeID,
+		Active:      true,
+		CreatedAtMs: now,
+	})
+	actor := k.hydrateSession(rec, nil)
+	actor.mu.Lock()
+	actor.state.WorkspaceName = wsName
+	// #388 #4: Brand-new managed sessions have zero older history!
+	actor.state.Hydrated = true
+	actor.state.History = model.HistoryWindow{HasOlder: false}
+	row := BuildSessionRow(actor.state)
+	actor.mu.Unlock()
+	k.proj.UpsertSessionRow(row, rec.Capabilities.SendMessage, true)
+	return actor, nil
+}
+
+func truncateTitle(s string, maxRunes int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes]) + "…"
+}

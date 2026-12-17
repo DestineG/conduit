@@ -1,0 +1,395 @@
+package kernel
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/vfs"
+)
+
+func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *model.ModelSelection, settings []model.SettingValue, expectedRev uint64) (model.SessionConfig, uint64, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	now := k.clk.NowMs()
+	actor.mu.Lock()
+	if expectedRev > 0 && actor.state.Record.ActiveConfig.ConfigRev != expectedRev {
+		actor.mu.Unlock()
+		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "config_rev mismatch")
+	}
+	if mdl != nil {
+		actor.state.Record.ActiveConfig.Model = mdl
+	}
+	if settings != nil {
+		actor.state.Record.ActiveConfig.Settings = settings
+	}
+	actor.state.Record.ActiveConfig.ConfigRev++
+	cfg := actor.state.Record.ActiveConfig
+	_ = k.st.UpsertSession(&actor.state.Record)
+	actor.appendEventsLocked([]model.SessionEvent{{
+		TsMs:        now,
+		Kind:        model.EventDetailPatch,
+		DetailPatch: &model.SessionDetailPatch{Config: &cfg},
+	}})
+	row := BuildSessionRow(actor.state)
+	canSend := actor.state.Record.Capabilities.SendMessage
+	actor.mu.Unlock()
+	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	return cfg, rev, nil
+}
+
+func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, accountID, wsRoot string) (*model.ControlCatalog, error) {
+	var nativeID string
+	var cu *model.ContextUsage
+	if sessionID != "" {
+		if actor, ok := k.getActor(sessionID); ok {
+			actor.mu.Lock()
+			agentID = actor.state.Record.AgentID
+			accountID = actor.state.Record.AccountID
+			nativeID = actor.state.Record.NativeID
+			wsRoot = actor.state.Record.WorkspaceRoot
+			cu = actor.state.ContextUsage
+			actor.mu.Unlock()
+		}
+	}
+	if accountID == "" && agentID != "" {
+		accountID = k.accounts.DefaultAccountID(agentID)
+	}
+	rt, err := k.accounts.AcquireRuntime(ctx, accountID)
+	if err != nil && agentID != "" {
+		if fallbackAcc := k.accounts.DefaultAccountID(agentID); fallbackAcc != "" && fallbackAcc != accountID {
+			if fbRT, fbErr := k.accounts.AcquireRuntime(ctx, fallbackAcc); fbErr == nil {
+				rt = fbRT
+				err = nil
+				accountID = fallbackAcc
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	cat, err := rt.GetControlCatalog(ctx, nativeID, wsRoot)
+	if err != nil {
+		return nil, err
+	}
+	cat.SessionID = sessionID
+	if cat.ContextUsage == nil {
+		cat.ContextUsage = cu
+	}
+	if len(cat.QuotaWindows) == 0 {
+		cat.QuotaWindows = k.accounts.Ledger().LocalWindows(agentID, accountID)
+	}
+	return cat, nil
+}
+
+func (k *Kernel) ExecuteSlashCommand(ctx context.Context, sessionID, cmdName, args string) (string, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return "", model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	actor.mu.Lock()
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	actor.mu.Unlock()
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return "", err
+	}
+	return rt.ExecuteSlashCommand(ctx, nativeID, cmdName, args)
+}
+
+func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starred, archived *bool) (model.SessionRow, uint64, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return model.SessionRow{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	now := k.clk.NowMs()
+	ann := &model.SessionAnnotation{
+		SessionID:   sessionID,
+		Title:       title,
+		Pinned:      pinned,
+		Starred:     starred,
+		Archived:    archived,
+		UpdatedAtMs: now,
+	}
+	if err := k.st.UpsertAnnotation(ann); err != nil {
+		return model.SessionRow{}, 0, err
+	}
+	stored, _ := k.st.GetAnnotation(sessionID)
+	actor.mu.Lock()
+	actor.state.Annotation = stored
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	row := BuildSessionRow(actor.state)
+	canSend := actor.state.Record.Capabilities.SendMessage
+	actor.mu.Unlock()
+	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	// #400 #1: Sync user annotations back to desktop host if runtime implements SessionAnnotator.
+	go func() {
+		if rt, err := k.accounts.AcquireRuntime(context.Background(), accID); err == nil {
+			if sa, ok := rt.(driver.SessionAnnotator); ok {
+				_ = sa.UpdateSessionAnnotations(context.Background(), nativeID, title, pinned, starred, archived)
+			}
+		}
+	}()
+	return row, rev, nil
+}
+
+func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly bool) (bool, uint64, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	now := k.clk.NowMs()
+	_ = k.st.MarkSessionDeleted(sessionID, now)
+
+	remoteDeleted := false
+	if !localOnly {
+		actor.mu.Lock()
+		accID := actor.state.Record.AccountID
+		nativeID := actor.state.Record.NativeID
+		actor.mu.Unlock()
+		if rt, err := k.accounts.AcquireRuntime(ctx, accID); err == nil {
+			if rt.DeleteSession(ctx, nativeID) == nil {
+				remoteDeleted = true
+			}
+		}
+	}
+	// Clear busy/task state and propagate up to parent before removing actor (#478).
+	actor.mu.Lock()
+	hadBusy := actor.state.IsExternallyBusy()
+	hadTasks := hasDisplayTasks(actor.state)
+	actor.state.Foreground = ForegroundSlot{Kind: FGNone}
+	actor.state.ChildrenBusy = make(map[string]string)
+	actor.state.LiveTasks = make(map[string]model.LiveTask)
+	actor.state.ChildrenTasks = make(map[string][]model.LiveTask)
+	actor.mu.Unlock()
+	if hadBusy {
+		k.propagateChildBusy(sessionID)
+	}
+	if hadTasks {
+		k.propagateChildTasks(sessionID)
+	}
+
+	k.mu.Lock()
+	delete(k.actors, sessionID)
+	k.mu.Unlock()
+	actor.Close()
+	rev := k.proj.RemoveSessionRow(sessionID)
+	return remoteDeleted, rev, nil
+}
+
+func (k *Kernel) GetSubagentGraph(ctx context.Context, sessionID string, boardLimit int) (*model.SubagentGraph, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return nil, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	actor.mu.Lock()
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	actor.mu.Unlock()
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return nil, err
+	}
+	g, err := rt.GetSubagentGraph(ctx, nativeID, boardLimit)
+	if err == nil && g != nil {
+		actor.mu.Lock()
+		actor.state.SubagentGraph = g
+		actor.mu.Unlock()
+	}
+	return g, err
+}
+
+func (k *Kernel) ListAutomations(ctx context.Context, agentFilter string) ([]model.AutomationJob, error) {
+	var out []model.AutomationJob
+	for _, drv := range k.accounts.Pool().ListDrivers() {
+		if agentFilter != "" && drv.ID() != agentFilter {
+			continue
+		}
+		accID := k.accounts.DefaultAccountID(drv.ID())
+		if rt, err := k.accounts.AcquireRuntime(ctx, accID); err == nil {
+			if jobs, err := rt.ListAutomations(ctx); err == nil {
+				out = append(out, jobs...)
+			}
+		}
+	}
+	k.proj.SetAutomations(out)
+	return out, nil
+}
+
+func (k *Kernel) TriggerAutomation(ctx context.Context, agentID, automationID string) (string, error) {
+	accID := k.accounts.DefaultAccountID(agentID)
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return "", err
+	}
+	return rt.TriggerAutomation(ctx, automationID)
+}
+
+func (k *Kernel) SessionRoots(sessionID string) (wsRoot string, authRoots []string) {
+	wsRoot, authRoots, _ = k.SessionRootsAndFiles(sessionID)
+	return wsRoot, authRoots
+}
+
+func (k *Kernel) SessionRootsAndFiles(sessionID string) (wsRoot string, authRoots []string, allowedFiles []string) {
+	var agentID, nativeID string
+	if actor, ok := k.getActor(sessionID); ok {
+		actor.mu.Lock()
+		wsRoot = actor.state.Record.WorkspaceRoot
+		authRoots = append([]string(nil), actor.state.Record.AuthorizedRoots...)
+		agentID = actor.state.Record.AgentID
+		nativeID = actor.state.Record.NativeID
+		if len(actor.state.ReferencedFiles) > 0 {
+			allowedFiles = make([]string, 0, len(actor.state.ReferencedFiles))
+			for p := range actor.state.ReferencedFiles {
+				allowedFiles = append(allowedFiles, p)
+			}
+		}
+		actor.mu.Unlock()
+	}
+	if agentID != "" && nativeID != "" {
+		if drv, ok := k.accounts.Pool().Driver(agentID); ok {
+			if prov, ok := drv.(driver.AuthorizedRootsProvider); ok {
+				authRoots = mergeUniqueRoots(authRoots, prov.DefaultAuthorizedRoots(nativeID))
+			}
+		}
+	}
+	return wsRoot, authRoots, allowedFiles
+}
+
+// EnsureReferencedFilesScanned lazily scans the session's backing transcript (cached by file mtime)
+// via driver.ReferencedFileScanner so cross-root file:// links from deep history or before gateway restart
+// are authorized seamlessly without SQLite schema changes (#557).
+func (k *Kernel) EnsureReferencedFilesScanned(ctx context.Context, sessionID string) bool {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return false
+	}
+	actor.mu.Lock()
+	accID := actor.state.Record.AccountID
+	nativeID := actor.state.Record.NativeID
+	lastMtimeNs := actor.state.ReferencedScanMtimeNs
+	actor.mu.Unlock()
+	if accID == "" || nativeID == "" {
+		return false
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	rt, err := k.accounts.AcquireRuntime(scanCtx, accID)
+	if err != nil {
+		return false
+	}
+	scanner, ok := rt.(driver.ReferencedFileScanner)
+	if !ok {
+		return false
+	}
+	paths, newMtimeNs, scanned := scanner.ScanReferencedFiles(scanCtx, nativeID, lastMtimeNs)
+	if !scanned {
+		return false
+	}
+	added := 0
+	actor.mu.Lock()
+	actor.state.ReferencedScanMtimeNs = newMtimeNs
+	for _, p := range paths {
+		if recordReferencedFile(actor.state, p) {
+			added++
+		}
+	}
+	actor.mu.Unlock()
+	return added > 0
+}
+
+func shouldLazyRescanVFS(err error) bool {
+	de, ok := err.(*model.DomainError)
+	if !ok || de.Code != model.ErrorCodeForbidden {
+		return false
+	}
+	msg := strings.ToLower(de.Message)
+	if strings.Contains(msg, "sensitive") || strings.Contains(msg, "remote file uri") || strings.Contains(msg, "unc") {
+		return false
+	}
+	return true
+}
+
+func (k *Kernel) PrepareFileAccess(ctx context.Context, sessionID, rawPath string) (*vfs.PreparedFile, error) {
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sessionID)
+	pf, err := k.VFS().PrepareFileAccess(sessionID, rawPath, wsRoot, authRoots, allowedFiles)
+	if err != nil && shouldLazyRescanVFS(err) && k.EnsureReferencedFilesScanned(ctx, sessionID) {
+		wsRoot, authRoots, allowedFiles = k.SessionRootsAndFiles(sessionID)
+		return k.VFS().PrepareFileAccess(sessionID, rawPath, wsRoot, authRoots, allowedFiles)
+	}
+	return pf, err
+}
+
+func (k *Kernel) ReadFileChunk(ctx context.Context, sessionID, rawPath string, offset uint64, maxBytes uint32) (*vfs.FileChunk, error) {
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sessionID)
+	ch, err := k.VFS().ReadFileChunk(sessionID, rawPath, wsRoot, authRoots, allowedFiles, offset, maxBytes)
+	if err != nil && shouldLazyRescanVFS(err) && k.EnsureReferencedFilesScanned(ctx, sessionID) {
+		wsRoot, authRoots, allowedFiles = k.SessionRootsAndFiles(sessionID)
+		return k.VFS().ReadFileChunk(sessionID, rawPath, wsRoot, authRoots, allowedFiles, offset, maxBytes)
+	}
+	return ch, err
+}
+
+func (k *Kernel) GetImageThumbnail(ctx context.Context, sessionID, rawPath string, maxDim int) (string, []byte, int, int, string, error) {
+	wsRoot, authRoots, allowedFiles := k.SessionRootsAndFiles(sessionID)
+	mt, data, w, h, fb, err := k.VFS().GetImageThumbnail(sessionID, rawPath, wsRoot, authRoots, allowedFiles, maxDim)
+	if err != nil && shouldLazyRescanVFS(err) && k.EnsureReferencedFilesScanned(ctx, sessionID) {
+		wsRoot, authRoots, allowedFiles = k.SessionRootsAndFiles(sessionID)
+		return k.VFS().GetImageThumbnail(sessionID, rawPath, wsRoot, authRoots, allowedFiles, maxDim)
+	}
+	return mt, data, w, h, fb, err
+}
+
+func mergeUniqueRoots(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	add := func(r string) {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			return
+		}
+		key := strings.ToLower(r)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, r)
+	}
+	for _, r := range base {
+		add(r)
+	}
+	for _, r := range extra {
+		add(r)
+	}
+	return out
+}
+
+func (k *Kernel) resolveAttachmentRefs(blobIDs []string) []model.AttachmentRef {
+	if len(blobIDs) == 0 {
+		return nil
+	}
+	out := make([]model.AttachmentRef, 0, len(blobIDs))
+	for _, id := range blobIDs {
+		if bf, err := k.st.GetBlobFile(id); err == nil {
+			out = append(out, model.AttachmentRef{
+				BlobID:    bf.BlobID,
+				Filename:  bf.Filename,
+				MimeType:  bf.MimeType,
+				SizeBytes: bf.SizeBytes,
+				SHA256Hex: bf.SHA256Hex,
+				FilePath:  bf.FilePath,
+				IsImage:   strings.HasPrefix(bf.MimeType, "image/"),
+			})
+		}
+	}
+	return out
+}

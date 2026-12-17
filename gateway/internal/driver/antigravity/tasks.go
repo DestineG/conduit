@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -47,6 +46,7 @@ type cachedLiveTask struct {
 }
 
 type taskCacheEntry struct {
+	input     *model.PendingInput
 	fileSize  int64
 	mtimeNs   int64
 	lsStartMs int64
@@ -166,7 +166,7 @@ func ParseHumanDurationMs(desc string) int64 {
 //
 // Returns tasks still alive at nowMs (with DeadlineAtMs checked if nowMs > 0).
 func ScanLiveBackgroundTasks(transcriptPath, ownerTitle string, lsStartTimeMs, nowMs int64) []model.LiveTask {
-	entries := scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle, lsStartTimeMs)
+	entries := scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle, lsStartTimeMs, nil)
 	if len(entries) == 0 {
 		return nil
 	}
@@ -200,7 +200,7 @@ func ScanLiveBackgroundTasks(transcriptPath, ownerTitle string, lsStartTimeMs, n
 	return out
 }
 
-func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartTimeMs int64) []cachedLiveTask {
+func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartTimeMs int64, questions *questionScan) []cachedLiveTask {
 	f, err := os.Open(transcriptPath)
 	if err != nil {
 		return nil
@@ -215,6 +215,9 @@ func scanLiveBackgroundTasksDetailed(transcriptPath, ownerTitle string, lsStartT
 		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 {
 			line = bytes.TrimSpace(line)
+			if questions != nil {
+				questions.observe(line)
+			}
 			if len(line) > 0 && isTaskRelevantLine(line) {
 				processTaskLine(line, ownerTitle, lsStartTimeMs, live, &pendingCalls)
 			}
@@ -577,136 +580,4 @@ func extractPendingToolCalls(step map[string]any) []pendingToolMeta {
 		out = append(out, meta)
 	}
 	return out
-}
-
-func findToolCallsSlice(m map[string]any) []any {
-	for _, k := range []string{"tool_calls", "toolCalls"} {
-		if arr, ok := m[k].([]any); ok && len(arr) > 0 {
-			return arr
-		}
-	}
-	return nil
-}
-
-func extractToolArgsMap(call map[string]any) map[string]any {
-	for _, k := range []string{"arguments_json", "argumentsJson", "arguments", "args", "input"} {
-		v, exists := call[k]
-		if !exists || v == nil {
-			continue
-		}
-		switch tv := v.(type) {
-		case map[string]any:
-			return tv
-		case string:
-			var parsed map[string]any
-			if err := json.Unmarshal([]byte(tv), &parsed); err == nil && parsed != nil {
-				return parsed
-			}
-		}
-	}
-	return nil
-}
-
-func parseBoolLoose(v any) bool {
-	switch tv := v.(type) {
-	case bool:
-		return tv
-	case string:
-		s := strings.Trim(strings.TrimSpace(tv), `"`)
-		return strings.EqualFold(s, "true")
-	}
-	return false
-}
-
-func parseInt64Loose(v any) int64 {
-	switch tv := v.(type) {
-	case float64:
-		return int64(tv)
-	case int64:
-		return tv
-	case int:
-		return int64(tv)
-	case string:
-		s := strings.Trim(strings.TrimSpace(tv), `"`)
-		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
-			return n
-		}
-	}
-	return 0
-}
-
-func strAny(v any) string {
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
-}
-
-func taskStrField(m map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if s, ok := m[k].(string); ok && s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func parseStepTimestampMs(step map[string]any) int64 {
-	for _, k := range []string{"created_at", "createdAt", "timestamp", "ts"} {
-		v, ok := step[k]
-		if !ok || v == nil {
-			continue
-		}
-		switch tv := v.(type) {
-		case string:
-			if t, err := time.Parse(time.RFC3339Nano, tv); err == nil {
-				return t.UnixMilli()
-			}
-			if t, err := time.Parse(time.RFC3339, tv); err == nil {
-				return t.UnixMilli()
-			}
-		case float64:
-			if tv > 1e12 {
-				return int64(tv)
-			}
-			if tv > 1e9 {
-				return int64(tv * 1000)
-			}
-		}
-	}
-	if meta, ok := step["metadata"].(map[string]any); ok {
-		if ts := parseStepTimestampMs(meta); ts > 0 {
-			return ts
-		}
-	}
-	return 0
-}
-
-func extractStepAllText(step map[string]any) string {
-	var sb strings.Builder
-	collectStrings(step, &sb, 0)
-	return sb.String()
-}
-
-func collectStrings(v any, sb *strings.Builder, depth int) {
-	if depth > 8 || v == nil {
-		return
-	}
-	switch tv := v.(type) {
-	case string:
-		if tv != "" {
-			if sb.Len() > 0 {
-				sb.WriteByte('\n')
-			}
-			sb.WriteString(tv)
-		}
-	case []any:
-		for _, elem := range tv {
-			collectStrings(elem, sb, depth+1)
-		}
-	case map[string]any:
-		for _, val := range tv {
-			collectStrings(val, sb, depth+1)
-		}
-	}
 }

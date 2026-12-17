@@ -394,7 +394,10 @@ func (c *SidecarClient) GetConversation(ctx context.Context, convID string) (*Co
 	var wrapped struct {
 		Conversation *Conversation `json:"conversation"`
 	}
-	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.Conversation != nil && wrapped.Conversation.ID != "" {
+	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.Conversation != nil {
+		if wrapped.Conversation.ID == "" {
+			wrapped.Conversation.ID = convID
+		}
 		return wrapped.Conversation, nil
 	}
 	var direct Conversation

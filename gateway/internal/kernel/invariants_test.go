@@ -28,9 +28,11 @@ type invFakeDriver struct {
 	rt   *invFakeRuntime
 }
 
-func (d *invFakeDriver) ID() string                                                      { return d.id }
-func (d *invFakeDriver) Info() model.AgentInfo                                           { return model.AgentInfo{AgentID: d.id, Available: true} }
-func (d *invFakeDriver) Capabilities() model.Capabilities                                { return d.caps }
+func (d *invFakeDriver) ID() string { return d.id }
+func (d *invFakeDriver) Info() model.AgentInfo {
+	return model.AgentInfo{AgentID: d.id, Available: true}
+}
+func (d *invFakeDriver) Capabilities() model.Capabilities { return d.caps }
 func (d *invFakeDriver) ColdDiscover(context.Context, driver.AccountEnv) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
 }
@@ -43,12 +45,12 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 }
 
 type invFakeRuntime struct {
-	accID         string
-	sink          driver.FactSink
-	sendCalls     atomic.Int32
-	steerCalls    atomic.Int32
-	cancelCalls   atomic.Int32
-	respondCalls  atomic.Int32
+	accID            string
+	sink             driver.FactSink
+	sendCalls        atomic.Int32
+	steerCalls       atomic.Int32
+	cancelCalls      atomic.Int32
+	respondCalls     atomic.Int32
 	failCancel       atomic.Bool
 	failSteer        atomic.Bool
 	failSteerTimeout atomic.Bool
@@ -60,13 +62,18 @@ type invFakeRuntime struct {
 	scanCalls        atomic.Int32
 }
 
-func (r *invFakeRuntime) AccountID() string                                          { return r.accID }
-func (r *invFakeRuntime) Start(ctx context.Context, sink driver.FactSink) error      { r.sink = sink; return nil }
-func (r *invFakeRuntime) Stop() error                                                { return nil }
+func (r *invFakeRuntime) AccountID() string { return r.accID }
+func (r *invFakeRuntime) Start(ctx context.Context, sink driver.FactSink) error {
+	r.sink = sink
+	return nil
+}
+func (r *invFakeRuntime) Stop() error { return nil }
 func (r *invFakeRuntime) Health(context.Context) (model.AccountState, string, string, string) {
 	return model.AccountStateReady, "", "", ""
 }
-func (r *invFakeRuntime) Discover(context.Context) ([]model.FactSessionDiscovered, error) { return nil, nil }
+func (r *invFakeRuntime) Discover(context.Context) ([]model.FactSessionDiscovered, error) {
+	return nil, nil
+}
 func (r *invFakeRuntime) CreateSession(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
 	return driver.CreateSessionResult{SessionID: "inv:new", NativeID: "new"}, nil
 }
@@ -97,7 +104,9 @@ func (r *invFakeRuntime) CancelTurn(ctx context.Context, nativeID, nativeTurnID 
 	}
 	return nil
 }
-func (r *invFakeRuntime) DecideApproval(context.Context, string, model.ApprovalDecision) error { return nil }
+func (r *invFakeRuntime) DecideApproval(context.Context, string, model.ApprovalDecision) error {
+	return nil
+}
 func (r *invFakeRuntime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
 	if len(r.historyPages) > 0 {
 		idx := 0
@@ -119,7 +128,9 @@ func (r *invFakeRuntime) ScanReferencedFiles(ctx context.Context, nativeID strin
 func (r *invFakeRuntime) GetControlCatalog(context.Context, string, string) (*model.ControlCatalog, error) {
 	return &model.ControlCatalog{AgentID: "inv"}, nil
 }
-func (r *invFakeRuntime) SetSessionConfig(context.Context, string, model.SessionConfig) error { return nil }
+func (r *invFakeRuntime) SetSessionConfig(context.Context, string, model.SessionConfig) error {
+	return nil
+}
 func (r *invFakeRuntime) ExecuteSlashCommand(context.Context, string, string, string) (string, error) {
 	return "", nil
 }
@@ -127,7 +138,7 @@ func (r *invFakeRuntime) GetSubagentGraph(context.Context, string, int) (*model.
 	return nil, nil
 }
 func (r *invFakeRuntime) RefreshQuota(context.Context) ([]model.QuotaWindow, error) { return nil, nil }
-func (r *invFakeRuntime) DeleteSession(context.Context, string) error              { return nil }
+func (r *invFakeRuntime) DeleteSession(context.Context, string) error               { return nil }
 func (r *invFakeRuntime) ListAutomations(context.Context) ([]model.AutomationJob, error) {
 	return nil, nil
 }
@@ -173,7 +184,8 @@ func newInvariantKernel(t *testing.T, caps model.Capabilities) (*Kernel, *invFak
 
 // TestZeroFakeButton14x6MatrixInvariant verifies the bidirectional contract (#513 §3, #520):
 // For all 14 session states S0..S13 and all 6 action_mask bits:
-//   mask(S) has bit A  <=>  corresponding RPC in state S is admitted and performs the expected transition!
+//
+//	mask(S) has bit A  <=>  corresponding RPC in state S is admitted and performs the expected transition!
 func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 	fullCaps := model.Capabilities{
 		SendMessage:         true,
@@ -236,7 +248,7 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 		}},
 		{"S12_WaitingInputWhileActive", fullCaps, func(s *SessionState) {
 			s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t1", NativeTurnID: "nt1", StartedAtMs: 1000}
-			s.PendingInputs["inp1"] = "confirm?"
+			s.PendingInputs["inp1"] = model.PendingInput{RequestID: "inp1", Summary: "confirm?", ReplyMode: model.InputReplyModeText, Source: model.InputSourceLiveRPC}
 		}},
 		{"S13_AccountBlockedWritable", fullCaps, func(s *SessionState) {
 			s.AccountBlocked = true
@@ -383,6 +395,7 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 
 func TestV313CancelThenDispatchWaitingInputAccountSwitchAndResend(t *testing.T) {
 	caps := model.Capabilities{
+		InteractiveInput:    model.InputCapabilityNativeRPC,
 		SendMessage:         true,
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
@@ -451,9 +464,9 @@ func TestV313CancelThenDispatchWaitingInputAccountSwitchAndResend(t *testing.T) 
 
 	// 2. N1 WAITING_INPUT: AUTO submit routes to RespondInput and unlocks session!
 	k.IngestFact(model.FactInputRequested{
-		FactMeta:  model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()},
-		RequestID: "inp_1",
-		Prompt:    "Continue?",
+		FactMeta: model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()},
+		Input:    model.PendingInput{RequestID: "inp_1", ReplyMode: model.InputReplyModeText},
+		Prompt:   "Continue?",
 	})
 	ansRes, err := k.SubmitInput(ctx, SubmitInputParams{SessionID: "inv:s1", Text: "Yes", Mode: model.SubmitInputModeAuto})
 	if err != nil || ansRes.Disposition != model.SubmitDispositionInputAnswered || rt.respondCalls.Load() != 1 {
@@ -500,6 +513,7 @@ func TestV313CancelThenDispatchWaitingInputAccountSwitchAndResend(t *testing.T) 
 
 func TestV313AuditP1Regressions(t *testing.T) {
 	caps := model.Capabilities{
+		InteractiveInput:    model.InputCapabilityNativeRPC,
 		SendMessage:         true,
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
@@ -576,7 +590,7 @@ func TestV313AuditP1Regressions(t *testing.T) {
 	act.state.Items = nil
 	act.state.ItemIndex = make(map[string]int)
 	act.state.Draft = model.SessionDraft{SessionID: "inv:p1", Text: "My answer", Rev: 1}
-	act.state.PendingInputs["inp_fail"] = "Question?"
+	act.state.PendingInputs["inp_fail"] = model.PendingInput{RequestID: "inp_fail", Summary: "Question?", ReplyMode: model.InputReplyModeText, Source: model.InputSourceLiveRPC}
 	updatePhase(act.state, clk.NowMs(), &r0)
 	act.mu.Unlock()
 
@@ -642,6 +656,7 @@ func TestDriverCapabilitiesTruthfulness(t *testing.T) {
 
 func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 	caps := model.Capabilities{
+		InteractiveInput:    model.InputCapabilityNativeRPC,
 		SendMessage:         true,
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
@@ -824,6 +839,7 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 
 func TestV315SessionRowAuthoritativeOnAllRPCsAndNoWriteAmplification(t *testing.T) {
 	caps := model.Capabilities{
+		InteractiveInput:    model.InputCapabilityNativeRPC,
 		SendMessage:         true,
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,

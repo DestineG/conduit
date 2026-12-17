@@ -1,0 +1,489 @@
+package kernel
+
+import (
+	"fmt"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
+func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool {
+	if fg.Kind == FGNone {
+		return true
+	}
+	if turnID != "" && turnID == fg.TurnID {
+		return true
+	}
+	if nativeTurnID != "" && fg.NativeTurnID != "" && nativeTurnID == fg.NativeTurnID {
+		return true
+	}
+	if fg.NativeTurnID == "" && fg.Kind == FGDispatching {
+		return true
+	}
+	return false
+}
+
+func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg string, usage *model.UsageMetrics, nowMs int64, res *ReduceResult) {
+	fg := s.Foreground
+	if fg.Kind == FGCancelling && fg.Saved != nil {
+		if turnID == "" {
+			turnID = fg.Saved.TurnID
+		}
+		if fg.QueueItemID == "" {
+			fg.QueueItemID = fg.Saved.QueueItemID
+		}
+		if !fg.Dispatched {
+			fg.Dispatched = fg.Saved.Dispatched
+		}
+	}
+	if turnID == "" {
+		turnID = fg.TurnID
+	}
+
+	// Only remove QueueItemID when dispatched/completed/cancelled; on dispatch failure restore to QUEUED.
+	if fg.QueueItemID != "" {
+		if outcome == "completed" || outcome == "cancelled" || fg.Dispatched {
+			if removeQueueItemByID(&s.Queue, fg.QueueItemID) {
+				res.QueueDirty = true
+			}
+		} else {
+			if restoreQueueItemQueued(&s.Queue, fg.QueueItemID, nowMs) {
+				res.QueueDirty = true
+			}
+		}
+	}
+
+	s.Foreground = ForegroundSlot{Kind: FGNone}
+	s.SettleUntilMs = nowMs + SettleWindowFor(s.Record.Capabilities)
+	s.Record.UpdatedAtMs = nowMs
+	clearInputs(s, model.InputSourceLiveRPC)
+
+	if usage != nil {
+		s.Usage.InputTokens += usage.InputTokens
+		s.Usage.OutputTokens += usage.OutputTokens
+		s.Usage.CachedInputTokens += usage.CachedInputTokens
+		s.Usage.ReasoningTokens += usage.ReasoningTokens
+	}
+
+	switch outcome {
+	case "quota_exhausted":
+		resolveActiveRetryNotices(s, false, nowMs, res)
+		s.AccountBlocked = true
+		s.AccountBlockReason = firstNonEmpty(errMsg, "当前账号额度已耗尽")
+		s.AttentionFlags |= model.AttentionQuota
+		s.AttentionSummary = s.AccountBlockReason
+		if len(s.Queue.Items) > 0 {
+			s.Queue.Paused = true
+			s.QueuePausedBySystem = true
+			s.Queue.PausedReason = "账号额度受限，队列已暂停"
+			s.Queue.Version++
+			res.QueueDirty = true
+		}
+		res.Notification = &model.HostNotification{
+			Kind:                    model.NotificationKindQuotaExhausted,
+			SessionID:               s.Record.SessionID,
+			Title:                   effectiveTitle(s),
+			Body:                    s.AttentionSummary,
+			CollapseKey:             "quota:" + s.Record.SessionID,
+			HighPriority:            true,
+			SwitchAccountSuggestion: s.AccountSwitchSugg,
+			CreatedAtMs:             nowMs,
+		}
+	case "auth_required":
+		resolveActiveRetryNotices(s, false, nowMs, res)
+		s.AccountBlocked = true
+		s.AccountBlockReason = firstNonEmpty(errMsg, "账号需要重新认证")
+		s.AttentionFlags |= model.AttentionAuthRequired
+		s.AttentionSummary = s.AccountBlockReason
+		if len(s.Queue.Items) > 0 {
+			s.Queue.Paused = true
+			s.QueuePausedBySystem = true
+			s.Queue.PausedReason = "账号认证失效，队列已暂停"
+			s.Queue.Version++
+			res.QueueDirty = true
+		}
+		res.Notification = &model.HostNotification{
+			Kind:         model.NotificationKindAccountAuthRequired,
+			SessionID:    s.Record.SessionID,
+			Title:        effectiveTitle(s),
+			Body:         s.AttentionSummary,
+			CollapseKey:  "auth:" + s.Record.SessionID,
+			HighPriority: true,
+			CreatedAtMs:  nowMs,
+		}
+	case "failed":
+		resolveActiveRetryNotices(s, false, nowMs, res)
+		s.AttentionFlags |= model.AttentionError
+		s.AttentionSummary = firstNonEmpty(errMsg, "本轮执行出错")
+		if len(s.Queue.Items) > 0 {
+			s.Queue.Paused = true
+			s.QueuePausedBySystem = true
+			s.Queue.PausedReason = "上一轮出错，队列已自动暂停"
+			s.Queue.Version++
+			res.QueueDirty = true
+		}
+		res.Notification = &model.HostNotification{
+			Kind:         model.NotificationKindTurnError,
+			SessionID:    s.Record.SessionID,
+			Title:        effectiveTitle(s),
+			Body:         s.AttentionSummary,
+			CollapseKey:  "err:" + s.Record.SessionID,
+			HighPriority: true,
+			CreatedAtMs:  nowMs,
+		}
+	case "completed":
+		resolveActiveRetryNotices(s, true, nowMs, res)
+		s.PortPendingCheck = false
+		if s.Record.Kind == model.SessionKindUser || s.Record.Kind == model.SessionKindUnspecified {
+			res.Notification = &model.HostNotification{
+				Kind:        model.NotificationKindTurnDone,
+				SessionID:   s.Record.SessionID,
+				Title:       effectiveTitle(s),
+				Body:        "本轮任务已完成",
+				CollapseKey: "done:" + s.Record.SessionID,
+				CreatedAtMs: nowMs,
+			}
+		}
+	case "cancelled":
+		// #459: Cancelling -> None records cancelled and NEVER emits a TurnDone notification!
+		s.PortPendingCheck = false
+	}
+
+	res.Events = append(res.Events, model.SessionEvent{
+		SchemaVersion: 3,
+		SessionID:     s.Record.SessionID,
+		TsMs:          nowMs,
+		TurnID:        turnID,
+		Kind:          model.EventTurnCompleted,
+		TurnCompleted: &model.TurnCompletedPayload{
+			TurnID:       turnID,
+			Outcome:      outcome,
+			ErrorClass:   errClass,
+			ErrorMessage: errMsg,
+			Usage:        usage,
+		},
+	})
+	if outcome == "quota_exhausted" || outcome == "auth_required" || outcome == "failed" {
+		if clearFlushOnIdle(&s.Queue, nowMs) {
+			res.QueueDirty = true
+		}
+	}
+	if res.QueueDirty {
+		qCopy := s.Queue
+		qCopy.Items = append([]model.QueueItem(nil), s.Queue.Items...)
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			Kind:          model.EventDetailPatch,
+			DetailPatch:   &model.SessionDetailPatch{Queue: &qCopy},
+		})
+	}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	if s.PendingAccountSwitch != nil {
+		res.TriggerSwitchCheck = true
+	}
+	if _, hasFlush := FindPendingFlushItem(s); hasFlush && len(s.PendingInputs) == 0 {
+		res.TriggerFlushOnIdle = true
+	}
+}
+
+// BeginCancel transitions an interruptible foreground slot into FGCancelling with a 10s deadline (#459).
+func BeginCancel(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Foreground.Kind == FGNone || s.Foreground.Kind == FGCancelling || s.Foreground.Kind == FGUnknown {
+		return res
+	}
+	saved := s.Foreground.clone()
+	s.Foreground = ForegroundSlot{
+		Kind:         FGCancelling,
+		Provenance:   saved.Provenance,
+		TurnID:       saved.TurnID,
+		NativeTurnID: saved.NativeTurnID,
+		QueueItemID:  saved.QueueItemID,
+		Dispatched:   saved.Dispatched,
+		StartedAtMs:  nowMs,
+		DeadlineMs:   nowMs + CancellingTimeoutMs,
+		Reason:       "已发送停止信号",
+		Saved:        saved,
+	}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
+// applyActivityObserved implements every level-triggered foreground transition in #459 §3.
+func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs int64, res *ReduceResult) {
+	if f.State == model.ActivityHealthy {
+		// #466 P0(c): Account-level LS recovery clears DriverUnhealthy without altering Foreground;
+		// FGUnknown sessions still wait for their own per-session Busy/Idle observation.
+		if s.DriverUnhealthy {
+			s.DriverUnhealthy = false
+			res.DirectoryDirty = true
+		}
+		return
+	}
+	if f.State == model.ActivityUnknown {
+		s.DriverUnhealthy = true
+		// #459 §2 & §3: Only busy sessions (foreground != None || children_busy > 0) enter FGUnknown;
+		// IDLE sessions remain IDLE (with DriverUnhealthy=true freezing dequeue).
+		if s.Foreground.Kind == FGUnknown {
+			return
+		}
+		if s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 {
+			return
+		}
+		saved := s.Foreground.clone()
+		s.Foreground = ForegroundSlot{
+			Kind:        FGUnknown,
+			StartedAtMs: nowMs,
+			Reason:      firstNonEmpty(f.Reason, "桌面端未连接"),
+			Saved:       saved,
+		}
+		res.DirectoryDirty = true
+		res.DirectoryImmediate = true
+		return
+	}
+
+	// Driver is healthy again (received Busy or Idle).
+	if s.DriverUnhealthy {
+		s.DriverUnhealthy = false
+		res.DirectoryDirty = true
+	}
+	// If recovering from FGUnknown, restore saved foreground state before applying Busy/Idle (#459 §3).
+	if s.Foreground.Kind == FGUnknown {
+		if s.Foreground.Saved != nil {
+			s.Foreground = *s.Foreground.Saved
+		} else {
+			s.Foreground = ForegroundSlot{Kind: FGNone}
+		}
+		s.Foreground.IdleConfirmCount = 0
+		res.DirectoryDirty = true
+		res.DirectoryImmediate = true
+	}
+
+	switch f.State {
+	case model.ActivityBusy:
+		if s.AttentionFlags&model.AttentionError != 0 {
+			s.AttentionFlags &^= model.AttentionError
+			s.AttentionSummary = ""
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+		}
+		switch s.Foreground.Kind {
+		case FGNone:
+			s.Foreground = ForegroundSlot{
+				Kind:           FGActive,
+				Provenance:     ProvenanceObserved,
+				StartedAtMs:    nowMs,
+				LastEvidenceMs: nowMs,
+				Reason:         firstNonEmpty(f.Reason, "桌面端运行中"),
+			}
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+		case FGDispatching:
+			s.Foreground.Kind = FGActive
+			s.Foreground.Provenance = ProvenanceOurs
+			s.Foreground.Dispatched = true
+			s.Foreground.HasEvidenceAfterDispatch = true
+			s.Foreground.IdleConfirmCount = 0
+			s.Foreground.LastEvidenceMs = nowMs
+			s.Foreground.Reason = firstNonEmpty(f.Reason, "正在回复")
+			if s.Foreground.QueueItemID != "" {
+				if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
+					s.Foreground.QueueItemID = ""
+					res.QueueDirty = true
+				}
+			}
+			res.DirectoryDirty = true
+			res.DirectoryImmediate = true
+		case FGActive:
+			s.Foreground.IdleConfirmCount = 0
+			s.Foreground.LastEvidenceMs = nowMs
+			if s.Foreground.Provenance == ProvenanceOurs {
+				s.Foreground.HasEvidenceAfterDispatch = true
+			}
+		case FGCancelling:
+			// Still busy while cancelling; wait for Idle or 10s timeout.
+		}
+
+	case model.ActivityIdle:
+		switch s.Foreground.Kind {
+		case FGNone:
+			resolveActiveRetryNotices(s, true, nowMs, res)
+			if !s.Record.Capabilities.TurnLifecycleEvents {
+				clearInputs(s, model.InputSourceLiveRPC)
+			}
+			// #526 P1-GW-6: For snapshot drivers restored after restart with a persisted FlushOnIdle item,
+			// trigger flush ONLY once LS confirms ActivityIdle while FGNone!
+			if _, hasPending := FindPendingFlushItem(s); hasPending && len(s.PendingInputs) == 0 {
+				res.TriggerFlushOnIdle = true
+			}
+		case FGDispatching:
+			// #459 §3: Dispatching + Idle MUST NOT complete unless T2 evidence was already observed!
+			if !s.Foreground.HasEvidenceAfterDispatch {
+				return
+			}
+			if f.SourceQuality == model.ActivityQualitySnapshot {
+				s.Foreground.IdleConfirmCount++
+				if s.Foreground.IdleConfirmCount < SnapshotCloseConfirm {
+					return
+				}
+			}
+			completeForeground(s, s.Foreground.TurnID, "completed", "", "", nil, nowMs, res)
+		case FGActive:
+			if f.SourceQuality == model.ActivityQualitySnapshot {
+				s.Foreground.IdleConfirmCount++
+				if s.Foreground.IdleConfirmCount < SnapshotCloseConfirm {
+					return
+				}
+			}
+			completeForeground(s, s.Foreground.TurnID, "completed", "", "", nil, nowMs, res)
+		case FGCancelling:
+			// #459 §3: Cancelling + Idle -> None, outcome=cancelled, NO TurnDone notification!
+			completeForeground(s, s.Foreground.TurnID, "cancelled", "", "", nil, nowMs, res)
+		}
+	}
+}
+
+// CheckStartingTimeout enforces the DISPATCHING deadline (#459 §3):
+// If Foreground stays FGDispatching past DeadlineMs without Busy or T2 evidence,
+// marks its queue item NEEDS_CONFIRM, clears Foreground to FGNone, sets AttentionError, and pauses queue.
+func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Foreground.Kind != FGDispatching ||
+		s.Foreground.HasEvidenceAfterDispatch ||
+		s.Foreground.DeadlineMs <= 0 ||
+		nowMs < s.Foreground.DeadlineMs {
+		return res
+	}
+	turnID := s.Foreground.TurnID
+	if s.Foreground.QueueItemID != "" {
+		for i := range s.Queue.Items {
+			if s.Queue.Items[i].ItemID == s.Foreground.QueueItemID {
+				s.Queue.Items[i].State = model.QueueItemStateNeedsConfirm
+				s.Queue.Items[i].UpdatedAtMs = nowMs
+				s.Queue.Version++
+				res.QueueDirty = true
+				break
+			}
+		}
+	}
+	s.Foreground = ForegroundSlot{Kind: FGNone}
+	s.AttentionFlags |= model.AttentionError
+	s.AttentionSummary = "启动超时，请确认状态后重试"
+	if len(s.Queue.Items) > 0 {
+		s.Queue.Paused = true
+		s.QueuePausedBySystem = true
+		s.Queue.PausedReason = "启动超时，队列已暂停"
+		s.Queue.Version++
+		res.QueueDirty = true
+	}
+	res.Events = append(res.Events, model.SessionEvent{
+		SchemaVersion: 3,
+		SessionID:     s.Record.SessionID,
+		TsMs:          nowMs,
+		TurnID:        turnID,
+		Kind:          model.EventTurnCompleted,
+		TurnCompleted: &model.TurnCompletedPayload{
+			TurnID:       turnID,
+			Outcome:      "failed",
+			ErrorClass:   "timeout",
+			ErrorMessage: s.AttentionSummary,
+		},
+	})
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
+// CheckCancellingTimeout enforces the 10s Cancelling deadline (#459 §3):
+// If Idle hasn't arrived within 10s, restores Active and appends a visible notice ("停止超时，会话仍在运行").
+func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Foreground.Kind != FGCancelling || s.Foreground.DeadlineMs <= 0 || nowMs < s.Foreground.DeadlineMs {
+		return res
+	}
+	if s.Foreground.Saved != nil {
+		s.Foreground = *s.Foreground.Saved
+		if s.Foreground.Kind == FGDispatching {
+			s.Foreground.Kind = FGActive
+		}
+	} else {
+		s.Foreground = ForegroundSlot{
+			Kind:           FGActive,
+			Provenance:     ProvenanceObserved,
+			StartedAtMs:    nowMs,
+			LastEvidenceMs: nowMs,
+			Reason:         "运行中",
+		}
+	}
+	s.Foreground.IdleConfirmCount = 0
+	s.Foreground.LastEvidenceMs = nowMs
+	// #520 Cancel-Then-Dispatch boundary rule 6: on 10s cancel timeout, clear FlushOnIdle so the item
+	// stays safely queued at #1 without unexpectedly firing later.
+	if clearFlushOnIdle(&s.Queue, nowMs) {
+		res.QueueDirty = true
+		qCopy := s.Queue
+		qCopy.Items = append([]model.QueueItem(nil), s.Queue.Items...)
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			Kind:          model.EventDetailPatch,
+			DetailPatch:   &model.SessionDetailPatch{Queue: &qCopy},
+		})
+	}
+	notice := model.Item{
+		ItemID:      fmt.Sprintf("cancel_timeout:%d", nowMs),
+		Kind:        model.ItemKindSystemNotice,
+		Status:      model.ItemStatusFailed,
+		Text:        "停止超时，会话仍在运行",
+		StartedAtMs: nowMs,
+		UpdatedAtMs: nowMs,
+	}
+	s.ItemIndex[notice.ItemID] = len(s.Items)
+	s.Items = append(s.Items, notice)
+	res.Events = append(res.Events, model.SessionEvent{
+		SchemaVersion: 3,
+		SessionID:     s.Record.SessionID,
+		TsMs:          nowMs,
+		ItemID:        notice.ItemID,
+		Kind:          model.EventItemUpsert,
+		ItemUpsert:    &notice,
+	})
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}
+
+// CheckExternalTurnNoEvidenceTimeout is the 10-minute safety guard for snapshot drivers (#466 P1-1):
+// if Foreground is FGActive and healthy but receives no Busy/agent output for 10m, transition to
+// FGUnknown("状态丢失") WITHOUT fabricating a completion, WITHOUT notifying, and WITHOUT dequeuing!
+func CheckExternalTurnNoEvidenceTimeout(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
+	if s.Record.Capabilities.TurnLifecycleEvents || s.DriverUnhealthy || s.Foreground.Kind != FGActive {
+		return res
+	}
+	lastEv := s.Foreground.LastEvidenceMs
+	if s.Foreground.StartedAtMs > lastEv {
+		lastEv = s.Foreground.StartedAtMs
+	}
+	if lastEv <= 0 || nowMs-lastEv < ExternalTurnNoEvidenceTimeoutMs {
+		return res
+	}
+	saved := s.Foreground.clone()
+	s.Foreground = ForegroundSlot{
+		Kind:        FGUnknown,
+		StartedAtMs: nowMs,
+		Reason:      "状态丢失",
+		Saved:       saved,
+	}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	updatePhase(s, nowMs, &res)
+	return res
+}

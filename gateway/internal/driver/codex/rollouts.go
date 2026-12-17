@@ -1,0 +1,461 @@
+package codex
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
+func (r *Runtime) rolloutPollLoop(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+			r.rolloutPollOnce()
+		}
+	}
+}
+
+func (r *Runtime) rolloutPollOnce() {
+	r.mu.Lock()
+	sink := r.sink
+	hot := make(map[string]bool, len(r.hotSessions))
+	for id := range r.hotSessions {
+		hot[id] = true
+	}
+	r.mu.Unlock()
+	if sink == nil || r.homeDir == "" {
+		return
+	}
+	cutoffMs := time.Now().Add(-15 * time.Minute).UnixMilli()
+	metas := ScanRolloutFiles(r.homeDir, 30)
+	for _, m := range metas {
+		if m.ThreadID == "" || m.Path == "" {
+			continue
+		}
+		if !hot[m.ThreadID] && m.UpdatedAtMs < cutoffMs {
+			continue
+		}
+		info, err := os.Stat(m.Path)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		r.mu.Lock()
+		inRPC := r.activeRPCTurns[m.ThreadID]
+		off, init := r.rolloutOffsets[m.ThreadID]
+		if !init {
+			r.rolloutOffsets[m.ThreadID] = info.Size()
+			r.mu.Unlock()
+			// #466 P1-2: On first encounter of a rollout file (e.g. gateway started mid-desktop-turn),
+			// scan the last 256 KiB to derive current level state (Busy if task_started && mtime <= 10m).
+			if !inRPC && ScanRolloutTailActivity(m.Path, time.Now()) == model.ActivityBusy {
+				sink(model.FactActivityObserved{
+					FactMeta:      model.FactMeta{SID: r.resolveSessionID(m.ThreadID), TsMs: time.Now().UnixMilli()},
+					AgentID:       AgentID,
+					AccountID:     r.env.AccountID,
+					SourceQuality: model.ActivityQualityLifecycle,
+					State:         model.ActivityBusy,
+					Reason:        "桌面端运行中",
+				})
+			}
+			continue
+		}
+		if inRPC {
+			// #459 M5: Ignore rollout task events & items while our own RPC turn is active on this thread!
+			r.rolloutOffsets[m.ThreadID] = info.Size()
+			r.mu.Unlock()
+			continue
+		}
+		r.mu.Unlock()
+
+		if info.Size() <= off {
+			// #466 P1-2: If hot thread has not written to rollout for >10m, emit Idle so crashed desktop turns clear!
+			if hot[m.ThreadID] && time.Since(info.ModTime()) > 10*time.Minute {
+				sink(model.FactActivityObserved{
+					FactMeta:      model.FactMeta{SID: r.resolveSessionID(m.ThreadID), TsMs: time.Now().UnixMilli()},
+					AgentID:       AgentID,
+					AccountID:     r.env.AccountID,
+					SourceQuality: model.ActivityQualityLifecycle,
+					State:         model.ActivityIdle,
+				})
+			}
+			continue
+		}
+		sid := r.resolveSessionID(m.ThreadID)
+		act, items, newOff := TailRolloutFromOffset(m.Path, sid, m.ThreadID, off)
+		if newOff != off {
+			r.mu.Lock()
+			r.rolloutOffsets[m.ThreadID] = newOff
+			r.mu.Unlock()
+		}
+		now := time.Now().UnixMilli()
+		for _, it := range items {
+			sink(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+		}
+		if act != nil {
+			act.AccountID = r.env.AccountID
+			sink(*act)
+		}
+	}
+}
+
+func readDefaultModelFromConfigTOML(codexHome string) string {
+	if strings.TrimSpace(codexHome) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
+	if err != nil {
+		return ""
+	}
+	inSection := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if strings.HasPrefix(l, "[") {
+			inSection = true
+			continue
+		}
+		if inSection {
+			continue
+		}
+		if strings.HasPrefix(l, "model") {
+			parts := strings.SplitN(l, "=", 2)
+			if len(parts) == 2 && strings.TrimSpace(parts[0]) == "model" {
+				v := strings.TrimSpace(parts[1])
+				v = strings.Trim(v, `"'`)
+				if v != "" {
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ReadLatestRolloutQuota scans recent rollout JSONLs for the newest token_count.rate_limits block
+// as a fallback when official account/rateLimits/read is unavailable.
+func ReadLatestRolloutQuota(codexHome string) []model.QuotaWindow {
+	metas := ScanRolloutFiles(codexHome, 5)
+	for _, m := range metas {
+		raw, err := os.ReadFile(m.Path)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(string(raw), "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if !strings.Contains(line, `"rate_limits"`) {
+				continue
+			}
+			var ev struct {
+				Payload struct {
+					RateLimits *rateLimitPayload `json:"rate_limits"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal([]byte(line), &ev) == nil && ev.Payload.RateLimits != nil {
+				wins := convertRateLimitPayload(ev.Payload.RateLimits, m.UpdatedAtMs)
+				if len(wins) > 0 {
+					return wins
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type rateLimitWindowRaw struct {
+	UsedPercent      float64 `json:"usedPercent"`
+	UsedPercentSnake float64 `json:"used_percent"`
+	WindowMinutes    int64   `json:"windowDurationMins"`
+	WindowMinutesSnk int64   `json:"window_minutes"`
+	ResetsAt         int64   `json:"resetsAt"`
+	ResetsAtSnake    int64   `json:"resets_at"`
+}
+
+func (w *rateLimitWindowRaw) used() float64 {
+	if w.UsedPercent > 0 {
+		return w.UsedPercent
+	}
+	return w.UsedPercentSnake
+}
+
+func (w *rateLimitWindowRaw) mins() int64 {
+	if w.WindowMinutes > 0 {
+		return w.WindowMinutes
+	}
+	return w.WindowMinutesSnk
+}
+
+func (w *rateLimitWindowRaw) resetsMs() int64 {
+	r := w.ResetsAt
+	if r == 0 {
+		r = w.ResetsAtSnake
+	}
+	if r > 0 && r < 1e12 {
+		return r * 1000
+	}
+	return r
+}
+
+type rateLimitPayload struct {
+	Primary   *rateLimitWindowRaw `json:"primary"`
+	Secondary *rateLimitWindowRaw `json:"secondary"`
+}
+
+func convertRateLimitPayload(p *rateLimitPayload, asOfMs int64) []model.QuotaWindow {
+	if p == nil {
+		return nil
+	}
+	if asOfMs == 0 {
+		asOfMs = time.Now().UnixMilli()
+	}
+	var out []model.QuotaWindow
+	addWin := func(defaultID, defaultLabel string, w *rateLimitWindowRaw) {
+		if w == nil {
+			return
+		}
+		used := w.used()
+		if used < 0 {
+			used = 0
+		}
+		if used > 100 {
+			used = 100
+		}
+		rem := 100 - used
+		id := defaultID
+		label := defaultLabel
+		if mins := w.mins(); mins > 0 {
+			if mins <= 360 {
+				id = "5h"
+				label = "5 小时限额"
+			} else {
+				id = "7d"
+				label = "7 天限额"
+			}
+		}
+		out = append(out, model.QuotaWindow{
+			WindowID:         id,
+			Label:            label,
+			Source:           model.QuotaSourceOfficialQuota,
+			HasOfficialQuota: true,
+			UsedPercent:      used,
+			RemainingPercent: rem,
+			ResetAtMs:        w.resetsMs(),
+			AsOfMs:           asOfMs,
+		})
+	}
+	addWin("5h", "5 小时限额", p.Primary)
+	addWin("7d", "7 天限额", p.Secondary)
+	return out
+}
+
+// TailRolloutFromOffset reads ONLY complete '\n'-terminated lines appended after offset
+// from a Codex rollout-*.jsonl file (#459 M5). Incomplete trailing lines preserve offset
+// for the next poll. Parses verified real event_msg (task_started/task_complete/turn_aborted)
+// and response_item (message) entries.
+func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *model.FactActivityObserved, items []model.Item, newOffset int64) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, offset
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() <= offset {
+		return nil, nil, offset
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return nil, nil, offset
+	}
+	reader := bufio.NewReaderSize(f, 64*1024)
+	curOff := offset
+	nowMs := time.Now().UnixMilli()
+
+	for {
+		rawLine, rErr := reader.ReadBytes('\n')
+		// Only consume complete '\n'-terminated lines; leave partial tail for next poll!
+		if len(rawLine) == 0 || rawLine[len(rawLine)-1] != '\n' {
+			break
+		}
+		curOff += int64(len(rawLine))
+		trimmed := strings.TrimSpace(string(rawLine))
+		if trimmed == "" || trimmed[0] != '{' {
+			if rErr != nil {
+				break
+			}
+			continue
+		}
+
+		var ev struct {
+			Timestamp string          `json:"timestamp"`
+			Ordinal   int64           `json:"ordinal"`
+			Type      string          `json:"type"`
+			Payload   json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal([]byte(trimmed), &ev) != nil {
+			if rErr != nil {
+				break
+			}
+			continue
+		}
+		tsMs := nowMs
+		if t, err := time.Parse(time.RFC3339Nano, ev.Timestamp); err == nil {
+			tsMs = t.UnixMilli()
+		}
+
+		switch ev.Type {
+		case "event_msg":
+			var p struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil {
+				switch p.Type {
+				case "task_started":
+					activity = &model.FactActivityObserved{
+						FactMeta:      model.FactMeta{SID: sid, TsMs: tsMs},
+						AgentID:       AgentID,
+						SourceQuality: model.ActivityQualityLifecycle,
+						State:         model.ActivityBusy,
+						Reason:        "桌面端运行中",
+					}
+				case "task_complete", "turn_aborted":
+					activity = &model.FactActivityObserved{
+						FactMeta:      model.FactMeta{SID: sid, TsMs: tsMs},
+						AgentID:       AgentID,
+						SourceQuality: model.ActivityQualityLifecycle,
+						State:         model.ActivityIdle,
+					}
+				}
+			}
+		case "response_item":
+			var p struct {
+				Type    string `json:"type"`
+				ID      string `json:"id"`
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			}
+			if json.Unmarshal(ev.Payload, &p) == nil && p.Type == "message" && (p.Role == "user" || p.Role == "assistant") {
+				var parts []string
+				for _, c := range p.Content {
+					if c.Type != "input_text" && c.Type != "output_text" && c.Type != "text" {
+						continue
+					}
+					txt := strings.TrimSpace(c.Text)
+					if txt == "" || isCodexSystemInjectedBlock(txt) {
+						continue
+					}
+					parts = append(parts, txt)
+				}
+				fullText := strings.TrimSpace(strings.Join(parts, "\n"))
+				if fullText != "" {
+					itemID := strings.TrimSpace(p.ID)
+					if itemID == "" {
+						if ev.Ordinal > 0 {
+							itemID = fmt.Sprintf("rollout:%s:%d", threadID, ev.Ordinal)
+						} else {
+							itemID = fmt.Sprintf("rollout:%s:%d", threadID, curOff)
+						}
+					}
+					kind := model.ItemKindMarkdown
+					if p.Role == "user" {
+						kind = model.ItemKindUserMessage
+					}
+					items = append(items, model.Item{
+						ItemID:      itemID,
+						Kind:        kind,
+						Status:      model.ItemStatusCompleted,
+						Text:        fullText,
+						StartedAtMs: tsMs,
+						UpdatedAtMs: tsMs,
+					})
+				}
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	return activity, items, curOff
+}
+
+func isCodexSystemInjectedBlock(s string) bool {
+	return strings.HasPrefix(s, "<environment_context>") ||
+		strings.HasPrefix(s, "<permissions instructions>") ||
+		strings.HasPrefix(s, "<tools>") ||
+		strings.HasPrefix(s, "<INSTRUCTIONS>") ||
+		strings.HasPrefix(s, "# AGENTS.md")
+}
+
+// ScanRolloutTailActivity scans up to the last 256 KiB of a Codex rollout file to derive the
+// current level-triggered activity state (#466 P1-2). If the last task event is task_started
+// and the file was modified within 10 minutes, returns ActivityBusy; otherwise ActivityIdle.
+func ScanRolloutTailActivity(path string, now time.Time) model.ActivityState {
+	f, err := os.Open(path)
+	if err != nil {
+		return model.ActivityIdle
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return model.ActivityIdle
+	}
+	if now.Sub(info.ModTime()) > 10*time.Minute {
+		return model.ActivityIdle
+	}
+	const maxTail int64 = 256 * 1024
+	start := int64(0)
+	if info.Size() > maxTail {
+		start = info.Size() - maxTail
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return model.ActivityIdle
+		}
+	}
+	reader := bufio.NewReaderSize(f, 64*1024)
+	if start > 0 {
+		_, _ = reader.ReadBytes('\n') // discard partial first line
+	}
+	state := model.ActivityIdle
+	for {
+		rawLine, rErr := reader.ReadBytes('\n')
+		if len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\n' {
+			trimmed := strings.TrimSpace(string(rawLine))
+			if strings.Contains(trimmed, `"event_msg"`) {
+				var ev struct {
+					Type    string `json:"type"`
+					Payload struct {
+						Type string `json:"type"`
+					} `json:"payload"`
+				}
+				if json.Unmarshal([]byte(trimmed), &ev) == nil && ev.Type == "event_msg" {
+					switch ev.Payload.Type {
+					case "task_started":
+						state = model.ActivityBusy
+					case "task_complete", "turn_aborted":
+						state = model.ActivityIdle
+					}
+				}
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+	return state
+}

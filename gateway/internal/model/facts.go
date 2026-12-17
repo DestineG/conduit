@@ -18,31 +18,31 @@ func (m FactMeta) TimestampMs() int64 { return m.TsMs }
 
 type FactSessionDiscovered struct {
 	FactMeta
-	AgentID         string
-	AccountID       string
-	NativeID        string
+	AgentID              string
+	AccountID            string
+	NativeID             string
 	Title                string
 	WorkspaceRoot        string
 	VirtualWorkspaceID   string
 	VirtualWorkspaceName string
 	AuthorizedRoots      []string
-	Origin          SessionOrigin
-	Kind            SessionKind
-	ParentNativeID  string
-	ForkedFromID    string
-	ParentTitle     string
-	Model           *ModelSelection
-	Capabilities    *Capabilities
-	ReadonlyHint    string
-	CreatedAtMs     int64
-	UpdatedAtMs     int64
-	HasOlderHistory bool
-	OldestCursor    string
-	AccountScoped   *bool
-	Pinned             bool
-	Starred            bool
-	Archived           bool
-	TitleAuthoritative bool
+	Origin               SessionOrigin
+	Kind                 SessionKind
+	ParentNativeID       string
+	ForkedFromID         string
+	ParentTitle          string
+	Model                *ModelSelection
+	Capabilities         *Capabilities
+	ReadonlyHint         string
+	CreatedAtMs          int64
+	UpdatedAtMs          int64
+	HasOlderHistory      bool
+	OldestCursor         string
+	AccountScoped        *bool
+	Pinned               bool
+	Starred              bool
+	Archived             bool
+	TitleAuthoritative   bool
 }
 
 func (FactSessionDiscovered) factMarker() {}
@@ -199,6 +199,7 @@ func (FactApprovalResolved) factMarker() {}
 // FactInputRequested / FactInputResolved drive SESSION_PHASE_WAITING_INPUT
 // (e.g. Codex requestUserInput or AGY interactive user question).
 type FactInputRequested struct {
+	Input PendingInput
 	FactMeta
 	RequestID string
 	TurnID    string
@@ -208,6 +209,7 @@ type FactInputRequested struct {
 func (FactInputRequested) factMarker() {}
 
 type FactInputResolved struct {
+	Generation uint64
 	FactMeta
 	RequestID string
 }

@@ -1,0 +1,124 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/conduit-dev/conduit/gateway/internal/driver/drivertest"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
+type testOutput struct {
+	bytes.Buffer
+	fail bool
+}
+
+func (w *testOutput) Close() error { return nil }
+func (w *testOutput) Write(b []byte) (int, error) {
+	if w.fail {
+		return 0, errors.New("failed write")
+	}
+	return w.Buffer.Write(b)
+}
+
+func TestDriverCompliance(t *testing.T) {
+	requests, stdin := io.Pipe()
+	stdout, replies := io.Pipe()
+	defer requests.Close()
+	defer replies.Close()
+	go func() {
+		var request rpcEnvelope
+		decoder := json.NewDecoder(requests)
+		for decoder.Decode(&request) == nil {
+			_ = json.NewEncoder(replies).Encode(map[string]any{"id": request.ID, "result": map[string]any{"data": []any{}}})
+		}
+	}()
+	drv := New(Config{})
+	rt := &Runtime{driver: drv, rpc: NewRPCClientFromStreams(stdin, stdout, nil, nil), homeDir: t.TempDir(), stopCh: make(chan struct{})}
+	drivertest.RunDriverComplianceSuite(t, drv, rt)
+}
+
+func TestRequestUserInputLifecycle(t *testing.T) {
+	w := &testOutput{fail: true}
+	var facts []model.Fact
+	rpc := &RPCClient{stdin: w, done: make(chan struct{})}
+	r := &Runtime{rpc: rpc, rpcGen: 2, sink: func(f model.Fact) { facts = append(facts, f) }}
+	ctx := context.Background()
+	const text = `{"threadId":"a","itemId":"item","questions":[{"id":"q","question":"Name?"}]}`
+	r.requestInput(1, []byte("2"), []byte(text), 1)
+	if len(facts) != 0 {
+		t.Fatal("accepted stale generation")
+	}
+	r.requestInput(2, []byte(`"001"`), []byte(text), 2)
+	r.requestInput(2, []byte("3"), []byte(`{"threadId":"b","itemId":"item","questions":[{"id":"q","question":"Choose","options":[{"label":"A"}]}]}`), 3)
+	if len(facts) != 2 || facts[0].(model.FactInputRequested).Input.ReplyMode != model.InputReplyModeText || facts[1].(model.FactInputRequested).Input.ReplyMode != model.InputReplyModeDesktopOnly {
+		t.Fatal(facts)
+	}
+	if r.RespondInput(ctx, "b", "rpc:2:item", "no") == nil {
+		t.Fatal("accepted choice")
+	}
+	if r.RespondInput(ctx, "a", "rpc:2:item", "hello") == nil || len(r.pendingInputs) != 2 {
+		t.Fatal("lost request on write failure")
+	}
+	w.fail = false
+	if err := r.RespondInput(ctx, "a", "rpc:2:item", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.String(), `"id":"001"`) || !strings.Contains(w.String(), `"answers":{"q":{"answers":["hello"]}}`) || len(facts) != 2 {
+		t.Fatal(w.String(), facts)
+	}
+	if r.RespondInput(ctx, "a", "rpc:2:item", "twice") == nil {
+		t.Fatal("sent duplicate")
+	}
+	r.disconnect(rpc, true)
+	if r.RespondInput(ctx, "a", "rpc:2:item", "stale") == nil {
+		t.Fatal("accepted stale reply")
+	}
+	if len(r.pendingInputs) != 0 || r.rpc != nil || r.rpcGen == 2 {
+		t.Fatal("stale handles")
+	}
+}
+
+func TestBuildCodexInputAttachments(t *testing.T) {
+	items := buildCodexInput("read", []model.AttachmentRef{{Filename: "demo.txt", FilePath: "inbox/demo.txt"}, {Filename: "a.png", FilePath: "inbox/a.png", IsImage: true}})
+	if len(items) != 2 || items[1]["type"] != "localImage" || items[1]["path"] != "inbox/a.png" {
+		t.Fatal(items)
+	}
+	text := items[0]["text"].(string)
+	for _, want := range []string{"read", "<attachments>", `"filename":"demo.txt"`, `"path":"inbox/demo.txt"`} {
+		if !strings.Contains(text, want) {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestInputReservation(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	rpc := &RPCClient{stdin: writer, done: make(chan struct{})}
+	r := &Runtime{rpc: rpc, rpcGen: 1}
+	r.requestInput(1, []byte("77"), []byte(`{"threadId":"thread","itemId":"item","questions":[{"id":"q","question":"Name?"}]}`), 1)
+	result := make(chan error, 1)
+	go func() { result <- r.RespondInput(context.Background(), "thread", "rpc:1:item", "answer") }()
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(reader, first); err != nil {
+		t.Fatal(err)
+	}
+	// The first transport write is still blocked. A second answer must
+	// acquire the runtime mutex and fail before writing to the same pipe.
+	if err := r.RespondInput(context.Background(), "thread", "rpc:1:item", "duplicate"); err == nil {
+		t.Fatal("duplicate reply accepted")
+	}
+	if _, err := reader.Read(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}

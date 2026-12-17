@@ -25,10 +25,17 @@ func identifier(expr ast.Expr) *ast.Ident {
 func checkKernel(file *ast.File, filename string, report func(string, token.Pos)) {
 	for _, decl := range file.Decls {
 		owner := ""
+		dispatchPrimitive := false
 		var declaration *ast.Ident
 		if fn, ok := decl.(*ast.FuncDecl); ok {
 			owner = fn.Name.Name
 			declaration = fn.Name
+			if owner == "beginDispatchLocked" && fn.Recv != nil && len(fn.Recv.List) == 1 {
+				if ptr, ok := fn.Recv.List[0].Type.(*ast.StarExpr); ok {
+					recv, ok := ptr.X.(*ast.Ident)
+					dispatchPrimitive = ok && recv.Name == "Kernel"
+				}
+			}
 		}
 		// Comparing an existing slot with FGDispatching is a read.
 		reads := map[*ast.Ident]bool{}
@@ -52,10 +59,14 @@ func checkKernel(file *ast.File, filename string, report func(string, token.Pos)
 					reads[identifier(expr)] = true
 				}
 			case *ast.Ident:
-				if x.Name == "DerivePhase" && x != declaration && (filename != "reduce.go" || (owner != "updatePhase" && owner != "BuildSessionRow")) {
+				// Rule 12 keeps display-only state out of dispatch gates.
+				if filename == "predicates.go" && (x.Name == "LiveTasks" || x.Name == "ChildrenTasks" || x.Name == "DerivePhase") {
+					report("predicate-isolation", x.Pos())
+				}
+				if x.Name == "DerivePhase" && (filename != "reduce.go" || (x != declaration && owner != "updatePhase" && owner != "BuildSessionRow")) {
 					report("display-control-isolation", x.Pos())
 				}
-				if x.Name == "FGDispatching" && !reads[x] && owner != "beginDispatchLocked" {
+				if x.Name == "FGDispatching" && !reads[x] && !dispatchPrimitive {
 					report("single-dispatch-primitive", x.Pos())
 				}
 			}
@@ -174,7 +185,8 @@ func checkRetiredSurface(t *testing.T, fset *token.FileSet, file *ast.File) {
 				value, _ = strconv.Unquote(x.Value)
 			}
 		}
-		if strings.Contains(value, "widget-summary") || strings.Contains(value, "WidgetSecret") {
+		value = strings.ToLower(value)
+		if strings.Contains(value, "widget-summary") || strings.Contains(value, "widgetsecret") || strings.Contains(value, "widget_secret") || strings.Contains(value, "widget_auth") || strings.Contains(value, "conduit-widget") {
 			t.Errorf("[no-widget-surface] %s", fset.Position(n.Pos()))
 		}
 		return true
@@ -186,7 +198,7 @@ func TestKernelGuardSyntax(t *testing.T) {
         // DerivePhase(s)
         const text = "Kind: FGDispatching"
         func updatePhase(){ (DerivePhase)(s) }
-        func beginDispatchLocked(){ _ = Slot{Kind: (FGDispatching)} }
+        func (k *Kernel) beginDispatchLocked(){ _ = Slot{Kind: (FGDispatching)} }
         func other(){
             if slot.Kind == (FGDispatching) {}
             (alias.DerivePhase)(

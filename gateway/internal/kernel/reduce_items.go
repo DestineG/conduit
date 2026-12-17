@@ -1,0 +1,396 @@
+package kernel
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/vfs"
+)
+
+func formatRetryInProgressText(attempt, maxAttempts int32) string {
+	if maxAttempts > 0 {
+		return fmt.Sprintf("正在自动重试 (%d/%d)...", attempt, maxAttempts)
+	}
+	return fmt.Sprintf("正在自动重试（第 %d 次）...", attempt)
+}
+
+func findActiveRetryNoticeIndex(s *SessionState) int {
+	for i := len(s.Items) - 1; i >= 0; i-- {
+		it := s.Items[i]
+		if it.Kind == model.ItemKindRetryNotice && it.RetryInfo != nil && it.RetryInfo.IsRetrying {
+			return i
+		}
+		if it.Kind == model.ItemKindUserMessage {
+			break
+		}
+	}
+	return -1
+}
+
+func resolveActiveRetryNotices(s *SessionState, recovered bool, nowMs int64, res *ReduceResult) {
+	for i := range s.Items {
+		it := &s.Items[i]
+		if it.Kind != model.ItemKindRetryNotice || it.RetryInfo == nil || !it.RetryInfo.IsRetrying {
+			continue
+		}
+		ri := *it.RetryInfo
+		ri.IsRetrying = false
+		if recovered {
+			ri.RecoveredAttempts = ri.RetryingAttempt
+			it.Status = model.ItemStatusCompleted
+			it.Text = fmt.Sprintf("已自动重试恢复（%d 次）", ri.RetryingAttempt)
+		} else {
+			it.Status = model.ItemStatusFailed
+			it.Text = fmt.Sprintf("自动重试失败（共 %d 次）", ri.RetryingAttempt)
+		}
+		it.RetryInfo = &ri
+		it.UpdatedAtMs = nowMs
+		cp := *it
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			TurnID:        cp.TurnID,
+			StepID:        cp.StepID,
+			ItemID:        cp.ItemID,
+			Kind:          model.EventItemUpsert,
+			ItemUpsert:    &cp,
+		})
+	}
+}
+
+func isAgentOutputItemKind(k model.ItemKind) bool {
+	switch k {
+	case model.ItemKindMarkdown,
+		model.ItemKindThinking,
+		model.ItemKindToolCall,
+		model.ItemKindTerminalOutput,
+		model.ItemKindFileDiff,
+		model.ItemKindArtifact,
+		model.ItemKindSubagentSpawn:
+		return true
+	default:
+		return false
+	}
+}
+
+// findAbsorbableUserItem locates the earliest unmatched gateway usr_* item within 15m
+// that corresponds to an incoming transcript USER_INPUT item (1:1 absorption; #432 P0-3, #534/#535).
+func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) int {
+	if incoming.Kind != model.ItemKindUserMessage || strings.HasPrefix(incoming.ItemID, "usr_") {
+		return -1
+	}
+	incText := strings.TrimSpace(incoming.Text)
+	const windowMs int64 = 15 * 60_000
+	for i, existing := range s.Items {
+		if existing.Kind != model.ItemKindUserMessage || !strings.HasPrefix(existing.ItemID, "usr_") {
+			continue
+		}
+		if s.AbsorbedUserItems != nil && s.AbsorbedUserItems[existing.ItemID] {
+			continue
+		}
+		if existing.StartedAtMs > 0 && nowMs-existing.StartedAtMs > windowMs {
+			continue
+		}
+		exText := strings.TrimSpace(existing.Text)
+		if exText != "" {
+			if incText == exText || strings.HasPrefix(incText, exText) {
+				return i
+			}
+		} else if incText == "" && len(existing.Attachments) > 0 && len(existing.Attachments) == len(incoming.Attachments) {
+			return i
+		}
+	}
+	return -1
+}
+
+func recordReferencedFile(s *SessionState, raw string) bool {
+	if s == nil {
+		return false
+	}
+	norm, ok := vfs.NormalizeFileURI(raw)
+	if !ok {
+		return false
+	}
+	if s.ReferencedFiles == nil {
+		s.ReferencedFiles = make(map[string]struct{})
+	}
+	if _, exists := s.ReferencedFiles[norm]; exists {
+		return false
+	}
+	if len(s.ReferencedFiles) >= MaxReferencedFilesPerSession {
+		return false
+	}
+	s.ReferencedFiles[norm] = struct{}{}
+	return true
+}
+
+// recordReferencedFilesFromItem collects explicitly referenced file paths ONLY from
+// ItemKindMarkdown (file:// links), ItemKindArtifact (absolute RelativePath), and
+// ItemKindUserMessage (Attachments[].FilePath + file:// links). NEVER scans tool/terminal/thinking/system output (#557).
+func recordReferencedFilesFromItem(s *SessionState, item model.Item) {
+	if s == nil {
+		return
+	}
+	switch item.Kind {
+	case model.ItemKindMarkdown:
+		for _, p := range vfs.ExtractReferencedFilePaths(item.Text) {
+			recordReferencedFile(s, p)
+		}
+	case model.ItemKindArtifact:
+		if item.Artifact != nil && item.Artifact.RelativePath != "" {
+			recordReferencedFile(s, item.Artifact.RelativePath)
+		}
+	case model.ItemKindUserMessage:
+		for _, att := range item.Attachments {
+			if att.FilePath != "" {
+				recordReferencedFile(s, att.FilePath)
+			}
+		}
+		for _, p := range vfs.ExtractReferencedFilePaths(item.Text) {
+			recordReferencedFile(s, p)
+		}
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResult) {
+	switch f := fact.(type) {
+	case model.FactItemUpsert:
+		item := f.Item
+		if item.UpdatedAtMs == 0 {
+			item.UpdatedAtMs = nowMs
+		}
+		if item.StartedAtMs == 0 {
+			item.StartedAtMs = nowMs
+		}
+		if idx, ok := s.ItemIndex[item.ItemID]; ok {
+			prev := s.Items[idx]
+			if prev.RetryInfo != nil && prev.RetryInfo.IsRetrying && item.RetryInfo == nil {
+				ri := *prev.RetryInfo
+				ri.IsRetrying = false
+				ri.RecoveredAttempts = ri.RetryingAttempt
+				item.RetryInfo = &ri
+			}
+			item.ItemID = prev.ItemID
+			if len(item.Attachments) == 0 && len(prev.Attachments) > 0 {
+				item.Attachments = prev.Attachments
+			}
+			s.Items[idx] = item
+		} else if absorbedIdx := findAbsorbableUserItem(s, item, nowMs); absorbedIdx >= 0 {
+			prev := &s.Items[absorbedIdx]
+			if s.AbsorbedUserItems == nil {
+				s.AbsorbedUserItems = make(map[string]bool)
+			}
+			s.AbsorbedUserItems[prev.ItemID] = true
+			s.ItemIndex[item.ItemID] = absorbedIdx
+			if len(prev.Attachments) == 0 && len(item.Attachments) > 0 {
+				prev.Attachments = item.Attachments
+			}
+			prev.Status = model.ItemStatusCompleted
+			prev.UpdatedAtMs = nowMs
+			item = *prev
+		} else {
+			s.ItemIndex[item.ItemID] = len(s.Items)
+			s.Items = append(s.Items, item)
+			// #476 #4 + #477 #3: Advance UpdatedAtMs monotonically from item's real timestamp,
+			// never blindly clobbering with nowMs (prevents old artifacts from bumping recency).
+			itemTs := item.UpdatedAtMs
+			if item.StartedAtMs > itemTs {
+				itemTs = item.StartedAtMs
+			}
+			if itemTs > s.Record.UpdatedAtMs {
+				s.Record.UpdatedAtMs = itemTs
+			}
+			res.DirectoryDirty = true
+		}
+
+		// Genuine agent output clears stale latched AttentionError (never SystemNotice/RetryNotice/UserMessage)
+		// and resolves any active transient API retry notices as recovered.
+		if isAgentOutputItemKind(item.Kind) {
+			resolveActiveRetryNotices(s, true, nowMs, res)
+			if s.AttentionFlags&model.AttentionError != 0 {
+				s.AttentionFlags &^= model.AttentionError
+				s.AttentionSummary = ""
+				res.DirectoryDirty = true
+				res.DirectoryImmediate = true
+			}
+			// #459 §3: T2 agent output after Dispatching promotes Dispatching -> Active(Ours)
+			// and refreshes LastEvidenceMs on Active(Ours).
+			if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.Kind = FGActive
+				s.Foreground.Provenance = ProvenanceOurs
+				s.Foreground.Dispatched = true
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+				s.Foreground.Reason = "正在回复"
+				if s.Foreground.QueueItemID != "" {
+					if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
+						s.Foreground.QueueItemID = ""
+						res.QueueDirty = true
+					}
+				}
+			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+			}
+		} else if item.Kind == model.ItemKindSystemNotice && item.Status == model.ItemStatusFailed {
+			resolveActiveRetryNotices(s, false, nowMs, res)
+		}
+
+		recordReferencedFilesFromItem(s, item)
+
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			TurnID:        item.TurnID,
+			StepID:        item.StepID,
+			ItemID:        item.ItemID,
+			Kind:          model.EventItemUpsert,
+			ItemUpsert:    &item,
+		})
+
+	case model.FactItemDelta:
+		// D10: ItemDelta NEVER marks DirectoryDirty unless clearing stale AttentionError or changing phase!
+		if isAgentOutputItemKind(f.Kind) {
+			resolveActiveRetryNotices(s, true, nowMs, res)
+			if s.AttentionFlags&model.AttentionError != 0 {
+				s.AttentionFlags &^= model.AttentionError
+				s.AttentionSummary = ""
+				res.DirectoryDirty = true
+				res.DirectoryImmediate = true
+			}
+			if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.Kind = FGActive
+				s.Foreground.Provenance = ProvenanceOurs
+				s.Foreground.Dispatched = true
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+				s.Foreground.Reason = "正在回复"
+			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
+				s.Foreground.HasEvidenceAfterDispatch = true
+				s.Foreground.IdleConfirmCount = 0
+				s.Foreground.LastEvidenceMs = nowMs
+			}
+		}
+		if idx, ok := s.ItemIndex[f.ItemID]; ok {
+			it := &s.Items[idx]
+			if f.TextDelta != "" {
+				it.Text += f.TextDelta
+			}
+			if f.TerminalChunk != "" {
+				if it.Terminal == nil {
+					it.Terminal = &model.TerminalOutputData{}
+				}
+				it.Terminal.ChunkText += f.TerminalChunk
+			}
+			if it.RetryInfo != nil && it.RetryInfo.IsRetrying {
+				it.RetryInfo.IsRetrying = false
+				it.RetryInfo.RecoveredAttempts = it.RetryInfo.RetryingAttempt
+			}
+			it.UpdatedAtMs = nowMs
+		} else {
+			it := model.Item{
+				ItemID:      f.ItemID,
+				TurnID:      f.TurnID,
+				StepID:      f.StepID,
+				Kind:        f.Kind,
+				Status:      model.ItemStatusInProgress,
+				Text:        f.TextDelta,
+				StartedAtMs: nowMs,
+				UpdatedAtMs: nowMs,
+			}
+			if f.TerminalChunk != "" {
+				it.Terminal = &model.TerminalOutputData{ChunkText: f.TerminalChunk}
+			}
+			s.ItemIndex[f.ItemID] = len(s.Items)
+			s.Items = append(s.Items, it)
+		}
+		if f.Kind == model.ItemKindMarkdown {
+			if idx, ok := s.ItemIndex[f.ItemID]; ok {
+				recordReferencedFilesFromItem(s, s.Items[idx])
+			}
+		}
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			TurnID:        f.TurnID,
+			StepID:        f.StepID,
+			ItemID:        f.ItemID,
+			Kind:          model.EventItemDelta,
+			ItemDelta: &model.ItemDeltaPayload{
+				ItemID:        f.ItemID,
+				Kind:          f.Kind,
+				TextDelta:     f.TextDelta,
+				TerminalChunk: f.TerminalChunk,
+			},
+		})
+
+	case model.FactAttemptFailed:
+		itemID := f.ItemID
+		if itemID == "" {
+			itemID = fmt.Sprintf("retry:%s:%s", f.TurnID, f.StepID)
+		}
+		ri := &model.StepRetryInfo{
+			RetryingAttempt: f.Attempt,
+			MaxAttempts:     f.MaxAttempts,
+			LastError:       f.ErrorMessage,
+			IsRetrying:      true,
+		}
+		retryText := formatRetryInProgressText(f.Attempt, f.MaxAttempts)
+		var item model.Item
+		if idx, ok := s.ItemIndex[itemID]; ok {
+			s.Items[idx].Status = model.ItemStatusInProgress
+			s.Items[idx].Text = retryText
+			s.Items[idx].RetryInfo = ri
+			s.Items[idx].UpdatedAtMs = nowMs
+			item = s.Items[idx]
+		} else if activeIdx := findActiveRetryNoticeIndex(s); activeIdx >= 0 {
+			s.Items[activeIdx].Status = model.ItemStatusInProgress
+			s.Items[activeIdx].Text = retryText
+			s.Items[activeIdx].RetryInfo = ri
+			s.Items[activeIdx].UpdatedAtMs = nowMs
+			s.ItemIndex[itemID] = activeIdx
+			item = s.Items[activeIdx]
+		} else {
+			item = model.Item{
+				ItemID:      itemID,
+				TurnID:      f.TurnID,
+				StepID:      f.StepID,
+				Kind:        model.ItemKindRetryNotice,
+				Status:      model.ItemStatusInProgress,
+				Text:        retryText,
+				RetryInfo:   ri,
+				StartedAtMs: nowMs,
+				UpdatedAtMs: nowMs,
+			}
+			s.ItemIndex[itemID] = len(s.Items)
+			s.Items = append(s.Items, item)
+		}
+		res.Events = append(res.Events, model.SessionEvent{
+			SchemaVersion: 3,
+			SessionID:     s.Record.SessionID,
+			TsMs:          nowMs,
+			TurnID:        f.TurnID,
+			StepID:        f.StepID,
+			ItemID:        item.ItemID,
+			Kind:          model.EventItemUpsert,
+			ItemUpsert:    &item,
+		})
+
+	}
+}

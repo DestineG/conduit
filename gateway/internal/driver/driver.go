@@ -135,30 +135,6 @@ type LoginSession interface {
 	Cancel(ctx context.Context) error
 }
 
-// Runtime represents one live account-bound driver instance managed by account.RuntimePool.
-type Runtime interface {
-	AccountID() string
-	Start(ctx context.Context, sink FactSink) error
-	Stop() error
-	Health(ctx context.Context) (state model.AccountState, reason, plan, identityHint string)
-	Discover(ctx context.Context) ([]model.FactSessionDiscovered, error)
-	CreateSession(ctx context.Context, req CreateSessionReq) (CreateSessionResult, error)
-	SendTurn(ctx context.Context, req SendTurnReq) (nativeTurnID string, err error)
-	SteerTurn(ctx context.Context, req SteerTurnReq) error
-	CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error
-	DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error
-	FetchHistoryPage(ctx context.Context, req HistoryPageReq) (HistoryPageResult, error)
-	GetControlCatalog(ctx context.Context, nativeID, workspaceRoot string) (*model.ControlCatalog, error)
-	SetSessionConfig(ctx context.Context, nativeID string, cfg model.SessionConfig) error
-	ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, args string) (string, error)
-	GetSubagentGraph(ctx context.Context, nativeID string, boardLimit int) (*model.SubagentGraph, error)
-	RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error)
-	DeleteSession(ctx context.Context, nativeID string) error
-	ListAutomations(ctx context.Context) ([]model.AutomationJob, error)
-	TriggerAutomation(ctx context.Context, automationID string) (string, error)
-	StartLogin(ctx context.Context, req LoginStartReq) (LoginSession, error)
-}
-
 // UsageBackfiller is an optional interface implemented by drivers that can scan recent
 // local history logs (e.g. last 30 days) into idempotent UsageLedgerEntry rows on startup (#388 #3).
 type UsageBackfiller interface {

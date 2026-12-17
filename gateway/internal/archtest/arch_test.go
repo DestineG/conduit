@@ -1,6 +1,7 @@
 package archtest
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -50,6 +51,14 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 			return nil
 		}
 
+		// Rule 11: observation-only drivers must never implement the reply method.
+		if pkgDir == "internal/driver/antigravity" {
+			for _, decl := range file.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Name.Name == "RespondInput" {
+					t.Errorf("unexpected RespondInput at %s", fset.Position(fn.Pos()))
+				}
+			}
+		}
 		if pkgDir == "internal/kernel" {
 			checkKernel(file, filepath.Base(path), func(rule string, pos token.Pos) {
 				t.Errorf("ARCH VIOLATION [%s]: %s", rule, fset.Position(pos))

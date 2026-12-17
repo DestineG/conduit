@@ -341,7 +341,9 @@ func (e *Engine) flushDirectoryLocked() []model.HostDelta {
 }
 
 func (e *Engine) PublishNotification(n model.HostNotification) uint64 {
-	_ = e.st.SaveNotification(&n)
+	if inserted, err := e.st.TryInsertNotification(&n); err != nil || !inserted {
+		return e.CurrentRev()
+	}
 	e.mu.Lock()
 	delta := e.appendLocked(model.HostDelta{
 		Kind:         model.HostDeltaNotification,

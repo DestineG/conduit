@@ -33,7 +33,7 @@ func TestReducePhasePriorityV31(t *testing.T) {
 	if DerivePhase(s) != model.SessionPhaseUnknown {
 		t.Fatalf("expected UNKNOWN > CANCELLING")
 	}
-	s.PendingInputs["in1"] = "choose"
+	s.PendingInputs["in1"] = model.PendingInput{RequestID: "in1", Summary: "choose", ReplyMode: model.InputReplyModeText, Source: model.InputSourceLiveRPC}
 	if DerivePhase(s) != model.SessionPhaseWaitingInput {
 		t.Fatalf("expected WAITING_INPUT > UNKNOWN")
 	}
