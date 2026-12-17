@@ -63,10 +63,11 @@ class SessionMirror extends ChangeNotifier {
   bool get isReplaying => _isReplaying;
 
   List<Approval> get pendingApprovals {
-    final list = _approvalsById.values
-        .where((a) => a.state == ApprovalState.APPROVAL_STATE_PENDING)
-        .toList()
-      ..sort((a, b) => a.requestSeq.compareTo(b.requestSeq));
+    final list =
+        _approvalsById.values
+            .where((a) => a.state == ApprovalState.APPROVAL_STATE_PENDING)
+            .toList()
+          ..sort((a, b) => a.requestSeq.compareTo(b.requestSeq));
     return list;
   }
 
@@ -118,6 +119,7 @@ class SessionMirror extends ChangeNotifier {
   }
 
   void applyDetail(SessionDetail detail) {
+    if (_isStale(detail)) return;
     _detail = detail.deepCopy();
     if (_detail!.hasHistory()) {
       _hasOlderHistory = _detail!.history.hasOlder;
@@ -140,7 +142,7 @@ class SessionMirror extends ChangeNotifier {
   void notifyApprovalSubmittingChanged() => _notify();
 
   void applySnapshot(SessionSnapshot snap) {
-    if (snap.hasDetail()) {
+    if (snap.hasDetail() && !_isStale(snap.detail)) {
       _detail = snap.detail.deepCopy();
       if (_detail!.hasHistory()) {
         _hasOlderHistory = _detail!.history.hasOlder;
@@ -171,8 +173,9 @@ class SessionMirror extends ChangeNotifier {
         existing.value = copy;
       }
     }
-    final staleIds =
-        _itemNotifiers.keys.where((id) => !keepIds.contains(id)).toList();
+    final staleIds = _itemNotifiers.keys
+        .where((id) => !keepIds.contains(id))
+        .toList();
     for (final id in staleIds) {
       _itemNotifiers.remove(id)?.dispose();
     }
@@ -288,7 +291,8 @@ class SessionMirror extends ChangeNotifier {
           prev.terminal.chunkText.isNotEmpty) {
         incoming.terminal.chunkText = prev.terminal.chunkText;
       }
-      if (incoming.startedAtMs == Int64.ZERO && prev.startedAtMs != Int64.ZERO) {
+      if (incoming.startedAtMs == Int64.ZERO &&
+          prev.startedAtMs != Int64.ZERO) {
         incoming.startedAtMs = prev.startedAtMs;
       }
       if (incoming.attachments.isEmpty && prev.attachments.isNotEmpty) {
@@ -297,13 +301,13 @@ class SessionMirror extends ChangeNotifier {
       final statusChanged = prev.status != incoming.status;
       final retryChanged =
           prev.hasRetryInfo() != incoming.hasRetryInfo() ||
-              (prev.hasRetryInfo() &&
-                  incoming.hasRetryInfo() &&
-                  (prev.retryInfo.isRetrying != incoming.retryInfo.isRetrying ||
-                      prev.retryInfo.retryingAttempt !=
-                          incoming.retryInfo.retryingAttempt ||
-                      prev.retryInfo.recoveredAttempts !=
-                          incoming.retryInfo.recoveredAttempts));
+          (prev.hasRetryInfo() &&
+              incoming.hasRetryInfo() &&
+              (prev.retryInfo.isRetrying != incoming.retryInfo.isRetrying ||
+                  prev.retryInfo.retryingAttempt !=
+                      incoming.retryInfo.retryingAttempt ||
+                  prev.retryInfo.recoveredAttempts !=
+                      incoming.retryInfo.recoveredAttempts));
       _liveItems[idx] = incoming;
       final notifier = _itemNotifiers[incoming.itemId];
       if (notifier != null) {
@@ -362,7 +366,11 @@ class SessionMirror extends ChangeNotifier {
     return false;
   }
 
+  bool _isStale(SessionDetail next) =>
+      next.headSeq < (_detail?.headSeq ?? Int64.ZERO);
+
   void _applyDetailPatch(SessionDetailPatch patch) {
+    if (patch.hasDetail() && _isStale(patch.detail)) return;
     if (patch.hasDetail()) {
       _detail = patch.detail.deepCopy();
       if (_detail!.hasHistory()) {

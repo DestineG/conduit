@@ -1,0 +1,340 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../gen/proto/conduit/v3/approval.pbenum.dart';
+import '../../gen/proto/conduit/v3/control.pb.dart';
+import '../../theme/conduit_theme.dart';
+import '../../widgets/conduit_snackbar.dart';
+
+/// Opens a schema-driven Permission / Sandbox settings BottomSheet.
+/// If a selected option has `requiresConfirmation == true`, closes the sheet
+/// cleanly first and then displays a high-risk confirmation dialog.
+Future<void> showPermissionSettingsSheet({
+  required BuildContext context,
+  required List<SettingDescriptor> settings,
+  required bool isCreateMode,
+  required List<SettingValue> currentValues,
+  Future<void> Function(SettingValue value, {required bool confirmed})?
+  onSelect,
+}) async {
+  if (settings.isEmpty) return;
+  final messenger = ScaffoldMessenger.of(context);
+
+  String valueOf(SettingDescriptor desc) {
+    for (final v in currentValues.reversed) {
+      if (v.key == desc.key) return v.value;
+    }
+    return desc.defaultValue;
+  }
+
+  bool isEditable(ControlScope scope) {
+    switch (scope) {
+      case ControlScope.CONTROL_SCOPE_SESSION_LIVE:
+      case ControlScope.CONTROL_SCOPE_NEXT_TURN:
+        return true;
+      case ControlScope.CONTROL_SCOPE_CREATE_ONLY:
+        return isCreateMode;
+      default:
+        return false;
+    }
+  }
+
+  final picked =
+      await showModalBottomSheet<
+        ({SettingDescriptor? desc, SettingOption? opt, String? readOnlyNotice})
+      >(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: ConduitColors.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          side: BorderSide(color: ConduitColors.borderStrong),
+        ),
+        builder: (sheetCtx) {
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '权限与运行策略',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    for (final desc in settings) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              desc.label.isNotEmpty ? desc.label : desc.key,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (!isEditable(desc.scope))
+                            const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.lock_outline_rounded,
+                                  size: 13,
+                                  color: ConduitColors.textMuted,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  '只读',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: ConduitColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                      if (!isEditable(desc.scope) &&
+                          desc.readOnlyReason.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          desc.readOnlyReason,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: ConduitColors.amber,
+                          ),
+                        ),
+                      ] else if (desc.description.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          desc.description,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: ConduitColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      for (final opt in desc.options) ...[
+                        Builder(
+                          builder: (_) {
+                            final editable = isEditable(desc.scope);
+                            final selected = valueOf(desc) == opt.value;
+                            final isHighRisk =
+                                opt.riskLevel == RiskLevel.RISK_LEVEL_HIGH ||
+                                opt.riskLevel == RiskLevel.RISK_LEVEL_CRITICAL;
+                            final borderColor = selected
+                                ? (isHighRisk
+                                      ? ConduitColors.rose
+                                      : ConduitColors.accent)
+                                : ConduitColors.border;
+
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: InkWell(
+                                key: Key(
+                                  'setting_opt_${desc.key}_${opt.value}',
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () {
+                                  if (!editable) {
+                                    final reason =
+                                        desc.readOnlyReason.isNotEmpty
+                                        ? desc.readOnlyReason
+                                        : '当前策略为只读状态';
+                                    Navigator.of(sheetCtx).pop((
+                                      desc: null,
+                                      opt: null,
+                                      readOnlyNotice: reason,
+                                    ));
+                                    return;
+                                  }
+                                  Navigator.of(sheetCtx).pop((
+                                    desc: desc,
+                                    opt: opt,
+                                    readOnlyNotice: null,
+                                  ));
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: selected
+                                        ? borderColor.withValues(alpha: 0.14)
+                                        : ConduitColors.surfaceElevated,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: borderColor),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    opt.label.isNotEmpty
+                                                        ? opt.label
+                                                        : opt.value,
+                                                    style: TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      fontSize: 13,
+                                                      color: isHighRisk
+                                                          ? ConduitColors.rose
+                                                          : ConduitColors
+                                                                .textPrimary,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (isHighRisk) ...[
+                                                  const SizedBox(width: 6),
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 5,
+                                                          vertical: 1,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: ConduitColors.rose
+                                                          .withValues(
+                                                            alpha: 0.2,
+                                                          ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            4,
+                                                          ),
+                                                    ),
+                                                    child: Text(
+                                                      riskLevelMeta(
+                                                        opt.riskLevel,
+                                                      ).label,
+                                                      style: const TextStyle(
+                                                        fontSize: 10,
+                                                        color:
+                                                            ConduitColors.rose,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
+                                            ),
+                                            if (opt.description.isNotEmpty) ...[
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                opt.description,
+                                                style: const TextStyle(
+                                                  fontSize: 11.5,
+                                                  color: ConduitColors
+                                                      .textSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      if (selected)
+                                        Icon(
+                                          Icons.check_circle_rounded,
+                                          size: 18,
+                                          color: isHighRisk
+                                              ? ConduitColors.rose
+                                              : ConduitColors.accent,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+
+  if (picked == null) return;
+  if (picked.readOnlyNotice != null) {
+    showConduitSnackBar(messenger, picked.readOnlyNotice!);
+    return;
+  }
+  final desc = picked.desc;
+  final opt = picked.opt;
+  if (desc == null || opt == null || onSelect == null) return;
+
+  var confirmed = false;
+  if (opt.requiresConfirmation) {
+    if (!context.mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: ConduitColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: ConduitColors.rose.withValues(alpha: 0.55)),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: ConduitColors.rose),
+            SizedBox(width: 8),
+            Text('确认高风险权限策略？', style: TextStyle(fontSize: 16)),
+          ],
+        ),
+        content: Text(
+          '即将把「${desc.label}」切换为「${opt.label}」。${opt.description.isNotEmpty ? '\n${opt.description}' : ''}',
+          style: const TextStyle(
+            color: ConduitColors.textSecondary,
+            height: 1.45,
+            fontSize: 13.5,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('confirm_high_risk_setting_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: ConduitColors.rose,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('确认切换'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    confirmed = true;
+  }
+
+  await onSelect(
+    SettingValue(
+      key: desc.key,
+      value: opt.value,
+      displayLabel: opt.label.isNotEmpty ? opt.label : opt.value,
+      riskLevel: opt.riskLevel,
+    ),
+    confirmed: confirmed,
+  );
+}

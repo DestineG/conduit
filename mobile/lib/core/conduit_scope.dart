@@ -1,3 +1,5 @@
+import 'storage/directory_preview.dart';
+
 import 'dart:async';
 
 import 'package:fixnum/fixnum.dart';
@@ -54,6 +56,13 @@ class ConduitAppScope {
     agents = AgentsMirror();
     summary = SummaryMirror();
     notifications = NotificationInbox(
+      hostIdGetter: () => link.activeHost?.hostId ?? "",
+      isCurrent: (n) {
+        final row = directory.sessionById(n.sessionId);
+        return n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT
+            ? (row?.pendingInputCount ?? 0) > 0
+            : (row?.pendingApprovalCount ?? 0) > 0;
+      },
       connectionGetter: () => link.activeConnection,
       notificationsEnabledGetter: () => prefs.notificationsEnabled,
       notificationService: notificationService,
@@ -82,6 +91,7 @@ class ConduitAppScope {
 
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
+    link.onHostRemoved = previewStore.remove;
   }
 
   final DeepLinkService deepLinkService;
@@ -106,15 +116,33 @@ class ConduitAppScope {
   late final CommandIntents commands;
 
   final ValueNotifier<String?> pendingPairUri = ValueNotifier<String?>(null);
-  final ValueNotifier<String?> pendingSessionDeepLink =
-      ValueNotifier<String?>(null);
+  final ValueNotifier<String?> pendingSessionDeepLink = ValueNotifier<String?>(
+    null,
+  );
 
   final List<StreamSubscription<dynamic>> _connSubs = [];
   StreamSubscription<String>? _deepLinkSub;
+  final previewStore = DirectoryPreview();
+  Timer? _previewTimer;
   Timer? _hostAckTimer;
+  final expandInputs = ValueNotifier<int>(0);
+  String? pendingLinkHost;
+  String? snapshotHost;
+
+  void _savePreview() {
+    final host = snapshotHost;
+    if (host == null ||
+        host != link.activeHost?.hostId ||
+        !directory.hasSnapshot) {
+      return;
+    }
+    unawaited(previewStore.save(host, directory.allSessions));
+  }
+
   bool _disposed = false;
 
   Future<void> initialize() async {
+    await notifications.load();
     await prefs.load();
     await link.loadStoredState();
     unawaited(vfs.pruneStaleTempCache());
@@ -125,6 +153,10 @@ class ConduitAppScope {
     final active = link.activeHost;
     if (active != null) {
       unawaited(link.connectToHost(active));
+      final rows = await previewStore.load(active.hostId);
+      if (!_disposed && link.activeHost?.hostId == active.hostId) {
+        directory.applyPreview(rows);
+      }
     }
   }
 
@@ -133,9 +165,11 @@ class ConduitAppScope {
     if (uri == null || uri.scheme != 'conduit') return;
     if (uri.host == 'pair') {
       pendingPairUri.value = raw.trim();
-    } else if (uri.host == 'session' && uri.pathSegments.isNotEmpty) {
-      final sid = Uri.decodeComponent(uri.pathSegments.first).trim();
-      if (sid.isNotEmpty) pendingSessionDeepLink.value = sid;
+    } else {
+      final target = DeepLinkService.parseSession(raw);
+      if (target == null) return;
+      pendingLinkHost = target.hostId ?? link.activeHost?.hostId;
+      pendingSessionDeepLink.value = target.sessionId;
     }
   }
 
@@ -145,7 +179,8 @@ class ConduitAppScope {
   /// [DirectoryMirror] is never left blank even when [LinkStore] holds a
   /// persisted cursor from a previous app launch.
   ({String hostEpoch, Int64 afterRev}) computeResumeCursor() {
-    final canIncremental = directory.hasSnapshot &&
+    final canIncremental =
+        directory.hasSnapshot &&
         directory.hostEpoch.isNotEmpty &&
         directory.hostEpoch == link.hostEpoch &&
         link.lastHostRev > Int64.ZERO;
@@ -202,12 +237,11 @@ class ConduitAppScope {
       case HostDelta_Body.directorySnapshot:
         _applyDirectorySnapshot(delta.directorySnapshot);
       case HostDelta_Body.directory:
+        if (_previewTimer?.isActive != true) {
+          _previewTimer = Timer(const Duration(seconds: 2), _savePreview);
+        }
         final patch = delta.directory;
-        directory.applyPatch(
-          patch,
-          hostEpoch: delta.hostEpoch,
-          rev: delta.rev,
-        );
+        directory.applyPatch(patch, hostEpoch: delta.hostEpoch, rev: delta.rev);
         for (final row in patch.upsertedSessions) {
           sessions.existingFor(row.sessionId)?.updateRowFromDirectory(row);
         }
@@ -238,7 +272,9 @@ class ConduitAppScope {
   }
 
   void _applyDirectorySnapshot(DirectorySnapshot snap) {
+    snapshotHost = link.activeHost?.hostId;
     directory.applySnapshot(snap);
+    _savePreview();
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
     notifications.applySnapshot(snap.unreadNotifications);
@@ -263,7 +299,9 @@ class ConduitAppScope {
       ),
       fallbackError: '刷新会话列表失败',
     );
-    _applyDirectorySnapshot(res.getDirectorySnapshot.snapshot);
+    if (!_disposed && identical(conn, link.activeConnection)) {
+      _applyDirectorySnapshot(res.getDirectorySnapshot.snapshot);
+    }
   }
 
   void _handleSessionSnapshot(SessionSnapshot snap) {
@@ -282,8 +320,8 @@ class ConduitAppScope {
         );
       }
     }
-    if (snap.detail.hasRow()) {
-      directory.upsertSessionRow(snap.detail.row);
+    if (snap.detail.hasRow() && mirror.row != null) {
+      directory.upsertSessionRow(mirror.row!);
     }
     sessions.scheduleAckAndPersist(sid, mirror.lastAckedSeq);
   }
@@ -333,6 +371,7 @@ class ConduitAppScope {
   }
 
   void _clearAllMirrors() {
+    snapshotHost = null;
     directory.clear();
     accounts.clear();
     agents.clear();
@@ -342,6 +381,12 @@ class ConduitAppScope {
   }
 
   void _handleHostCleared() {
+    _hostAckTimer?.cancel();
+    _previewTimer?.cancel();
+    for (final sub in _connSubs) {
+      unawaited(sub.cancel());
+    }
+    _connSubs.clear();
     _clearAllMirrors();
     sessions.clearAll();
     intents.clear();
@@ -352,6 +397,7 @@ class ConduitAppScope {
   void onAppLifecycleChanged(bool resumed) {
     notifications.setAppInForeground(resumed);
     if (resumed) {
+      unawaited(prefs.refreshPermission());
       unawaited(link.onAppResumed());
     } else {
       unawaited(composer.flushAllDirty());
@@ -366,6 +412,8 @@ class ConduitAppScope {
       unawaited(s.cancel());
     }
     _connSubs.clear();
+    _previewTimer?.cancel();
+    expandInputs.dispose();
     pendingPairUri.dispose();
     pendingSessionDeepLink.dispose();
     sessions.dispose();

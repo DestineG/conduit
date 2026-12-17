@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         private const val NOTIF_CHANNEL = "dev.conduit/notifications"
         private const val FILE_CHANNEL = "dev.conduit/file_transfer"
 
+        private val requestCodes = java.util.concurrent.atomic.AtomicInteger()
         private const val REQ_POST_NOTIFICATIONS = 4101
         private const val REQ_CREATE_DOCUMENT = 4102
 
@@ -68,6 +69,10 @@ class MainActivity : FlutterActivity() {
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     eventSink = events
+                    initialLink?.let { link ->
+                        events?.success(link)
+                        initialLink = null
+                    }
                 }
 
                 override fun onCancel(arguments: Any?) {
@@ -79,7 +84,15 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "requestPermission" -> handleRequestNotificationPermission(result)
+                    "permissionStatus" -> result.success(notificationStatus())
+                    "cancelNotification" -> {
+                        val tag = requireNotNull(call.argument<String>("tag"))
+                        NotificationManagerCompat.from(this).cancel(tag, 1)
+                        result.success(null)
+                    }
                     "showNotification" -> {
+                        val hostId = call.argument<String>("host_id").orEmpty()
+                        val notificationId = call.argument<String>("notification_id").orEmpty()
                         val sessionId = call.argument<String>("session_id") ?: ""
                         val title = call.argument<String>("title") ?: "Conduit"
                         val body = call.argument<String>("body") ?: ""
@@ -87,7 +100,9 @@ class MainActivity : FlutterActivity() {
                         val highPriority = call.argument<Boolean>("high_priority") ?: false
                         val sound = call.argument<Boolean>("sound") ?: true
                         val vibrate = call.argument<Boolean>("vibrate") ?: true
-                        showNativeNotification(
+                        val posted = showNativeNotification(
+                            hostId = hostId,
+                            notificationId = notificationId,
                             sessionId = sessionId,
                             title = title,
                             body = body,
@@ -96,7 +111,8 @@ class MainActivity : FlutterActivity() {
                             sound = sound,
                             vibrate = vibrate
                         )
-                        result.success(null)
+                        if (posted) result.success(null)
+                        else result.error("NOT_POSTED", notificationStatus(), null)
                     }
                     else -> result.notImplemented()
                 }
@@ -160,7 +176,7 @@ class MainActivity : FlutterActivity() {
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val approvals = NotificationChannel(
             CHANNEL_APPROVALS,
-            "审批请求",
+            "审批与选择",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Agent 等待你审批高危操作时的高优先级提醒"
@@ -198,7 +214,21 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun notificationStatus(): String {
+        val manager = NotificationManagerCompat.from(this)
+        if (!manager.areNotificationsEnabled()) return "未授权"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val disabled = listOf(CHANNEL_APPROVALS, CHANNEL_TASKS).filter {
+                manager.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE
+            }
+            if (disabled.isNotEmpty()) return "部分通知渠道已关闭"
+        }
+        return "已授权"
+    }
+
     private fun showNativeNotification(
+        hostId: String,
+        notificationId: String,
         sessionId: String,
         title: String,
         body: String,
@@ -206,29 +236,36 @@ class MainActivity : FlutterActivity() {
         highPriority: Boolean,
         sound: Boolean,
         vibrate: Boolean
-    ) {
+    ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            return
+            return false
         }
         ensureNotificationChannels()
+        val manager = NotificationManagerCompat.from(this)
+        if (!manager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            manager.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE
+        ) return false
+        val tag = "$hostId|$notificationId"
         val encodedId = Uri.encode(sessionId)
         val openIntent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("conduit://session/$encodedId"),
+            Uri.parse("conduit://session/$encodedId").buildUpon()
+                .appendQueryParameter("host", hostId).build(),
             this,
             MainActivity::class.java
         ).apply {
+            addCategory(tag)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
-        val notifId = (sessionId.hashCode() and 0x7FFFFFFF).coerceAtLeast(1)
         val pending = PendingIntent.getActivity(
             this,
-            notifId,
+            requestCodes.incrementAndGet(),
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -241,6 +278,7 @@ class MainActivity : FlutterActivity() {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setPriority(
@@ -253,9 +291,10 @@ class MainActivity : FlutterActivity() {
         }
 
         try {
-            NotificationManagerCompat.from(this).notify(notifId, builder.build())
+            manager.notify(tag, 1, builder.build())
+            return true
         } catch (_: SecurityException) {
-            // Permission revoked at runtime.
+            return false
         }
     }
 

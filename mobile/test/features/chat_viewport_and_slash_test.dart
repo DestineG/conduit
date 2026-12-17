@@ -602,7 +602,7 @@ void main() {
     );
     final inputField =
         tester.widget<TextField>(find.byKey(const Key('prompt_input_field')));
-    expect(inputField.decoration?.hintText, equals('正在等待你的回答，点击直接回复…'));
+    expect(inputField.decoration?.hintText, equals('请在上方查看待处理问题…'));
 
     await pumpState(
       SessionRow(
@@ -962,7 +962,11 @@ void main() {
       if (normPath.contains('/gen/') || normPath.startsWith('lib/gen/')) continue;
 
       final content = entity.readAsStringSync();
-      if (vendorRe.hasMatch(content)) {
+      // Only the specified fallback display copy can name the desktop app.
+      final logic = normPath.endsWith('/input/pending_input_panel.dart')
+          ? content.replaceFirst("'请在电脑端 Antigravity 完成选择，确认后这里会自动同步'", "''")
+          : content;
+      if (vendorRe.hasMatch(logic)) {
         violations.add('Vendor hardcode in $normPath');
       }
       if (sidecarRe.hasMatch(content)) {

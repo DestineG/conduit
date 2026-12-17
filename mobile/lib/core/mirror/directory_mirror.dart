@@ -28,6 +28,15 @@ class DirectoryMirror extends ChangeNotifier {
 
   String _hostEpoch = '';
   Int64 _rev = Int64.ZERO;
+  List<SessionRow> _preview = const [];
+  List<SessionRow> get preview => _preview;
+
+  void applyPreview(List<SessionRow> rows) {
+    if (_hasSnapshot) return;
+    _preview = List.unmodifiable(rows);
+    _notify();
+  }
+
   bool _hasSnapshot = false;
   bool _disposed = false;
 
@@ -113,17 +122,17 @@ class DirectoryMirror extends ChangeNotifier {
 
   /// Section 1: Running / Needs Attention (`DIRECTORY_SECTION_ATTENTION`).
   List<SessionRow> get attentionSessions => _sortedFiltered(
-        (s) =>
-            s.visibleInMain &&
-            s.section == DirectorySection.DIRECTORY_SECTION_ATTENTION,
-      );
+    (s) =>
+        s.visibleInMain &&
+        s.section == DirectorySection.DIRECTORY_SECTION_ATTENTION,
+  );
 
   /// Section 2: Pinned (`DIRECTORY_SECTION_PINNED`).
   List<SessionRow> get pinnedSessions => _sortedFiltered(
-        (s) =>
-            s.visibleInMain &&
-            s.section == DirectorySection.DIRECTORY_SECTION_PINNED,
-      );
+    (s) =>
+        s.visibleInMain &&
+        s.section == DirectorySection.DIRECTORY_SECTION_PINNED,
+  );
 
   /// Section 3: Workspace folders (`DIRECTORY_SECTION_WORKSPACE`).
   List<WorkspaceSessionGroup> get workspaceGroups {
@@ -132,7 +141,9 @@ class DirectoryMirror extends ChangeNotifier {
       if (!_matchesFilters(s)) continue;
       if (!s.visibleInMain) continue;
       if (s.section != DirectorySection.DIRECTORY_SECTION_WORKSPACE) continue;
-      final wsId = s.workspaceId.isNotEmpty ? s.workspaceId : '_ws_${s.workspaceName}';
+      final wsId = s.workspaceId.isNotEmpty
+          ? s.workspaceId
+          : '_ws_${s.workspaceName}';
       byWs.putIfAbsent(wsId, () => []).add(s);
     }
 
@@ -143,7 +154,8 @@ class DirectoryMirror extends ChangeNotifier {
         if (cmp != 0) return cmp;
         return b.updatedAtMs.compareTo(a.updatedAtMs);
       });
-      final ws = _workspaces[entry.key] ??
+      final ws =
+          _workspaces[entry.key] ??
           WorkspaceRow(
             workspaceId: entry.key,
             displayName: entry.value.first.workspaceName.isNotEmpty
@@ -171,10 +183,10 @@ class DirectoryMirror extends ChangeNotifier {
 
   /// Section 4: Unscoped / standalone sessions (`DIRECTORY_SECTION_UNSCOPED`).
   List<SessionRow> get unscopedSessions => _sortedFiltered(
-        (s) =>
-            s.visibleInMain &&
-            s.section == DirectorySection.DIRECTORY_SECTION_UNSCOPED,
-      );
+    (s) =>
+        s.visibleInMain &&
+        s.section == DirectorySection.DIRECTORY_SECTION_UNSCOPED,
+  );
 
   /// Declarative top-of-list shortcut for recently active idle sessions:
   /// strictly takes `visibleInMain && (WORKSPACE || UNSCOPED)` within [maxAge]
@@ -186,7 +198,8 @@ class DirectoryMirror extends ChangeNotifier {
     int? nowMs,
   }) {
     final cutoffMs =
-        (nowMs ?? DateTime.now().millisecondsSinceEpoch) - maxAge.inMilliseconds;
+        (nowMs ?? DateTime.now().millisecondsSinceEpoch) -
+        maxAge.inMilliseconds;
     final list = _sessions.values.where((s) {
       if (!_matchesFilters(s) || !s.visibleInMain) return false;
       if (s.section != DirectorySection.DIRECTORY_SECTION_WORKSPACE &&
@@ -201,25 +214,24 @@ class DirectoryMirror extends ChangeNotifier {
 
   /// Optional collapsible background / system sessions (`DIRECTORY_SECTION_BACKGROUND`).
   List<SessionRow> get backgroundSessions => _sortedFiltered(
-        (s) => s.section == DirectorySection.DIRECTORY_SECTION_BACKGROUND,
-      );
+    (s) => s.section == DirectorySection.DIRECTORY_SECTION_BACKGROUND,
+  );
 
   /// Optional readonly sessions (`DIRECTORY_SECTION_READONLY`).
   List<SessionRow> get readonlySessions => _sortedFiltered(
-        (s) => s.section == DirectorySection.DIRECTORY_SECTION_READONLY,
-      );
+    (s) => s.section == DirectorySection.DIRECTORY_SECTION_READONLY,
+  );
 
   /// All filtered archived sessions when `showArchived == true`.
-  List<SessionRow> get archivedSessions => _showArchived
-      ? _sortedFiltered((_) => true)
-      : const [];
+  List<SessionRow> get archivedSessions =>
+      _showArchived ? _sortedFiltered((_) => true) : const [];
 
   /// Branches belonging to a parent session.
   List<SessionRow> branchesFor(String parentSessionId) => _sortedFiltered(
-        (s) =>
-            s.parentSessionId == parentSessionId &&
-            s.kind == SessionKind.SESSION_KIND_BRANCH,
-      );
+    (s) =>
+        s.parentSessionId == parentSessionId &&
+        s.kind == SessionKind.SESSION_KIND_BRANCH,
+  );
 
   /// Flat search across all non-archived (or archived when toggled) sessions.
   List<SessionRow> searchSessions(String query) {
@@ -237,6 +249,7 @@ class DirectoryMirror extends ChangeNotifier {
 
   /// Atomically replaces mirror state from a full `DirectorySnapshot`.
   void applySnapshot(DirectorySnapshot snap) {
+    _preview = const [];
     _sessions.clear();
     for (final s in snap.sessions) {
       _sessions[s.sessionId] = s.deepCopy();
@@ -318,6 +331,7 @@ class DirectoryMirror extends ChangeNotifier {
   }
 
   void clear() {
+    _preview = const [];
     _sessions.clear();
     _workspaces.clear();
     _automations.clear();

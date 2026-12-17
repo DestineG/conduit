@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
@@ -13,6 +11,7 @@ import '../storage/device_store.dart';
 import 'conduit_connection.dart';
 import 'lan_discovery.dart';
 import 'rpc_exception.dart';
+import 'pin_pairing.dart';
 
 export 'conduit_connection.dart'
     show ConnectionStatus, HandshakeResult, WebSocketConnector;
@@ -25,10 +24,7 @@ export 'lan_discovery.dart'
         Subnet24Discoverer;
 export 'rpc_exception.dart' show ConduitRpcException;
 
-typedef PinTicketFetcher = Future<String> Function(
-  DiscoveredHost target,
-  String pin,
-);
+export 'pin_pairing.dart' show PinTicketFetcher;
 
 /// L1 Link store owning device identity, paired hosts, single-flight
 /// `connectEpoch` WebSocket lifecycle, LAN discovery, 3-tier DHCP `/24`
@@ -42,11 +38,11 @@ class LinkStore extends ChangeNotifier {
     HostProber? hostProber,
     Subnet24Discoverer? subnet24Discoverer,
     PinTicketFetcher? pinTicketFetcher,
-  })  : _lanDiscoverer = lanDiscoverer ?? LanDiscoveryClient.discover,
-        _hostProber = hostProber ?? LanDiscoveryClient.probeHost,
-        _subnet24Discoverer =
-            subnet24Discoverer ?? LanDiscoveryClient.discoverInSubnet24,
-        _pinTicketFetcher = pinTicketFetcher ?? _defaultFetchPinTicket;
+  }) : _lanDiscoverer = lanDiscoverer ?? LanDiscoveryClient.discover,
+       _hostProber = hostProber ?? LanDiscoveryClient.probeHost,
+       _subnet24Discoverer =
+           subnet24Discoverer ?? LanDiscoveryClient.discoverInSubnet24,
+       _pinTicketFetcher = pinTicketFetcher ?? defaultFetchPinTicket;
 
   final DeviceStore store;
   final WebSocketConnector? connector;
@@ -85,10 +81,11 @@ class LinkStore extends ChangeNotifier {
 
   /// Invoked by [ConduitAppScope] whenever a fresh E2EE handshake succeeds.
   void Function(ConduitConnection conn, HandshakeResult result)?
-      onConnectedCallback;
+  onConnectedCallback;
 
   /// Invoked by [ConduitAppScope] whenever the active host is removed/cleared.
   VoidCallback? onHostClearedCallback;
+  Future<void> Function(String hostId)? onHostRemoved;
 
   DeviceIdentity? get identity => _identity;
   List<PairedHost> get pairedHosts => List.unmodifiable(_pairedHosts);
@@ -185,8 +182,7 @@ class LinkStore extends ChangeNotifier {
 
   Future<List<DiscoveredHost>> discoverLanHosts({
     Duration timeout = const Duration(milliseconds: 1200),
-  }) =>
-      scanLanHosts(timeout: timeout);
+  }) => scanLanHosts(timeout: timeout);
 
   Future<void> updateHostPreferredUrl(String hostId, String newUrl) async {
     final idx = _pairedHosts.indexWhere((h) => h.hostId == hostId);
@@ -219,10 +215,7 @@ class LinkStore extends ChangeNotifier {
     }
   }
 
-  Future<PairedHost> pairWithUri(
-    String rawUri, {
-    String? overrideUrl,
-  }) async {
+  Future<PairedHost> pairWithUri(String rawUri, {String? overrideUrl}) async {
     final ticket = await PairingUriCodec.parse(rawUri);
     return _pairWithTicket(ticket, overrideUrl: overrideUrl);
   }
@@ -231,24 +224,7 @@ class LinkStore extends ChangeNotifier {
     required DiscoveredHost target,
     required String pin,
   }) async {
-    final cleanedPin = pin.replaceAll(RegExp(r'\D'), '');
-    if (cleanedPin.length != 6) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
-        message: '请输入 6 位数字配对码',
-      );
-    }
-    final pairUri = await _pinTicketFetcher(target, cleanedPin);
-    final ticket = await PairingUriCodec.parse(pairUri);
-    if (target.ed25519Fingerprint.isNotEmpty) {
-      final fp = ConduitCrypto.bytesToHex(ticket.hostEd25519Pub);
-      if (!fp.startsWith(target.ed25519Fingerprint.toLowerCase())) {
-        throw const ConduitRpcException(
-          code: ErrorCode.ERROR_CODE_UNAUTHORIZED,
-          message: '主机公钥指纹与局域网广播不匹配，已拒绝配对',
-        );
-      }
-    }
+    final ticket = await resolvePinTicket(target, pin, _pinTicketFetcher);
     return _pairWithTicket(ticket, overrideUrl: target.wsUrl);
   }
 
@@ -281,11 +257,11 @@ class LinkStore extends ChangeNotifier {
         final target = active.length == 1
             ? active.first
             : (hosts.length == 1
-                ? hosts.first
-                : throw const ConduitRpcException(
-                    code: ErrorCode.ERROR_CODE_CONFLICT,
-                    message: '发现多台电脑，请先在下方点选目标电脑后再输入配对码',
-                  ));
+                  ? hosts.first
+                  : throw const ConduitRpcException(
+                      code: ErrorCode.ERROR_CODE_CONFLICT,
+                      message: '发现多台电脑，请先在下方点选目标电脑后再输入配对码',
+                    ));
         return pairWithPin(target: target, pin: parsed.pin!);
     }
   }
@@ -294,21 +270,10 @@ class LinkStore extends ChangeNotifier {
     required String ip,
     required String pin,
     int port = 18420,
-  }) async {
-    final probed = await _hostProber(ip, port: port);
-    final target = DiscoveredHost(
-      version: probed?.version ?? 1,
-      hostId: probed?.hostId ?? '',
-      displayName: probed?.displayName ?? ip,
-      wsPort: port,
-      lanIp: ip,
-      ed25519Fingerprint: probed?.ed25519Fingerprint ?? '',
-      pairingActive: true,
-      seenAt: DateTime.now(),
-    );
-    return pairWithPin(target: target, pin: pin);
-  }
-
+  }) async => pairWithPin(
+    target: await probePairingTarget(ip, port, _hostProber),
+    pin: pin,
+  );
   Future<PairedHost> _pairWithTicket(
     PairingTicket ticket, {
     String? overrideUrl,
@@ -378,6 +343,7 @@ class LinkStore extends ChangeNotifier {
         );
       }
       _pairedHosts = hosts;
+      if (_activeHost?.hostId != host.hostId) onHostClearedCallback?.call();
       _activeHost = host;
       _hostEpoch = '';
       _lastHostRev = Int64.ZERO;
@@ -411,6 +377,7 @@ class LinkStore extends ChangeNotifier {
     final switchedHost = _activeHost?.hostId != host.hostId;
     _activeHost = host;
     if (switchedHost) {
+      onHostClearedCallback?.call();
       final cursor = await store.loadHostCursor(host.hostId);
       if (epoch != _connectEpoch || _disposed) return;
       _hostEpoch = cursor.hostEpoch;
@@ -483,8 +450,8 @@ class LinkStore extends ChangeNotifier {
             : host.endpoints,
         preferredUrl:
             effectiveOverride != null && effectiveOverride.trim().isNotEmpty
-                ? PairedHost.normalizeWsUrl(effectiveOverride)
-                : result.connectedUrl,
+            ? PairedHost.normalizeWsUrl(effectiveOverride)
+            : result.connectedUrl,
         os: result.hostInfo.os,
         arch: result.hostInfo.arch,
         gatewayVersion: result.hostInfo.gatewayVersion,
@@ -505,7 +472,8 @@ class LinkStore extends ChangeNotifier {
         _setError(e);
         _notify();
         // Do not auto-retry on deterministic upgrade/auth rejection.
-        final nonRetryable = e is ConduitRpcException &&
+        final nonRetryable =
+            e is ConduitRpcException &&
             (e.isUpgradeRequired || e.isUnauthorized || e.isForbidden);
         if (!_manualDisconnect && !nonRetryable) {
           _scheduleReconnect();
@@ -655,6 +623,7 @@ class LinkStore extends ChangeNotifier {
       _lastHostRev = Int64.ZERO;
       onHostClearedCallback?.call();
     }
+    await onHostRemoved?.call(hostId);
     _notify();
   }
 
@@ -704,46 +673,5 @@ class LinkStore extends ChangeNotifier {
     _cancelReconnect();
     unawaited(_disposeConnection());
     super.dispose();
-  }
-
-  static Future<String> _defaultFetchPinTicket(
-    DiscoveredHost target,
-    String pin,
-  ) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6);
-    try {
-      final req = await client.postUrl(Uri.parse(target.pinPairHttpUrl));
-      req.headers.contentType = ContentType.json;
-      req.write(jsonEncode({'pin': pin}));
-      final resp = await req.close().timeout(const Duration(seconds: 6));
-      final body = await resp.transform(utf8.decoder).join();
-      final decoded = jsonDecode(body);
-      if (resp.statusCode != 200) {
-        final msg = decoded is Map<String, dynamic>
-            ? (decoded['error'] as String? ?? '配对码无效或已过期')
-            : '配对码无效或已过期';
-        throw ConduitRpcException(
-          code: ErrorCode.ERROR_CODE_UNAUTHORIZED,
-          message: msg,
-        );
-      }
-      if (decoded is! Map<String, dynamic>) {
-        throw const ConduitRpcException(
-          code: ErrorCode.ERROR_CODE_INTERNAL,
-          message: '主机返回了无效的配对响应',
-        );
-      }
-      final uri = (decoded['pair_uri'] as String? ?? '').trim();
-      if (uri.isEmpty) {
-        throw const ConduitRpcException(
-          code: ErrorCode.ERROR_CODE_INTERNAL,
-          message: '主机未返回有效的配对 URI',
-        );
-      }
-      return uri;
-    } finally {
-      client.close(force: true);
-    }
   }
 }

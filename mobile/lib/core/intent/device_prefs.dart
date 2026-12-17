@@ -9,13 +9,19 @@ import '../platform/notification_service.dart';
 /// Workspace folders default to COLLAPSED on first open (`_expandedWorkspaces`).
 class DevicePrefs extends ChangeNotifier {
   DevicePrefs({NotificationService? notificationService})
-      : _notificationService = notificationService ?? NotificationService();
+    : _notificationService = notificationService ?? NotificationService();
 
   static const String _notificationsKey = 'conduit.pref.notifications.v1';
   static const String _recentActiveExpandedKey =
       'conduit.pref.recent_active_expanded.v1';
 
   final NotificationService _notificationService;
+
+  String permissionStatus = '未知';
+  Future<void> refreshPermission() async {
+    permissionStatus = await _notificationService.permissionStatus();
+    _notify();
+  }
 
   bool _notificationsEnabled = true;
   bool _recentActiveExpanded = true;
@@ -53,6 +59,7 @@ class DevicePrefs extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    await refreshPermission();
     try {
       final prefs = await SharedPreferences.getInstance();
       _notificationsEnabled = prefs.getBool(_notificationsKey) ?? true;
@@ -69,6 +76,7 @@ class DevicePrefs extends ChangeNotifier {
     _notify();
     if (enabled) {
       await _notificationService.requestPermission();
+      await refreshPermission();
     }
     try {
       final prefs = await SharedPreferences.getInstance();
