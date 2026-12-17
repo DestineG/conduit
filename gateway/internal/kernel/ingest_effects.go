@@ -138,7 +138,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	res := Reduce(actor.state, fact, now)
 	obs, observed := fact.(model.FactInputsObserved)
 	if observed {
-		k.reconcileInputNotificationsLocked(actor)
+		k.reconcileInputNotificationsLocked(actor, res.PreviousInputs)
 		if actor.deferredIdleFlush && SlotFree(actor.state) && len(actor.state.PendingInputs) == 0 {
 			res.TriggerFlushOnIdle = true
 		}
@@ -401,7 +401,7 @@ func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *Ses
 			detail.HeadSeq++
 			actor.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Detail: &detail}}})
 		}
-		k.reconcileInputNotificationsLocked(actor)
+		k.reconcileInputNotificationsLocked(actor, prev)
 		k.syncInputNotifications(actor.state, prev, false, now)
 		hadBusy := actor.state.IsExternallyBusy()
 		hadTasks := hasDisplayTasks(actor.state)

@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,6 +25,61 @@ import (
 	"github.com/gorilla/websocket"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestUploadBlobChunkRejectsChildBeforeWriting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	proj, err := projection.NewEngine(st, time.Millisecond, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := account.NewRuntimePool(1, time.Minute, nil)
+	box, _ := secrets.NewEphemeralBox()
+	acc := account.NewService(st, pool, account.NewQuotaLedger(st), box, dir)
+	k := kernel.New(st, nil, nil, acc, proj, vfs.NewService(st, dir), nil)
+	defer k.Close()
+	bridge := NewBridge(k, nil, nil, "")
+	upload := func(sid string) *conduitv3.CommandResult {
+		return bridge.serviceCommand(context.Background(), nil, &conduitv3.Command{
+			Body: &conduitv3.Command_UploadBlobChunk{UploadBlobChunk: &conduitv3.UploadBlobChunkRequest{
+				SessionId: sid, Filename: "note.txt", TotalSizeBytes: 2, Data: []byte("ok"), IsLast: true,
+			}},
+		})
+	}
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta: model.FactMeta{SID: "inv:child"}, AgentID: "inv", AccountID: "inv/acc1",
+		NativeID: "child", Kind: model.SessionKindSubagent,
+	})
+	for sid, want := range map[string]model.ErrorCode{"inv:child": model.ErrorCodeForbidden, "inv:missing": model.ErrorCodeNotFound} {
+		if res := upload(sid); res.Ok || model.ErrorCode(res.Error.GetCode()) != want {
+			t.Fatalf("upload to %s: got %v, want %v", sid, res, want)
+		}
+	}
+	if files, err := os.ReadDir(k.VFS().InboxDir()); (err != nil && !os.IsNotExist(err)) || len(files) != 0 {
+		t.Fatalf("unexpected inbox contents: %v, %v", files, err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM blob_files").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected blob bindings: %d, %v", count, err)
+	}
+	k.IngestFact(model.FactSessionDiscovered{
+		FactMeta: model.FactMeta{SID: "inv:user"}, AgentID: "inv", AccountID: "inv/acc1",
+		NativeID: "user", Kind: model.SessionKindUser,
+	})
+	if res := upload("inv:user"); !res.Ok || !res.GetUploadBlobChunk().GetCompleted() {
+		t.Fatalf("writable session upload failed: %v", res)
+	}
+}
 
 // TestAttachSessionStrictWireFrameOrder verifies #375 P0-C:
 // AttachSession MUST transmit frames in strict synchronous order:

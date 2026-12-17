@@ -242,7 +242,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 
 	case *conduitv3.Command_UploadBlobChunk:
 		r := req.UploadBlobChunk
-		res, err := b.kernel.VFS().UploadBlobChunk(r.UploadId, r.SessionId, r.Filename, r.MimeType, r.TotalSizeBytes, r.Offset, r.Data, r.IsLast)
+		res, err := b.kernel.UploadBlobChunk(r.UploadId, r.SessionId, r.Filename, r.MimeType, r.TotalSizeBytes, r.Offset, r.Data, r.IsLast)
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}

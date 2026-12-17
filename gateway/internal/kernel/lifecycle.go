@@ -475,23 +475,38 @@ func (k *Kernel) getActor(sessionID string) (*SessionActor, bool) {
 // A live RPC dies with its process. Transcript questions can survive a
 // gateway restart and must wait for an authoritative (possibly empty) scan.
 func (k *Kernel) restoreInputNotifications() error {
-	unread, err := k.st.UnreadInputIDs()
+	unread, err := k.st.UnreadInputNotifications()
 	if err != nil {
 		return err
 	}
-	for sid, ids := range unread {
+	for sid, notifications := range unread {
 		if a, ok := k.getActor(sid); ok {
 			a.mu.Lock()
-			a.staleInputs = ids
+			a.staleInputs = make([]string, 0, len(notifications))
+			for _, n := range notifications {
+				a.staleInputs = append(a.staleInputs, n.NotifID)
+			}
 			if a.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC || a.state.Record.AgentID == "codex" {
-				k.reconcileInputNotificationsLocked(a)
+				k.reconcileInputNotificationsLocked(a, nil)
 			} else {
-				a.state.AwaitingInputScan = len(ids) > 0
+				a.state.AwaitingInputScan = len(notifications) > 0
+				// A reconnect before the first scan must not look like an empty scan.
+				for _, n := range notifications {
+					reqID, ok := strings.CutPrefix(n.NotifID, "input:"+sid+":")
+					if !ok || reqID == "" {
+						continue
+					}
+					a.state.PendingInputs[reqID] = model.PendingInput{
+						RequestID: reqID, Title: n.Title, Summary: "正在核对桌面端选择状态…",
+						ReplyMode: model.InputReplyModeDesktopOnly, DesktopHint: "正在同步桌面端最新状态，请稍候",
+						Incomplete: true, Source: model.InputSourceTranscript,
+					}
+				}
 			}
 			a.mu.Unlock()
 		} else {
-			for _, id := range ids {
-				_, _ = k.AckNotification(id, sid, "", false)
+			for _, n := range notifications {
+				_, _ = k.AckNotification(n.NotifID, sid, "", false)
 			}
 		}
 	}

@@ -273,14 +273,17 @@ func sessionDetail(s *SessionState) model.SessionDetail {
 	}
 }
 
-func (k *Kernel) reconcileInputNotificationsLocked(a *SessionActor) {
+func (k *Kernel) reconcileInputNotificationsLocked(a *SessionActor, previous map[string]model.PendingInput) {
 	sid := a.state.Record.SessionID
 	prefix := "input:" + sid + ":"
 	var retry []string
 	for _, id := range a.staleInputs {
-		if _, live := a.state.PendingInputs[strings.TrimPrefix(id, prefix)]; live {
+		reqID := strings.TrimPrefix(id, prefix)
+		if _, live := a.state.PendingInputs[reqID]; live {
 			continue
 		}
+		// Recovery owns this ACK and its retries. Skip it in the normal input diff.
+		delete(previous, reqID)
 		if _, err := k.AckNotification(id, sid, "", false); err != nil {
 			retry = append(retry, id)
 		}

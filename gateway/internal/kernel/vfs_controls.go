@@ -374,6 +374,21 @@ func mergeUniqueRoots(base, extra []string) []string {
 	return out
 }
 
+func (k *Kernel) UploadBlobChunk(uploadID, sessionID, filename, mimeType string, totalSize, offset int64, data []byte, isLast bool) (*vfs.UploadChunkResult, error) {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return nil, model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	if err := actor.lockForWrite(); err != nil {
+		return nil, err
+	}
+	defer actor.mu.Unlock()
+	if !actor.state.Record.Capabilities.SendMessage {
+		return nil, model.NewError(model.ErrorCodeForbidden, "session is read-only")
+	}
+	return k.vfsSvc.UploadBlobChunk(uploadID, sessionID, filename, mimeType, totalSize, offset, data, isLast)
+}
+
 func (k *Kernel) resolveAttachmentRefs(sid string, blobIDs []string) ([]model.AttachmentRef, error) {
 	var out []model.AttachmentRef
 	for _, id := range blobIDs {

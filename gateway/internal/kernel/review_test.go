@@ -299,6 +299,88 @@ func TestChildWritesForbidden(t *testing.T) {
 	}
 }
 
+func TestReconnectBeforeInputScan(t *testing.T) {
+	const sid = "inv:recover"
+	const reqID = "askq:demo:8"
+	const notifID = "input:" + sid + ":" + reqID
+	full := model.PendingInput{
+		RequestID: reqID, Title: "选择主题", ReplyMode: model.InputReplyModeDesktopOnly,
+		Source:    model.InputSourceTranscript,
+		Questions: []model.InputQuestion{{Prompt: "主题", Options: []model.InputOption{{Label: "深色"}}}},
+	}
+	for _, tc := range []struct {
+		name    string
+		inputs  []model.PendingInput
+		wantACK int
+	}{
+		{"confirmed", []model.PendingInput{full}, 0},
+		{"cleared", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityObserveOnly}
+			k, _, clk, st := newInvariantKernel(t, caps)
+			if err := st.UpsertSession(&model.SessionRecord{
+				SessionID: sid, AgentID: "inv", AccountID: "inv/acc1", NativeID: "recover",
+				Kind: model.SessionKindUser, Capabilities: caps,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SaveNotification(&model.HostNotification{
+				SessionID: sid, NotifID: notifID, Kind: model.NotificationKindNeedsInput, Title: "待选择",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sub := k.proj.Subscribe("phone")
+			defer k.proj.Unsubscribe("phone")
+			if err := k.Bootstrap(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want []model.PendingInput, wantACK int) {
+				t.Helper()
+				dir := k.proj.Snapshot(false)
+				if len(dir.Sessions) != 1 || int(dir.Sessions[0].PendingInputCount) != len(want) {
+					t.Fatalf("directory rows: %+v", dir.Sessions)
+				}
+				if len(dir.UnreadNotifications) != 1-wantACK || (wantACK == 0 && dir.UnreadNotifications[0].NotifID != notifID) {
+					t.Fatalf("unread notifications: %+v", dir.UnreadNotifications)
+				}
+				attached, err := k.AttachSession("phone", sid, 0, true, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer k.DetachSession("phone", sid)
+				for _, detail := range []model.SessionDetail{attached.Detail, attached.Snapshot.Detail} {
+					if int(detail.Row.PendingInputCount) != len(want) || len(detail.PendingInputs) != len(want) ||
+						(len(want) > 0 && !reflect.DeepEqual(detail.PendingInputs, want)) {
+						t.Fatalf("pending inputs: %+v, want %+v", detail.PendingInputs, want)
+					}
+				}
+				acks := 0
+				for len(sub.Ch) > 0 {
+					if ack := (<-sub.Ch).NotificationAcked; ack != nil {
+						if ack.NotifID != notifID || ack.SessionID != sid || ack.AckedAllForSession {
+							t.Fatalf("unexpected ACK: %+v", ack)
+						}
+						acks++
+					}
+				}
+				if acks != wantACK {
+					t.Fatalf("got %d ACKs, want %d", acks, wantACK)
+				}
+			}
+			check([]model.PendingInput{{
+				RequestID: reqID, Title: "待选择", Summary: "正在核对桌面端选择状态…",
+				ReplyMode: model.InputReplyModeDesktopOnly, DesktopHint: "正在同步桌面端最新状态，请稍候",
+				Incomplete: true, Source: model.InputSourceTranscript,
+			}}, 0)
+			k.IngestFact(model.FactInputsObserved{
+				FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, Replay: true, Inputs: tc.inputs,
+			})
+			check(tc.inputs, tc.wantACK)
+		})
+	}
+}
+
 func TestRecoveredInputBlocksDispatchUntilScan(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityObserveOnly}
 	k, rt, clk, st := newInvariantKernel(t, caps)
