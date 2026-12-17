@@ -90,6 +90,7 @@ jobs:
       - name: Run Flutter static checks & tests
         working-directory: mobile
         run: |
+          dart run tool/check_sizes.dart
           flutter analyze --no-fatal-infos
           flutter test
 

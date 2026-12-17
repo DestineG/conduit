@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:conduit_mobile/core/mirror/directory_mirror.dart';
 import 'package:conduit_mobile/core/mirror/notification_inbox.dart';
@@ -6,16 +7,98 @@ import 'package:conduit_mobile/core/mirror/session_mirror.dart';
 import 'package:conduit_mobile/core/platform/deep_link_service.dart';
 import 'package:conduit_mobile/core/platform/notification_service.dart';
 import 'package:conduit_mobile/core/storage/directory_preview.dart';
+import 'package:conduit_mobile/features/session_detail/widgets/input/pending_input_panel.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+void applyVector(SessionMirror mirror, String name) {
+  final file = File('../gateway/internal/api/testdata/input/$name.pb');
+  final patch = SessionDetailPatch.fromBuffer(file.readAsBytesSync());
+  expect(patch.hasDetail(), isTrue);
+  expect(patch.detail.row.sessionId, mirror.sessionId);
+  expect(mirror.applyEvent(SessionEvent(detailPatch: patch)).changed, isTrue);
+}
+
+Widget inputView(SessionMirror mirror) => MaterialApp(
+  home: Scaffold(
+    body: ListenableBuilder(
+      listenable: mirror,
+      builder: (context, _) => PendingInputPanel(
+        inputs: mirror.detail!.pendingInputs,
+        pendingCount: mirror.detail!.row.pendingInputCount,
+        onReply: (_, _) async => fail('Unexpected input submission'),
+      ),
+    ),
+  ),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('Go desktop questions are read-only until the clear patch', (
+    tester,
+  ) async {
+    final mirror = SessionMirror('agy:demo');
+    addTearDown(mirror.dispose);
+    applyVector(mirror, 'desktop_only');
+    await tester.pumpWidget(inputView(mirror));
+    expect(mirror.detail!.pendingInputs.single.questions, hasLength(2));
+    for (final label in [
+      '选择方案',
+      '单选',
+      '第 1 题 · 选择主题',
+      '1. 浅色',
+      '2. 深色',
+      '适合夜间',
+      '多选',
+      '第 2 题 · 选择导出格式',
+      '1. 文本',
+      '2. PDF',
+      '请在电脑端 Antigravity 完成选择，确认后这里会自动同步',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(find.text('提交回复'), findsNothing);
+
+    applyVector(mirror, 'clear');
+    await tester.pump();
+    expect(mirror.detail!.pendingInputs, isEmpty);
+    expect(mirror.detail!.row.pendingInputCount, 0);
+    expect(find.byKey(const Key('pending_input_toggle')), findsNothing);
+    expect(tester.getSize(find.byType(PendingInputPanel)), Size.zero);
+  });
+
+  testWidgets('Go text prompt permits a mobile reply', (tester) async {
+    final mirror = SessionMirror('codex:demo');
+    addTearDown(mirror.dispose);
+    applyVector(mirror, 'text');
+    await tester.pumpWidget(inputView(mirror));
+    expect(find.text('第 1 题 · 为项目命名'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    final submit = find.widgetWithText(FilledButton, '提交回复');
+    expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+  });
+
+  testWidgets('Go incomplete prompt renders without options', (tester) async {
+    final mirror = SessionMirror('agy:demo');
+    addTearDown(mirror.dispose);
+    applyVector(mirror, 'incomplete');
+    await tester.pumpWidget(inputView(mirror));
+    expect(tester.takeException(), isNull);
+    expect(mirror.detail!.pendingInputs.single.questions, isEmpty);
+    expect(find.text('内容不完整，请在桌面查看'), findsOneWidget);
+    expect(find.text('部分选项内容被截断，请在桌面端查看完整内容'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+  });
+
   test('older detail patches cannot restore resolved input', () {
     final mirror = SessionMirror('s');
     mirror.applyDetail(SessionDetail(headSeq: Int64(20)));

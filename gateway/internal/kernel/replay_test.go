@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,14 +69,7 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 			`{"step_index":1049,"type":"GENERIC","status":"DONE","content":"Waiting for a message"}`+"\n",
 	), 0o600)
 
-	var lsDown atomic.Bool
-	var cloudOpsBusy atomic.Bool
-
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if lsDown.Load() {
-			http.Error(w, "LS down", http.StatusServiceUnavailable)
-			return
-		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
@@ -84,15 +77,11 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 			_, _ = w.Write([]byte(`{"conversations":[]}`))
 			return
 		}
-		coState := "RUN_STATE_IDLE"
-		if cloudOpsBusy.Load() {
-			coState = "RUN_STATE_RUNNING"
-		}
 		_, _ = w.Write([]byte(`{"conversations":[
 			{"id":"` + conduitID + `","state":{"runState":"RUN_STATE_IDLE"},"annotations":{"title":"Conduit"}},
 			{"id":"` + workerID + `","metadata":{"parentConversationId":"swarm"},"state":{"runState":"RUN_STATE_IDLE"},"annotations":{"title":"gateway-dev"}},
 			{"id":"` + ketiiID + `","state":{"runState":"RUN_STATE_IDLE"},"annotations":{"title":"课题"}},
-			{"id":"` + cloudOpsID + `","metadata":{"parentConversationId":"swarm"},"state":{"runState":"` + coState + `"},"annotations":{"title":"cloud-ops"}}
+			{"id":"` + cloudOpsID + `","metadata":{"parentConversationId":"swarm"},"state":{"runState":"RUN_STATE_IDLE"},"annotations":{"title":"cloud-ops"}}
 		]}`))
 	}))
 	defer srv.Close()
@@ -105,9 +94,27 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	var k *Kernel
+	// pollOnce emits idle observations after discovery, lineage and task scans.
+	// Finish ingesting those facts before handing control to the fake clock.
+	// Ignore subsequent wall-clock polls throughout the manual replay.
+	var sinkMu sync.Mutex
+	ready := make(chan struct{})
+	awaitingIdle := map[string]bool{
+		"agy:" + conduitID: true, "agy:" + workerID: true,
+		"agy:" + ketiiID: true, "agy:" + cloudOpsID: true,
+	}
 	pool := account.NewRuntimePool(3, time.Minute, func(f model.Fact) {
-		if k != nil {
-			k.IngestFact(f)
+		sinkMu.Lock()
+		defer sinkMu.Unlock()
+		if len(awaitingIdle) == 0 {
+			return
+		}
+		k.IngestFact(f)
+		if a, ok := f.(model.FactActivityObserved); ok && a.State == model.ActivityIdle {
+			delete(awaitingIdle, a.SID)
+			if len(awaitingIdle) == 0 {
+				close(ready)
+			}
 		}
 	})
 	agyDrv := antigravity.New(antigravity.Config{
@@ -127,22 +134,20 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	}
 	defer k.Close()
 
-	// Wait for initial runtime warm-up + pollOnce to discover all 4 conversations AND bind T3 Swarm lineage
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, ok := k.getActor("agy:" + conduitID); ok {
-			if _, ok2 := k.getActor("agy:" + ketiiID); ok2 {
-				if coAct, ok3 := k.getActor("agy:" + cloudOpsID); ok3 {
-					coAct.mu.Lock()
-					linked := coAct.state.Lineage.ParentSessionID == ketiiID
-					coAct.mu.Unlock()
-					if linked {
-						break
-					}
-				}
-			}
-		}
-		time.Sleep(30 * time.Millisecond)
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial idle observations for all four conversations")
+	}
+	coAct, ok := k.getActor("agy:" + cloudOpsID)
+	if !ok {
+		t.Fatal("cloud-ops actor not discovered")
+	}
+	coAct.mu.Lock()
+	parent := coAct.state.Lineage.ParentSessionID
+	coAct.mu.Unlock()
+	if parent != ketiiID {
+		t.Fatalf("unexpected cloud-ops parent %q, want %q", parent, ketiiID)
 	}
 
 	conduitAct, ok := k.getActor("agy:" + conduitID)
@@ -171,7 +176,6 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 
 	// 2. When cloud-ops genuinely becomes RUN_STATE_RUNNING in LS -> 课题 becomes RUNNING ("子代理运行中 (1)")
 	//    and blocks dequeue; when cloud-ops returns IDLE (2 polls) -> 课题 returns IDLE and ShouldScheduleDequeue==true!
-	cloudOpsBusy.Store(true)
 	k.IngestFact(model.FactActivityObserved{
 		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
 		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
@@ -194,7 +198,6 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	}
 
 	// Now cloud-ops returns IDLE x2 -> 课题 returns IDLE and becomes eligible to dequeue!
-	cloudOpsBusy.Store(false)
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
 		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
@@ -217,7 +220,6 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 
 	// 3. #466 P0: Subagent busy -> LS down (ActivityUnknown) -> LS recovers (ActivityHealthy) ->
 	//    child observed Idle x2 -> parent must NOT drop ChildrenBusy or dequeue early!
-	cloudOpsBusy.Store(true)
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
 		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
@@ -259,7 +261,6 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	ketiiAct.mu.Unlock()
 
 	// Child observed Idle x2 -> exits FGUnknown -> FGNone -> parent unblocks and can dequeue!
-	cloudOpsBusy.Store(false)
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
 		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
