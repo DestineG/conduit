@@ -74,6 +74,7 @@ const AttentionFlag$json = {
     {'1': 'ATTENTION_FLAG_QUEUE_PAUSED', '2': 8},
     {'1': 'ATTENTION_FLAG_NEEDS_CONFIRM', '2': 16},
     {'1': 'ATTENTION_FLAG_AUTH_REQUIRED', '2': 32},
+    {'1': 'ATTENTION_FLAG_INPUT', '2': 64},
   ],
 };
 
@@ -83,7 +84,7 @@ final $typed_data.Uint8List attentionFlagDescriptor = $convert.base64Decode(
     '5USU9OX0ZMQUdfQVBQUk9WQUwQARIYChRBVFRFTlRJT05fRkxBR19FUlJPUhACEhgKFEFUVEVO'
     'VElPTl9GTEFHX1FVT1RBEAQSHwobQVRURU5USU9OX0ZMQUdfUVVFVUVfUEFVU0VEEAgSIAocQV'
     'RURU5USU9OX0ZMQUdfTkVFRFNfQ09ORklSTRAQEiAKHEFUVEVOVElPTl9GTEFHX0FVVEhfUkVR'
-    'VUlSRUQQIA==');
+    'VUlSRUQQIBIYChRBVFRFTlRJT05fRkxBR19JTlBVVBBA');
 
 @$core.Deprecated('Use directorySectionDescriptor instead')
 const DirectorySection$json = {
@@ -265,6 +266,39 @@ final $typed_data.Uint8List switchAccountModeDescriptor = $convert.base64Decode(
     'ASJQohU1dJVENIX0FDQ09VTlRfTU9ERV9BRlRFUl9DVVJSRU5UEAESIQodU1dJVENIX0FDQ09V'
     'TlRfTU9ERV9JTlRFUlJVUFQQAg==');
 
+@$core.Deprecated('Use inputCapabilityDescriptor instead')
+const InputCapability$json = {
+  '1': 'InputCapability',
+  '2': [
+    {'1': 'INPUT_CAPABILITY_UNSPECIFIED', '2': 0},
+    {'1': 'INPUT_CAPABILITY_NONE', '2': 1},
+    {'1': 'INPUT_CAPABILITY_OBSERVE_ONLY', '2': 2},
+    {'1': 'INPUT_CAPABILITY_NATIVE_RPC', '2': 3},
+  ],
+};
+
+/// Descriptor for `InputCapability`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List inputCapabilityDescriptor = $convert.base64Decode(
+    'Cg9JbnB1dENhcGFiaWxpdHkSIAocSU5QVVRfQ0FQQUJJTElUWV9VTlNQRUNJRklFRBAAEhkKFU'
+    'lOUFVUX0NBUEFCSUxJVFlfTk9ORRABEiEKHUlOUFVUX0NBUEFCSUxJVFlfT0JTRVJWRV9PTkxZ'
+    'EAISHwobSU5QVVRfQ0FQQUJJTElUWV9OQVRJVkVfUlBDEAM=');
+
+@$core.Deprecated('Use inputReplyModeDescriptor instead')
+const InputReplyMode$json = {
+  '1': 'InputReplyMode',
+  '2': [
+    {'1': 'INPUT_REPLY_MODE_UNSPECIFIED', '2': 0},
+    {'1': 'INPUT_REPLY_MODE_DESKTOP_ONLY', '2': 1},
+    {'1': 'INPUT_REPLY_MODE_TEXT', '2': 2},
+  ],
+};
+
+/// Descriptor for `InputReplyMode`. Decode as a `google.protobuf.EnumDescriptorProto`.
+final $typed_data.Uint8List inputReplyModeDescriptor = $convert.base64Decode(
+    'Cg5JbnB1dFJlcGx5TW9kZRIgChxJTlBVVF9SRVBMWV9NT0RFX1VOU1BFQ0lGSUVEEAASIQodSU'
+    '5QVVRfUkVQTFlfTU9ERV9ERVNLVE9QX09OTFkQARIZChVJTlBVVF9SRVBMWV9NT0RFX1RFWFQQ'
+    'Ag==');
+
 @$core.Deprecated('Use automationKindDescriptor instead')
 const AutomationKind$json = {
   '1': 'AutomationKind',
@@ -279,6 +313,85 @@ const AutomationKind$json = {
 final $typed_data.Uint8List automationKindDescriptor = $convert.base64Decode(
     'Cg5BdXRvbWF0aW9uS2luZBIfChtBVVRPTUFUSU9OX0tJTkRfVU5TUEVDSUZJRUQQABIcChhBVV'
     'RPTUFUSU9OX0tJTkRfU0NIRURVTEUQARIaChZBVVRPTUFUSU9OX0tJTkRfREFFTU9OEAI=');
+
+@$core.Deprecated('Use inputOptionDescriptor instead')
+const InputOption$json = {
+  '1': 'InputOption',
+  '2': [
+    {'1': 'id', '3': 1, '4': 1, '5': 9, '10': 'id'},
+    {'1': 'label', '3': 2, '4': 1, '5': 9, '10': 'label'},
+    {'1': 'description', '3': 3, '4': 1, '5': 9, '10': 'description'},
+  ],
+};
+
+/// Descriptor for `InputOption`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List inputOptionDescriptor = $convert.base64Decode(
+    'CgtJbnB1dE9wdGlvbhIOCgJpZBgBIAEoCVICaWQSFAoFbGFiZWwYAiABKAlSBWxhYmVsEiAKC2'
+    'Rlc2NyaXB0aW9uGAMgASgJUgtkZXNjcmlwdGlvbg==');
+
+@$core.Deprecated('Use inputQuestionDescriptor instead')
+const InputQuestion$json = {
+  '1': 'InputQuestion',
+  '2': [
+    {'1': 'id', '3': 1, '4': 1, '5': 9, '10': 'id'},
+    {'1': 'prompt', '3': 2, '4': 1, '5': 9, '10': 'prompt'},
+    {'1': 'multi_select', '3': 3, '4': 1, '5': 8, '10': 'multiSelect'},
+    {
+      '1': 'options',
+      '3': 4,
+      '4': 3,
+      '5': 11,
+      '6': '.conduit.v3.InputOption',
+      '10': 'options'
+    },
+  ],
+};
+
+/// Descriptor for `InputQuestion`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List inputQuestionDescriptor = $convert.base64Decode(
+    'Cg1JbnB1dFF1ZXN0aW9uEg4KAmlkGAEgASgJUgJpZBIWCgZwcm9tcHQYAiABKAlSBnByb21wdB'
+    'IhCgxtdWx0aV9zZWxlY3QYAyABKAhSC211bHRpU2VsZWN0EjEKB29wdGlvbnMYBCADKAsyFy5j'
+    'b25kdWl0LnYzLklucHV0T3B0aW9uUgdvcHRpb25z');
+
+@$core.Deprecated('Use pendingInputDescriptor instead')
+const PendingInput$json = {
+  '1': 'PendingInput',
+  '2': [
+    {'1': 'request_id', '3': 1, '4': 1, '5': 9, '10': 'requestId'},
+    {'1': 'turn_id', '3': 2, '4': 1, '5': 9, '10': 'turnId'},
+    {'1': 'title', '3': 3, '4': 1, '5': 9, '10': 'title'},
+    {'1': 'summary', '3': 4, '4': 1, '5': 9, '10': 'summary'},
+    {
+      '1': 'questions',
+      '3': 5,
+      '4': 3,
+      '5': 11,
+      '6': '.conduit.v3.InputQuestion',
+      '10': 'questions'
+    },
+    {
+      '1': 'reply_mode',
+      '3': 6,
+      '4': 1,
+      '5': 14,
+      '6': '.conduit.v3.InputReplyMode',
+      '10': 'replyMode'
+    },
+    {'1': 'desktop_hint', '3': 7, '4': 1, '5': 9, '10': 'desktopHint'},
+    {'1': 'created_at_ms', '3': 8, '4': 1, '5': 3, '10': 'createdAtMs'},
+    {'1': 'incomplete', '3': 9, '4': 1, '5': 8, '10': 'incomplete'},
+  ],
+};
+
+/// Descriptor for `PendingInput`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List pendingInputDescriptor = $convert.base64Decode(
+    'CgxQZW5kaW5nSW5wdXQSHQoKcmVxdWVzdF9pZBgBIAEoCVIJcmVxdWVzdElkEhcKB3R1cm5faW'
+    'QYAiABKAlSBnR1cm5JZBIUCgV0aXRsZRgDIAEoCVIFdGl0bGUSGAoHc3VtbWFyeRgEIAEoCVIH'
+    'c3VtbWFyeRI3CglxdWVzdGlvbnMYBSADKAsyGS5jb25kdWl0LnYzLklucHV0UXVlc3Rpb25SCX'
+    'F1ZXN0aW9ucxI5CgpyZXBseV9tb2RlGAYgASgOMhouY29uZHVpdC52My5JbnB1dFJlcGx5TW9k'
+    'ZVIJcmVwbHlNb2RlEiEKDGRlc2t0b3BfaGludBgHIAEoCVILZGVza3RvcEhpbnQSIgoNY3JlYX'
+    'RlZF9hdF9tcxgIIAEoA1ILY3JlYXRlZEF0TXMSHgoKaW5jb21wbGV0ZRgJIAEoCFIKaW5jb21w'
+    'bGV0ZQ==');
 
 @$core.Deprecated('Use capabilitiesDescriptor instead')
 const Capabilities$json = {
@@ -422,6 +535,14 @@ const Capabilities$json = {
       '5': 9,
       '10': 'vendorExtensions'
     },
+    {
+      '1': 'interactive_input',
+      '3': 30,
+      '4': 1,
+      '5': 14,
+      '6': '.conduit.v3.InputCapability',
+      '10': 'interactiveInput'
+    },
   ],
 };
 
@@ -453,7 +574,8 @@ final $typed_data.Uint8List capabilitiesDescriptor = $convert.base64Decode(
     'RlEioKEWRldmljZV9jb2RlX2xvZ2luGBogASgIUg9kZXZpY2VDb2RlTG9naW4SJgoPYXBpX2tl'
     'eV9wcm9maWxlGBsgASgIUg1hcGlLZXlQcm9maWxlEiwKEm9hdXRoX2hvbWVfcHJvZmlsZRgcIA'
     'EoCFIQb2F1dGhIb21lUHJvZmlsZRIrChF2ZW5kb3JfZXh0ZW5zaW9ucxgdIAMoCVIQdmVuZG9y'
-    'RXh0ZW5zaW9ucw==');
+    'RXh0ZW5zaW9ucxJIChFpbnRlcmFjdGl2ZV9pbnB1dBgeIAEoDjIbLmNvbmR1aXQudjMuSW5wdX'
+    'RDYXBhYmlsaXR5UhBpbnRlcmFjdGl2ZUlucHV0');
 
 @$core.Deprecated('Use agentRowDescriptor instead')
 const AgentRow$json = {
@@ -895,6 +1017,14 @@ const SessionDetail$json = {
       '10': 'accountSwitchSuggestion'
     },
     {'1': 'head_seq', '3': 14, '4': 1, '5': 4, '10': 'headSeq'},
+    {
+      '1': 'pending_inputs',
+      '3': 15,
+      '4': 3,
+      '5': 11,
+      '6': '.conduit.v3.PendingInput',
+      '10': 'pendingInputs'
+    },
   ],
 };
 
@@ -913,7 +1043,8 @@ final $typed_data.Uint8List sessionDetailDescriptor = $convert.base64Decode(
     'GAsgASgLMiAuY29uZHVpdC52My5Db250ZXh0VXNhZ2VTbmFwc2hvdFIMY29udGV4dFVzYWdlEh'
     'IKBHRhZ3MYDCADKAlSBHRhZ3MSXwoZYWNjb3VudF9zd2l0Y2hfc3VnZ2VzdGlvbhgNIAEoCzIj'
     'LmNvbmR1aXQudjMuQWNjb3VudFN3aXRjaFN1Z2dlc3Rpb25SF2FjY291bnRTd2l0Y2hTdWdnZX'
-    'N0aW9uEhkKCGhlYWRfc2VxGA4gASgEUgdoZWFkU2Vx');
+    'N0aW9uEhkKCGhlYWRfc2VxGA4gASgEUgdoZWFkU2VxEj8KDnBlbmRpbmdfaW5wdXRzGA8gAygL'
+    'MhguY29uZHVpdC52My5QZW5kaW5nSW5wdXRSDXBlbmRpbmdJbnB1dHM=');
 
 @$core.Deprecated('Use automationJobDescriptor instead')
 const AutomationJob$json = {

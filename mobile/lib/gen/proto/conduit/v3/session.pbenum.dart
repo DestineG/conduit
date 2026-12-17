@@ -129,6 +129,8 @@ class AttentionFlag extends $pb.ProtobufEnum {
       AttentionFlag._(16, _omitEnumNames ? '' : 'ATTENTION_FLAG_NEEDS_CONFIRM');
   static const AttentionFlag ATTENTION_FLAG_AUTH_REQUIRED =
       AttentionFlag._(32, _omitEnumNames ? '' : 'ATTENTION_FLAG_AUTH_REQUIRED');
+  static const AttentionFlag ATTENTION_FLAG_INPUT =
+      AttentionFlag._(64, _omitEnumNames ? '' : 'ATTENTION_FLAG_INPUT');
 
   static const $core.List<AttentionFlag> values = <AttentionFlag>[
     ATTENTION_FLAG_UNSPECIFIED,
@@ -138,6 +140,7 @@ class AttentionFlag extends $pb.ProtobufEnum {
     ATTENTION_FLAG_QUEUE_PAUSED,
     ATTENTION_FLAG_NEEDS_CONFIRM,
     ATTENTION_FLAG_AUTH_REQUIRED,
+    ATTENTION_FLAG_INPUT,
   ];
 
   static final $core.Map<$core.int, AttentionFlag> _byValue =
@@ -449,6 +452,54 @@ class SwitchAccountMode extends $pb.ProtobufEnum {
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
   const SwitchAccountMode._(super.value, super.name);
+}
+
+class InputCapability extends $pb.ProtobufEnum {
+  static const InputCapability INPUT_CAPABILITY_UNSPECIFIED = InputCapability._(
+      0, _omitEnumNames ? '' : 'INPUT_CAPABILITY_UNSPECIFIED');
+  static const InputCapability INPUT_CAPABILITY_NONE =
+      InputCapability._(1, _omitEnumNames ? '' : 'INPUT_CAPABILITY_NONE');
+  static const InputCapability INPUT_CAPABILITY_OBSERVE_ONLY =
+      InputCapability._(
+          2, _omitEnumNames ? '' : 'INPUT_CAPABILITY_OBSERVE_ONLY');
+  static const InputCapability INPUT_CAPABILITY_NATIVE_RPC =
+      InputCapability._(3, _omitEnumNames ? '' : 'INPUT_CAPABILITY_NATIVE_RPC');
+
+  static const $core.List<InputCapability> values = <InputCapability>[
+    INPUT_CAPABILITY_UNSPECIFIED,
+    INPUT_CAPABILITY_NONE,
+    INPUT_CAPABILITY_OBSERVE_ONLY,
+    INPUT_CAPABILITY_NATIVE_RPC,
+  ];
+
+  static final $core.List<InputCapability?> _byValue =
+      $pb.ProtobufEnum.$_initByValueList(values, 3);
+  static InputCapability? valueOf($core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const InputCapability._(super.value, super.name);
+}
+
+class InputReplyMode extends $pb.ProtobufEnum {
+  static const InputReplyMode INPUT_REPLY_MODE_UNSPECIFIED =
+      InputReplyMode._(0, _omitEnumNames ? '' : 'INPUT_REPLY_MODE_UNSPECIFIED');
+  static const InputReplyMode INPUT_REPLY_MODE_DESKTOP_ONLY = InputReplyMode._(
+      1, _omitEnumNames ? '' : 'INPUT_REPLY_MODE_DESKTOP_ONLY');
+  static const InputReplyMode INPUT_REPLY_MODE_TEXT =
+      InputReplyMode._(2, _omitEnumNames ? '' : 'INPUT_REPLY_MODE_TEXT');
+
+  static const $core.List<InputReplyMode> values = <InputReplyMode>[
+    INPUT_REPLY_MODE_UNSPECIFIED,
+    INPUT_REPLY_MODE_DESKTOP_ONLY,
+    INPUT_REPLY_MODE_TEXT,
+  ];
+
+  static final $core.List<InputReplyMode?> _byValue =
+      $pb.ProtobufEnum.$_initByValueList(values, 2);
+  static InputReplyMode? valueOf($core.int value) =>
+      value < 0 || value >= _byValue.length ? null : _byValue[value];
+
+  const InputReplyMode._(super.value, super.name);
 }
 
 /// AutomationKind distinguishes scheduled one-shot/recurring automations from long-lived daemons.

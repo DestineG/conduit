@@ -201,6 +201,9 @@ class NotificationKind extends $pb.ProtobufEnum {
   static const NotificationKind NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED =
       NotificationKind._(
           7, _omitEnumNames ? '' : 'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED');
+  static const NotificationKind NOTIFICATION_KIND_NEEDS_INPUT =
+      NotificationKind._(
+          8, _omitEnumNames ? '' : 'NOTIFICATION_KIND_NEEDS_INPUT');
 
   static const $core.List<NotificationKind> values = <NotificationKind>[
     NOTIFICATION_KIND_UNSPECIFIED,
@@ -211,10 +214,11 @@ class NotificationKind extends $pb.ProtobufEnum {
     NOTIFICATION_KIND_QUEUE_PAUSED,
     NOTIFICATION_KIND_NEEDS_CONFIRM,
     NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED,
+    NOTIFICATION_KIND_NEEDS_INPUT,
   ];
 
   static final $core.List<NotificationKind?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 7);
+      $pb.ProtobufEnum.$_initByValueList(values, 8);
   static NotificationKind? valueOf($core.int value) =>
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 

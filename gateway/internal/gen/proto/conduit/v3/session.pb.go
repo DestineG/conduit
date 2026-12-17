@@ -177,6 +177,7 @@ const (
 	AttentionFlag_ATTENTION_FLAG_QUEUE_PAUSED  AttentionFlag = 8
 	AttentionFlag_ATTENTION_FLAG_NEEDS_CONFIRM AttentionFlag = 16
 	AttentionFlag_ATTENTION_FLAG_AUTH_REQUIRED AttentionFlag = 32
+	AttentionFlag_ATTENTION_FLAG_INPUT         AttentionFlag = 64
 )
 
 // Enum value maps for AttentionFlag.
@@ -189,6 +190,7 @@ var (
 		8:  "ATTENTION_FLAG_QUEUE_PAUSED",
 		16: "ATTENTION_FLAG_NEEDS_CONFIRM",
 		32: "ATTENTION_FLAG_AUTH_REQUIRED",
+		64: "ATTENTION_FLAG_INPUT",
 	}
 	AttentionFlag_value = map[string]int32{
 		"ATTENTION_FLAG_UNSPECIFIED":   0,
@@ -198,6 +200,7 @@ var (
 		"ATTENTION_FLAG_QUEUE_PAUSED":  8,
 		"ATTENTION_FLAG_NEEDS_CONFIRM": 16,
 		"ATTENTION_FLAG_AUTH_REQUIRED": 32,
+		"ATTENTION_FLAG_INPUT":         64,
 	}
 )
 
@@ -782,6 +785,107 @@ func (SwitchAccountMode) EnumDescriptor() ([]byte, []int) {
 	return file_conduit_v3_session_proto_rawDescGZIP(), []int{12}
 }
 
+type InputCapability int32
+
+const (
+	InputCapability_INPUT_CAPABILITY_UNSPECIFIED  InputCapability = 0
+	InputCapability_INPUT_CAPABILITY_NONE         InputCapability = 1
+	InputCapability_INPUT_CAPABILITY_OBSERVE_ONLY InputCapability = 2
+	InputCapability_INPUT_CAPABILITY_NATIVE_RPC   InputCapability = 3
+)
+
+// Enum value maps for InputCapability.
+var (
+	InputCapability_name = map[int32]string{
+		0: "INPUT_CAPABILITY_UNSPECIFIED",
+		1: "INPUT_CAPABILITY_NONE",
+		2: "INPUT_CAPABILITY_OBSERVE_ONLY",
+		3: "INPUT_CAPABILITY_NATIVE_RPC",
+	}
+	InputCapability_value = map[string]int32{
+		"INPUT_CAPABILITY_UNSPECIFIED":  0,
+		"INPUT_CAPABILITY_NONE":         1,
+		"INPUT_CAPABILITY_OBSERVE_ONLY": 2,
+		"INPUT_CAPABILITY_NATIVE_RPC":   3,
+	}
+)
+
+func (x InputCapability) Enum() *InputCapability {
+	p := new(InputCapability)
+	*p = x
+	return p
+}
+
+func (x InputCapability) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InputCapability) Descriptor() protoreflect.EnumDescriptor {
+	return file_conduit_v3_session_proto_enumTypes[13].Descriptor()
+}
+
+func (InputCapability) Type() protoreflect.EnumType {
+	return &file_conduit_v3_session_proto_enumTypes[13]
+}
+
+func (x InputCapability) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InputCapability.Descriptor instead.
+func (InputCapability) EnumDescriptor() ([]byte, []int) {
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{13}
+}
+
+type InputReplyMode int32
+
+const (
+	InputReplyMode_INPUT_REPLY_MODE_UNSPECIFIED  InputReplyMode = 0
+	InputReplyMode_INPUT_REPLY_MODE_DESKTOP_ONLY InputReplyMode = 1
+	InputReplyMode_INPUT_REPLY_MODE_TEXT         InputReplyMode = 2
+)
+
+// Enum value maps for InputReplyMode.
+var (
+	InputReplyMode_name = map[int32]string{
+		0: "INPUT_REPLY_MODE_UNSPECIFIED",
+		1: "INPUT_REPLY_MODE_DESKTOP_ONLY",
+		2: "INPUT_REPLY_MODE_TEXT",
+	}
+	InputReplyMode_value = map[string]int32{
+		"INPUT_REPLY_MODE_UNSPECIFIED":  0,
+		"INPUT_REPLY_MODE_DESKTOP_ONLY": 1,
+		"INPUT_REPLY_MODE_TEXT":         2,
+	}
+)
+
+func (x InputReplyMode) Enum() *InputReplyMode {
+	p := new(InputReplyMode)
+	*p = x
+	return p
+}
+
+func (x InputReplyMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InputReplyMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_conduit_v3_session_proto_enumTypes[14].Descriptor()
+}
+
+func (InputReplyMode) Type() protoreflect.EnumType {
+	return &file_conduit_v3_session_proto_enumTypes[14]
+}
+
+func (x InputReplyMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InputReplyMode.Descriptor instead.
+func (InputReplyMode) EnumDescriptor() ([]byte, []int) {
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{14}
+}
+
 // AutomationKind distinguishes scheduled one-shot/recurring automations from long-lived daemons.
 type AutomationKind int32
 
@@ -816,11 +920,11 @@ func (x AutomationKind) String() string {
 }
 
 func (AutomationKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_conduit_v3_session_proto_enumTypes[13].Descriptor()
+	return file_conduit_v3_session_proto_enumTypes[15].Descriptor()
 }
 
 func (AutomationKind) Type() protoreflect.EnumType {
-	return &file_conduit_v3_session_proto_enumTypes[13]
+	return &file_conduit_v3_session_proto_enumTypes[15]
 }
 
 func (x AutomationKind) Number() protoreflect.EnumNumber {
@@ -829,7 +933,243 @@ func (x AutomationKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AutomationKind.Descriptor instead.
 func (AutomationKind) EnumDescriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{13}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{15}
+}
+
+type InputOption struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InputOption) Reset() {
+	*x = InputOption{}
+	mi := &file_conduit_v3_session_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InputOption) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InputOption) ProtoMessage() {}
+
+func (x *InputOption) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_session_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InputOption.ProtoReflect.Descriptor instead.
+func (*InputOption) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *InputOption) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *InputOption) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *InputOption) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+type InputQuestion struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Prompt        string                 `protobuf:"bytes,2,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	MultiSelect   bool                   `protobuf:"varint,3,opt,name=multi_select,json=multiSelect,proto3" json:"multi_select,omitempty"`
+	Options       []*InputOption         `protobuf:"bytes,4,rep,name=options,proto3" json:"options,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InputQuestion) Reset() {
+	*x = InputQuestion{}
+	mi := &file_conduit_v3_session_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InputQuestion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InputQuestion) ProtoMessage() {}
+
+func (x *InputQuestion) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_session_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InputQuestion.ProtoReflect.Descriptor instead.
+func (*InputQuestion) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *InputQuestion) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *InputQuestion) GetPrompt() string {
+	if x != nil {
+		return x.Prompt
+	}
+	return ""
+}
+
+func (x *InputQuestion) GetMultiSelect() bool {
+	if x != nil {
+		return x.MultiSelect
+	}
+	return false
+}
+
+func (x *InputQuestion) GetOptions() []*InputOption {
+	if x != nil {
+		return x.Options
+	}
+	return nil
+}
+
+type PendingInput struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	TurnId        string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	Title         string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	Summary       string                 `protobuf:"bytes,4,opt,name=summary,proto3" json:"summary,omitempty"`
+	Questions     []*InputQuestion       `protobuf:"bytes,5,rep,name=questions,proto3" json:"questions,omitempty"`
+	ReplyMode     InputReplyMode         `protobuf:"varint,6,opt,name=reply_mode,json=replyMode,proto3,enum=conduit.v3.InputReplyMode" json:"reply_mode,omitempty"`
+	DesktopHint   string                 `protobuf:"bytes,7,opt,name=desktop_hint,json=desktopHint,proto3" json:"desktop_hint,omitempty"`
+	CreatedAtMs   int64                  `protobuf:"varint,8,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`
+	Incomplete    bool                   `protobuf:"varint,9,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PendingInput) Reset() {
+	*x = PendingInput{}
+	mi := &file_conduit_v3_session_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PendingInput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PendingInput) ProtoMessage() {}
+
+func (x *PendingInput) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_session_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PendingInput.ProtoReflect.Descriptor instead.
+func (*PendingInput) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *PendingInput) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *PendingInput) GetTurnId() string {
+	if x != nil {
+		return x.TurnId
+	}
+	return ""
+}
+
+func (x *PendingInput) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *PendingInput) GetSummary() string {
+	if x != nil {
+		return x.Summary
+	}
+	return ""
+}
+
+func (x *PendingInput) GetQuestions() []*InputQuestion {
+	if x != nil {
+		return x.Questions
+	}
+	return nil
+}
+
+func (x *PendingInput) GetReplyMode() InputReplyMode {
+	if x != nil {
+		return x.ReplyMode
+	}
+	return InputReplyMode_INPUT_REPLY_MODE_UNSPECIFIED
+}
+
+func (x *PendingInput) GetDesktopHint() string {
+	if x != nil {
+		return x.DesktopHint
+	}
+	return ""
+}
+
+func (x *PendingInput) GetCreatedAtMs() int64 {
+	if x != nil {
+		return x.CreatedAtMs
+	}
+	return 0
+}
+
+func (x *PendingInput) GetIncomplete() bool {
+	if x != nil {
+		return x.Incomplete
+	}
+	return false
 }
 
 // Capabilities declares what features a driver or specific session genuinely supports.
@@ -865,14 +1205,15 @@ type Capabilities struct {
 	ApiKeyProfile                bool                   `protobuf:"varint,27,opt,name=api_key_profile,json=apiKeyProfile,proto3" json:"api_key_profile,omitempty"`
 	OauthHomeProfile             bool                   `protobuf:"varint,28,opt,name=oauth_home_profile,json=oauthHomeProfile,proto3" json:"oauth_home_profile,omitempty"`
 	// Strictly reserved for true single-vendor experimental extensions; never for core features.
-	VendorExtensions []string `protobuf:"bytes,29,rep,name=vendor_extensions,json=vendorExtensions,proto3" json:"vendor_extensions,omitempty"`
+	VendorExtensions []string        `protobuf:"bytes,29,rep,name=vendor_extensions,json=vendorExtensions,proto3" json:"vendor_extensions,omitempty"`
+	InteractiveInput InputCapability `protobuf:"varint,30,opt,name=interactive_input,json=interactiveInput,proto3,enum=conduit.v3.InputCapability" json:"interactive_input,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Capabilities) Reset() {
 	*x = Capabilities{}
-	mi := &file_conduit_v3_session_proto_msgTypes[0]
+	mi := &file_conduit_v3_session_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -884,7 +1225,7 @@ func (x *Capabilities) String() string {
 func (*Capabilities) ProtoMessage() {}
 
 func (x *Capabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[0]
+	mi := &file_conduit_v3_session_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -897,7 +1238,7 @@ func (x *Capabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Capabilities.ProtoReflect.Descriptor instead.
 func (*Capabilities) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{0}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Capabilities) GetInteractiveApproval() ApprovalCapability {
@@ -1103,6 +1444,13 @@ func (x *Capabilities) GetVendorExtensions() []string {
 	return nil
 }
 
+func (x *Capabilities) GetInteractiveInput() InputCapability {
+	if x != nil {
+		return x.InteractiveInput
+	}
+	return InputCapability_INPUT_CAPABILITY_UNSPECIFIED
+}
+
 // AgentRow describes one backend code agent driver registered in the gateway.
 type AgentRow struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
@@ -1120,7 +1468,7 @@ type AgentRow struct {
 
 func (x *AgentRow) Reset() {
 	*x = AgentRow{}
-	mi := &file_conduit_v3_session_proto_msgTypes[1]
+	mi := &file_conduit_v3_session_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1132,7 +1480,7 @@ func (x *AgentRow) String() string {
 func (*AgentRow) ProtoMessage() {}
 
 func (x *AgentRow) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[1]
+	mi := &file_conduit_v3_session_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1145,7 +1493,7 @@ func (x *AgentRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentRow.ProtoReflect.Descriptor instead.
 func (*AgentRow) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{1}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *AgentRow) GetAgentId() string {
@@ -1223,7 +1571,7 @@ type WorkspaceRow struct {
 
 func (x *WorkspaceRow) Reset() {
 	*x = WorkspaceRow{}
-	mi := &file_conduit_v3_session_proto_msgTypes[2]
+	mi := &file_conduit_v3_session_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1235,7 +1583,7 @@ func (x *WorkspaceRow) String() string {
 func (*WorkspaceRow) ProtoMessage() {}
 
 func (x *WorkspaceRow) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[2]
+	mi := &file_conduit_v3_session_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1248,7 +1596,7 @@ func (x *WorkspaceRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkspaceRow.ProtoReflect.Descriptor instead.
 func (*WorkspaceRow) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{2}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *WorkspaceRow) GetWorkspaceId() string {
@@ -1339,7 +1687,7 @@ type RunInfo struct {
 
 func (x *RunInfo) Reset() {
 	*x = RunInfo{}
-	mi := &file_conduit_v3_session_proto_msgTypes[3]
+	mi := &file_conduit_v3_session_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1351,7 +1699,7 @@ func (x *RunInfo) String() string {
 func (*RunInfo) ProtoMessage() {}
 
 func (x *RunInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[3]
+	mi := &file_conduit_v3_session_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1364,7 +1712,7 @@ func (x *RunInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunInfo.ProtoReflect.Descriptor instead.
 func (*RunInfo) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{3}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *RunInfo) GetRunId() string {
@@ -1443,7 +1791,7 @@ type PendingAccountSwitch struct {
 
 func (x *PendingAccountSwitch) Reset() {
 	*x = PendingAccountSwitch{}
-	mi := &file_conduit_v3_session_proto_msgTypes[4]
+	mi := &file_conduit_v3_session_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1455,7 +1803,7 @@ func (x *PendingAccountSwitch) String() string {
 func (*PendingAccountSwitch) ProtoMessage() {}
 
 func (x *PendingAccountSwitch) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[4]
+	mi := &file_conduit_v3_session_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1468,7 +1816,7 @@ func (x *PendingAccountSwitch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PendingAccountSwitch.ProtoReflect.Descriptor instead.
 func (*PendingAccountSwitch) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{4}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *PendingAccountSwitch) GetTargetAccountId() string {
@@ -1510,7 +1858,7 @@ type HistoryWindow struct {
 
 func (x *HistoryWindow) Reset() {
 	*x = HistoryWindow{}
-	mi := &file_conduit_v3_session_proto_msgTypes[5]
+	mi := &file_conduit_v3_session_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1522,7 +1870,7 @@ func (x *HistoryWindow) String() string {
 func (*HistoryWindow) ProtoMessage() {}
 
 func (x *HistoryWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[5]
+	mi := &file_conduit_v3_session_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1535,7 +1883,7 @@ func (x *HistoryWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HistoryWindow.ProtoReflect.Descriptor instead.
 func (*HistoryWindow) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{5}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *HistoryWindow) GetHasOlder() bool {
@@ -1566,7 +1914,7 @@ type CollaborationSummary struct {
 
 func (x *CollaborationSummary) Reset() {
 	*x = CollaborationSummary{}
-	mi := &file_conduit_v3_session_proto_msgTypes[6]
+	mi := &file_conduit_v3_session_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1578,7 +1926,7 @@ func (x *CollaborationSummary) String() string {
 func (*CollaborationSummary) ProtoMessage() {}
 
 func (x *CollaborationSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[6]
+	mi := &file_conduit_v3_session_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1591,7 +1939,7 @@ func (x *CollaborationSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CollaborationSummary.ProtoReflect.Descriptor instead.
 func (*CollaborationSummary) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{6}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CollaborationSummary) GetHasSubagentGraph() bool {
@@ -1643,7 +1991,7 @@ type UsageMetrics struct {
 
 func (x *UsageMetrics) Reset() {
 	*x = UsageMetrics{}
-	mi := &file_conduit_v3_session_proto_msgTypes[7]
+	mi := &file_conduit_v3_session_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1655,7 +2003,7 @@ func (x *UsageMetrics) String() string {
 func (*UsageMetrics) ProtoMessage() {}
 
 func (x *UsageMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[7]
+	mi := &file_conduit_v3_session_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1668,7 +2016,7 @@ func (x *UsageMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageMetrics.ProtoReflect.Descriptor instead.
 func (*UsageMetrics) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{7}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *UsageMetrics) GetInputTokens() int64 {
@@ -1756,7 +2104,7 @@ type SessionRow struct {
 
 func (x *SessionRow) Reset() {
 	*x = SessionRow{}
-	mi := &file_conduit_v3_session_proto_msgTypes[8]
+	mi := &file_conduit_v3_session_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1768,7 +2116,7 @@ func (x *SessionRow) String() string {
 func (*SessionRow) ProtoMessage() {}
 
 func (x *SessionRow) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[8]
+	mi := &file_conduit_v3_session_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1781,7 +2129,7 @@ func (x *SessionRow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionRow.ProtoReflect.Descriptor instead.
 func (*SessionRow) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{8}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SessionRow) GetSessionId() string {
@@ -2047,13 +2395,14 @@ type SessionDetail struct {
 	Tags                    []string                 `protobuf:"bytes,12,rep,name=tags,proto3" json:"tags,omitempty"`
 	AccountSwitchSuggestion *AccountSwitchSuggestion `protobuf:"bytes,13,opt,name=account_switch_suggestion,json=accountSwitchSuggestion,proto3" json:"account_switch_suggestion,omitempty"`
 	HeadSeq                 uint64                   `protobuf:"varint,14,opt,name=head_seq,json=headSeq,proto3" json:"head_seq,omitempty"`
+	PendingInputs           []*PendingInput          `protobuf:"bytes,15,rep,name=pending_inputs,json=pendingInputs,proto3" json:"pending_inputs,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
 
 func (x *SessionDetail) Reset() {
 	*x = SessionDetail{}
-	mi := &file_conduit_v3_session_proto_msgTypes[9]
+	mi := &file_conduit_v3_session_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2065,7 +2414,7 @@ func (x *SessionDetail) String() string {
 func (*SessionDetail) ProtoMessage() {}
 
 func (x *SessionDetail) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[9]
+	mi := &file_conduit_v3_session_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2078,7 +2427,7 @@ func (x *SessionDetail) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionDetail.ProtoReflect.Descriptor instead.
 func (*SessionDetail) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{9}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SessionDetail) GetRow() *SessionRow {
@@ -2179,6 +2528,13 @@ func (x *SessionDetail) GetHeadSeq() uint64 {
 	return 0
 }
 
+func (x *SessionDetail) GetPendingInputs() []*PendingInput {
+	if x != nil {
+		return x.PendingInputs
+	}
+	return nil
+}
+
 // AutomationJob describes a read-only or safely triggerable host-level automation/sidecar item.
 type AutomationJob struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -2203,7 +2559,7 @@ type AutomationJob struct {
 
 func (x *AutomationJob) Reset() {
 	*x = AutomationJob{}
-	mi := &file_conduit_v3_session_proto_msgTypes[10]
+	mi := &file_conduit_v3_session_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2215,7 +2571,7 @@ func (x *AutomationJob) String() string {
 func (*AutomationJob) ProtoMessage() {}
 
 func (x *AutomationJob) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_session_proto_msgTypes[10]
+	mi := &file_conduit_v3_session_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2228,7 +2584,7 @@ func (x *AutomationJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationJob.ProtoReflect.Descriptor instead.
 func (*AutomationJob) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_session_proto_rawDescGZIP(), []int{10}
+	return file_conduit_v3_session_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AutomationJob) GetId() string {
@@ -2341,7 +2697,30 @@ var File_conduit_v3_session_proto protoreflect.FileDescriptor
 const file_conduit_v3_session_proto_rawDesc = "" +
 	"\n" +
 	"\x18conduit/v3/session.proto\x12\n" +
-	"conduit.v3\x1a\x18conduit/v3/account.proto\x1a\x18conduit/v3/control.proto\"\xad\v\n" +
+	"conduit.v3\x1a\x18conduit/v3/account.proto\x1a\x18conduit/v3/control.proto\"U\n" +
+	"\vInputOption\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12 \n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\"\x8d\x01\n" +
+	"\rInputQuestion\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06prompt\x18\x02 \x01(\tR\x06prompt\x12!\n" +
+	"\fmulti_select\x18\x03 \x01(\bR\vmultiSelect\x121\n" +
+	"\aoptions\x18\x04 \x03(\v2\x17.conduit.v3.InputOptionR\aoptions\"\xd1\x02\n" +
+	"\fPendingInput\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
+	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x14\n" +
+	"\x05title\x18\x03 \x01(\tR\x05title\x12\x18\n" +
+	"\asummary\x18\x04 \x01(\tR\asummary\x127\n" +
+	"\tquestions\x18\x05 \x03(\v2\x19.conduit.v3.InputQuestionR\tquestions\x129\n" +
+	"\n" +
+	"reply_mode\x18\x06 \x01(\x0e2\x1a.conduit.v3.InputReplyModeR\treplyMode\x12!\n" +
+	"\fdesktop_hint\x18\a \x01(\tR\vdesktopHint\x12\"\n" +
+	"\rcreated_at_ms\x18\b \x01(\x03R\vcreatedAtMs\x12\x1e\n" +
+	"\n" +
+	"incomplete\x18\t \x01(\bR\n" +
+	"incomplete\"\xf7\v\n" +
 	"\fCapabilities\x12Q\n" +
 	"\x14interactive_approval\x18\x01 \x01(\x0e2\x1e.conduit.v3.ApprovalCapabilityR\x13interactiveApproval\x124\n" +
 	"\x16approval_arg_overwrite\x18\x02 \x01(\bR\x14approvalArgOverwrite\x12U\n" +
@@ -2374,7 +2753,8 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\x11device_code_login\x18\x1a \x01(\bR\x0fdeviceCodeLogin\x12&\n" +
 	"\x0fapi_key_profile\x18\x1b \x01(\bR\rapiKeyProfile\x12,\n" +
 	"\x12oauth_home_profile\x18\x1c \x01(\bR\x10oauthHomeProfile\x12+\n" +
-	"\x11vendor_extensions\x18\x1d \x03(\tR\x10vendorExtensions\"\xcf\x02\n" +
+	"\x11vendor_extensions\x18\x1d \x03(\tR\x10vendorExtensions\x12H\n" +
+	"\x11interactive_input\x18\x1e \x01(\x0e2\x1b.conduit.v3.InputCapabilityR\x10interactiveInput\"\xcf\x02\n" +
 	"\bAgentRow\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x18\n" +
@@ -2474,7 +2854,7 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\fphase_reason\x18! \x01(\tR\vphaseReason\x12\x1f\n" +
 	"\vaction_mask\x18\" \x01(\rR\n" +
 	"actionMask\x12.\n" +
-	"\x13action_block_reason\x18# \x01(\tR\x11actionBlockReason\"\xf1\x05\n" +
+	"\x13action_block_reason\x18# \x01(\tR\x11actionBlockReason\"\xb2\x06\n" +
 	"\rSessionDetail\x12(\n" +
 	"\x03row\x18\x01 \x01(\v2\x16.conduit.v3.SessionRowR\x03row\x12\x1b\n" +
 	"\tnative_id\x18\x02 \x01(\tR\bnativeId\x12<\n" +
@@ -2490,7 +2870,8 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\rcontext_usage\x18\v \x01(\v2 .conduit.v3.ContextUsageSnapshotR\fcontextUsage\x12\x12\n" +
 	"\x04tags\x18\f \x03(\tR\x04tags\x12_\n" +
 	"\x19account_switch_suggestion\x18\r \x01(\v2#.conduit.v3.AccountSwitchSuggestionR\x17accountSwitchSuggestion\x12\x19\n" +
-	"\bhead_seq\x18\x0e \x01(\x04R\aheadSeq\"\x8b\x04\n" +
+	"\bhead_seq\x18\x0e \x01(\x04R\aheadSeq\x12?\n" +
+	"\x0epending_inputs\x18\x0f \x03(\v2\x18.conduit.v3.PendingInputR\rpendingInputs\"\x8b\x04\n" +
 	"\rAutomationJob\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
 	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x12\n" +
@@ -2527,7 +2908,7 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\x1cSESSION_ACTION_FLAG_SEND_NOW\x10\x04\x12$\n" +
 	" SESSION_ACTION_FLAG_DISPATCH_NOW\x10\b\x12*\n" +
 	"&SESSION_ACTION_FLAG_INTERRUPT_AND_SEND\x10\x10\x12\x1f\n" +
-	"\x1bSESSION_ACTION_FLAG_ENQUEUE\x10 *\xe5\x01\n" +
+	"\x1bSESSION_ACTION_FLAG_ENQUEUE\x10 *\xff\x01\n" +
 	"\rAttentionFlag\x12\x1e\n" +
 	"\x1aATTENTION_FLAG_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17ATTENTION_FLAG_APPROVAL\x10\x01\x12\x18\n" +
@@ -2535,7 +2916,8 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\x14ATTENTION_FLAG_QUOTA\x10\x04\x12\x1f\n" +
 	"\x1bATTENTION_FLAG_QUEUE_PAUSED\x10\b\x12 \n" +
 	"\x1cATTENTION_FLAG_NEEDS_CONFIRM\x10\x10\x12 \n" +
-	"\x1cATTENTION_FLAG_AUTH_REQUIRED\x10 *\xf7\x01\n" +
+	"\x1cATTENTION_FLAG_AUTH_REQUIRED\x10 \x12\x18\n" +
+	"\x14ATTENTION_FLAG_INPUT\x10@*\xf7\x01\n" +
 	"\x10DirectorySection\x12!\n" +
 	"\x1dDIRECTORY_SECTION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bDIRECTORY_SECTION_ATTENTION\x10\x01\x12\x1c\n" +
@@ -2592,7 +2974,16 @@ const file_conduit_v3_session_proto_rawDesc = "" +
 	"\x11SwitchAccountMode\x12#\n" +
 	"\x1fSWITCH_ACCOUNT_MODE_UNSPECIFIED\x10\x00\x12%\n" +
 	"!SWITCH_ACCOUNT_MODE_AFTER_CURRENT\x10\x01\x12!\n" +
-	"\x1dSWITCH_ACCOUNT_MODE_INTERRUPT\x10\x02*k\n" +
+	"\x1dSWITCH_ACCOUNT_MODE_INTERRUPT\x10\x02*\x92\x01\n" +
+	"\x0fInputCapability\x12 \n" +
+	"\x1cINPUT_CAPABILITY_UNSPECIFIED\x10\x00\x12\x19\n" +
+	"\x15INPUT_CAPABILITY_NONE\x10\x01\x12!\n" +
+	"\x1dINPUT_CAPABILITY_OBSERVE_ONLY\x10\x02\x12\x1f\n" +
+	"\x1bINPUT_CAPABILITY_NATIVE_RPC\x10\x03*p\n" +
+	"\x0eInputReplyMode\x12 \n" +
+	"\x1cINPUT_REPLY_MODE_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dINPUT_REPLY_MODE_DESKTOP_ONLY\x10\x01\x12\x19\n" +
+	"\x15INPUT_REPLY_MODE_TEXT\x10\x02*k\n" +
 	"\x0eAutomationKind\x12\x1f\n" +
 	"\x1bAUTOMATION_KIND_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18AUTOMATION_KIND_SCHEDULE\x10\x01\x12\x1a\n" +
@@ -2610,8 +3001,8 @@ func file_conduit_v3_session_proto_rawDescGZIP() []byte {
 	return file_conduit_v3_session_proto_rawDescData
 }
 
-var file_conduit_v3_session_proto_enumTypes = make([]protoimpl.EnumInfo, 14)
-var file_conduit_v3_session_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_conduit_v3_session_proto_enumTypes = make([]protoimpl.EnumInfo, 16)
+var file_conduit_v3_session_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_conduit_v3_session_proto_goTypes = []any{
 	(SessionPhase)(0),               // 0: conduit.v3.SessionPhase
 	(SessionActionFlag)(0),          // 1: conduit.v3.SessionActionFlag
@@ -2626,58 +3017,68 @@ var file_conduit_v3_session_proto_goTypes = []any{
 	(RunKind)(0),                    // 10: conduit.v3.RunKind
 	(RunState)(0),                   // 11: conduit.v3.RunState
 	(SwitchAccountMode)(0),          // 12: conduit.v3.SwitchAccountMode
-	(AutomationKind)(0),             // 13: conduit.v3.AutomationKind
-	(*Capabilities)(nil),            // 14: conduit.v3.Capabilities
-	(*AgentRow)(nil),                // 15: conduit.v3.AgentRow
-	(*WorkspaceRow)(nil),            // 16: conduit.v3.WorkspaceRow
-	(*RunInfo)(nil),                 // 17: conduit.v3.RunInfo
-	(*PendingAccountSwitch)(nil),    // 18: conduit.v3.PendingAccountSwitch
-	(*HistoryWindow)(nil),           // 19: conduit.v3.HistoryWindow
-	(*CollaborationSummary)(nil),    // 20: conduit.v3.CollaborationSummary
-	(*UsageMetrics)(nil),            // 21: conduit.v3.UsageMetrics
-	(*SessionRow)(nil),              // 22: conduit.v3.SessionRow
-	(*SessionDetail)(nil),           // 23: conduit.v3.SessionDetail
-	(*AutomationJob)(nil),           // 24: conduit.v3.AutomationJob
-	(ControlScope)(0),               // 25: conduit.v3.ControlScope
-	(AccountSwitchMode)(0),          // 26: conduit.v3.AccountSwitchMode
-	(*SessionConfig)(nil),           // 27: conduit.v3.SessionConfig
-	(*ContextUsageSnapshot)(nil),    // 28: conduit.v3.ContextUsageSnapshot
-	(*AccountSwitchSuggestion)(nil), // 29: conduit.v3.AccountSwitchSuggestion
+	(InputCapability)(0),            // 13: conduit.v3.InputCapability
+	(InputReplyMode)(0),             // 14: conduit.v3.InputReplyMode
+	(AutomationKind)(0),             // 15: conduit.v3.AutomationKind
+	(*InputOption)(nil),             // 16: conduit.v3.InputOption
+	(*InputQuestion)(nil),           // 17: conduit.v3.InputQuestion
+	(*PendingInput)(nil),            // 18: conduit.v3.PendingInput
+	(*Capabilities)(nil),            // 19: conduit.v3.Capabilities
+	(*AgentRow)(nil),                // 20: conduit.v3.AgentRow
+	(*WorkspaceRow)(nil),            // 21: conduit.v3.WorkspaceRow
+	(*RunInfo)(nil),                 // 22: conduit.v3.RunInfo
+	(*PendingAccountSwitch)(nil),    // 23: conduit.v3.PendingAccountSwitch
+	(*HistoryWindow)(nil),           // 24: conduit.v3.HistoryWindow
+	(*CollaborationSummary)(nil),    // 25: conduit.v3.CollaborationSummary
+	(*UsageMetrics)(nil),            // 26: conduit.v3.UsageMetrics
+	(*SessionRow)(nil),              // 27: conduit.v3.SessionRow
+	(*SessionDetail)(nil),           // 28: conduit.v3.SessionDetail
+	(*AutomationJob)(nil),           // 29: conduit.v3.AutomationJob
+	(ControlScope)(0),               // 30: conduit.v3.ControlScope
+	(AccountSwitchMode)(0),          // 31: conduit.v3.AccountSwitchMode
+	(*SessionConfig)(nil),           // 32: conduit.v3.SessionConfig
+	(*ContextUsageSnapshot)(nil),    // 33: conduit.v3.ContextUsageSnapshot
+	(*AccountSwitchSuggestion)(nil), // 34: conduit.v3.AccountSwitchSuggestion
 }
 var file_conduit_v3_session_proto_depIdxs = []int32{
-	7,  // 0: conduit.v3.Capabilities.interactive_approval:type_name -> conduit.v3.ApprovalCapability
-	8,  // 1: conduit.v3.Capabilities.streaming_granularity:type_name -> conduit.v3.StreamingGranularity
-	9,  // 2: conduit.v3.Capabilities.interrupt:type_name -> conduit.v3.InterruptCapability
-	25, // 3: conduit.v3.Capabilities.model_scope:type_name -> conduit.v3.ControlScope
-	25, // 4: conduit.v3.Capabilities.slash_command_scope:type_name -> conduit.v3.ControlScope
-	25, // 5: conduit.v3.Capabilities.permission_scope:type_name -> conduit.v3.ControlScope
-	26, // 6: conduit.v3.Capabilities.account_switch_mode:type_name -> conduit.v3.AccountSwitchMode
-	14, // 7: conduit.v3.AgentRow.default_capabilities:type_name -> conduit.v3.Capabilities
-	6,  // 8: conduit.v3.WorkspaceRow.kind:type_name -> conduit.v3.WorkspaceKind
-	10, // 9: conduit.v3.RunInfo.kind:type_name -> conduit.v3.RunKind
-	11, // 10: conduit.v3.RunInfo.state:type_name -> conduit.v3.RunState
-	12, // 11: conduit.v3.PendingAccountSwitch.mode:type_name -> conduit.v3.SwitchAccountMode
-	0,  // 12: conduit.v3.SessionRow.phase:type_name -> conduit.v3.SessionPhase
-	5,  // 13: conduit.v3.SessionRow.kind:type_name -> conduit.v3.SessionKind
-	4,  // 14: conduit.v3.SessionRow.origin:type_name -> conduit.v3.SessionOrigin
-	3,  // 15: conduit.v3.SessionRow.section:type_name -> conduit.v3.DirectorySection
-	22, // 16: conduit.v3.SessionDetail.row:type_name -> conduit.v3.SessionRow
-	14, // 17: conduit.v3.SessionDetail.capabilities:type_name -> conduit.v3.Capabilities
-	27, // 18: conduit.v3.SessionDetail.config:type_name -> conduit.v3.SessionConfig
-	18, // 19: conduit.v3.SessionDetail.pending_account_switch:type_name -> conduit.v3.PendingAccountSwitch
-	17, // 20: conduit.v3.SessionDetail.runs:type_name -> conduit.v3.RunInfo
-	19, // 21: conduit.v3.SessionDetail.history:type_name -> conduit.v3.HistoryWindow
-	20, // 22: conduit.v3.SessionDetail.collaboration:type_name -> conduit.v3.CollaborationSummary
-	21, // 23: conduit.v3.SessionDetail.usage:type_name -> conduit.v3.UsageMetrics
-	28, // 24: conduit.v3.SessionDetail.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
-	29, // 25: conduit.v3.SessionDetail.account_switch_suggestion:type_name -> conduit.v3.AccountSwitchSuggestion
-	13, // 26: conduit.v3.AutomationJob.kind:type_name -> conduit.v3.AutomationKind
-	0,  // 27: conduit.v3.AutomationJob.last_run_phase:type_name -> conduit.v3.SessionPhase
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	16, // 0: conduit.v3.InputQuestion.options:type_name -> conduit.v3.InputOption
+	17, // 1: conduit.v3.PendingInput.questions:type_name -> conduit.v3.InputQuestion
+	14, // 2: conduit.v3.PendingInput.reply_mode:type_name -> conduit.v3.InputReplyMode
+	7,  // 3: conduit.v3.Capabilities.interactive_approval:type_name -> conduit.v3.ApprovalCapability
+	8,  // 4: conduit.v3.Capabilities.streaming_granularity:type_name -> conduit.v3.StreamingGranularity
+	9,  // 5: conduit.v3.Capabilities.interrupt:type_name -> conduit.v3.InterruptCapability
+	30, // 6: conduit.v3.Capabilities.model_scope:type_name -> conduit.v3.ControlScope
+	30, // 7: conduit.v3.Capabilities.slash_command_scope:type_name -> conduit.v3.ControlScope
+	30, // 8: conduit.v3.Capabilities.permission_scope:type_name -> conduit.v3.ControlScope
+	31, // 9: conduit.v3.Capabilities.account_switch_mode:type_name -> conduit.v3.AccountSwitchMode
+	13, // 10: conduit.v3.Capabilities.interactive_input:type_name -> conduit.v3.InputCapability
+	19, // 11: conduit.v3.AgentRow.default_capabilities:type_name -> conduit.v3.Capabilities
+	6,  // 12: conduit.v3.WorkspaceRow.kind:type_name -> conduit.v3.WorkspaceKind
+	10, // 13: conduit.v3.RunInfo.kind:type_name -> conduit.v3.RunKind
+	11, // 14: conduit.v3.RunInfo.state:type_name -> conduit.v3.RunState
+	12, // 15: conduit.v3.PendingAccountSwitch.mode:type_name -> conduit.v3.SwitchAccountMode
+	0,  // 16: conduit.v3.SessionRow.phase:type_name -> conduit.v3.SessionPhase
+	5,  // 17: conduit.v3.SessionRow.kind:type_name -> conduit.v3.SessionKind
+	4,  // 18: conduit.v3.SessionRow.origin:type_name -> conduit.v3.SessionOrigin
+	3,  // 19: conduit.v3.SessionRow.section:type_name -> conduit.v3.DirectorySection
+	27, // 20: conduit.v3.SessionDetail.row:type_name -> conduit.v3.SessionRow
+	19, // 21: conduit.v3.SessionDetail.capabilities:type_name -> conduit.v3.Capabilities
+	32, // 22: conduit.v3.SessionDetail.config:type_name -> conduit.v3.SessionConfig
+	23, // 23: conduit.v3.SessionDetail.pending_account_switch:type_name -> conduit.v3.PendingAccountSwitch
+	22, // 24: conduit.v3.SessionDetail.runs:type_name -> conduit.v3.RunInfo
+	24, // 25: conduit.v3.SessionDetail.history:type_name -> conduit.v3.HistoryWindow
+	25, // 26: conduit.v3.SessionDetail.collaboration:type_name -> conduit.v3.CollaborationSummary
+	26, // 27: conduit.v3.SessionDetail.usage:type_name -> conduit.v3.UsageMetrics
+	33, // 28: conduit.v3.SessionDetail.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
+	34, // 29: conduit.v3.SessionDetail.account_switch_suggestion:type_name -> conduit.v3.AccountSwitchSuggestion
+	18, // 30: conduit.v3.SessionDetail.pending_inputs:type_name -> conduit.v3.PendingInput
+	15, // 31: conduit.v3.AutomationJob.kind:type_name -> conduit.v3.AutomationKind
+	0,  // 32: conduit.v3.AutomationJob.last_run_phase:type_name -> conduit.v3.SessionPhase
+	33, // [33:33] is the sub-list for method output_type
+	33, // [33:33] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_conduit_v3_session_proto_init() }
@@ -2692,8 +3093,8 @@ func file_conduit_v3_session_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_conduit_v3_session_proto_rawDesc), len(file_conduit_v3_session_proto_rawDesc)),
-			NumEnums:      14,
-			NumMessages:   11,
+			NumEnums:      16,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

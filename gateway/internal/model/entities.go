@@ -32,6 +32,7 @@ type Capabilities struct {
 	VendorExtensions           []string
 	SupportsClientTurnToken    bool
 	TurnLifecycleEvents        bool
+	InteractiveInput           InputCapability
 }
 
 type AgentInfo struct {
@@ -625,6 +626,7 @@ type SessionDetail struct {
 	Tags                    []string
 	AccountSwitchSuggestion *AccountSwitchSuggestion
 	HeadSeq                 uint64
+	PendingInputs           []PendingInput
 }
 
 type SubagentNode struct {

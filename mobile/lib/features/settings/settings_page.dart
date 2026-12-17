@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
@@ -7,7 +6,7 @@ import '../accounts/accounts_page.dart';
 import '../automations/automations_page.dart';
 
 /// Restrained v3 Settings screen housing Compute Accounts Center, Automations,
-/// notification toggle, Android foreground keep-alive guard (default OFF),
+/// notification toggle,
 /// and paired host / version summary.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
@@ -107,7 +106,7 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 18),
-              const _SettingsSectionLabel('通知与后台连接'),
+              const _SettingsSectionLabel('通知'),
               Card(
                 child: Column(
                   children: [
@@ -130,57 +129,6 @@ class SettingsPage extends StatelessWidget {
                       value: prefs.notificationsEnabled,
                       onChanged: (val) => prefs.setNotificationsEnabled(val),
                     ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    SwitchListTile(
-                      key: const Key('settings_keep_alive_switch'),
-                      title: const Text(
-                        '后台实时连接守护',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: const Text(
-                        '启用 Android 前台服务以在锁屏/后台保持实时连接（默认关闭）',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: ConduitColors.textSecondary,
-                        ),
-                      ),
-                      value: prefs.keepAliveEnabled,
-                      onChanged: (val) async {
-                        await prefs.setKeepAliveEnabled(val);
-                        await scope.link.syncKeepAlive(val);
-                      },
-                    ),
-                    if (!kIsWeb &&
-                        defaultTargetPlatform == TargetPlatform.android &&
-                        prefs.keepAliveEnabled) ...[
-                      const Divider(height: 1, indent: 16, endIndent: 16),
-                      ListTile(
-                        key: const Key('settings_battery_whitelist_tile'),
-                        dense: true,
-                        leading: const Icon(
-                          Icons.battery_saver_rounded,
-                          size: 19,
-                          color: ConduitColors.amber,
-                        ),
-                        title: const Text(
-                          '配置系统省电白名单（防止锁屏断连）',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: ConduitColors.textPrimary,
-                          ),
-                        ),
-                        trailing: const Icon(
-                          Icons.chevron_right_rounded,
-                          size: 18,
-                          color: ConduitColors.textMuted,
-                        ),
-                        onTap: () => scope.openBatterySettings(),
-                      ),
-                    ],
                   ],
                 ),
               ),

@@ -31,7 +31,7 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == "gen" {
+			if name == ".git" || filepath.Clean(path) == filepath.Join(root, "internal", "gen", "proto") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -44,40 +44,19 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 		relSlash := filepath.ToSlash(rel)
 		pkgDir := filepath.ToSlash(filepath.Dir(rel))
 
-		file, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		file, parseErr := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if parseErr != nil {
 			t.Errorf("parse %s: %v", relSlash, parseErr)
 			return nil
 		}
 
-		// Rule 7 (#486): In internal/kernel/*.go (non-test), DerivePhase( is strictly forbidden outside
-		// reduce.go (updatePhase / BuildSessionRow) so control-plane logic NEVER branches on display phase!
-		if pkgDir == "internal/kernel" && filepath.Base(path) != "reduce.go" {
-			if raw, rErr := os.ReadFile(path); rErr == nil {
-				if strings.Contains(string(raw), "DerivePhase(") {
-					t.Errorf("ARCH VIOLATION [display-control-isolation]: %s calls DerivePhase( directly; use CanDispatchNow / control-plane predicates instead", relSlash)
-				}
-			}
-		}
-
-		// Rule 8 (#520): In internal/kernel/*.go (non-test), constructing Kind: FGDispatching is strictly
-		// allowed ONLY inside beginDispatchLocked (single dispatch primitive)!
 		if pkgDir == "internal/kernel" {
-			if raw, rErr := os.ReadFile(path); rErr == nil {
-				content := string(raw)
-				lines := strings.Split(content, "\n")
-				inBeginDispatch := false
-				for idx, line := range lines {
-					if strings.HasPrefix(line, "func (k *Kernel) beginDispatchLocked(") {
-						inBeginDispatch = true
-					} else if inBeginDispatch && strings.HasPrefix(line, "func ") {
-						inBeginDispatch = false
-					}
-					if !inBeginDispatch && strings.Contains(line, "Kind:") && strings.Contains(line, "FGDispatching") {
-						t.Errorf("ARCH VIOLATION [single-dispatch-primitive]: %s:%d constructs FGDispatching outside beginDispatchLocked", relSlash, idx+1)
-					}
-				}
-			}
+			checkKernel(file, filepath.Base(path), func(rule string, pos token.Pos) {
+				t.Errorf("ARCH VIOLATION [%s]: %s", rule, fset.Position(pos))
+			})
+		}
+		if strings.HasPrefix(relSlash, "internal/") || strings.HasPrefix(relSlash, "cmd/") {
+			checkRetiredSurface(t, fset, file)
 		}
 
 		for _, imp := range file.Imports {

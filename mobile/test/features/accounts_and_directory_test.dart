@@ -385,7 +385,7 @@ void main() {
     scope.dispose();
   });
 
-  testWidgets('ConduitApp renders 3-tab shell and SettingsPage shows Accounts Center + KeepAlive OFF by default', (WidgetTester tester) async {
+  testWidgets('ConduitApp renders 3-tab shell and SettingsPage shows Accounts Center + notification settings', (WidgetTester tester) async {
     final scope = _createTestScope();
     await tester.pumpWidget(ConduitApp(scope: scope));
     await tester.pump();
@@ -403,8 +403,7 @@ void main() {
     );
     expect(find.byKey(const Key('settings_accounts_tile')), findsOneWidget);
     expect(find.byKey(const Key('settings_automations_tile')), findsOneWidget);
-    expect(find.byKey(const Key('settings_keep_alive_switch')), findsOneWidget);
-    expect(scope.prefs.keepAliveEnabled, isFalse);
+    expect(find.byKey(const Key('settings_notif_master_switch')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     scope.dispose();

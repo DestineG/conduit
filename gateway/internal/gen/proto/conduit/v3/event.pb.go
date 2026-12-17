@@ -327,6 +327,7 @@ const (
 	NotificationKind_NOTIFICATION_KIND_QUEUE_PAUSED          NotificationKind = 5
 	NotificationKind_NOTIFICATION_KIND_NEEDS_CONFIRM         NotificationKind = 6
 	NotificationKind_NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED NotificationKind = 7
+	NotificationKind_NOTIFICATION_KIND_NEEDS_INPUT           NotificationKind = 8
 )
 
 // Enum value maps for NotificationKind.
@@ -340,6 +341,7 @@ var (
 		5: "NOTIFICATION_KIND_QUEUE_PAUSED",
 		6: "NOTIFICATION_KIND_NEEDS_CONFIRM",
 		7: "NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED",
+		8: "NOTIFICATION_KIND_NEEDS_INPUT",
 	}
 	NotificationKind_value = map[string]int32{
 		"NOTIFICATION_KIND_UNSPECIFIED":           0,
@@ -350,6 +352,7 @@ var (
 		"NOTIFICATION_KIND_QUEUE_PAUSED":          5,
 		"NOTIFICATION_KIND_NEEDS_CONFIRM":         6,
 		"NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED": 7,
+		"NOTIFICATION_KIND_NEEDS_INPUT":           8,
 	}
 )
 
@@ -2707,7 +2710,9 @@ type DirectorySnapshot struct {
 	UnreadNotifications []*HostNotification    `protobuf:"bytes,8,rep,name=unread_notifications,json=unreadNotifications,proto3" json:"unread_notifications,omitempty"`
 	Automations         []*AutomationJob       `protobuf:"bytes,9,rep,name=automations,proto3" json:"automations,omitempty"`
 	GeneratedAtMs       int64                  `protobuf:"varint,10,opt,name=generated_at_ms,json=generatedAtMs,proto3" json:"generated_at_ms,omitempty"`
-	// Per-device HKDF-derived 32-byte read-only widget secret populated per E2EE connection (never broadcast globally).
+	// Retired. Kept for wire compatibility.
+	//
+	// Deprecated: Marked as deprecated in conduit/v3/event.proto.
 	WidgetSecret  []byte `protobuf:"bytes,11,opt,name=widget_secret,json=widgetSecret,proto3" json:"widget_secret,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2813,6 +2818,7 @@ func (x *DirectorySnapshot) GetGeneratedAtMs() int64 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in conduit/v3/event.proto.
 func (x *DirectorySnapshot) GetWidgetSecret() []byte {
 	if x != nil {
 		return x.WidgetSecret
@@ -4043,7 +4049,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x1b\n" +
 	"\tafter_rev\x18\x02 \x01(\x04R\bafterRev\x12)\n" +
-	"\x10include_archived\x18\x03 \x01(\bR\x0fincludeArchived\"\xa2\x04\n" +
+	"\x10include_archived\x18\x03 \x01(\bR\x0fincludeArchived\"\xa6\x04\n" +
 	"\x11DirectorySnapshot\x12\x1d\n" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x10\n" +
@@ -4058,8 +4064,8 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x14unread_notifications\x18\b \x03(\v2\x1c.conduit.v3.HostNotificationR\x13unreadNotifications\x12;\n" +
 	"\vautomations\x18\t \x03(\v2\x19.conduit.v3.AutomationJobR\vautomations\x12&\n" +
 	"\x0fgenerated_at_ms\x18\n" +
-	" \x01(\x03R\rgeneratedAtMs\x12#\n" +
-	"\rwidget_secret\x18\v \x01(\fR\fwidgetSecret\"\x84\x02\n" +
+	" \x01(\x03R\rgeneratedAtMs\x12'\n" +
+	"\rwidget_secret\x18\v \x01(\fB\x02\x18\x01R\fwidgetSecret\"\x84\x02\n" +
 	"\x0eDirectoryPatch\x12C\n" +
 	"\x11upserted_sessions\x18\x01 \x03(\v2\x16.conduit.v3.SessionRowR\x10upsertedSessions\x12.\n" +
 	"\x13removed_session_ids\x18\x02 \x03(\tR\x11removedSessionIds\x12I\n" +
@@ -4173,7 +4179,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x17FILE_CHANGE_TYPE_CREATE\x10\x01\x12\x1b\n" +
 	"\x17FILE_CHANGE_TYPE_MODIFY\x10\x02\x12\x1b\n" +
 	"\x17FILE_CHANGE_TYPE_DELETE\x10\x03\x12\x1b\n" +
-	"\x17FILE_CHANGE_TYPE_RENAME\x10\x04*\xbb\x02\n" +
+	"\x17FILE_CHANGE_TYPE_RENAME\x10\x04*\xde\x02\n" +
 	"\x10NotificationKind\x12!\n" +
 	"\x1dNOTIFICATION_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bNOTIFICATION_KIND_TURN_DONE\x10\x01\x12$\n" +
@@ -4182,7 +4188,8 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"!NOTIFICATION_KIND_QUOTA_EXHAUSTED\x10\x04\x12\"\n" +
 	"\x1eNOTIFICATION_KIND_QUEUE_PAUSED\x10\x05\x12#\n" +
 	"\x1fNOTIFICATION_KIND_NEEDS_CONFIRM\x10\x06\x12+\n" +
-	"'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED\x10\aBPZNgithub.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3b\x06proto3"
+	"'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED\x10\a\x12!\n" +
+	"\x1dNOTIFICATION_KIND_NEEDS_INPUT\x10\bBPZNgithub.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3b\x06proto3"
 
 var (
 	file_conduit_v3_event_proto_rawDescOnce sync.Once

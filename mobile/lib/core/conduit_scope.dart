@@ -1,12 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/foundation.dart';
 
 import '../gen/proto/conduit/v3/command.pb.dart';
 import '../gen/proto/conduit/v3/event.pb.dart';
-import '../gen/proto/conduit/v3/session.pb.dart';
 import 'intent/command_intents.dart';
 import 'intent/composer_local.dart';
 import 'intent/device_prefs.dart';
@@ -22,8 +20,6 @@ import 'mirror/session_mirror.dart';
 import 'mirror/summary_mirror.dart';
 import 'platform/deep_link_service.dart';
 import 'platform/file_transfer_service.dart';
-import 'platform/home_widget_service.dart';
-import 'platform/keep_alive_service.dart';
 import 'platform/notification_service.dart';
 import 'storage/device_store.dart';
 
@@ -39,20 +35,16 @@ class ConduitAppScope {
     DeviceStore? store,
     WebSocketConnector? connector,
     DeepLinkService? deepLinkService,
-    HomeWidgetService? homeWidgetService,
     NotificationService? notificationService,
     FileTransferService? fileTransferService,
-    KeepAliveService? keepAliveService,
     LanDiscoverer? lanDiscoverer,
     HostProber? hostProber,
     Subnet24Discoverer? subnet24Discoverer,
-  })  : deepLinkService = deepLinkService ?? DeepLinkService(),
-        _keepAliveService = keepAliveService ?? KeepAliveService() {
+  }) : deepLinkService = deepLinkService ?? DeepLinkService() {
     prefs = DevicePrefs(notificationService: notificationService);
     link = LinkStore(
       store: store ?? LocalDeviceStore(),
       connector: connector,
-      keepAliveService: _keepAliveService,
       lanDiscoverer: lanDiscoverer,
       hostProber: hostProber,
       subnet24Discoverer: subnet24Discoverer,
@@ -60,7 +52,7 @@ class ConduitAppScope {
     directory = DirectoryMirror();
     accounts = AccountsMirror();
     agents = AgentsMirror();
-    summary = SummaryMirror(homeWidgetService: homeWidgetService);
+    summary = SummaryMirror();
     notifications = NotificationInbox(
       connectionGetter: () => link.activeConnection,
       notificationsEnabledGetter: () => prefs.notificationsEnabled,
@@ -88,14 +80,11 @@ class ConduitAppScope {
       composer: composer,
     );
 
-    link.addListener(_syncHomeWidgets);
-    prefs.addListener(_onPrefsChanged);
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
   }
 
   final DeepLinkService deepLinkService;
-  final KeepAliveService _keepAliveService;
 
   // L1 Link
   late final LinkStore link;
@@ -123,68 +112,20 @@ class ConduitAppScope {
   final List<StreamSubscription<dynamic>> _connSubs = [];
   StreamSubscription<String>? _deepLinkSub;
   Timer? _hostAckTimer;
-  String? _latestWidgetSecretB64;
   bool _disposed = false;
-
-  Future<bool> openBatterySettings() => _keepAliveService.openBatterySettings();
 
   Future<void> initialize() async {
     await prefs.load();
     await link.loadStoredState();
     unawaited(vfs.pruneStaleTempCache());
-    unawaited(summary.widgetService.setAppInForeground(true));
-    _syncNativeWidgetConfig();
-    unawaited(link.syncKeepAlive(prefs.keepAliveEnabled));
 
     _deepLinkSub = deepLinkService.links.listen(_handleIncomingDeepLink);
     await deepLinkService.start();
 
     final active = link.activeHost;
-    _syncHomeWidgets();
     if (active != null) {
       unawaited(link.connectToHost(active));
     }
-  }
-
-  void _onPrefsChanged() {
-    _syncNativeWidgetConfig();
-  }
-
-  void _syncNativeWidgetConfig({bool clearSecret = false}) {
-    if (_disposed) return;
-    final active = link.activeHost;
-    unawaited(
-      summary.widgetService.syncNativeConfig(
-        hostId: active?.hostId ?? '',
-        hostName: active?.displayName ?? 'Conduit',
-        deviceId: link.identity?.deviceId ?? '',
-        widgetSecretB64: clearSecret ? null : _latestWidgetSecretB64,
-        clearSecret: clearSecret,
-        endpoints: link.candidateHttpBaseUrls(),
-        clockOffsetMs: link.serverClockOffsetMs,
-        notificationsEnabled: prefs.notificationsEnabled,
-        keepAliveEnabled: prefs.keepAliveEnabled,
-      ),
-    );
-  }
-
-  void _syncHomeWidgets() {
-    if (_disposed) return;
-    final active = link.activeHost;
-    final fallbackRows = <SessionRow>[
-      ...directory.attentionSessions,
-      ...directory.pinnedSessions,
-      ...directory.recentActiveSessions(limit: 5),
-    ];
-    unawaited(
-      summary.pushToHomeWidgets(
-        isPaired: active != null,
-        isConnected: link.isConnected,
-        status: link.status,
-        hostName: active?.displayName ?? 'Conduit',
-        fallbackSessions: fallbackRows,
-      ),
-    );
   }
 
   void _handleIncomingDeepLink(String raw) {
@@ -227,7 +168,6 @@ class ConduitAppScope {
 
     // Resume durable (host_epoch, after_rev) projection stream, forcing a full
     // baseline DirectorySnapshot whenever the in-memory mirror is empty.
-    _syncNativeWidgetConfig();
     final resume = computeResumeCursor();
     unawaited(
       conn.sendHostResume(
@@ -271,28 +211,14 @@ class ConduitAppScope {
         for (final row in patch.upsertedSessions) {
           sessions.existingFor(row.sessionId)?.updateRowFromDirectory(row);
         }
-        _syncHomeWidgets();
       case HostDelta_Body.accounts:
         accounts.applyPatch(delta.accounts);
       case HostDelta_Body.agents:
         agents.applyPatch(delta.agents);
       case HostDelta_Body.summary:
-        summary.applySummary(
-          delta.summary,
-          isPaired: link.activeHost != null,
-          isConnected: link.isConnected,
-          status: link.status,
-          hostName: link.activeHost?.displayName ?? 'Conduit',
-        );
+        summary.applySummary(delta.summary);
       case HostDelta_Body.notification:
         notifications.applyNotification(delta.notification);
-        if (delta.notification.notifId.isNotEmpty) {
-          unawaited(
-            summary.widgetService.markNotificationsSeen([
-              delta.notification.notifId,
-            ]),
-          );
-        }
       case HostDelta_Body.notificationAcked:
         notifications.applyAcked(delta.notificationAcked);
       case HostDelta_Body.accountLoginUpdated:
@@ -312,30 +238,12 @@ class ConduitAppScope {
   }
 
   void _applyDirectorySnapshot(DirectorySnapshot snap) {
-    if (snap.widgetSecret.isNotEmpty) {
-      _latestWidgetSecretB64 = base64Encode(snap.widgetSecret);
-      _syncNativeWidgetConfig();
-    }
     directory.applySnapshot(snap);
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
     notifications.applySnapshot(snap.unreadNotifications);
-    unawaited(
-      summary.widgetService.markNotificationsSeen(
-        snap.unreadNotifications.map((n) => n.notifId).toList(),
-        forceInit: true,
-      ),
-    );
     if (snap.hasSummary()) {
-      summary.applySummary(
-        snap.summary,
-        isPaired: link.activeHost != null,
-        isConnected: link.isConnected,
-        status: link.status,
-        hostName: link.activeHost?.displayName ?? 'Conduit',
-      );
-    } else {
-      _syncHomeWidgets();
+      summary.applySummary(snap.summary);
     }
     if (snap.hostEpoch.isNotEmpty) {
       link.updateHostCursor(snap.hostEpoch, snap.rev);
@@ -434,32 +342,24 @@ class ConduitAppScope {
   }
 
   void _handleHostCleared() {
-    _latestWidgetSecretB64 = null;
     _clearAllMirrors();
     sessions.clearAll();
     intents.clear();
     composer.clearAll();
     vfs.clearCache();
-    _syncNativeWidgetConfig(clearSecret: true);
-    _syncHomeWidgets();
   }
 
   void onAppLifecycleChanged(bool resumed) {
     notifications.setAppInForeground(resumed);
     if (resumed) {
-      unawaited(summary.widgetService.setAppInForeground(true));
       unawaited(link.onAppResumed());
     } else {
-      unawaited(summary.widgetService.flushPending());
-      unawaited(summary.widgetService.setAppInForeground(false));
       unawaited(composer.flushAllDirty());
     }
   }
 
   void dispose() {
     _disposed = true;
-    link.removeListener(_syncHomeWidgets);
-    prefs.removeListener(_onPrefsChanged);
     _hostAckTimer?.cancel();
     unawaited(_deepLinkSub?.cancel());
     for (final s in _connSubs) {

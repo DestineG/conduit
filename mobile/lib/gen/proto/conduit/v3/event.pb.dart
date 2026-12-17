@@ -3284,6 +3284,7 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
     $core.Iterable<HostNotification>? unreadNotifications,
     $core.Iterable<$1.AutomationJob>? automations,
     $fixnum.Int64? generatedAtMs,
+    @$core.Deprecated('This field is deprecated.')
     $core.List<$core.int>? widgetSecret,
   }) {
     final result = DirectorySnapshot._();
@@ -3415,13 +3416,17 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
   @$pb.TagNumber(10)
   void clearGeneratedAtMs() => $_clearField(10);
 
-  /// Per-device HKDF-derived 32-byte read-only widget secret populated per E2EE connection (never broadcast globally).
+  /// Retired. Kept for wire compatibility.
+  @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
   $core.List<$core.int> get widgetSecret => $_getN(10);
+  @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
   set widgetSecret($core.List<$core.int> value) => $_setBytes(10, value);
+  @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
   $core.bool hasWidgetSecret() => $_has(10);
+  @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
   void clearWidgetSecret() => $_clearField(11);
 }

@@ -86,7 +86,7 @@ func (q *QuotaLedger) LocalWindows(agentID, accountID string) []model.QuotaWindo
 	}
 }
 
-// BuildAccountBrief creates a compact AccountBrief for HostSummary widgets.
+// BuildAccountBrief creates a compact AccountBrief for HostSummary.
 func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 	b := model.AccountBrief{
 		AccountID: acc.AccountID,

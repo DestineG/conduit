@@ -55,6 +55,7 @@ func toProtoCaps(c model.Capabilities) *conduitv3.Capabilities {
 		ApiKeyProfile:              c.APIKeyProfile,
 		OauthHomeProfile:           c.OAuthHomeProfile,
 		VendorExtensions:           c.VendorExtensions,
+		InteractiveInput:           conduitv3.InputCapability(c.InteractiveInput),
 	}
 }
 
@@ -300,6 +301,27 @@ func toProtoContextUsage(u *model.ContextUsage) *conduitv3.ContextUsageSnapshot 
 	}
 }
 
+func toProtoPendingInput(input model.PendingInput) *conduitv3.PendingInput {
+	out := &conduitv3.PendingInput{
+		RequestId:   input.RequestID,
+		TurnId:      input.TurnID,
+		Title:       input.Title,
+		Summary:     input.Summary,
+		ReplyMode:   conduitv3.InputReplyMode(input.ReplyMode),
+		DesktopHint: input.DesktopHint,
+		CreatedAtMs: input.CreatedAtMs,
+		Incomplete:  input.Incomplete,
+	}
+	for _, q := range input.Questions {
+		question := &conduitv3.InputQuestion{Id: q.ID, Prompt: q.Prompt, MultiSelect: q.MultiSelect}
+		for _, o := range q.Options {
+			question.Options = append(question.Options, &conduitv3.InputOption{Id: o.ID, Label: o.Label, Description: o.Description})
+		}
+		out.Questions = append(out.Questions, question)
+	}
+	return out
+}
+
 func toProtoSessionDetail(d model.SessionDetail) *conduitv3.SessionDetail {
 	out := &conduitv3.SessionDetail{
 		Row:          toProtoSessionRow(d.Row),
@@ -330,6 +352,9 @@ func toProtoSessionDetail(d model.SessionDetail) *conduitv3.SessionDetail {
 		Tags:                    d.Tags,
 		AccountSwitchSuggestion: toProtoSwitchSuggestion(d.AccountSwitchSuggestion),
 		HeadSeq:                 d.HeadSeq,
+	}
+	for _, input := range d.PendingInputs {
+		out.PendingInputs = append(out.PendingInputs, toProtoPendingInput(input))
 	}
 	if d.PendingAccountSwitch != nil {
 		out.PendingAccountSwitch = &conduitv3.PendingAccountSwitch{

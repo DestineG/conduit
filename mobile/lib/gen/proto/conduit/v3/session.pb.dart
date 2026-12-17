@@ -23,6 +23,324 @@ export 'package:protobuf/protobuf.dart' show GeneratedMessageGenericExtensions;
 
 export 'session.pbenum.dart';
 
+class InputOption extends $pb.GeneratedMessage {
+  factory InputOption({
+    $core.String? id,
+    $core.String? label,
+    $core.String? description,
+  }) {
+    final result = InputOption._();
+    if (id != null) result.id = id;
+    if (label != null) result.label = label;
+    if (description != null) result.description = description;
+    return result;
+  }
+
+  InputOption._();
+
+  factory InputOption.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InputOption()..mergeFromBuffer(data, registry);
+  factory InputOption.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InputOption()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'InputOption',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: InputOption.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aOS(2, _omitFieldNames ? '' : 'label')
+    ..aOS(3, _omitFieldNames ? '' : 'description')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InputOption clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InputOption copyWith(void Function(InputOption) updates) =>
+      super.copyWith((message) => updates(message as InputOption))
+          as InputOption;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use InputOption() / InputOption.new instead')
+  static InputOption create() => InputOption._();
+  static $pb.GeneratedMessage $_createMessage() => InputOption._();
+  @$core.override
+  InputOption createEmptyInstance() => InputOption._();
+  @$core.pragma('dart2js:noInline')
+  static InputOption getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<InputOption>(
+          InputOption.$_createMessage);
+  static InputOption? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get label => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set label($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasLabel() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearLabel() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get description => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set description($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasDescription() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearDescription() => $_clearField(3);
+}
+
+class InputQuestion extends $pb.GeneratedMessage {
+  factory InputQuestion({
+    $core.String? id,
+    $core.String? prompt,
+    $core.bool? multiSelect,
+    $core.Iterable<InputOption>? options,
+  }) {
+    final result = InputQuestion._();
+    if (id != null) result.id = id;
+    if (prompt != null) result.prompt = prompt;
+    if (multiSelect != null) result.multiSelect = multiSelect;
+    if (options != null) result.options.addAll(options);
+    return result;
+  }
+
+  InputQuestion._();
+
+  factory InputQuestion.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InputQuestion()..mergeFromBuffer(data, registry);
+  factory InputQuestion.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      InputQuestion()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'InputQuestion',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: InputQuestion.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'id')
+    ..aOS(2, _omitFieldNames ? '' : 'prompt')
+    ..aOB(3, _omitFieldNames ? '' : 'multiSelect')
+    ..pPM<InputOption>(4, _omitFieldNames ? '' : 'options',
+        subBuilder: InputOption.$_createMessage)
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InputQuestion clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  InputQuestion copyWith(void Function(InputQuestion) updates) =>
+      super.copyWith((message) => updates(message as InputQuestion))
+          as InputQuestion;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use InputQuestion() / InputQuestion.new instead')
+  static InputQuestion create() => InputQuestion._();
+  static $pb.GeneratedMessage $_createMessage() => InputQuestion._();
+  @$core.override
+  InputQuestion createEmptyInstance() => InputQuestion._();
+  @$core.pragma('dart2js:noInline')
+  static InputQuestion getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<InputQuestion>(
+          InputQuestion.$_createMessage);
+  static InputQuestion? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get id => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set id($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get prompt => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set prompt($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasPrompt() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearPrompt() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.bool get multiSelect => $_getBF(2);
+  @$pb.TagNumber(3)
+  set multiSelect($core.bool value) => $_setBool(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasMultiSelect() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearMultiSelect() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $pb.PbList<InputOption> get options => $_getList(3);
+}
+
+class PendingInput extends $pb.GeneratedMessage {
+  factory PendingInput({
+    $core.String? requestId,
+    $core.String? turnId,
+    $core.String? title,
+    $core.String? summary,
+    $core.Iterable<InputQuestion>? questions,
+    InputReplyMode? replyMode,
+    $core.String? desktopHint,
+    $fixnum.Int64? createdAtMs,
+    $core.bool? incomplete,
+  }) {
+    final result = PendingInput._();
+    if (requestId != null) result.requestId = requestId;
+    if (turnId != null) result.turnId = turnId;
+    if (title != null) result.title = title;
+    if (summary != null) result.summary = summary;
+    if (questions != null) result.questions.addAll(questions);
+    if (replyMode != null) result.replyMode = replyMode;
+    if (desktopHint != null) result.desktopHint = desktopHint;
+    if (createdAtMs != null) result.createdAtMs = createdAtMs;
+    if (incomplete != null) result.incomplete = incomplete;
+    return result;
+  }
+
+  PendingInput._();
+
+  factory PendingInput.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      PendingInput()..mergeFromBuffer(data, registry);
+  factory PendingInput.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      PendingInput()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'PendingInput',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: PendingInput.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'requestId')
+    ..aOS(2, _omitFieldNames ? '' : 'turnId')
+    ..aOS(3, _omitFieldNames ? '' : 'title')
+    ..aOS(4, _omitFieldNames ? '' : 'summary')
+    ..pPM<InputQuestion>(5, _omitFieldNames ? '' : 'questions',
+        subBuilder: InputQuestion.$_createMessage)
+    ..aE<InputReplyMode>(6, _omitFieldNames ? '' : 'replyMode',
+        enumValues: InputReplyMode.values)
+    ..aOS(7, _omitFieldNames ? '' : 'desktopHint')
+    ..aInt64(8, _omitFieldNames ? '' : 'createdAtMs')
+    ..aOB(9, _omitFieldNames ? '' : 'incomplete')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  PendingInput clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  PendingInput copyWith(void Function(PendingInput) updates) =>
+      super.copyWith((message) => updates(message as PendingInput))
+          as PendingInput;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use PendingInput() / PendingInput.new instead')
+  static PendingInput create() => PendingInput._();
+  static $pb.GeneratedMessage $_createMessage() => PendingInput._();
+  @$core.override
+  PendingInput createEmptyInstance() => PendingInput._();
+  @$core.pragma('dart2js:noInline')
+  static PendingInput getDefault() =>
+      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<PendingInput>(
+          PendingInput.$_createMessage);
+  static PendingInput? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get requestId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set requestId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasRequestId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearRequestId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get turnId => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set turnId($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasTurnId() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearTurnId() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get title => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set title($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasTitle() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearTitle() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $core.String get summary => $_getSZ(3);
+  @$pb.TagNumber(4)
+  set summary($core.String value) => $_setString(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasSummary() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearSummary() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $pb.PbList<InputQuestion> get questions => $_getList(4);
+
+  @$pb.TagNumber(6)
+  InputReplyMode get replyMode => $_getN(5);
+  @$pb.TagNumber(6)
+  set replyMode(InputReplyMode value) => $_setField(6, value);
+  @$pb.TagNumber(6)
+  $core.bool hasReplyMode() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearReplyMode() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $core.String get desktopHint => $_getSZ(6);
+  @$pb.TagNumber(7)
+  set desktopHint($core.String value) => $_setString(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasDesktopHint() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearDesktopHint() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $fixnum.Int64 get createdAtMs => $_getI64(7);
+  @$pb.TagNumber(8)
+  set createdAtMs($fixnum.Int64 value) => $_setInt64(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasCreatedAtMs() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearCreatedAtMs() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.bool get incomplete => $_getBF(8);
+  @$pb.TagNumber(9)
+  set incomplete($core.bool value) => $_setBool(8, value);
+  @$pb.TagNumber(9)
+  $core.bool hasIncomplete() => $_has(8);
+  @$pb.TagNumber(9)
+  void clearIncomplete() => $_clearField(9);
+}
+
 /// Capabilities declares what features a driver or specific session genuinely supports.
 /// Clients MUST gate controls purely from Capabilities and ControlScope (zero vendor checks).
 class Capabilities extends $pb.GeneratedMessage {
@@ -56,6 +374,7 @@ class Capabilities extends $pb.GeneratedMessage {
     $core.bool? apiKeyProfile,
     $core.bool? oauthHomeProfile,
     $core.Iterable<$core.String>? vendorExtensions,
+    InputCapability? interactiveInput,
   }) {
     final result = Capabilities._();
     if (interactiveApproval != null)
@@ -93,6 +412,7 @@ class Capabilities extends $pb.GeneratedMessage {
     if (oauthHomeProfile != null) result.oauthHomeProfile = oauthHomeProfile;
     if (vendorExtensions != null)
       result.vendorExtensions.addAll(vendorExtensions);
+    if (interactiveInput != null) result.interactiveInput = interactiveInput;
     return result;
   }
 
@@ -145,6 +465,8 @@ class Capabilities extends $pb.GeneratedMessage {
     ..aOB(27, _omitFieldNames ? '' : 'apiKeyProfile')
     ..aOB(28, _omitFieldNames ? '' : 'oauthHomeProfile')
     ..pPS(29, _omitFieldNames ? '' : 'vendorExtensions')
+    ..aE<InputCapability>(30, _omitFieldNames ? '' : 'interactiveInput',
+        enumValues: InputCapability.values)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -418,6 +740,15 @@ class Capabilities extends $pb.GeneratedMessage {
   /// Strictly reserved for true single-vendor experimental extensions; never for core features.
   @$pb.TagNumber(29)
   $pb.PbList<$core.String> get vendorExtensions => $_getList(28);
+
+  @$pb.TagNumber(30)
+  InputCapability get interactiveInput => $_getN(29);
+  @$pb.TagNumber(30)
+  set interactiveInput(InputCapability value) => $_setField(30, value);
+  @$pb.TagNumber(30)
+  $core.bool hasInteractiveInput() => $_has(29);
+  @$pb.TagNumber(30)
+  void clearInteractiveInput() => $_clearField(30);
 }
 
 /// AgentRow describes one backend code agent driver registered in the gateway.
@@ -1759,6 +2090,7 @@ class SessionDetail extends $pb.GeneratedMessage {
     $core.Iterable<$core.String>? tags,
     $1.AccountSwitchSuggestion? accountSwitchSuggestion,
     $fixnum.Int64? headSeq,
+    $core.Iterable<PendingInput>? pendingInputs,
   }) {
     final result = SessionDetail._();
     if (row != null) result.row = row;
@@ -1777,6 +2109,7 @@ class SessionDetail extends $pb.GeneratedMessage {
     if (accountSwitchSuggestion != null)
       result.accountSwitchSuggestion = accountSwitchSuggestion;
     if (headSeq != null) result.headSeq = headSeq;
+    if (pendingInputs != null) result.pendingInputs.addAll(pendingInputs);
     return result;
   }
 
@@ -1821,6 +2154,8 @@ class SessionDetail extends $pb.GeneratedMessage {
     ..a<$fixnum.Int64>(
         14, _omitFieldNames ? '' : 'headSeq', $pb.PbFieldType.OU6,
         defaultOrMaker: $fixnum.Int64.ZERO)
+    ..pPM<PendingInput>(15, _omitFieldNames ? '' : 'pendingInputs',
+        subBuilder: PendingInput.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1977,6 +2312,9 @@ class SessionDetail extends $pb.GeneratedMessage {
   $core.bool hasHeadSeq() => $_has(13);
   @$pb.TagNumber(14)
   void clearHeadSeq() => $_clearField(14);
+
+  @$pb.TagNumber(15)
+  $pb.PbList<PendingInput> get pendingInputs => $_getList(14);
 }
 
 /// AutomationJob describes a read-only or safely triggerable host-level automation/sidecar item.

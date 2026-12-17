@@ -32,11 +32,6 @@ type Bridge struct {
 
 	mu    sync.Mutex
 	conns map[string]*connSubscriptions
-
-	widgetPollMu    sync.Mutex
-	widgetWaiters   map[string]widgetWaiterEntry
-	widgetWaiterSeq uint64
-	nowFn           func() time.Time
 }
 
 func NewBridge(k *kernel.Kernel, hostID *store.HostIdentity, endpoints []*conduitwirev1.HostEndpoint, version string) *Bridge {
@@ -44,12 +39,11 @@ func NewBridge(k *kernel.Kernel, hostID *store.HostIdentity, endpoints []*condui
 		version = "3.0.0"
 	}
 	return &Bridge{
-		kernel:        k,
-		hostID:        hostID,
-		endpoints:     endpoints,
-		version:       version,
-		conns:         make(map[string]*connSubscriptions),
-		widgetWaiters: make(map[string]widgetWaiterEntry),
+		kernel:    k,
+		hostID:    hostID,
+		endpoints: endpoints,
+		version:   version,
+		conns:     make(map[string]*connSubscriptions),
 	}
 }
 
@@ -156,11 +150,6 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 			maxSent = d.Rev
 		}
 		pd := toProtoHostDelta(d)
-		if snap := pd.GetDirectorySnapshot(); snap != nil {
-			if sec, err := b.deriveWidgetSecretForDevice(conn.DeviceID()); err == nil {
-				snap.WidgetSecret = sec
-			}
-		}
 		_ = b.sendApp(conn, &conduitv3.AppEnvelope{
 			Body: &conduitv3.AppEnvelope_HostDelta{HostDelta: pd},
 		})
@@ -421,9 +410,6 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 	case *conduitv3.Command_GetDirectorySnapshot:
 		snap := b.kernel.Projection().Snapshot(req.GetDirectorySnapshot.IncludeArchived)
 		ps := toProtoDirectorySnapshot(snap)
-		if sec, err := b.deriveWidgetSecretForDevice(conn.DeviceID()); err == nil {
-			ps.WidgetSecret = sec
-		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
 			AppliedRev: snap.Rev,
