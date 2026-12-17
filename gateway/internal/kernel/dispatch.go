@@ -411,7 +411,7 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 		it.FlushOnIdle = false
 		it.UpdatedAtMs = now
 		s.Queue.Paused = true
-		s.QueuePausedBySystem = true
+		s.setQueuePauseSource(true, false)
 		s.Queue.PausedReason = "附件不可用或不属于当前会话，请重新上传或移除附件后确认重发"
 		s.Queue.Version++
 		s.AttentionFlags |= model.AttentionError

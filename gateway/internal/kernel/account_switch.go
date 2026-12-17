@@ -213,7 +213,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	actor.state.AttentionSummary = ""
 	if autoResumeQueue && actor.state.Queue.Paused {
 		actor.state.Queue.Paused = false
-		actor.state.QueuePausedBySystem = false
+		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
 		actor.state.Queue.Version++
 		_ = k.st.SaveQueueState(actor.state.Queue)

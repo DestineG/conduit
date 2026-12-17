@@ -338,11 +338,13 @@ type QueueItem struct {
 }
 
 type QueueState struct {
-	SessionID    string
-	Items        []QueueItem
-	Paused       bool
-	PausedReason string
-	Version      uint64
+	SessionID      string
+	Items          []QueueItem
+	Paused         bool
+	PausedReason   string
+	PausedBySystem bool
+	PausedForQuota bool
+	Version        uint64
 }
 
 type SessionDraft struct {

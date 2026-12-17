@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
@@ -77,5 +78,43 @@ func TestQuotaStaleAndGroupAvailability(t *testing.T) {
 	}
 	if svc.FindFallbackAccount("missing", "other") != nil || ledger.BuildAccountBrief(*got).HasH5Official {
 		t.Fatal("stale quota selected")
+	}
+}
+
+type completedLogin struct{ driver.LoginSession }
+
+func (completedLogin) Updates() <-chan model.AccountLoginChallenge {
+	ch := make(chan model.AccountLoginChallenge, 1)
+	ch <- model.AccountLoginChallenge{Status: model.AccountLoginStatusCompleted}
+	close(ch)
+	return ch
+}
+
+func TestLoginHealthPreservesInterveningQuotaPush(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pool := NewRuntimePool(2, time.Minute, nil)
+	defer pool.Close()
+	pool.RegisterDriver(poolTestDriver{})
+	svc := NewService(st, pool, NewQuotaLedger(st), nil, t.TempDir())
+	if err := st.UpsertAccount(&model.Account{AccountID: "a", AgentID: "test", State: model.AccountStateLoggingIn, Stale: true, AsOfMs: 10}); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := svc.AcquireRuntime(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.(*poolTestRuntime).onHealth = func() {
+		if err := svc.UpdateAccountQuota(model.FactQuotaUpdated{AccountID: "a", AgentID: "test", AsOfMs: 300, Windows: []model.QuotaWindow{{HasOfficialQuota: true, RemainingPercent: 42, AsOfMs: 300}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.watchLoginSession("a", "login", completedLogin{})
+	got, err := st.GetAccount("a")
+	if err != nil || got.State != model.AccountStateReady || got.Stale || got.AsOfMs != 300 || len(got.QuotaWindows) != 1 || got.QuotaWindows[0].AsOfMs != 300 || got.QuotaWindows[0].RemainingPercent != 42 || got.QuotaWindows[0].Stale {
+		t.Fatal(got, err)
 	}
 }

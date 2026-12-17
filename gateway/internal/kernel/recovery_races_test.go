@@ -8,7 +8,7 @@ import (
 )
 
 func TestQuotaRecoveryAfterDismissalAndRestart(t *testing.T) {
-	for _, mode := range []string{"refresh", "push", "restart"} {
+	for _, mode := range []string{"refresh", "push", "restart", "login"} {
 		t.Run(mode, func(t *testing.T) {
 			k, rt, clk, st := newInvariantKernel(t, model.Capabilities{SendMessage: true})
 			rec := model.SessionRecord{SessionID: "inv:q", AgentID: "inv", AccountID: rt.accID}
@@ -25,6 +25,7 @@ func TestQuotaRecoveryAfterDismissalAndRestart(t *testing.T) {
 				t.Fatal("dismissal altered block or left badge")
 			}
 			if mode == "restart" {
+				a.state.Queue.PausedReason = "limit reached"
 				if err := st.SaveQueueState(a.state.Queue); err != nil {
 					t.Fatal(err)
 				}
@@ -35,6 +36,13 @@ func TestQuotaRecoveryAfterDismissalAndRestart(t *testing.T) {
 			}
 			a.onSettle = nil
 			rt.quota = []model.QuotaWindow{{HasOfficialQuota: true, RemainingPercent: 50, AsOfMs: 200}}
+			if mode == "login" {
+				a.state.AttentionFlags |= model.AttentionAuthRequired
+				k.IngestFact(model.FactAccountStatusChanged{AccountID: rt.accID, AgentID: "inv", State: model.AccountStateReady})
+				if !a.state.AccountBlocked || a.state.AccountBlockKind != "quota" || !a.state.Queue.Paused || a.state.AttentionFlags&model.AttentionAuthRequired != 0 {
+					t.Fatal("login discarded quota block or retained auth badge")
+				}
+			}
 			if mode == "push" {
 				k.IngestFact(model.FactAccountStatusChanged{AccountID: rt.accID, AgentID: "inv", State: model.AccountStateQuotaExhausted})
 				k.IngestFact(model.FactQuotaUpdated{AccountID: rt.accID, AgentID: "inv", Windows: rt.quota, AsOfMs: 200})
@@ -82,7 +90,7 @@ func TestPullQueueDraftCAS(t *testing.T) {
 		t.Fatal(err, a.state.Queue)
 	}
 	_, d, _, err := k.PullQueueItemToDraft(sid, "q", "phone", 3)
-	if err != nil || d.Rev != 4 || d.UpdatedByDevice != "desktop" || d.Text != "peer\nqueued" {
+	if err != nil || d.Rev != 4 || d.UpdatedByDevice != "" || d.Text != "peer\nqueued" {
 		t.Fatal(d, err)
 	}
 	late, merged, err := k.PutDraft(sid, "desktop", "late", nil, 3)
@@ -116,5 +124,53 @@ func TestZeroRevisionConfigConcurrentSelection(t *testing.T) {
 	err := <-done
 	if e, ok := err.(*model.DomainError); fastErr != nil || !ok || e.Code != model.ErrorCodeConflict || a.state.Record.ActiveConfig.Model.ModelID != "fast" {
 		t.Fatal(fastErr, err, a.state.Record.ActiveConfig)
+	}
+}
+
+func TestManualPauseSurvivesQuotaWording(t *testing.T) {
+	k, rt, _, _ := newInvariantKernel(t, model.Capabilities{SendMessage: true})
+	rec := model.SessionRecord{SessionID: "inv:manual", AgentID: "inv", AccountID: rt.accID}
+	k.hydrateSession(rec, nil)
+	if _, _, err := k.SetQueuePaused(rec.SessionID, true, "系统额度"); err != nil {
+		t.Fatal(err)
+	}
+	s := k.hydrateSession(rec, nil).state
+	if !s.Queue.Paused || s.QueuePausedBySystem || s.AccountBlocked {
+		t.Fatal(s.Queue, s.AccountBlockKind)
+	}
+}
+
+func TestStaleSubmitAfterAttachmentPull(t *testing.T) {
+	k, rt, _, st := newInvariantKernel(t, model.Capabilities{SendMessage: true})
+	rec := model.SessionRecord{SessionID: "inv:attachment", AgentID: "inv", AccountID: rt.accID}
+	a := k.hydrateSession(rec, nil)
+	a.state.Draft = model.SessionDraft{SessionID: rec.SessionID, Text: "hello", Rev: 3, UpdatedByDevice: "desktop"}
+	a.state.Queue.Items = []model.QueueItem{{ItemID: "q", Attachments: []model.AttachmentRef{{BlobID: "image"}}}}
+	_, d, _, err := k.PullQueueItemToDraft(rec.SessionID, "q", "phone", 3)
+	if err != nil || d.UpdatedByDevice != "" {
+		t.Fatal(d, err)
+	}
+	if _, ok := ClearDraftOnSubmit(d, true, 3, "desktop", "hello", 0); ok {
+		t.Fatal("stale submit cleared shared draft")
+	}
+	d.UpdatedByDevice = "desktop"
+	if _, ok := ClearDraftOnSubmit(d, true, 3, "desktop", "hello", 0); ok {
+		t.Fatal("stale same-device submit cleared attachment")
+	}
+	if _, ok := ClearDraftOnSubmit(d, true, d.Rev, "desktop", "hello", 0); !ok {
+		t.Fatal("exact revision rejected")
+	}
+	a = k.hydrateSession(rec, nil)
+	a.onSettle = nil
+	if a.state.LastPullRev != 0 || a.state.Draft.UpdatedByDevice != "" {
+		t.Fatal(a.state.Draft)
+	}
+	_, err = k.SubmitInput(t.Context(), SubmitInputParams{SessionID: rec.SessionID, Text: "hello", DeviceID: "desktop", ClearDraft: true, BaseDraftRev: 3, Mode: model.SubmitInputModeEnqueue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetDraft(rec.SessionID)
+	if err != nil || got == nil || got.Rev != 4 || got.Text != "hello" || len(got.Attachments) != 1 || got.Attachments[0].BlobID != "image" {
+		t.Fatal(got, err)
 	}
 }

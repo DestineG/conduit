@@ -289,9 +289,25 @@ type UpdateAccountParams struct {
 }
 
 func (s *Service) UpdateAccount(ctx context.Context, p UpdateAccountParams) (*model.Account, error) {
+	mu := s.quotaLock(p.AccountID)
+	mu.Lock()
+	acc, evict, err := s.updateProfileLocked(p)
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if evict {
+		s.pool.Evict(acc.AccountID)
+	}
+	s.notifyAccountsChanged([]model.Account{*acc}, nil)
+	return acc, nil
+}
+
+func (s *Service) updateProfileLocked(p UpdateAccountParams) (*model.Account, bool, error) {
+	evict := false
 	acc, err := s.st.GetAccount(p.AccountID)
 	if err != nil {
-		return nil, model.NewError(model.ErrorCodeNotFound, "account not found")
+		return nil, false, model.NewError(model.ErrorCodeNotFound, "account not found")
 	}
 	if p.Label != nil && strings.TrimSpace(*p.Label) != "" {
 		acc.Label = strings.TrimSpace(*p.Label)
@@ -300,7 +316,7 @@ func (s *Service) UpdateAccount(ctx context.Context, p UpdateAccountParams) (*mo
 		newURL := strings.TrimSpace(*p.BaseURL)
 		if newURL != acc.BaseURL {
 			acc.BaseURL = newURL
-			s.pool.Evict(acc.AccountID)
+			evict = true
 		}
 	}
 	if p.BadgeColor != nil {
@@ -310,7 +326,7 @@ func (s *Service) UpdateAccount(ctx context.Context, p UpdateAccountParams) (*mo
 		acc.Disabled = *p.Disabled
 		if acc.Disabled {
 			acc.State = model.AccountStateDisabled
-			s.pool.Evict(acc.AccountID)
+			evict = true
 		} else if acc.State == model.AccountStateDisabled {
 			acc.State = model.AccountStateReady
 		}
@@ -318,18 +334,17 @@ func (s *Service) UpdateAccount(ctx context.Context, p UpdateAccountParams) (*mo
 	if p.APIKey != nil && strings.TrimSpace(*p.APIKey) != "" {
 		ref, err := s.box.Seal(strings.TrimSpace(*p.APIKey))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		acc.SecretRef = ref
 		acc.State = model.AccountStateReady
-		s.pool.Evict(acc.AccountID)
+		evict = true
 	}
 	acc.UpdatedAtMs = time.Now().UnixMilli()
 	if err := s.st.UpsertAccount(acc); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	s.notifyAccountsChanged([]model.Account{*acc}, nil)
-	return acc, nil
+	return acc, evict, nil
 }
 
 func (s *Service) RemoveAccount(ctx context.Context, accountID string, purgeHomeDir bool) error {
@@ -419,10 +434,7 @@ func (s *Service) StartLogin(ctx context.Context, accountID string, method model
 		return model.AccountLoginChallenge{}, err
 	}
 	ch := sess.Challenge()
-	acc.State = model.AccountStateLoggingIn
-	acc.UpdatedAtMs = time.Now().UnixMilli()
-	_ = s.st.UpsertAccount(acc)
-	s.notifyAccountsChanged([]model.Account{*acc}, nil)
+	s.applyLoginHealth(model.FactAccountStatusChanged{AccountID: accountID, State: model.AccountStateLoggingIn})
 
 	s.mu.Lock()
 	s.activeLogins[ch.LoginID] = sess
@@ -445,29 +457,55 @@ func (s *Service) watchLoginSession(accountID, loginID string, sess driver.Login
 		if cb != nil {
 			cb(ch)
 		}
-		if acc, err := s.st.GetAccount(accountID); err == nil {
-			switch ch.Status {
-			case model.AccountLoginStatusCompleted:
-				acc.State = model.AccountStateReady
-				acc.StateReason = ""
-				if rt, err := s.AcquireRuntime(context.Background(), accountID); err == nil {
-					st, reason, plan, hint := rt.Health(context.Background())
-					acc.State = st
-					acc.StateReason = reason
-					acc.Plan = plan
-					acc.IdentityHint = hint
-				}
-			case model.AccountLoginStatusFailed:
-				acc.State = model.AccountStateError
-				acc.StateReason = ch.Message
-			case model.AccountLoginStatusCancelled, model.AccountLoginStatusExpired:
-				acc.State = model.AccountStateLoggedOut
+		f := model.FactAccountStatusChanged{AccountID: accountID}
+		switch ch.Status {
+		case model.AccountLoginStatusCompleted:
+			f.State = model.AccountStateReady
+			if rt, err := s.AcquireRuntime(context.Background(), accountID); err == nil {
+				f.State, f.Reason, f.Plan, f.IdentityHint = rt.Health(context.Background())
 			}
-			acc.UpdatedAtMs = time.Now().UnixMilli()
-			_ = s.st.UpsertAccount(acc)
-			s.notifyAccountsChanged([]model.Account{*acc}, nil)
+		case model.AccountLoginStatusFailed:
+			f.State, f.Reason = model.AccountStateError, ch.Message
+		case model.AccountLoginStatusCancelled, model.AccountLoginStatusExpired:
+			f.State = model.AccountStateLoggedOut
+		default:
+			continue
 		}
+		s.applyLoginHealth(f)
 	}
+}
+
+func (s *Service) applyLoginHealth(f model.FactAccountStatusChanged) {
+	if acc, err := s.UpdateHealth(f, time.Now().UnixMilli()); err == nil {
+		s.notifyAccountsChanged([]model.Account{*acc}, nil)
+	}
+}
+
+func (s *Service) quotaLock(id string) *sync.Mutex {
+	lock, _ := s.quotaLocks.LoadOrStore(id, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// UpdateHealth serializes only the database transition, after the driver RPC.
+func (s *Service) UpdateHealth(f model.FactAccountStatusChanged, now int64) (*model.Account, error) {
+	mu := s.quotaLock(f.AccountID)
+	mu.Lock()
+	defer mu.Unlock()
+	acc, err := s.st.GetAccount(f.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if f.State != model.AccountStateReady || acc.State != model.AccountStateQuotaExhausted {
+		acc.State, acc.StateReason = f.State, f.Reason
+	}
+	if f.Plan != "" {
+		acc.Plan = f.Plan
+	}
+	if f.IdentityHint != "" {
+		acc.IdentityHint = f.IdentityHint
+	}
+	acc.UpdatedAtMs = now
+	return acc, s.st.UpdateAccountHealthState(acc)
 }
 
 func (s *Service) CancelLogin(ctx context.Context, accountID, loginID string) bool {
@@ -576,8 +614,7 @@ func (s *Service) UpdateAccountQuota(f model.FactQuotaUpdated) error {
 
 // Serialize the cache read, comparison and write, never a driver RPC or callback.
 func (s *Service) writeQuota(accountID string, apply func(*model.Account) bool) (*model.Account, error) {
-	lock, _ := s.quotaLocks.LoadOrStore(accountID, &sync.Mutex{})
-	mu := lock.(*sync.Mutex)
+	mu := s.quotaLock(accountID)
 	mu.Lock()
 	acc, err := s.st.GetAccount(accountID)
 	if err != nil || !apply(acc) {

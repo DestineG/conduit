@@ -411,12 +411,20 @@ func MergeDraftCAS(cur model.SessionDraft, reqText string, reqAtts []model.Attac
 	return next, true
 }
 
+func (s *SessionState) setQueuePauseSource(system, quota bool) {
+	s.QueuePausedBySystem = system
+	s.Queue.PausedBySystem = system
+	s.Queue.PausedForQuota = quota
+}
+
 // ClearDraftOnSubmit also accepts a racing save of the submitted text by this device.
 func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev uint64, deviceID, submittedText string, nowMs int64) (model.SessionDraft, bool) {
 	if !clearDraft {
 		return cur, false
 	}
-	if baseDraftRev != cur.Rev && !(baseDraftRev == 0 && cur.Text == "" && len(cur.Attachments) == 0) && !(deviceID != "" && cur.UpdatedByDevice == deviceID && strings.TrimSpace(cur.Text) == strings.TrimSpace(submittedText)) {
+	empty := baseDraftRev == 0 && cur.Text == "" && len(cur.Attachments) == 0
+	sameSave := len(cur.Attachments) == 0 && deviceID != "" && cur.UpdatedByDevice == deviceID && strings.TrimSpace(cur.Text) == strings.TrimSpace(submittedText)
+	if baseDraftRev != cur.Rev && !empty && !sameSave {
 		return cur, false
 	}
 	return model.SessionDraft{

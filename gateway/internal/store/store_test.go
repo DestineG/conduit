@@ -406,3 +406,31 @@ func TestTryInsertNotificationDoesNotReviveAck(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestLegacyQueuePauseMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("CREATE TABLE queue_meta(session_id TEXT PRIMARY KEY, paused INTEGER, paused_reason TEXT, version INTEGER); INSERT INTO queue_meta VALUES ('s',1,'额度',7); PRAGMA user_version=5")
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := st.LoadQueueState("s")
+		if closeErr := st.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil || !q.Paused || q.PausedReason != "额度" || q.Version != 7 || q.PausedBySystem || q.PausedForQuota {
+			t.Fatal(q, err)
+		}
+	}
+}

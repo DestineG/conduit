@@ -145,7 +145,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	// #373 P1-8: Resume auto-paused queue on AUTO submit when account is not blocked.
 	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.AccountBlocked {
 		actor.state.Queue.Paused = false
-		actor.state.QueuePausedBySystem = false
+		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
 		actor.state.Queue.Version++
 		_ = k.st.SaveQueueState(actor.state.Queue)

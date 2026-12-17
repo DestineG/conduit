@@ -74,7 +74,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AttentionSummary = s.AccountBlockReason
 		if len(s.Queue.Items) > 0 && !s.Queue.Paused {
 			s.Queue.Paused = true
-			s.QueuePausedBySystem = true
+			s.setQueuePauseSource(true, true)
 			s.Queue.PausedReason = "账号额度受限，队列已暂停"
 			s.Queue.Version++
 			res.QueueDirty = true
@@ -98,7 +98,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AttentionSummary = s.AccountBlockReason
 		if len(s.Queue.Items) > 0 {
 			s.Queue.Paused = true
-			s.QueuePausedBySystem = true
+			s.setQueuePauseSource(true, false)
 			s.Queue.PausedReason = "账号认证失效，队列已暂停"
 			s.Queue.Version++
 			res.QueueDirty = true
@@ -118,7 +118,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AttentionSummary = firstNonEmpty(errMsg, "本轮执行出错")
 		if len(s.Queue.Items) > 0 {
 			s.Queue.Paused = true
-			s.QueuePausedBySystem = true
+			s.setQueuePauseSource(true, false)
 			s.Queue.PausedReason = "上一轮出错，队列已自动暂停"
 			s.Queue.Version++
 			res.QueueDirty = true
@@ -377,7 +377,7 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	s.AttentionSummary = "启动超时，请确认状态后重试"
 	if len(s.Queue.Items) > 0 {
 		s.Queue.Paused = true
-		s.QueuePausedBySystem = true
+		s.setQueuePauseSource(true, false)
 		s.Queue.PausedReason = "启动超时，队列已暂停"
 		s.Queue.Version++
 		res.QueueDirty = true

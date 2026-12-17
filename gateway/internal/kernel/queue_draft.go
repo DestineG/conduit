@@ -260,8 +260,8 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		UpdatedByDevice: deviceID,
 		UpdatedAtMs:     now,
 	}
-	if hasDraft {
-		nextDraft.UpdatedByDevice = draft.UpdatedByDevice
+	if hasDraft && draft.UpdatedByDevice != deviceID {
+		nextDraft.UpdatedByDevice = ""
 	}
 	actor.state.Draft = nextDraft
 	actor.state.LastPullRev = nextDraft.Rev
@@ -425,7 +425,7 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 		return model.QueueState{}, 0, err
 	}
 	actor.state.Queue.Paused = paused
-	actor.state.QueuePausedBySystem = false
+	actor.state.setQueuePauseSource(false, false)
 	actor.state.Queue.PausedReason = reason
 	actor.state.Queue.Version++
 	if !paused {
@@ -507,7 +507,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	// if CanAcceptForegroundTurn is true (otherwise leave QUEUED at head and schedule dequeue).
 	if actor.state.QueuePausedBySystem {
 		actor.state.Queue.Paused = false
-		actor.state.QueuePausedBySystem = false
+		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
 	}
 	actor.state.AttentionFlags &^= model.AttentionError

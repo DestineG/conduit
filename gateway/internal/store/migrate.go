@@ -228,6 +228,8 @@ CREATE TABLE IF NOT EXISTS queue_meta (
 	session_id TEXT PRIMARY KEY,
 	paused INTEGER NOT NULL DEFAULT 0,
 	paused_reason TEXT NOT NULL DEFAULT '',
+	paused_by_system INTEGER NOT NULL DEFAULT 0,
+	paused_for_quota INTEGER NOT NULL DEFAULT 0,
 	version INTEGER NOT NULL DEFAULT 0
 );
 
@@ -367,6 +369,18 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 		}
 	}
 
+	// Older rows have no reliable pause ownership. Default to manual.
+	for _, column := range []string{"paused_by_system", "paused_for_quota"} {
+		var present bool
+		if err := s.writeDB.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('queue_meta') WHERE name=?)", column).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			if _, err := s.writeDB.Exec("ALTER TABLE queue_meta ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return fmt.Errorf("add queue_meta.%s: %w", column, err)
+			}
+		}
+	}
 	// Ensure physical uniqueness on (agent_id, native_id) for active sessions (#419).
 	if _, err := s.writeDB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_agent_native ON sessions(agent_id, native_id) WHERE native_id != '' AND deleted_at_ms = 0;`); err != nil {
 		return fmt.Errorf("create idx_sessions_agent_native: %w", err)

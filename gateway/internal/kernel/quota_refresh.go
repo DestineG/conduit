@@ -85,7 +85,7 @@ func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
 		s.AccountSwitchSugg = nil
 		if s.Queue.Paused && s.QueuePausedBySystem && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
 			s.Queue.Paused = false
-			s.QueuePausedBySystem = false
+			s.setQueuePauseSource(false, false)
 			s.Queue.PausedReason = ""
 			s.Queue.Version++
 			_ = k.st.SaveQueueState(s.Queue)

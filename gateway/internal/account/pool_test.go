@@ -30,13 +30,20 @@ func (poolTestDriver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSi
 type poolTestRuntime struct {
 	id       string
 	stopped  bool
+	onHealth func()
 	startCtx context.Context
 }
 
-func (r *poolTestRuntime) AccountID() string                                    { return r.id }
-func (r *poolTestRuntime) Start(ctx context.Context, sink driver.FactSink) error { r.startCtx = ctx; return nil }
-func (r *poolTestRuntime) Stop() error                                          { r.stopped = true; return nil }
+func (r *poolTestRuntime) AccountID() string { return r.id }
+func (r *poolTestRuntime) Start(ctx context.Context, sink driver.FactSink) error {
+	r.startCtx = ctx
+	return nil
+}
+func (r *poolTestRuntime) Stop() error { r.stopped = true; return nil }
 func (r *poolTestRuntime) Health(ctx context.Context) (model.AccountState, string, string, string) {
+	if r.onHealth != nil {
+		r.onHealth()
+	}
 	return model.AccountStateReady, "", "", ""
 }
 func (r *poolTestRuntime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {

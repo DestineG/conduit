@@ -25,17 +25,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		_ = k.accounts.UpdateAccountQuota(f)
 		return
 	case model.FactAccountStatusChanged:
-		if acc, err := k.st.GetAccount(f.AccountID); err == nil {
-			acc.State = f.State
-			acc.StateReason = f.Reason
-			if f.Plan != "" {
-				acc.Plan = f.Plan
-			}
-			if f.IdentityHint != "" {
-				acc.IdentityHint = f.IdentityHint
-			}
-			acc.UpdatedAtMs = now
-			_ = k.st.UpsertAccount(acc)
+		if acc, err := k.accounts.UpdateHealth(f, now); err == nil {
 			k.proj.SetAccounts([]model.Account{*acc}, nil)
 		}
 		// #373 P2: Propagate account health to bound sessions' AccountBlocked state + level-triggered dequeue check.
@@ -56,24 +46,34 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 				continue
 			}
 			prevBlocked := a.state.AccountBlocked
-			a.state.AccountBlocked = blocked
-			a.state.AccountBlockKind = ""
-			if blocked {
-				a.state.AccountBlockKind = "auth"
-				if f.State == model.AccountStateQuotaExhausted {
-					a.state.AccountBlockKind = "quota"
+			prevFlags := a.state.AttentionFlags
+			if f.State == model.AccountStateReady {
+				a.state.AttentionFlags &^= model.AttentionAuthRequired
+				if a.state.AccountBlockKind == "auth" && a.state.AttentionSummary == a.state.AccountBlockReason {
+					a.state.AttentionSummary = ""
 				}
-				a.state.AccountBlockReason = f.Reason
-			} else {
-				a.state.AccountBlockReason = ""
 			}
+			if f.State != model.AccountStateReady || a.state.AccountBlockKind != "quota" {
+				a.state.AccountBlocked = blocked
+				a.state.AccountBlockKind = ""
+				if blocked {
+					a.state.AccountBlockKind = "auth"
+					if f.State == model.AccountStateQuotaExhausted {
+						a.state.AccountBlockKind = "quota"
+					}
+					a.state.AccountBlockReason = f.Reason
+				} else {
+					a.state.AccountBlockReason = ""
+				}
+			}
+			changed := prevBlocked != a.state.AccountBlocked || prevFlags != a.state.AttentionFlags
 			var r ReduceResult
 			updatePhase(a.state, now, &r)
 			a.ensureDequeueScheduledLocked(now)
 			row := BuildSessionRow(a.state)
 			canSend := a.state.Record.Capabilities.SendMessage
 			a.mu.Unlock()
-			if prevBlocked != blocked || r.DirectoryDirty {
+			if changed || r.DirectoryDirty {
 				k.proj.UpsertSessionRow(row, canSend, true)
 			}
 		}

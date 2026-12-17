@@ -64,6 +64,21 @@ func (s *Store) UpsertAccount(acc *model.Account) error {
 	return err
 }
 
+// UpdateAccountHealthState leaves quota snapshots and profile settings untouched.
+func (s *Store) UpdateAccountHealthState(a *model.Account) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	result, err := s.writeDB.Exec("UPDATE accounts SET state=?,state_reason=?,plan=?,identity_hint=?,updated_at_ms=? WHERE account_id=?", a.State, a.StateReason, a.Plan, a.IdentityHint, a.UpdatedAtMs, a.AccountID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // UpdateAccountQuota changes only health and usage fields. Background refresh
 // must not recreate a removed account or overwrite concurrent profile edits.
 func (s *Store) UpdateAccountQuota(a *model.Account) error {
