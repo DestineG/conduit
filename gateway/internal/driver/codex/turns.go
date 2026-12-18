@@ -18,15 +18,7 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 	if err != nil {
 		return model.AccountStateError, err.Error(), "", ""
 	}
-	var resp struct {
-		Account *struct {
-			Type          string `json:"type"`
-			Email         string `json:"email"`
-			PlanType      string `json:"planType"`
-			WorkspaceName string `json:"workspaceName"`
-		} `json:"account"`
-		RequiresOpenaiAuth bool `json:"requiresOpenaiAuth"`
-	}
+	var resp accountResponse
 	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if err := rpc.Call(callCtx, "account/read", map[string]any{}, &resp); err != nil {
@@ -54,81 +46,29 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
-		return r.driver.ColdDiscover(ctx, r.env)
+		return r.discoverFromDisk(ctx)
 	}
-	var resp struct {
-		Data []struct {
-			ID             string `json:"id"`
-			Title          string `json:"title"`
-			Cwd            string `json:"cwd"`
-			ForkedFromID   string `json:"forkedFromId"`
-			ParentThreadID string `json:"parentThreadId"`
-			CreatedAt      int64  `json:"createdAt"`
-			UpdatedAt      int64  `json:"updatedAt"`
-		} `json:"data"`
+	gen := r.currentAuthGen()
+	only, confirmed := r.resolveAccountScope(ctx, rpc)
+	if !confirmed {
+		return nil, nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := rpc.Call(callCtx, "thread/list", map[string]any{"limit": 80}, &resp); err != nil {
-		return r.driver.ColdDiscover(ctx, r.env)
+	facts, err := r.listActive(ctx, rpc, gen, only)
+	if r.currentAuthGen() != gen {
+		return nil, nil
 	}
+	if err != nil {
+		return r.discoverFromDisk(ctx)
+	}
+	return facts, nil
+}
 
-	now := time.Now().UnixMilli()
-	caps := r.driver.Capabilities()
-	out := make([]model.FactSessionDiscovered, 0, len(resp.Data))
-	for _, th := range resp.Data {
-		if th.ID == "" {
-			continue
-		}
-		sid := CanonicalSessionID(th.ID)
-		r.mu.Lock()
-		r.threadToSession[th.ID] = sid
-		r.mu.Unlock()
-
-		cwd := th.Cwd
-		forked := th.ForkedFromID
-		var accountScoped *bool
-		if cwd == "" || forked == "" {
-			if rm, err := FindRolloutByThreadID(r.homeDir, th.ID); err == nil {
-				if cwd == "" {
-					cwd = rm.Cwd
-				}
-				if forked == "" {
-					forked = rm.ForkedFromID
-				}
-				accountScoped = rm.AccountScoped
-			}
-		}
-		kind := model.SessionKindUser
-		if forked != "" || th.ParentThreadID != "" {
-			kind = model.SessionKindBranch
-		}
-		createdMs := normalizeEpochMs(th.CreatedAt, now)
-		updatedMs := normalizeEpochMs(th.UpdatedAt, createdMs)
-		title := th.Title
-		if title == "" {
-			title = th.ID
-		}
-		out = append(out, model.FactSessionDiscovered{
-			FactMeta:           model.FactMeta{SID: sid, TsMs: now},
-			AgentID:            AgentID,
-			AccountID:          r.env.AccountID,
-			NativeID:           th.ID,
-			Title:              title,
-			WorkspaceRoot:      cwd,
-			Origin:             model.SessionOriginAttached,
-			Kind:               kind,
-			ParentNativeID:     th.ParentThreadID,
-			ForkedFromID:       forked,
-			Capabilities:       &caps,
-			CreatedAtMs:        createdMs,
-			UpdatedAtMs:        updatedMs,
-			HasOlderHistory:    true,
-			AccountScoped:      accountScoped,
-			TitleAuthoritative: true,
-		})
+func (r *Runtime) discoverFromDisk(ctx context.Context) ([]model.FactSessionDiscovered, error) {
+	facts, err := r.driver.ColdDiscover(ctx, r.env)
+	for i := range facts {
+		facts[i].SID = r.resolveSessionID(facts[i].NativeID)
 	}
-	return out, nil
+	return facts, err
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
@@ -200,7 +140,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		r.mu.Unlock()
 	}
 	return driver.CreateSessionResult{
-		SessionID:     CanonicalSessionID(tid),
+		SessionID:     r.resolveSessionID(tid),
 		NativeID:      tid,
 		Title:         title,
 		WorkspaceRoot: firstNonEmpty(resp.Thread.Cwd, resp.Cwd, req.WorkspaceRoot),

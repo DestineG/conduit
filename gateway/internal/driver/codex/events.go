@@ -23,12 +23,41 @@ func (r *Runtime) resolveSessionID(threadID string) string {
 	if sid, ok := r.threadToSession[threadID]; ok && sid != "" {
 		return sid
 	}
-	return CanonicalSessionID(threadID)
+	return CanonicalSessionIDForAccount(r.env.AccountID, threadID)
 }
 
 func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 	now := time.Now().UnixMilli()
 	switch method {
+	case "thread/started":
+		var p struct{ Thread codexWireThread }
+		if json.Unmarshal(params, &p) == nil && p.Thread.ID != "" && !p.Thread.Ephemeral {
+			r.emitFact(r.threadToFact(p.Thread, now))
+		}
+	case "thread/name/updated", "thread/archived", "thread/unarchived", "thread/deleted":
+		var p struct{ ThreadID, ThreadName, Name string }
+		if json.Unmarshal(params, &p) != nil || p.ThreadID == "" {
+			return
+		}
+		meta := model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now}
+		if method == "thread/deleted" {
+			r.emitFact(model.FactSessionDeleted{FactMeta: meta})
+			return
+		}
+		f := model.FactSessionDiscovered{FactMeta: meta, AgentID: AgentID, AccountID: r.env.AccountID, NativeID: p.ThreadID, Archived: method == "thread/archived"}
+		if method == "thread/name/updated" {
+			f.Title = firstNonEmpty(p.ThreadName, p.Name)
+			if f.Title == "" {
+				return
+			}
+			f.TitleAuthoritative = true
+		}
+		r.emitFact(f)
+		if method == "thread/unarchived" {
+			r.triggerSync(false)
+		}
+	case "account/updated":
+		r.accountChanged()
 	case "turn/started":
 		var p struct {
 			ThreadID string `json:"threadId"`
@@ -266,6 +295,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 				sess.emit(ch)
 			}
 			if p.Success {
+				r.accountChanged()
 				r.emitFact(model.FactAccountStatusChanged{
 					FactMeta:  model.FactMeta{TsMs: now},
 					AgentID:   AgentID,

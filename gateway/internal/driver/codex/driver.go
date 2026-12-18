@@ -28,6 +28,8 @@ var VerifiedRPCMethods = map[string]bool{
 	"thread/resume":           true,
 	"thread/read":             true,
 	"thread/fork":             true,
+	"thread/unarchive":        true,
+	"thread/name/set":         true,
 	"thread/archive":          true,
 	"thread/compact/start":    true,
 	"turn/start":              true,
@@ -130,6 +132,8 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		activeRPCTurns:   make(map[string]bool),
 		hotSessions:      make(map[string]bool),
 		rolloutOffsets:   make(map[string]int64),
+		syncTriggerCh:    make(chan struct{}, 1),
+		notFoundStreaks:  make(map[string]int),
 		stopCh:           make(chan struct{}),
 	}, nil
 }
@@ -149,19 +153,16 @@ func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]mod
 		if title == "" {
 			title = m.ThreadID
 		}
-		kind := model.SessionKindUser
-		if m.ForkedFromID != "" {
-			kind = model.SessionKindBranch
-		}
 		out = append(out, model.FactSessionDiscovered{
-			FactMeta:        model.FactMeta{SID: CanonicalSessionID(m.ThreadID), TsMs: now},
+			FactMeta:        model.FactMeta{SID: CanonicalSessionIDForAccount(env.AccountID, m.ThreadID), TsMs: now},
 			AgentID:         AgentID,
 			AccountID:       env.AccountID,
 			NativeID:        m.ThreadID,
 			Title:           title,
 			WorkspaceRoot:   m.Cwd,
 			Origin:          model.SessionOriginAttached,
-			Kind:            kind,
+			Kind:            m.Kind,
+			ParentNativeID:  m.ParentThreadID,
 			ForkedFromID:    m.ForkedFromID,
 			Capabilities:    &caps,
 			CreatedAtMs:     m.CreatedAtMs,
@@ -224,6 +225,13 @@ func CanonicalSessionID(threadID string) string {
 	return AgentID + ":" + threadID
 }
 
+func CanonicalSessionIDForAccount(accountID, threadID string) string {
+	if accountID == "" || accountID == "codex/default" {
+		return CanonicalSessionID(threadID)
+	}
+	return CanonicalSessionID(accountID + ":" + threadID)
+}
+
 // Runtime manages one live `codex app-server` instance bound to a single AccountEnv (CODEX_HOME).
 type Runtime struct {
 	driver  *Driver
@@ -231,23 +239,30 @@ type Runtime struct {
 	homeDir string
 	binary  string
 
-	mu               sync.Mutex
-	rtCtx            context.Context
-	rpc              *RPCClient
-	sink             driver.FactSink
-	pendingApprovals map[string]json.RawMessage
-	pendingInputs    map[inputKey]*pendingInput
-	rpcGen           uint64
-	connectMu        sync.Mutex
-	inputMu          sync.Mutex
-	loginSessions    map[string]*codexLoginSession
-	threadToSession  map[string]string
-	threadModels     map[string]string
-	activeRPCTurns   map[string]bool
-	hotSessions      map[string]bool
-	rolloutOffsets   map[string]int64
-	stopCh           chan struct{}
-	stopped          bool
+	mu                  sync.Mutex
+	rtCtx               context.Context
+	rpc                 *RPCClient
+	sink                driver.FactSink
+	pendingApprovals    map[string]json.RawMessage
+	pendingInputs       map[inputKey]*pendingInput
+	rpcGen              uint64
+	connectMu           sync.Mutex
+	inputMu             sync.Mutex
+	loginSessions       map[string]*codexLoginSession
+	threadToSession     map[string]string
+	threadModels        map[string]string
+	activeRPCTurns      map[string]bool
+	hotSessions         map[string]bool
+	rolloutOffsets      map[string]int64
+	stopCh              chan struct{}
+	stopped             bool
+	authGen             uint64
+	lastSyncedAuthGen   uint64
+	hasSynced           bool
+	syncMu              sync.Mutex
+	syncTriggerCh       chan struct{}
+	syncIncludeArchived bool
+	notFoundStreaks     map[string]int
 }
 
 // SetHotSessions accepts kernel hot-session native thread IDs for desktop rollout tailing (#459 M5).
@@ -271,6 +286,9 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 		r.mu.Unlock()
 		return r.ensureRPC(ctx)
 	}
+	if r.syncTriggerCh == nil {
+		r.syncTriggerCh = make(chan struct{}, 1)
+	}
 	r.rtCtx = ctx
 	r.sink = sink
 	if r.stopped {
@@ -280,7 +298,13 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.mu.Unlock()
 	// #459 M5: Start lightweight 2s rollout tailer to observe desktop-initiated Codex turns.
 	go r.rolloutPollLoop(ctx)
-	return r.ensureRPC(ctx)
+	// Queue startup and connection triggers before the loop consumes either.
+	err := r.ensureRPC(ctx)
+	if err == nil {
+		r.triggerSync(true)
+	}
+	go r.syncLoop(ctx)
+	return err
 }
 
 func (r *Runtime) ensureRPC(callerCtx context.Context) error {
@@ -358,6 +382,8 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 		return model.NewError(model.ErrorCodeAgentUnavailable, "codex runtime stopped")
 	}
 	r.rpc = rpc
+	r.authGen++
+	clear(r.notFoundStreaks)
 	r.mu.Unlock()
 	rpc.SetOnUnexpectedExit(func(error) { r.disconnect(rpc, true) })
 	if err := rpc.Notify("initialized", map[string]any{}); err != nil {
@@ -370,6 +396,7 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 		r.disconnect(rpc, true)
 		return model.NewError(model.ErrorCodeAgentUnavailable, "codex disconnected")
 	default:
+		r.triggerSync(true)
 		return nil
 	}
 }
@@ -385,6 +412,8 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 		return
 	}
 	r.rpc = nil
+	r.authGen++
+	clear(r.notFoundStreaks)
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0
 	clear(r.pendingApprovals)

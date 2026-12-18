@@ -41,7 +41,7 @@ func (r *Runtime) rolloutPollOnce() {
 		return
 	}
 	cutoffMs := time.Now().Add(-15 * time.Minute).UnixMilli()
-	metas := ScanRolloutFiles(r.homeDir, 30)
+	metas := scanRolloutFiles(r.homeDir, 30, false)
 	for _, m := range metas {
 		if m.ThreadID == "" || m.Path == "" {
 			continue
@@ -150,7 +150,7 @@ func readDefaultModelFromConfigTOML(codexHome string) string {
 // ReadLatestRolloutQuota scans recent rollout JSONLs for the newest token_count.rate_limits block
 // as a fallback when official account/rateLimits/read is unavailable.
 func ReadLatestRolloutQuota(codexHome string) []model.QuotaWindow {
-	metas := ScanRolloutFiles(codexHome, 5)
+	metas := scanRolloutFiles(codexHome, 5, false)
 	for _, m := range metas {
 		raw, err := os.ReadFile(m.Path)
 		if err != nil {

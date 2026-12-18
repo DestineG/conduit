@@ -160,14 +160,16 @@ func DiscoverCodexBinary(explicit, codexHome string) string {
 
 // RolloutMeta captures first-line session_meta fields from a Codex rollout-*.jsonl file.
 type RolloutMeta struct {
-	Path          string
-	ThreadID      string
-	Cwd           string
-	ForkedFromID  string
-	AccountScoped *bool
-	CreatedAtMs   int64
-	UpdatedAtMs   int64
-	Title         string
+	Path           string
+	ThreadID       string
+	Cwd            string
+	ForkedFromID   string
+	AccountScoped  *bool
+	CreatedAtMs    int64
+	UpdatedAtMs    int64
+	Title          string
+	Kind           model.SessionKind
+	ParentThreadID string
 }
 
 // FindRolloutByThreadID locates the newest rollout JSONL matching threadID under codexHome/sessions.
@@ -200,6 +202,10 @@ func FindRolloutByThreadID(codexHome, threadID string) (*RolloutMeta, error) {
 
 // ReadRolloutMeta parses the first session_meta line of a Codex rollout JSONL file.
 func ReadRolloutMeta(path string) (*RolloutMeta, bool) {
+	return readRolloutMeta(path, nil, true)
+}
+
+func readRolloutMeta(path string, index map[string]string, titles bool) (*RolloutMeta, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false
@@ -223,11 +229,13 @@ func ReadRolloutMeta(path string) (*RolloutMeta, bool) {
 			Timestamp string `json:"timestamp"`
 			Type      string `json:"type"`
 			Payload   struct {
-				ID            string `json:"id"`
-				Cwd           string `json:"cwd"`
-				ForkedFromID  string `json:"forked_from_id"`
-				AccountScoped *bool  `json:"account_scoped"`
-				Timestamp     string `json:"timestamp"`
+				ID            string          `json:"id"`
+				Cwd           string          `json:"cwd"`
+				Source        json.RawMessage `json:"source"`
+				Parent        string          `json:"parent_thread_id"`
+				ForkedFromID  string          `json:"forked_from_id"`
+				AccountScoped *bool           `json:"account_scoped"`
+				Timestamp     string          `json:"timestamp"`
 			} `json:"payload"`
 		}
 		if json.Unmarshal([]byte(line), &env) != nil {
@@ -242,14 +250,22 @@ func ReadRolloutMeta(path string) (*RolloutMeta, bool) {
 			if t, err := time.Parse(time.RFC3339Nano, tsStr); err == nil {
 				createdMs = t.UnixMilli()
 			}
+			kind, parent := classifyCodexSource(env.Payload.Source, env.Payload.Parent)
+			title := index[env.Payload.ID]
+			if titles && title == "" {
+				title = firstRolloutMessage(sc)
+			}
 			return &RolloutMeta{
-				Path:          path,
-				ThreadID:      env.Payload.ID,
-				Cwd:           env.Payload.Cwd,
-				ForkedFromID:  env.Payload.ForkedFromID,
-				AccountScoped: env.Payload.AccountScoped,
-				CreatedAtMs:   createdMs,
-				UpdatedAtMs:   mtimeMs,
+				Kind:           kind,
+				ParentThreadID: parent,
+				Title:          title,
+				Path:           path,
+				ThreadID:       env.Payload.ID,
+				Cwd:            env.Payload.Cwd,
+				ForkedFromID:   env.Payload.ForkedFromID,
+				AccountScoped:  env.Payload.AccountScoped,
+				CreatedAtMs:    createdMs,
+				UpdatedAtMs:    mtimeMs,
 			}, true
 		}
 	}
@@ -258,6 +274,11 @@ func ReadRolloutMeta(path string) (*RolloutMeta, bool) {
 
 // ScanRolloutFiles performs a cold filesystem scan of codexHome/sessions/**/*.jsonl.
 func ScanRolloutFiles(codexHome string, limit int) []RolloutMeta {
+	return scanRolloutFiles(codexHome, limit, true)
+}
+
+// Activity and usage scans only need metadata, not the index or message bodies.
+func scanRolloutFiles(codexHome string, limit int, titles bool) []RolloutMeta {
 	if codexHome == "" {
 		return nil
 	}
@@ -282,9 +303,13 @@ func ScanRolloutFiles(codexHome string, limit int) []RolloutMeta {
 	if limit > 0 && len(files) > limit {
 		files = files[:limit]
 	}
+	var index map[string]string
+	if titles {
+		index = readSessionIndex(filepath.Join(codexHome, "session_index.jsonl"))
+	}
 	out := make([]RolloutMeta, 0, len(files))
 	for _, fe := range files {
-		if m, ok := ReadRolloutMeta(fe.path); ok {
+		if m, ok := readRolloutMeta(fe.path, index, titles); ok {
 			out = append(out, *m)
 		}
 	}
@@ -293,7 +318,7 @@ func ScanRolloutFiles(codexHome string, limit int) []RolloutMeta {
 
 // ScanRolloutUsage scans Codex rollout JSONLs modified since sinceMs for token_count events (#388 #3).
 func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageLedgerEntry {
-	metas := ScanRolloutFiles(codexHome, 200)
+	metas := scanRolloutFiles(codexHome, 200, false)
 	defaultModel := readDefaultModelFromConfigTOML(codexHome)
 	var out []model.UsageLedgerEntry
 	for _, m := range metas {
@@ -364,7 +389,7 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 				TsMs:            tsMs,
 				AgentID:         AgentID,
 				AccountID:       accountID,
-				SessionID:       CanonicalSessionID(m.ThreadID),
+				SessionID:       CanonicalSessionIDForAccount(accountID, m.ThreadID),
 				ModelID:         currentModel,
 				ModelLabel:      currentModel,
 				ModelGroup:      "codex",
@@ -378,4 +403,59 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 		_ = f.Close()
 	}
 	return out
+}
+
+func readSessionIndex(path string) map[string]string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	index := map[string]string{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var row struct {
+			ID   string
+			Name string `json:"thread_name"`
+		}
+		if json.Unmarshal(sc.Bytes(), &row) == nil && row.ID != "" {
+			index[row.ID] = strings.TrimSpace(row.Name)
+		}
+	}
+	return index
+}
+
+func firstRolloutMessage(sc *bufio.Scanner) string {
+	for i := 0; i < 30 && sc.Scan(); i++ {
+		var row struct {
+			Type    string
+			Payload struct {
+				Type, Role, Message string
+				Content             []struct{ Type, Text string }
+			}
+		}
+		if json.Unmarshal(sc.Bytes(), &row) != nil {
+			continue
+		}
+		p := row.Payload
+		var text string
+		switch {
+		case row.Type == "event_msg" && p.Type == "user_message":
+			text = p.Message
+		case row.Type == "response_item" && p.Type == "message" && p.Role == "user":
+			var parts []string
+			for _, part := range p.Content {
+				if part.Type == "input_text" || part.Type == "text" {
+					parts = append(parts, part.Text)
+				}
+			}
+			text = strings.Join(parts, " ")
+		}
+		text = strings.TrimSpace(text)
+		if text != "" && !strings.HasPrefix(text, "<environment_context>") && !strings.HasPrefix(text, "# AGENTS.md instructions") && !strings.HasPrefix(text, "<permissions instructions>") {
+			return cleanSingleLine(text, 80)
+		}
+	}
+	return ""
 }
