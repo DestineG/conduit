@@ -1,6 +1,5 @@
 package dev.conduit.conduit_mobile
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -10,6 +9,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+
+internal class ActivityGone : IllegalStateException("ACTIVITY_GONE")
 
 internal object SystemShare {
     fun stage(context: Context, source: File, name: String): Uri {
@@ -29,10 +30,8 @@ internal object SystemShare {
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
     }
 
-    fun launch(activity: Activity, uri: Uri, name: String, mime: String) {
-        if (activity.isFinishing || activity.isDestroyed || !activity.hasWindowFocus()) {
-            throw ActivityNotFoundException()
-        }
+    fun launch(activity: MainActivity, uri: Uri, name: String, mime: String) {
+        if (!activity.canShare) throw ActivityGone()
         fun send(contentType: String) {
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = contentType

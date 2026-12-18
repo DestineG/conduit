@@ -16,11 +16,11 @@ internal object TransferFilePolicy {
         val dot = name.lastIndexOf('.')
         val suffix = if (dot > 0 && name.length - dot <= 32) name.substring(dot) else ""
         var stem = name.dropLast(suffix.length).take(120 - suffix.length)
-        if (stem.last().isHighSurrogate()) stem = stem.dropLast(1)
-        while ((stem + suffix).toByteArray().size > 180) {
+        if (stem.lastOrNull()?.isHighSurrogate() == true) stem = stem.dropLast(1)
+        while (stem.isNotEmpty() && (stem + suffix).toByteArray().size > 180) {
             stem = stem.dropLast(if (stem.last().isLowSurrogate()) 2 else 1)
         }
-        return (stem + suffix).trim(' ', '.')
+        return (stem + suffix).trim(' ', '.').ifEmpty { "conduit_file" }
     }
 
     fun root(context: Context, name: String): File {
@@ -30,7 +30,9 @@ internal object TransferFilePolicy {
     }
 
     fun source(context: Context, path: String, size: Long): File {
-        val file = File(path).canonicalFile
+        val requested = File(path)
+        val file = requested.canonicalFile
+        if (file != requested.absoluteFile.normalize()) throw InvalidSource()
         val allowed = listOf("conduit_downloads", "conduit_shared").any {
             file.path.startsWith(root(context, it).path + "/")
         } || (file.parentFile == context.codeCacheDir.canonicalFile && legacy.matches(file.name))
@@ -56,7 +58,7 @@ internal object TransferFilePolicy {
             "csv" -> "text/csv"
             "md", "markdown", "dart", "go", "py", "js", "ts", "yaml", "yml", "toml",
             "sh", "log", "kt", "java", "xml" -> if (share) "text/plain" else binary
-            else -> raw.substringBefore(';').trim().lowercase().ifEmpty { if (share) "*/*" else binary }
+            else -> if (share) raw.substringBefore(';').trim().lowercase().ifEmpty { "*/*" } else binary
         }
     }
 }

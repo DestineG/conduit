@@ -132,6 +132,52 @@ void main() {
     await (await get()).release();
     expect(conn.fetches, 2);
   });
+  test(
+    'bare gallery handles fetch fresh bytes despite matching seed ID',
+    () async {
+      for (var i = 0; i < 2; i++) {
+        final lease = await media.downloads.download(
+          sessionId: 's',
+          blobId: legacy,
+          filename: 'image.png',
+          sizeBytes: 3,
+          seed: utf8.encode('old'),
+          seedBlobId: legacy,
+        );
+        expect(lease.cacheHit, isFalse);
+        expect(await lease.file.readAsString(), 'abc');
+        await lease.release();
+      }
+      expect(conn.fetches, 2);
+    },
+  );
+
+  test('unknown-size attachments reuse only digest-verified bytes', () async {
+    Future<DownloadLease> attachment({
+      bool seed = false,
+    }) => media.downloads.download(
+      sessionId: 's',
+      blobId: 'att_unknown',
+      filename: 'original.png',
+      sizeBytes: -1,
+      sha256Hex:
+          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      seed: seed ? utf8.encode('abc') : null,
+      seedBlobId: 'att_unknown',
+    );
+    await (await attachment(seed: true)).release();
+    final hit = await attachment();
+    expect(hit.cacheHit, isTrue);
+    expect(hit.sizeBytes, 3);
+    expect(conn.fetches, 0);
+    await hit.release();
+    await hit.file.writeAsString('bad');
+    final refreshed = await attachment();
+    expect(refreshed.cacheHit, isFalse);
+    expect(conn.fetches, 1);
+    await refreshed.release();
+  });
+
   test('shared flight with independent cancellation', () async {
     conn.block = Completer();
     final token = DownloadToken();

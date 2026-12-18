@@ -15,6 +15,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -32,6 +33,9 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL_APPROVALS = "conduit_approvals"
         private const val CHANNEL_TASKS = "conduit_tasks_v2"
     }
+
+    internal val canShare: Boolean
+        get() = !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     private var initialLink: String? = null
     private var eventSink: EventChannel.EventSink? = null

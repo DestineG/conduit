@@ -83,18 +83,24 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
   Future<void> _transfer(FileAction action) async {
     if (_busy) return;
     final item = _items[_currentIndex];
+    final version = _versions[item.cacheKey];
+    final bytes = version?.$1 == widget.media.downloads.hostId()
+        ? _bytesCache[item.cacheKey]
+        : null;
+    final directAttachment =
+        bytes != null &&
+        item.blobId.startsWith('att_') &&
+        version?.$2 == item.blobId;
     setState(() => _busy = true);
     try {
       await executeFileTransfer(
         context: context,
         media: widget.media,
         sessionId: widget.sessionId,
-        filePath: item.filePath,
+        filePath: directAttachment ? '' : item.filePath,
         action: action,
-        bytes: _versions[item.cacheKey]?.$1 == widget.media.downloads.hostId()
-            ? _bytesCache[item.cacheKey]
-            : null,
-        seedBlobId: _versions[item.cacheKey]?.$2 ?? '',
+        bytes: bytes,
+        seedBlobId: version?.$2 ?? '',
         blobId: item.blobId,
         filename: item.filename,
         mimeType: item.mimeType,

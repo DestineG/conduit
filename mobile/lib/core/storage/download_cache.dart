@@ -174,7 +174,7 @@ class DownloadCache {
           reusable &&
           await FileSystemEntity.type(target.path, followLinks: false) ==
               FileSystemEntityType.file &&
-          await target.length() == size &&
+          ((size < 0 && digest.isNotEmpty) || await target.length() == size) &&
           await matchesDigest(target);
       if (hit) {
         await target.setLastModified(DateTime.now());

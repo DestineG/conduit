@@ -8,6 +8,7 @@ import 'package:conduit_mobile/features/session_detail/widgets/file_preview_page
 import 'package:conduit_mobile/features/session_detail/widgets/remote_image_gallery_page.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/theme/conduit_theme.dart';
+import 'package:conduit_mobile/widgets/conduit_snackbar.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -132,6 +133,30 @@ void main() {
 
     if (root.existsSync()) root.deleteSync(recursive: true);
   });
+  testWidgets('replacing visible and queued snackbars closes each once', (
+    t,
+  ) async {
+    await t.pumpWidget(_sheet(media));
+    final messenger = t.state<ScaffoldMessengerState>(
+      find.byType(ScaffoldMessenger),
+    );
+    final closed = <String>[];
+    void show(String label) => showConduitSnackBar(
+      messenger,
+      label,
+      onClosed: () => closed.add(label),
+    );
+    show('visible');
+    await t.pumpAndSettle();
+    show('queued');
+    show('last');
+    await t.pumpAndSettle();
+    expect(closed, ['visible', 'queued']);
+    messenger.clearSnackBars();
+    await t.pumpAndSettle();
+    expect(closed, ['visible', 'queued', 'last']);
+  });
+
   for (final dark in [true, false]) {
     testWidgets('landscape sheet scrolls at double scale, dark=$dark', (
       t,
@@ -222,7 +247,7 @@ void main() {
     },
   );
 
-  for (final page in ['preview', 'blob', 'path']) {
+  for (final page in ['preview', 'blob', 'path', 'attachment']) {
     testWidgets('direct save and share in $page', (t) async {
       await t.pumpWidget(
         MaterialApp(
@@ -238,9 +263,14 @@ void main() {
                   sessionId: 's',
                   images: [
                     GalleryImageItem(
-                      filename: 'image.png',
-                      filePath: page == 'path' ? 'image.png' : '',
-                      blobId: page == 'blob' ? 'att_x' : '',
+                      filename: page == 'attachment'
+                          ? 'original.png'
+                          : 'image.png',
+                      filePath: page == 'blob' ? '' : 'image.png',
+                      blobId: page == 'path' ? '' : 'att_x',
+                      sha256Hex: page == 'attachment'
+                          ? '431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460'
+                          : '',
                     ),
                   ],
                 ),
@@ -278,7 +308,13 @@ void main() {
       expect(calls.map((c) => c.method), ['saveFile', 'shareFile']);
       expect(media.downloadsCount, page == 'preview' ? 1 : 0);
       expect(media.images, page == 'preview' ? 0 : 1);
-      expect(media.prepares, page == 'blob' ? 0 : 3);
+      expect(media.prepares, page == 'blob' || page == 'attachment' ? 0 : 3);
+      if (page == 'attachment') {
+        expect(calls.map((c) => c.arguments['filename']), [
+          'original.png',
+          'original.png',
+        ]);
+      }
       expect(find.text('系统没有可用的分享应用'), findsOneWidget);
     });
   }

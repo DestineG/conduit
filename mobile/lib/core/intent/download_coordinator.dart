@@ -88,10 +88,11 @@ class DownloadCoordinator {
         final reusable = host.isNotEmpty && (versioned || digest.isNotEmpty);
         if (seed != null &&
             seedBlobId == blobId &&
-            (filePath.isEmpty || versioned || digest.isNotEmpty) &&
+            (versioned || (blobId.startsWith('att_') && seed.isNotEmpty)) &&
             (sizeBytes < 0 || seed.length == sizeBytes)) {
+          // Keep unknown sizes stable in the cache key across seeded and
+          // unseeded requests. The lease reports the actual file length.
           local = seed;
-          sizeBytes = seed.length;
         }
         final key = await downloadKey(host, sessionId, blobId, sizeBytes);
         if (stale() || request.cancelled) throw DownloadCancelled();

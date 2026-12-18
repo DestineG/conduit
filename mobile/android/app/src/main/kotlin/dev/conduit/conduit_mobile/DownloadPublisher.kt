@@ -81,13 +81,14 @@ internal class DownloadPublisher(private val context: Context) {
         resolver.query(collection, arrayOf(MediaStore.Downloads._ID, DISPLAY_NAME, RELATIVE_PATH),
             where, args, "$DATE_ADDED DESC, ${MediaStore.Downloads._ID} DESC")?.use { cursor ->
             var checked = 0
-            while (checked < 5 && cursor.moveToNext()) {
-                val actual = cursor.getString(1)
+            while (checked < 50 && cursor.moveToNext()) {
+                val actual = cursor.getString(1) ?: continue
                 if (!matches(name, actual)) continue
                 checked++
                 val uri = ContentUris.withAppendedId(collection, cursor.getLong(0))
                 if (identical(source) { resolver.openInputStream(uri) }) {
-                    return success(cursor.getString(2).trimEnd('/') + "/" + actual, uri.toString(), true)
+                    val path = (cursor.getString(2) ?: relative).trimEnd('/') + "/" + actual
+                    return success(path, uri.toString(), true)
                 }
             }
         }
@@ -102,14 +103,18 @@ internal class DownloadPublisher(private val context: Context) {
             copy(source, resolver.openOutputStream(uri) ?: throw IOException())
             val done = ContentValues().apply { put(IS_PENDING, 0) }
             if (resolver.update(uri, done, null, null) != 1) throw IOException()
-            return resolver.query(uri, arrayOf(RELATIVE_PATH, DISPLAY_NAME), null, null, null)?.use {
-                if (!it.moveToFirst()) throw IOException()
-                success(it.getString(0).trimEnd('/') + "/" + it.getString(1), uri.toString(), false)
-            } ?: throw IOException()
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
         }
+        // The published file belongs to the user even if its display path is unavailable.
+        val path = try {
+            resolver.query(uri, arrayOf(RELATIVE_PATH, DISPLAY_NAME), null, null, null)?.use {
+                if (!it.moveToFirst()) return@use null
+                (it.getString(0) ?: relative).trimEnd('/') + "/" + (it.getString(1) ?: name)
+            }
+        } catch (_: Exception) { null }
+        return success(path ?: "$relative$name", uri.toString(), false)
     }
 
     private fun appDownload(source: File, name: String): Map<String, Any> {

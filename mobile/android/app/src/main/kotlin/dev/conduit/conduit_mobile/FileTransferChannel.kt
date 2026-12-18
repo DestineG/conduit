@@ -1,25 +1,30 @@
 package dev.conduit.conduit_mobile
 
-import android.app.Activity
 import android.content.ActivityNotFoundException
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal class FileTransferChannel(private val activity: Activity) {
+internal class FileTransferChannel(private val activity: MainActivity) {
     companion object {
         val executor = Executors.newSingleThreadExecutor()
     }
 
     fun register(messenger: BinaryMessenger) {
         MethodChannel(messenger, "dev.conduit/file_transfer").setMethodCallHandler { call, result ->
+            val replied = AtomicBoolean(false)
+            fun reply(send: () -> Unit) {
+                if (replied.compareAndSet(false, true)) activity.runOnUiThread { send() }
+            }
             val share = call.method == "shareFile"
             val context = activity.applicationContext
             executor.execute {
                 try {
                     if (call.method == "getDownloadCacheDir") {
-                        result.success(TransferFilePolicy.root(context, "conduit_downloads").canonicalPath)
+                        val path = TransferFilePolicy.root(context, "conduit_downloads").canonicalPath
+                        reply { result.success(path) }
                     } else if (share || call.method == "saveFile") {
                         val source = TransferFilePolicy.source(context,
                             call.argument<String>("source_path").orEmpty(),
@@ -28,22 +33,24 @@ internal class FileTransferChannel(private val activity: Activity) {
                         val mime = TransferFilePolicy.mime(name, call.argument<String>("mime_type").orEmpty(), share)
                         if (share) {
                             val uri = SystemShare.stage(context, source, name)
-                            activity.runOnUiThread {
-                                try {
+                            reply {
+                                val response = try {
                                     SystemShare.launch(activity, uri, name, mime)
-                                    result.success(mapOf("ok" to true, "chooser_launched" to true))
+                                    mapOf("ok" to true, "chooser_launched" to true)
                                 } catch (e: Exception) {
-                                    result.success(failure(e))
+                                    failure(e)
                                 }
+                                result.success(response)
                             }
                         } else {
-                            result.success(DownloadPublisher(context).save(source, name, mime))
+                            val saved = DownloadPublisher(context).save(source, name, mime)
+                            reply { result.success(saved) }
                         }
-                    } else result.notImplemented()
+                    } else reply { result.notImplemented() }
                 } catch (e: Exception) {
                     if (call.method == "getDownloadCacheDir") {
-                        result.error("CACHE_UNAVAILABLE", "无法访问下载缓存", null)
-                    } else result.success(failure(e))
+                        reply { result.error("CACHE_UNAVAILABLE", "无法访问下载缓存", null) }
+                    } else reply { result.success(failure(e)) }
                 }
             }
         }
@@ -51,6 +58,7 @@ internal class FileTransferChannel(private val activity: Activity) {
 
     private fun failure(error: Exception): Map<String, Any> {
         val (code, message) = when (error) {
+            is ActivityGone -> "ACTIVITY_GONE" to "请返回 Conduit 后再分享"
             is InvalidSource -> "INVALID_SOURCE" to "文件已失效或不在允许的缓存目录中"
             is IllegalArgumentException -> "PROVIDER_CONFIG" to "文件提供程序配置异常"
             is SecurityException -> "PERMISSION_DENIED" to "系统拒绝了文件访问请求"
