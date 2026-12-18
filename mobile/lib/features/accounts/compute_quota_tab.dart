@@ -320,7 +320,11 @@ class _AccountCard extends StatelessWidget {
             ),
           ],
           Text(
-            account.stale ? '快照已过期' : quotaUpdated(account.asOfMs.toInt()),
+            [
+              if (account.stale) '快照已过期',
+              if (!account.stale || account.asOfMs.toInt() > 0)
+                quotaUpdated(account.asOfMs.toInt()),
+            ].join(' · '),
             style: TextStyle(fontSize: 11, color: p.textMuted),
           ),
           Wrap(

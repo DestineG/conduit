@@ -11,6 +11,18 @@ import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../link/conduit_connection.dart';
 import '../platform/notification_service.dart';
 
+final _email = RegExp(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b');
+final _diagnostic = RegExp(
+  r'exception|error\b|stack\s*trace|traceback|panic:|#\d+\s+|(?:^|\s)at\s+\S+\s*\(|\.dart:\d+|异常堆栈',
+  caseSensitive: false,
+);
+
+String lockScreenText(String value, String fallback) {
+  if (_diagnostic.hasMatch(value)) return fallback;
+  final line = value.split(RegExp(r'[\r\n]')).first.trim();
+  return line.isEmpty ? fallback : line.replaceAll(_email, '[邮箱已隐藏]');
+}
+
 /// L2 notification mirror consuming gateway-broadcast `HostNotification` and
 /// `NotificationAckedEvent`. Suppresses local OS banners ONLY when the app is
 /// actively in the foreground viewing that exact `sessionId`, and synchronizes
@@ -293,10 +305,8 @@ class NotificationInbox extends ChangeNotifier {
         hostId: host,
         notificationId: n.notifId,
         sessionId: n.sessionId,
-        title: input
-            ? 'Conduit 提醒'
-            : (n.title.isEmpty ? 'Conduit 提醒' : n.title),
-        body: input ? '有问题待选择' : n.body,
+        title: input ? 'Conduit 提醒' : lockScreenText(n.title, 'Conduit 提醒'),
+        body: input ? '有问题待选择' : lockScreenText(n.body, '打开 Conduit 查看详情'),
         channelId: n.kind == NotificationKind.NOTIFICATION_KIND_TURN_DONE
             ? NotificationService.channelTasks
             : null,

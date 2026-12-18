@@ -55,11 +55,14 @@ class _Cache extends ControlCache {
           AccountUsageSummary(
             accountId: id,
             agentId: 'codex',
-            label: '默认账号',
+            label: id == 'b' ? 'Codex · 历史配置' : '默认账号',
             totalTokens: Int64(350),
           ),
       ],
-      topSessions: [SessionUsageSummary(sessionId: 'gone', title: 'Archive')],
+      topSessions: [
+        SessionUsageSummary(sessionId: 'gone', title: 'Gone', accountId: 'a'),
+        SessionUsageSummary(sessionId: 'archived', title: 'Archive'),
+      ],
     );
   }
 }
@@ -95,6 +98,13 @@ void main() {
         await t.binding.setSurfaceSize(size);
         addTearDown(() => t.binding.setSurfaceSize(null));
         final scope = _Scope();
+        scope.directory.upsertSessionRow(
+          SessionRow(
+            sessionId: 'archived',
+            section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
+            archived: true,
+          ),
+        );
         final slots = [
           AccountRow(
             agentId: 'antigravity',
@@ -161,9 +171,63 @@ void main() {
         expect(find.text('Shared model'), findsOneWidget);
         expect(find.text('Codex · 4 次 · 有效 70'), findsOneWidget);
         expect(find.text('已归档'), findsOneWidget);
+        expect(find.text('已清理'), findsOneWidget);
+        expect(find.textContaining('多配置'), findsOneWidget);
+        for (final label in ['Archive', 'Gone']) {
+          expect(
+            t
+                .widget<InkWell>(
+                  find
+                      .ancestor(
+                        of: find.text(label),
+                        matching: find.byType(InkWell),
+                      )
+                      .first,
+                )
+                .onTap,
+            isNull,
+          );
+        }
         await tap('来源');
         await tap('Codex · Work');
         expect(scope.controls.filter, 'codex/a');
+        scope.accounts.applySnapshot(slots);
+        await t.pumpAndSettle();
+        Future<void> scrollTo({required bool end}) async {
+          final pos = t
+              .state<ScrollableState>(find.byType(Scrollable).first)
+              .position;
+          pos.jumpTo(end ? pos.maxScrollExtent : 0);
+          await t.pumpAndSettle();
+        }
+
+        await scrollTo(end: false);
+        await tap('筛选：Work');
+        expect(scope.controls.filter, 'codex/');
+        await scrollTo(end: true);
+        if (find.text('Codex · 历史配置').evaluate().isEmpty) await tap('来源');
+        await tap('Codex · 历史配置');
+        expect(scope.controls.filter, 'codex/b');
+        await scrollTo(end: false);
+        expect(find.text('筛选：历史配置'), findsOneWidget);
+        final close = find.descendant(
+          of: find.byType(InputChip),
+          matching: find.byIcon(Icons.close),
+        );
+        await t.ensureVisible(close);
+        await t.pumpAndSettle();
+        await t.tap(close);
+        await t.pumpAndSettle();
+        expect(scope.controls.filter, 'codex/');
+        expect(find.byType(InputChip), findsNothing);
+        await scrollTo(end: true);
+        if (find.text('Codex · 历史配置').evaluate().isEmpty) await tap('来源');
+        await t.ensureVisible(find.text('Codex').last);
+        await t.pumpAndSettle();
+        scope.controls.filter = 'pending';
+        await t.tap(find.text('Codex').last);
+        await t.pumpAndSettle();
+        expect(scope.controls.filter, 'codex/');
         expect(t.takeException(), isNull);
       });
     }

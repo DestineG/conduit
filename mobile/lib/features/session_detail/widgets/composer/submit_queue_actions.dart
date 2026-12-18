@@ -13,6 +13,7 @@ import '../../../../gen/proto/conduit/v3/session.pb.dart';
 import '../../../../theme/conduit_theme.dart';
 import '../../../../widgets/conduit_sheet.dart';
 import '../../../../widgets/conduit_snackbar.dart';
+import '../../../accounts/account_switch_sheet.dart';
 import '../composer_panel.dart';
 import 'attachment_strip_controller.dart';
 import 'composer_editor_draft.dart';
@@ -412,6 +413,27 @@ mixin SubmitQueueActions
     setState(() => switchingSuggestedAccount = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
+      final target = widget.scope.accounts.accountById(
+        suggestion.targetAccountId,
+      );
+      if (target == null) {
+        showConduitSnackBar(messenger, '目标配置已不可用');
+        return;
+      }
+      final detail = widget.mirror.detail;
+      final mask = detail?.row.actionMask ?? 0;
+      final busy =
+          (mask &
+              (SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT.value |
+                  SessionActionFlag.SESSION_ACTION_FLAG_STEER.value)) !=
+          0;
+      final confirmed = await confirmSwitchAccountTarget(
+        context,
+        target,
+        isBusy: busy,
+        fallbackMode: detail?.capabilities.accountSwitchMode,
+      );
+      if (!mounted || !confirmed) return;
       final resp = await widget.scope.commands.switchSessionAccount(
         sessionId: widget.sessionId,
         targetAccountId: suggestion.targetAccountId,

@@ -13,6 +13,54 @@ import '../../widgets/conduit_snackbar.dart';
 import 'account_presentation.dart';
 import 'accounts_page.dart';
 
+Future<bool> confirmSwitchAccountTarget(
+  BuildContext context,
+  AccountRow target, {
+  required bool isBusy,
+  AccountSwitchMode? fallbackMode,
+  bool interrupt = false,
+}) async {
+  if (!isAccountSwitchEligible(target)) return false;
+  final mode =
+      target.switchMode == AccountSwitchMode.ACCOUNT_SWITCH_MODE_UNSPECIFIED
+      ? fallbackMode
+      : target.switchMode;
+  final disclosure = switch (mode) {
+    AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT =>
+      '将尝试把会话记录复制到目标配置并在下一轮验证，不兼容时会自动降级为新建线程',
+    AccountSwitchMode.ACCOUNT_SWITCH_MODE_REBIND =>
+      '将在目标配置新建线程继续，可能需要手动补充上下文背景',
+    AccountSwitchMode.ACCOUNT_SWITCH_MODE_HOT => '将热切换配置',
+    _ => '切换后可能需要补充背景',
+  };
+  final stop = isBusy && interrupt;
+  return await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text('切换至「${accountTitle(target)}」？'),
+          content: Text([if (stop) '将立即停止本轮。', disclosure].join('\n')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(
+                stop
+                    ? '中断并切换'
+                    : isBusy
+                    ? '本轮结束后切换'
+                    : '确认切换',
+              ),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
 /// In-session account switcher bottom sheet showing all accounts for [agentId]
 /// with live 5h/7d quota summaries and `AFTER_CURRENT` / `INTERRUPT` timing.
 Future<void> showAccountSwitchSheet({
@@ -99,27 +147,14 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
   Future<void> _select(AccountRow acc) async {
     if (_switching || acc.accountId == widget.currentAccountId) return;
     if (!isAccountSwitchEligible(acc)) return;
-    if (widget.sessionBusy &&
-        _mode == SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('中断当前轮次？'),
-          content: Text('将立即停止本轮并切换至「${title(acc)}」。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('中断并切换'),
-            ),
-          ],
-        ),
-      );
-      if (!mounted || confirmed != true) return;
-    }
+    final confirmed = await confirmSwitchAccountTarget(
+      context,
+      acc,
+      isBusy: widget.sessionBusy,
+      fallbackMode: widget.switchMode,
+      interrupt: _mode == SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT,
+    );
+    if (!mounted || !confirmed) return;
     setState(() => _switching = true);
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
@@ -190,23 +225,6 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                     ),
                   ],
                 ),
-                if (widget.switchMode ==
-                        AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT ||
-                    widget.switchMode ==
-                        AccountSwitchMode.ACCOUNT_SWITCH_MODE_REBIND)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      widget.switchMode ==
-                              AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT
-                          ? '迁移历史记录并在下一轮验证'
-                          : '在新线程继续，可能需要补充背景',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: context.palette.textSecondary,
-                      ),
-                    ),
-                  ),
                 if (widget.pendingSwitch != null &&
                     widget.pendingSwitch!.targetAccountId.isNotEmpty) ...[
                   Container(

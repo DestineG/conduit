@@ -26,7 +26,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
   bool accounts = false, expanded = false;
   void open(String id) {
     final scope = widget.scope;
-    if (scope.directory.sessionById(id) == null) {
+    if (scope.directory.sessionById(id)?.archived != false) {
       return;
     }
     Navigator.push(
@@ -44,7 +44,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
     String subtitle, {
     int? effective,
     VoidCallback? onTap,
-    bool archived = false,
+    String? badge,
   }) {
     final total = widget.report.totalTokens.toInt();
     final share = total == 0 ? 0.0 : tokens / total;
@@ -81,10 +81,10 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
                     style: TextStyle(fontSize: 11, color: p.textSecondary),
                   ),
                 ),
-                if (archived)
+                if (badge != null)
                   Chip(
                     label: Text(
-                      '已归档',
+                      badge,
                       style: TextStyle(fontSize: 10, color: p.textMuted),
                     ),
                   ),
@@ -163,6 +163,27 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
       '$calls 次',
       '有效 ${formatCompactTokens(eff)}',
     ].where((s) => s.isNotEmpty).join(' · ');
+    Widget sessionEntry(SessionUsageSummary s) {
+      final dirRow = scope.directory.sessionById(s.sessionId);
+      final isActive = dirRow != null && !dirRow.archived;
+      return entry(
+        title(s),
+        s.totalTokens.toInt(),
+        [
+          name(s.agentId),
+          if (s.accountId.isEmpty) '多配置',
+          s.modelLabel,
+          '${s.calls} 次',
+        ].where((v) => v.isNotEmpty).join(' · '),
+        badge: isActive
+            ? null
+            : dirRow == null
+            ? '已清理'
+            : '已归档',
+        onTap: isActive ? () => open(s.sessionId) : null,
+      );
+    }
+
     Widget card(List<Widget> children) => Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -196,7 +217,18 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
                 effective: (a.inputTokens + a.outputTokens).toInt(),
                 onTap: widget.onSelectSource == null
                     ? null
-                    : () => widget.onSelectSource!(a.agentId, a.accountId),
+                    : () {
+                        final slots = scope.accounts.accountsForAgent(
+                          a.agentId,
+                        );
+                        final sole =
+                            !isMultiSlotAgent(a.agentId, slots) &&
+                            slots.any((v) => v.accountId == a.accountId);
+                        widget.onSelectSource!(
+                          a.agentId,
+                          sole ? '' : a.accountId,
+                        );
+                      },
               )
           else
             for (final m in models)
@@ -217,19 +249,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
             builder: (context, _) => card([
               const Text('高耗会话', style: TextStyle(fontWeight: FontWeight.w600)),
               for (final s in r.topSessions.take(expanded ? 20 : 5))
-                entry(
-                  title(s),
-                  s.totalTokens.toInt(),
-                  [
-                    name(s.agentId),
-                    s.modelLabel,
-                    '${s.calls} 次',
-                  ].where((v) => v.isNotEmpty).join(' · '),
-                  archived: scope.directory.sessionById(s.sessionId) == null,
-                  onTap: scope.directory.sessionById(s.sessionId) == null
-                      ? null
-                      : () => open(s.sessionId),
-                ),
+                sessionEntry(s),
               if (r.topSessions.length > 5)
                 TextButton(
                   onPressed: () => setState(() => expanded = !expanded),

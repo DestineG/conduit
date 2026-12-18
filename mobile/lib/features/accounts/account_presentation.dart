@@ -32,7 +32,14 @@ String accountTitle(AccountRow a) {
   if (a.kind != AccountKind.ACCOUNT_KIND_API_KEY) return '本机登录';
   final url = a.baseUrl.trim();
   final host =
-      Uri.tryParse(url.contains('://') ? url : 'https://$url')?.host ?? '';
+      Uri.tryParse(
+        url.startsWith('//')
+            ? 'https:$url'
+            : url.contains('://')
+            ? url
+            : 'https://$url',
+      )?.host ??
+      '';
   return host.isEmpty ? 'API Key' : host;
 }
 
@@ -50,7 +57,8 @@ String accountScopedTitle(
   required int sameAgentCount,
   String? agentName,
 }) {
-  final ag = (agentName ?? agentDisplayName(a.agentId)).trim();
+  final custom = agentName?.trim() ?? '';
+  final ag = custom.isEmpty ? agentDisplayName(a.agentId) : custom;
   if (sameAgentCount <= 1 || a.kind == AccountKind.ACCOUNT_KIND_HOST_MANAGED) {
     return ag;
   }
@@ -71,41 +79,67 @@ const _blocked = {
   AccountState.ACCOUNT_STATE_ERROR: '异常',
   AccountState.ACCOUNT_STATE_LOGGING_IN: '登录中',
 };
-bool isAccountSwitchEligible(AccountRow a) => !_blocked.containsKey(a.state);
+bool isAccountSwitchEligible(AccountRow a) =>
+    a.kind != AccountKind.ACCOUNT_KIND_HOST_MANAGED &&
+    a.state != AccountState.ACCOUNT_STATE_QUOTA_EXHAUSTED &&
+    !_blocked.containsKey(a.state);
 
 enum AccountHealthTone { healthy, caution, critical, unknown }
 
+Iterable<QuotaWindow> _official(AccountRow a) => a.quotaWindows.where(
+  (w) =>
+      w.hasOfficialQuota &&
+      w.hasRemainingPercent() &&
+      w.remainingPercent.isFinite &&
+      !w.disabled &&
+      !w.stale,
+);
+
 QuotaWindow? _window(AccountRow a) {
-  final windows = a.quotaWindows.where(
-    (w) => w.hasOfficialQuota && !w.disabled && !w.stale,
-  );
-  return windows
-          .where((w) => w.windowId == '5h' || w.label == '5h')
-          .firstOrNull ??
-      windows.firstOrNull;
+  QuotaWindow? tightest;
+  for (final w in _official(a)) {
+    if (tightest == null || w.remainingPercent < tightest.remainingPercent) {
+      tightest = w;
+    }
+  }
+  return tightest;
 }
 
 AccountHealthTone accountHealthTone(AccountRow a) {
-  if (!isAccountSwitchEligible(a) ||
+  if (_blocked.containsKey(a.state) ||
       a.state == AccountState.ACCOUNT_STATE_QUOTA_EXHAUSTED) {
     return AccountHealthTone.critical;
   }
   final w = _window(a);
   if (a.stale || w == null) return AccountHealthTone.unknown;
   if (w.remainingPercent <= 0) return AccountHealthTone.critical;
-  return w.remainingPercent <= 25
+  return w.remainingPercent <= 15
       ? AccountHealthTone.caution
       : AccountHealthTone.healthy;
 }
 
 String accountQuotaHint(AccountRow a) {
-  if (!isAccountSwitchEligible(a)) return _blocked[a.state]!;
-  if (a.state == AccountState.ACCOUNT_STATE_QUOTA_EXHAUSTED) return '额度耗尽';
+  final blocked = _blocked[a.state];
+  if (blocked != null) return blocked;
+  if (a.state == AccountState.ACCOUNT_STATE_QUOTA_EXHAUSTED) return '额度已耗尽';
   if (a.stale) return '快照已过期';
   final w = _window(a);
   if (w == null) return '额度未知';
-  return '${w.label.isEmpty ? w.windowId : w.label} 剩余 ${w.remainingPercent.round()}%'
-      .trim();
+  if (w.remainingPercent <= 0) {
+    final exhausted = _official(a)
+        .where((v) => v.remainingPercent <= 0)
+        .map((v) => v.groupLabel.trim())
+        .toSet();
+    return _official(a).any((v) => !exhausted.contains(v.groupLabel.trim()))
+        ? '部分模型组受限'
+        : '额度已耗尽';
+  }
+  final label = switch (w.label.isEmpty ? w.windowId : w.label) {
+    'primary' => '5h',
+    'secondary' => '7d',
+    final other => other,
+  };
+  return '$label 剩余 ${w.remainingPercent.round()}%'.trim();
 }
 
 // Older hosts use a family name, optionally followed by "Models", or

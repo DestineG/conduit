@@ -1,3 +1,6 @@
+import '../../../../gen/proto/conduit/v3/account.pb.dart';
+import '../../../accounts/account_presentation.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../gen/proto/conduit/v3/event.pb.dart';
@@ -333,10 +336,16 @@ class AccountSwitchedDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final from = info.fromLabel.isNotEmpty
-        ? info.fromLabel
-        : info.fromAccountId;
-    final to = info.toLabel.isNotEmpty ? info.toLabel : info.toAccountId;
+    String label(String value) =>
+        isPlaceholderAccountLabel(value) ? '本机登录' : value.trim();
+    final from = label(info.fromLabel);
+    final to = label(info.toLabel);
+    final notice = switch (info.mode) {
+      AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT => '已迁移记录，下一轮验证（不兼容时将自动新建线程）',
+      AccountSwitchMode.ACCOUNT_SWITCH_MODE_REBIND => '已在新线程继续，可能需要补充背景',
+      AccountSwitchMode.ACCOUNT_SWITCH_MODE_HOT => '已热切换配置',
+      _ => '已切换配置',
+    };
     return Container(
       key: const Key('account_switched_divider'),
       width: double.infinity,
@@ -352,7 +361,7 @@ class AccountSwitchedDivider extends StatelessWidget {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              '已切换算力账号：$from → $to（已承接上下文）',
+              '$from → $to · $notice',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,

@@ -101,6 +101,8 @@ class _UsageStatsViewState extends State<UsageStatsView> {
           for (final a in scope.accounts.allAccounts) a.agentId,
         };
         final slots = scope.accounts.accountsForAgent(agent);
+        final active = slots.where((a) => a.accountId == account).firstOrNull;
+        final multi = agent.isNotEmpty && isMultiSlotAgent(agent, slots);
         String name(String id) => agentDisplayName(id, agents: agents);
         return SafeArea(
           child: RefreshIndicator(
@@ -130,7 +132,7 @@ class _UsageStatsViewState extends State<UsageStatsView> {
                     '': '全部',
                     for (final id in agentIds) id: name(id),
                   }, (id) => select(id, '')),
-                if (agent.isNotEmpty && isMultiSlotAgent(agent, slots))
+                if (multi)
                   choices(account, {
                     '': '全部 ${name(agent)}',
                     for (final a in slots)
@@ -139,6 +141,19 @@ class _UsageStatsViewState extends State<UsageStatsView> {
                         sameAgentCount: slots.length,
                       ),
                   }, (id) => select(agent, id)),
+                if (account.isNotEmpty && (!multi || active == null))
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: InputChip(
+                      label: Text(
+                        '筛选：${active == null ? '历史配置' : accountEffectiveTitle(active, sameAgentCount: slots.length)}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      deleteIcon: const Icon(Icons.close),
+                      onDeleted: () => select(agent, ''),
+                      onPressed: () => select(agent, ''),
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 if (loading) const LinearProgressIndicator(minHeight: 2),
                 if (error != null)
