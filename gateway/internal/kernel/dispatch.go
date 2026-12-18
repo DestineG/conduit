@@ -99,6 +99,9 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		DeadlineMs:      StartingDeadlineFor(actor.state.Record.Capabilities, now),
 		Reason:          "正在启动",
 	}
+	if cfg.Model != nil {
+		actor.state.Foreground.ModelID = cfg.Model.ModelID
+	}
 	if actor.state.AttentionFlags&model.AttentionError != 0 {
 		actor.state.AttentionFlags &^= model.AttentionError
 		actor.state.AttentionSummary = ""
@@ -166,6 +169,10 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	now := k.clk.NowMs()
 	if k.lockForSubmit(actor) != nil {
+		return
+	}
+	if actor.state.PendingAccountSwitch != nil || actor.state.SwitchInFlight {
+		actor.mu.Unlock()
 		return
 	}
 	idx, ok := FindPendingFlushItem(actor.state)

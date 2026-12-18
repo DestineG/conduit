@@ -29,6 +29,14 @@ func dayStart(date time.Time, loc *time.Location) time.Time {
 	return t
 }
 
+func hourlyBucket(t time.Time, h int) *model.UsageBucket {
+	start := time.Date(t.Year(), t.Month(), t.Day(), h, 0, 0, 0, t.Location())
+	if h == 0 {
+		start = dayStart(civil(t), t.Location())
+	}
+	return &model.UsageBucket{Label: fmt.Sprintf("%02d:00", h), BucketStartMs: start.UnixMilli()}
+}
+
 func usageKey(t time.Time, period string) string {
 	if period == "today" {
 		return fmt.Sprintf("%02d:00", t.Hour()/2*2)
@@ -42,8 +50,8 @@ func usageBuckets(period string, now, first time.Time, entries []model.UsageLedg
 	out := map[string]*model.UsageBucket{}
 	if period == "today" {
 		for h := 0; h <= now.Hour(); h += 2 {
-			start := time.Date(now.Year(), now.Month(), now.Day(), h, 0, 0, 0, now.Location())
-			out[fmt.Sprintf("%02d:00", h)] = &model.UsageBucket{BucketStartMs: start.UnixMilli(), Label: fmt.Sprintf("%02d:00", h)}
+			b := hourlyBucket(now, h)
+			out[b.Label] = b
 		}
 		return out
 	}

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
@@ -71,26 +72,110 @@ func TestPrivateAccountNotifications(t *testing.T) {
 }
 
 func TestSwitchTargetDisabledDuringCreate(t *testing.T) {
-	caps := model.Capabilities{AccountSwitchMode: model.AccountSwitchModeRebind}
+	caps := model.Capabilities{AccountSwitchMode: model.AccountSwitchModeRebind, SendMessage: true}
 	k, rt, clk, st := newInvariantKernel(t, caps)
 	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s1", Capabilities: &caps})
 	a, err := st.GetAccount("inv/acc2")
 	if err != nil {
 		t.Fatal(err)
 	}
+	actor, _ := k.getActor("inv:s1")
 	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		a.State = model.AccountStateDisabled
+		// A second switch must be rejected before target lookup during the RPC.
+		second := make(chan error, 1)
+		go func() {
+			_, err := k.SwitchSessionAccount(t.Context(), "inv:s1", "missing", model.SwitchAccountModeAfterCurrent, false, false)
+			second <- err
+		}()
+		err := <-second
+		if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict {
+			t.Errorf("second switch: %v", err)
+		}
+		actor.mu.Lock()
+		actor.state.Queue.Items = []model.QueueItem{{State: model.QueueItemStateQueued}}
+		actor.state.SettleUntilMs = clk.NowMs() + 60000
+		actor.mu.Unlock()
+		a.Disabled = true
+		a.State = model.AccountStateReady
 		if err := st.UpsertAccount(a); err != nil {
 			t.Fatal(err)
 		}
 		return driver.CreateSessionResult{NativeID: "new"}
 	}
-	if _, err := k.SwitchSessionAccount(t.Context(), "inv:s1", a.AccountID, model.SwitchAccountModeAfterCurrent, false, false); err == nil || a.State != model.AccountStateDisabled {
-		t.Fatal(err, a.State)
+	_, err = k.SwitchSessionAccount(t.Context(), "inv:s1", a.AccountID, model.SwitchAccountModeAfterCurrent, false, false)
+	var de *model.DomainError
+	if !errors.As(err, &de) || de.Code != model.ErrorCodeAccountAuthRequired || !a.Disabled {
+		t.Fatal(err, a)
+	}
+	actor.mu.Lock()
+	if actor.state.SwitchInFlight || actor.settleTimer == nil {
+		t.Error("failed switch did not release and reschedule queue")
+	} else {
+		actor.settleTimer.Stop()
+	}
+	actor.mu.Unlock()
+	updated, err := k.accounts.UpdateHealth(model.FactAccountStatusChanged{AccountID: a.AccountID, State: model.AccountStateReady}, clk.NowMs())
+	if err != nil || !updated.Disabled || updated.State != model.AccountStateDisabled {
+		t.Fatal(updated, err)
 	}
 	rec, err := st.GetSession("inv:s1")
 	if err != nil || rec.AccountID != "inv/acc1" || rec.NativeID != "s1" {
 		t.Fatal(rec, err)
+	}
+}
+
+func TestQuotaFallbackUsesPinnedDispatchModel(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true}
+	k, _, clk, st := newInvariantKernel(t, caps)
+	meta := model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()}
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s1", Capabilities: &caps})
+	a, err := st.GetAccount("inv/acc2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.QuotaWindows = []model.QuotaWindow{{GroupLabel: "Gemini", HasOfficialQuota: true}, {GroupLabel: "Claude", HasOfficialQuota: true, RemainingPercent: 42}}
+	if err := st.UpsertAccount(a); err != nil {
+		t.Fatal(err)
+	}
+	actor, _ := k.getActor("inv:s1")
+	actor.mu.Lock()
+	actor.state.Record.ActiveConfig.Model = &model.ModelSelection{ModelID: "gemini"}
+	pinned := &model.SessionConfig{Model: &model.ModelSelection{ModelID: "claude"}}
+	actor.state.Queue.Items = []model.QueueItem{{ItemID: "q", State: model.QueueItemStateQueued, ConfigMode: model.QueueConfigModePinned, ConfigSnapshot: pinned}}
+	d, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: "q"}, clk.NowMs())
+	actor.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: d.TurnID, Outcome: "quota_exhausted"})
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	if got := actor.state.AccountSwitchSugg; got == nil || got.RemainingPercent != 42 {
+		t.Fatal(got)
+	}
+}
+
+func TestSwitchBlocksIdleFlush(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true}
+	k, _, clk, _ := newInvariantKernel(t, caps)
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s1", Capabilities: &caps})
+	actor, _ := k.getActor("inv:s1")
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	s := actor.state
+	s.Queue.Items = []model.QueueItem{{ItemID: "q", State: model.QueueItemStateQueued, FlushOnIdle: true, Text: "queued"}}
+	for _, pending := range []bool{true, false} {
+		s.PendingAccountSwitch = nil
+		if pending {
+			s.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
+		}
+		s.SwitchInFlight = !pending
+		actor.mu.Unlock()
+		k.tryFlushPendingOnIdle(actor)
+		actor.mu.Lock()
+		if s.Foreground.Kind != FGNone || len(s.Queue.Items) != 1 || !s.Queue.Items[0].FlushOnIdle || s.Queue.Items[0].State != model.QueueItemStateQueued {
+			t.Fatalf("flush during switch pending=%v", pending)
+		}
 	}
 }
 

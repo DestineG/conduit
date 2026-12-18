@@ -64,7 +64,10 @@ func TestQuotaStaleAndGroupAvailability(t *testing.T) {
 	if err := st.UpsertAccount(&a); err != nil {
 		t.Fatal(err)
 	}
-	if svc.FindFallbackAccount("missing", "other") == nil {
+	if svc.FindFallbackAccount("missing", "other") != nil {
+		t.Fatal("unknown model may need the exhausted group")
+	}
+	if svc.FindFallbackAccountForModel("missing", "other", "gemini") == nil {
 		t.Fatal("healthy group ignored")
 	}
 	got, err := svc.RefreshQuota(t.Context(), "a")
@@ -76,7 +79,7 @@ func TestQuotaStaleAndGroupAvailability(t *testing.T) {
 			t.Fatal(w)
 		}
 	}
-	if svc.FindFallbackAccount("missing", "other") != nil || !ledger.BuildAccountBrief(*got).Stale || !ledger.BuildAccountBrief(*got).HasH5Official {
+	if svc.FindFallbackAccountForModel("missing", "other", "gemini") != nil || !ledger.BuildAccountBrief(*got).Stale || !ledger.BuildAccountBrief(*got).HasH5Official {
 		t.Fatal("stale quota selected")
 	}
 }

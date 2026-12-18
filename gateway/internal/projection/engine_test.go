@@ -9,6 +9,13 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
+func TestTightestOfficialQuotaSummary(t *testing.T) {
+	b := model.AccountBrief{Label: "Codex", HasH5Official: true, H5RemainingPercent: 60, HasD7Official: true, D7RemainingPercent: 10}
+	if got := quotaSummaryLine([]model.AccountBrief{b}); got != "Codex 7d 剩余 10%" {
+		t.Fatal(got)
+	}
+}
+
 func TestWorkspaceSortKeyRecencyAndActivityFirst(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {

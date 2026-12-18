@@ -658,7 +658,7 @@ func quotaSummaryLine(accounts []model.AccountBrief) string {
 		return label + " 5h 本地消耗 " + formatCompactTokens(best.H5LocalTokens) + suffix
 	}
 	rem := best.LowestRemaining
-	if best.HasH5Official {
+	if best.HasH5Official && (!best.HasD7Official || best.H5RemainingPercent <= best.D7RemainingPercent) {
 		label += " 5h"
 		rem = best.H5RemainingPercent
 	} else if best.HasD7Official {

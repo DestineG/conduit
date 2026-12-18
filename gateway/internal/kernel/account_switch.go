@@ -107,8 +107,20 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 			AppliedRev:        rev,
 		}, nil
 	}
+	actor.state.SwitchInFlight = true
 	actor.mu.Unlock()
-	return k.performAccountSwitchNow(ctx, actor, targetAcc, autoResumeQueue)
+	result, err := k.performAccountSwitchNow(ctx, actor, targetAcc, autoResumeQueue)
+	if err != nil {
+		k.releaseFailedSwitch(actor)
+	}
+	return result, err
+}
+
+func (k *Kernel) releaseFailedSwitch(actor *SessionActor) {
+	actor.mu.Lock()
+	actor.state.SwitchInFlight = false
+	actor.ensureDequeueScheduledLocked(k.clk.NowMs())
+	actor.mu.Unlock()
 }
 
 func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
@@ -420,12 +432,21 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 
 func (k *Kernel) downgradePortToRebind(actor *SessionActor) {
 	actor.mu.Lock()
+	if actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
+		actor.mu.Unlock()
+		return
+	}
+	actor.state.SwitchInFlight = true
 	accID := actor.state.Record.AccountID
 	actor.mu.Unlock()
-	if acc, err := k.accounts.GetAccount(accID); err == nil {
+	acc, err := k.accounts.GetAccount(accID)
+	if err == nil {
 		cp := *acc
 		cp.SwitchMode = model.AccountSwitchModeRebind
-		_, _ = k.performAccountSwitchNow(context.Background(), actor, &cp, true)
+		_, err = k.performAccountSwitchNow(context.Background(), actor, &cp, true)
+	}
+	if err != nil {
+		k.releaseFailedSwitch(actor)
 	}
 }
 

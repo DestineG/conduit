@@ -148,12 +148,40 @@ func TestCalendarReport(t *testing.T) {
 	}
 }
 
+func TestUnknownModelRequiresAllGroups(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(st, nil, NewQuotaLedger(st), nil, t.TempDir())
+	a := model.Account{AgentID: "antigravity", AccountID: "backup", State: model.AccountStateReady, QuotaWindows: []model.QuotaWindow{
+		{GroupLabel: "Gemini", HasOfficialQuota: true, RemainingPercent: 80},
+		{GroupLabel: "Claude", HasOfficialQuota: true},
+	}}
+	if err := st.UpsertAccount(&a); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.FindFallbackAccountForModel(a.AgentID, "current", ""); got != nil {
+		t.Fatal(got)
+	}
+	a.QuotaWindows[1].RemainingPercent = 10
+	if rem, ok := quotaForModel(a.QuotaWindows, a.AgentID, ""); !ok || rem != 10 {
+		t.Fatal(rem, ok)
+	}
+}
+
 func TestSkippedMidnightAndSparseHistory(t *testing.T) {
 	loc, err := time.LoadLocation("America/Santiago")
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2025, 9, 9, 12, 0, 0, 0, loc)
+	sunday := now.AddDate(0, 0, -2)
+	b := usageBuckets("today", sunday, sunday, nil)["00:00"]
+	if start := time.UnixMilli(b.BucketStartMs).In(loc); civil(start) != civil(sunday) || start.Hour() != 1 {
+		t.Fatal(start)
+	}
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +215,13 @@ func TestSkippedMidnightAndSparseHistory(t *testing.T) {
 	}
 	r, err = q.buildReportAt("all", "", "", now)
 	if err != nil || len(r.Buckets) != 3 || r.Buckets[0].TotalTokens != 1 || r.TotalTokens != 23 {
+		t.Fatal(r, err)
+	}
+	if err := st.RecordUsage(model.UsageLedgerEntry{ID: "future", TsMs: now.Add(3 * time.Hour).UnixMilli(), InputTokens: 100}); err != nil {
+		t.Fatal(err)
+	}
+	r, err = q.buildReportAt("today", "", "", now)
+	if err != nil || len(r.Buckets) != 7 || r.Buckets[6].Label != "12:00" || r.TotalTokens != 16 {
 		t.Fatal(r, err)
 	}
 }

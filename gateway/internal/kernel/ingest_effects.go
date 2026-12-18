@@ -144,8 +144,12 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "quota_exhausted" {
 		agID := actor.state.Record.AgentID
 		accID := actor.state.Record.AccountID
-		var modelID string
-		if m := actor.state.Record.ActiveConfig.Model; m != nil {
+		fg := &actor.state.Foreground
+		for fg.ModelID == "" && fg.Saved != nil {
+			fg = fg.Saved
+		}
+		modelID := fg.ModelID
+		if m := actor.state.Record.ActiveConfig.Model; modelID == "" && m != nil {
 			modelID = m.ModelID
 		}
 		sugg := k.accounts.FindFallbackAccountForModel(agID, accID, modelID)
@@ -213,8 +217,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	}
 	if shouldSwitch {
 		go k.executePendingAccountSwitch(actor)
-	}
-	if shouldFlushOnIdle {
+	} else if shouldFlushOnIdle {
 		go k.tryFlushPendingOnIdle(actor)
 	}
 }

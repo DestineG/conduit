@@ -375,9 +375,11 @@ func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.Se
 	}
 	defer tx.Rollback()
 	var target model.Account
-	if err := tx.QueryRow("SELECT state, kind FROM accounts WHERE account_id = ?", rec.AccountID).Scan(&target.State, &target.Kind); err != nil {
+	var disabled int
+	if err := tx.QueryRow("SELECT state, kind, disabled FROM accounts WHERE account_id = ?", rec.AccountID).Scan(&target.State, &target.Kind, &disabled); err != nil {
 		return err
 	}
+	target.Disabled = disabled != 0
 	if !target.EligibleSwitchTarget() {
 		return model.NewError(model.ErrorCodeAccountAuthRequired, "target account unavailable")
 	}

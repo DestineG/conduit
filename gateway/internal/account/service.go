@@ -469,7 +469,9 @@ func (s *Service) UpdateHealth(f model.FactAccountStatusChanged, now int64) (*mo
 	if err != nil {
 		return nil, err
 	}
-	if f.State != model.AccountStateReady || acc.State != model.AccountStateQuotaExhausted {
+	if acc.Disabled {
+		acc.State = model.AccountStateDisabled
+	} else if f.State != model.AccountStateReady || acc.State != model.AccountStateQuotaExhausted {
 		acc.State, acc.StateReason = f.State, f.Reason
 	}
 	if f.Plan != "" {

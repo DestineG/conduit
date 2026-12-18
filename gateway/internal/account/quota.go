@@ -90,6 +90,15 @@ func (q *QuotaLedger) LocalWindows(agentID, accountID string) []model.QuotaWindo
 // Each group is limited by its tightest active window. Any usable group
 // keeps the account available.
 func availableQuota(windows []model.QuotaWindow) (float64, bool) {
+	groups := quotaByGroup(windows)
+	best := 0.0
+	for _, rem := range groups {
+		best = max(best, rem)
+	}
+	return best, len(groups) > 0
+}
+
+func quotaByGroup(windows []model.QuotaWindow) map[string]float64 {
 	groups := map[string]float64{}
 	for _, w := range windows {
 		if w.Disabled || w.Stale || !w.HasOfficialQuota {
@@ -102,11 +111,7 @@ func availableQuota(windows []model.QuotaWindow) (float64, bool) {
 			groups[w.GroupLabel] = w.RemainingPercent
 		}
 	}
-	best := 0.0
-	for _, rem := range groups {
-		best = max(best, rem)
-	}
-	return best, len(groups) > 0
+	return groups
 }
 
 func quotaFamily(label string) string {
@@ -122,7 +127,13 @@ func quotaFamily(label string) string {
 
 func quotaForModel(windows []model.QuotaWindow, agentID, modelID string) (float64, bool) {
 	if modelID == "" {
-		return availableQuota(windows)
+		// Without a model we cannot assume the turn uses the healthiest group.
+		groups := quotaByGroup(windows)
+		lowest := 100.0
+		for _, rem := range groups {
+			lowest = min(lowest, rem)
+		}
+		return lowest, len(groups) > 0
 	}
 	var group string
 	multiple := false
@@ -459,7 +470,11 @@ func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string,
 		key := usageKey(local, rangeStr)
 		bk := buckets[key]
 		if bk == nil {
-			bk = &model.UsageBucket{Label: local.Format("06-01-02"), BucketStartMs: dayStart(civil(local), now.Location()).UnixMilli()}
+			if rangeStr == "today" {
+				bk = hourlyBucket(local, local.Hour()/2*2)
+			} else {
+				bk = &model.UsageBucket{Label: local.Format("06-01-02"), BucketStartMs: dayStart(civil(local), now.Location()).UnixMilli()}
+			}
 			buckets[key] = bk
 		}
 		bk.TotalTokens += tot
