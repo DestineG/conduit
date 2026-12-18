@@ -25,16 +25,14 @@ func (k *Kernel) propagateChildBusy(childSID string) {
 		curBusy := curActor.state.IsExternallyBusy()
 		curTitle := effectiveTitle(curActor.state)
 		agentID := curActor.state.Record.AgentID
+		accountID := curActor.state.Record.AccountID
 		parentRef := strings.TrimSpace(curActor.state.Lineage.ParentSessionID)
 		curActor.mu.Unlock()
 
 		if parentRef == "" || parentRef == "swarm" {
 			return
 		}
-		parentActor, ok := k.getActor(parentRef)
-		if !ok {
-			parentActor, ok = k.findActorByNative(agentID, parentRef)
-		}
+		parentActor, ok := k.findParentActor(agentID, accountID, parentRef)
 		if !ok {
 			return
 		}
@@ -108,16 +106,14 @@ func (k *Kernel) propagateChildTasks(childSID string) {
 			}
 		}
 		agentID := curActor.state.Record.AgentID
+		accountID := curActor.state.Record.AccountID
 		parentRef := strings.TrimSpace(curActor.state.Lineage.ParentSessionID)
 		curActor.mu.Unlock()
 
 		if parentRef == "" || parentRef == "swarm" {
 			return
 		}
-		parentActor, ok := k.getActor(parentRef)
-		if !ok {
-			parentActor, ok = k.findActorByNative(agentID, parentRef)
-		}
+		parentActor, ok := k.findParentActor(agentID, accountID, parentRef)
 		if !ok {
 			return
 		}
@@ -168,12 +164,24 @@ func (k *Kernel) propagateChildTasks(childSID string) {
 	}
 }
 
-func (k *Kernel) findActorByNative(agentID, nativeID string) (*SessionActor, bool) {
+func (k *Kernel) findParentActor(agentID, accountID, ref string) (*SessionActor, bool) {
+	if a, ok := k.getActor(ref); ok {
+		a.mu.Lock()
+		match := a.state.Record.AgentID == agentID && a.state.Record.AccountID == accountID
+		a.mu.Unlock()
+		if match {
+			return a, true
+		}
+	}
+	return k.findActorByNativeAccount(agentID, accountID, ref)
+}
+
+func (k *Kernel) findActorByNativeAccount(agentID, accountID, nativeID string) (*SessionActor, bool) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	for _, a := range k.actors {
 		a.mu.Lock()
-		match := a.state.Record.AgentID == agentID && a.state.Record.NativeID == nativeID
+		match := a.state.Record.AgentID == agentID && a.state.Record.NativeID == nativeID && a.state.Record.AccountID == accountID
 		a.mu.Unlock()
 		if match {
 			return a, true

@@ -105,6 +105,8 @@ func (r *Resolver) Resolve(rawPath string) *model.Workspace {
 			kind = model.WorkspaceKindGit
 			gitBranch = branch
 		}
+	} else if _, err := os.Stat(clean); os.IsNotExist(err) {
+		return nil
 	}
 	if r.IsDenied(clean) {
 		return nil
@@ -287,6 +289,9 @@ func findGitToplevel(start string) (toplevel string, branch string, ok bool) {
 		if info, err := os.Stat(dotGit); err == nil {
 			headPath := filepath.Join(dotGit, "HEAD")
 			if !info.IsDir() {
+				if main, branch, ok := resolveWorktreeMainRepo(cur); ok && main != "" {
+					return main, branch, true
+				}
 				// Git worktree or submodule: ".git" file contains "gitdir: <path>"
 				if b, err := os.ReadFile(dotGit); err == nil {
 					line := strings.TrimSpace(string(b))

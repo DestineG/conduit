@@ -1,12 +1,9 @@
 package kernel
 
 import (
-	"context"
-	"time"
-
-	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
 // IngestFact is the single entry point for all driver facts.
@@ -192,8 +189,56 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 }
 
 func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int64) {
-	if deleted, _ := k.st.IsSessionDeleted(f.SID); deleted {
-		return
+	accID := f.AccountID
+	if accID == "" && f.AgentID != "" {
+		accID = k.accounts.DefaultAccountID(f.AgentID)
+	}
+	actor, exists := k.getActor(f.SID)
+	collision := false
+	if exists {
+		actor.mu.Lock()
+		collision = (accID != "" && actor.state.Record.AccountID != accID) || (f.AgentID != "" && actor.state.Record.AgentID != f.AgentID)
+		actor.mu.Unlock()
+		exists = !collision
+	}
+	if !exists && f.NativeID != "" {
+		actor, exists = k.findActorByNativeAccount(f.AgentID, accID, f.NativeID)
+	}
+	revived := false
+	if !exists {
+		rec, err := k.st.GetSession(f.SID)
+		if err != nil && err != store.ErrNotFound {
+			return
+		}
+		if rec != nil && ((accID != "" && rec.AccountID != accID) || (f.AgentID != "" && rec.AgentID != f.AgentID)) {
+			collision = true
+			rec = nil
+		}
+		if rec != nil && rec.DeletedAtMs != 0 {
+			return
+		}
+		if rec == nil && f.NativeID != "" {
+			rec, err = k.st.FindSessionByNative(f.AgentID, accID, f.NativeID)
+			if err != nil && err != store.ErrNotFound {
+				return
+			}
+		}
+		if rec != nil {
+			anns, err := k.st.ListAnnotations()
+			if err != nil {
+				return
+			}
+			if rec.DetachedAtMs != 0 {
+				rec.DetachedAtMs = 0
+				if err := k.st.ClearSessionDetached(rec.SessionID); err != nil {
+					return
+				}
+			}
+			actor = k.hydrateSession(*rec, anns)
+			exists, revived = true, true
+		} else if collision {
+			f.SID = ids.NewPrefixed("ses")
+		}
 	}
 	var wsID, wsRoot, wsName string
 	if ws := k.resolver.Resolve(f.WorkspaceRoot); ws != nil {
@@ -212,20 +257,10 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		}
 	}
 
-	actor, exists := k.getActor(f.SID)
-	if !exists && f.AgentID != "" && f.NativeID != "" {
-		// #419 Root Cause A: Deduplicate in-memory by (agent_id, native_id) so one native
-		// conversation can NEVER split into two live actors even across prefix transitions.
-		actor, exists = k.findActorByNative(f.AgentID, f.NativeID)
-	}
 	if !exists {
 		caps := model.Capabilities{SendMessage: true}
 		if f.Capabilities != nil {
 			caps = *f.Capabilities
-		}
-		accID := f.AccountID
-		if accID == "" {
-			accID = k.accounts.DefaultAccountID(f.AgentID)
 		}
 		createdAt := f.CreatedAtMs
 		if createdAt == 0 {
@@ -237,6 +272,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		}
 		rec := model.SessionRecord{
 			SessionID:       f.SID,
+			RemoteArchived:  f.Archived,
 			AgentID:         f.AgentID,
 			AccountID:       accID,
 			NativeID:        f.NativeID,
@@ -254,7 +290,9 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		if f.Model != nil {
 			rec.ActiveConfig.Model = f.Model
 		}
-		_ = k.st.UpsertSession(&rec)
+		if err := k.st.UpsertSession(&rec); err != nil {
+			return
+		}
 		_ = k.st.AddSessionBinding(&model.SessionBinding{
 			SessionID:   rec.SessionID,
 			Ordinal:     0,
@@ -279,7 +317,6 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.state.History = model.HistoryWindow{HasOlder: f.HasOlderHistory, OldestCursor: f.OldestCursor}
 		actor.state.RemotePinned = f.Pinned
 		actor.state.RemoteStarred = f.Starred
-		actor.state.RemoteArchived = f.Archived
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
 		actor.mu.Unlock()
@@ -288,7 +325,13 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	}
 
 	actor.mu.Lock()
-	recordChanged := false
+	recordChanged := revived
+	if f.TitleAuthoritative && wsID == "" && f.WorkspaceRoot != "" && actor.state.Record.WorkspaceID != "" && actor.state.Record.Origin != model.SessionOriginManaged {
+		actor.state.Record.WorkspaceID = ""
+		actor.state.Record.WorkspaceRoot = ""
+		actor.state.WorkspaceName = ""
+		recordChanged = true
+	}
 	if wsID != "" && (actor.state.Record.WorkspaceID == "" || (f.TitleAuthoritative && actor.state.Record.WorkspaceID != wsID)) {
 		actor.state.Record.WorkspaceID = wsID
 		// Managed sessions need their original working directory for account rebinds.
@@ -357,10 +400,13 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.state.RemoteArchived != f.Archived
 	actor.state.RemotePinned = f.Pinned
 	actor.state.RemoteStarred = f.Starred
-	actor.state.RemoteArchived = f.Archived
-	var recToSave model.SessionRecord
+	if k.setRemoteArchivedLocked(actor.state, f.Archived, now) {
+		recordChanged = true
+	}
 	if recordChanged {
-		recToSave = actor.state.Record
+		if err := k.st.UpsertSession(&actor.state.Record); err != nil {
+			k.logger.Printf("persist discovered session: %v", err)
+		}
 	}
 	projDirty := recordChanged || linToSave != nil || updatedChanged || remoteAnnChanged
 	var row model.SessionRow
@@ -370,14 +416,11 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		canSend = actor.state.Record.Capabilities.SendMessage
 	}
 	actor.mu.Unlock()
-	if recordChanged {
-		_ = k.st.UpsertSession(&recToSave)
-	}
 	if linToSave != nil {
 		_ = k.st.UpsertSessionLineage(linToSave)
 	}
 	if projDirty {
-		k.proj.UpsertSessionRow(row, canSend, false)
+		k.proj.UpsertSessionRow(row, canSend, revived)
 	}
 }
 
@@ -396,6 +439,18 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 // is loaded. Driver tombstones may also target an unloaded session.
 func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) {
 	_ = k.st.MarkSessionDeleted(sessionID, now)
+	k.unloadSessionAndUnlock(sessionID, now, loaded)
+}
+
+func (k *Kernel) detachSessionAndUnlock(sessionID string, now int64, actor *SessionActor) {
+	if err := k.st.SetSessionDetached(sessionID, now); err != nil {
+		actor.mu.Unlock()
+		return
+	}
+	k.unloadSessionAndUnlock(sessionID, now, actor)
+}
+
+func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) {
 	// #484 P1-GW-2: Clear busy/task state and propagate up to parent BEFORE removing actor
 	// so deleted child sessions never leave orphaned ChildrenBusy or ChildrenTasks on parents.
 	if actor := loaded; actor != nil {
@@ -434,82 +489,4 @@ func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *Ses
 		actor.Close()
 	}
 	k.proj.RemoveSessionRow(sessionID)
-}
-
-// reconcileTopLevelSnapshot checks local USER sessions missing from a complete online LS
-// top-level list (capped at 50 per cycle) and reclassifies side-questions/subagents or
-// tombstones 404 ghost conversations (#419 Root Cause B).
-func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
-	activeRTs := k.accounts.Pool().ListActiveRuntimes()
-	rt, ok := activeRTs[f.AccountID]
-	if !ok || rt == nil {
-		return
-	}
-	reconciler, ok := rt.(driver.TopLevelReconciler)
-	if !ok {
-		return
-	}
-
-	topSet := make(map[string]bool, len(f.TopLevelNativeIDs))
-	for _, id := range f.TopLevelNativeIDs {
-		if id != "" {
-			topSet[id] = true
-		}
-	}
-
-	type candidate struct {
-		sid      string
-		nativeID string
-		actor    *SessionActor
-	}
-	k.mu.RLock()
-	var cands []candidate
-	for sid, a := range k.actors {
-		a.mu.Lock()
-		isMatch := a.state.Record.AgentID == f.AgentID &&
-			a.state.Record.Kind == model.SessionKindUser &&
-			a.state.Record.NativeID != "" &&
-			!topSet[a.state.Record.NativeID]
-		nat := a.state.Record.NativeID
-		a.mu.Unlock()
-		if isMatch {
-			cands = append(cands, candidate{sid: sid, nativeID: nat, actor: a})
-			if len(cands) >= 50 {
-				break
-			}
-		}
-	}
-	k.mu.RUnlock()
-
-	if len(cands) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	now := k.clk.NowMs()
-
-	for _, c := range cands {
-		if ctx.Err() != nil {
-			break
-		}
-		newKind, deleted, verified := reconciler.ReconcileMissingSession(ctx, c.nativeID)
-		if !verified {
-			continue
-		}
-		if deleted {
-			k.handleSessionDeleted(c.sid, now)
-			continue
-		}
-		if newKind != model.SessionKindUnspecified && newKind != model.SessionKindUser {
-			c.actor.mu.Lock()
-			c.actor.state.Record.Kind = newKind
-			c.actor.state.Record.Capabilities = c.actor.state.Record.Capabilities.ForSessionKind(newKind)
-			recCopy := c.actor.state.Record
-			row := BuildSessionRow(c.actor.state)
-			canSend := c.actor.state.Record.Capabilities.SendMessage
-			c.actor.mu.Unlock()
-			_ = k.st.UpsertSession(&recCopy)
-			k.proj.UpsertSessionRow(row, canSend, false)
-		}
-	}
 }

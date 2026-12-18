@@ -49,14 +49,15 @@ type Engine struct {
 	hostEpoch string
 	coalesce  time.Duration
 
-	mu              sync.Mutex
-	rev             uint64
-	sessions        map[string]model.SessionRow
-	workspaces      map[string]model.Workspace
-	accounts        map[string]model.Account
-	agents          map[string]model.AgentInfo
-	automations     []model.AutomationJob
-	accountBriefsFn func([]model.Account) []model.AccountBrief
+	mu                sync.Mutex
+	rev               uint64
+	sessions          map[string]model.SessionRow
+	emittedWorkspaces map[string]bool
+	workspaces        map[string]model.Workspace
+	accounts          map[string]model.Account
+	agents            map[string]model.AgentInfo
+	automations       []model.AutomationJob
+	accountBriefsFn   func([]model.Account) []model.AccountBrief
 
 	// Coalesced pending directory changes flushed at most once per coalesce window (1s)
 	// unless an urgent transition (phase/attention/delete) flushes immediately.
@@ -80,18 +81,19 @@ func NewEngine(st *store.Store, coalesce time.Duration, briefsFn func([]model.Ac
 		coalesce = DefaultCoalesceWindow
 	}
 	e := &Engine{
-		st:              st,
-		hostEpoch:       ep,
-		coalesce:        coalesce,
-		rev:             rev,
-		sessions:        make(map[string]model.SessionRow),
-		workspaces:      make(map[string]model.Workspace),
-		accounts:        make(map[string]model.Account),
-		agents:          make(map[string]model.AgentInfo),
-		accountBriefsFn: briefsFn,
-		pendingUpserts:  make(map[string]model.SessionRow),
-		pendingRemoves:  make(map[string]bool),
-		subs:            make(map[string]*HostSubscriber),
+		st:                st,
+		hostEpoch:         ep,
+		coalesce:          coalesce,
+		rev:               rev,
+		sessions:          make(map[string]model.SessionRow),
+		emittedWorkspaces: make(map[string]bool),
+		workspaces:        make(map[string]model.Workspace),
+		accounts:          make(map[string]model.Account),
+		agents:            make(map[string]model.AgentInfo),
+		accountBriefsFn:   briefsFn,
+		pendingUpserts:    make(map[string]model.SessionRow),
+		pendingRemoves:    make(map[string]bool),
+		subs:              make(map[string]*HostSubscriber),
 	}
 	return e, nil
 }
@@ -310,9 +312,7 @@ func (e *Engine) flushCoalesced() {
 }
 
 func (e *Engine) flushDirectoryLocked() []model.HostDelta {
-	if len(e.pendingUpserts) == 0 && len(e.pendingRemoves) == 0 {
-		return nil
-	}
+
 	upserts := make([]model.SessionRow, 0, len(e.pendingUpserts))
 	for _, r := range e.pendingUpserts {
 		upserts = append(upserts, r)
@@ -325,12 +325,17 @@ func (e *Engine) flushDirectoryLocked() []model.HostDelta {
 	e.pendingRemoves = make(map[string]bool)
 
 	wsList := e.recomputeWorkspacesLocked()
+	removedWS := e.trackWorkspacesLocked(wsList)
+	if len(upserts)+len(removes)+len(removedWS) == 0 {
+		return nil
+	}
 	dirDelta := e.appendLocked(model.HostDelta{
 		Kind: model.HostDeltaDirectory,
 		Directory: &model.DirectoryPatch{
-			UpsertedSessions:   upserts,
-			RemovedSessionIDs:  removes,
-			UpsertedWorkspaces: wsList,
+			UpsertedSessions:    upserts,
+			RemovedSessionIDs:   removes,
+			UpsertedWorkspaces:  wsList,
+			RemovedWorkspaceIDs: removedWS,
 		},
 	})
 	sumDelta := e.appendLocked(model.HostDelta{
@@ -402,7 +407,10 @@ func (e *Engine) Snapshot(includeArchived bool) model.DirectorySnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	wsList := e.recomputeWorkspacesLocked()
-
+	// Retain removals until the next flush for existing subscribers.
+	for _, w := range wsList {
+		e.emittedWorkspaces[w.WorkspaceID] = true
+	}
 	sessions := make([]model.SessionRow, 0, len(e.sessions))
 	for _, r := range e.sessions {
 		if !includeArchived && r.Archived {
@@ -494,66 +502,6 @@ func (e *Engine) Resume(clientEpoch string, afterRev uint64, includeArchived boo
 		}}
 	}
 	return deltas
-}
-
-func (e *Engine) ListWorkspaces(includeHidden bool) []model.Workspace {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	all := e.recomputeWorkspacesLocked()
-	if includeHidden {
-		return all
-	}
-	out := make([]model.Workspace, 0, len(all))
-	for _, w := range all {
-		if !w.Hidden {
-			out = append(out, w)
-		}
-	}
-	return out
-}
-
-func (e *Engine) recomputeWorkspacesLocked() []model.Workspace {
-	runCnt := make(map[string]int32)
-	attCnt := make(map[string]int32)
-	sessCnt := make(map[string]int32)
-	latestMs := make(map[string]int64)
-	for _, r := range e.sessions {
-		if r.Archived || r.WorkspaceID == "" {
-			continue
-		}
-		sessCnt[r.WorkspaceID]++
-		if r.UpdatedAtMs > latestMs[r.WorkspaceID] {
-			latestMs[r.WorkspaceID] = r.UpdatedAtMs
-		}
-		if r.Phase.IsBusy() || r.Phase == model.SessionPhaseRunningBackground {
-			runCnt[r.WorkspaceID]++
-		}
-		if r.AttentionFlags != model.AttentionNone || r.PendingApprovalCount > 0 || r.PendingInputCount > 0 {
-			attCnt[r.WorkspaceID]++
-		}
-	}
-	out := make([]model.Workspace, 0, len(e.workspaces))
-	for id, w := range e.workspaces {
-		w.SessionCount = sessCnt[id]
-		w.RunningCount = runCnt[id]
-		w.AttentionCount = attCnt[id]
-		// #388 1(a): Sort workspaces by (running/attention first) -> latest session updated_at_ms DESC -> name.
-		tier := 1
-		if w.RunningCount > 0 || w.AttentionCount > 0 {
-			tier = 0
-		}
-		invTs := int64(9999999999999) - latestMs[id]
-		if invTs < 0 {
-			invTs = 0
-		}
-		w.SortKey = fmt.Sprintf("%d:%013d:%s", tier, invTs, w.WorkspaceID)
-		e.workspaces[id] = w
-		if w.SessionCount > 0 {
-			out = append(out, w)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].SortKey < out[j].SortKey })
-	return out
 }
 
 func (e *Engine) buildSummaryLocked() *model.HostSummary {

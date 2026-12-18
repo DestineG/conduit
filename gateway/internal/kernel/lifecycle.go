@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -141,6 +142,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		return err
 	}
 	var restored []*SessionActor
+	used := make(map[string]bool)
 	for _, rec := range sessions {
 		// #388 1(b): Re-clean persisted workspace_root on boot to fold or eliminate denied worktrees
 		// (e.g. ~/.codex/worktrees/*/new-chat -> real repo or Unscoped).
@@ -162,8 +164,24 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 				_ = k.st.UpsertSession(&rec)
 			}
 		}
+		used[rec.WorkspaceID] = true
 		actor := k.hydrateSession(rec, annotations)
 		restored = append(restored, actor)
+	}
+	if list, err := k.st.ListWorkspaces(true); err == nil {
+		for _, w := range list {
+			if used[w.WorkspaceID] || w.Kind == model.WorkspaceKindVirtual {
+				continue
+			}
+			ws := k.resolver.Resolve(w.CanonicalPath)
+			_, statErr := os.Stat(w.CanonicalPath)
+			if k.resolver.IsDenied(w.CanonicalPath) || os.IsNotExist(statErr) || (ws != nil && ws.WorkspaceID != w.WorkspaceID) {
+				if err := k.st.DeleteWorkspace(w.WorkspaceID); err != nil {
+					return err
+				}
+				k.proj.RemoveWorkspace(w.WorkspaceID)
+			}
+		}
 	}
 	// Restore the dispatch gate before publishing action masks or launching a flush.
 	if err := k.restoreInputNotifications(); err != nil {
@@ -441,6 +459,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	}
 	rec.Capabilities = rec.Capabilities.ForSessionKind(rec.Kind)
 	st := NewSessionState(rec)
+	st.RemoteArchived = rec.RemoteArchived
 	if ann, ok := annotations[rec.SessionID]; ok {
 		a := ann
 		st.Annotation = &a

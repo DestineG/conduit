@@ -103,8 +103,8 @@ func (s *Store) UpsertSession(rec *model.SessionRecord) error {
 		INSERT INTO sessions (
 			session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
 			authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
-			readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms, remote_archived, detached_at_ms
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			agent_id = excluded.agent_id,
 			account_id = excluded.account_id,
@@ -121,21 +121,23 @@ func (s *Store) UpsertSession(rec *model.SessionRecord) error {
 			readonly_hint = excluded.readonly_hint,
 			tags_json = excluded.tags_json,
 			updated_at_ms = excluded.updated_at_ms,
+			remote_archived = excluded.remote_archived, detached_at_ms = excluded.detached_at_ms,
 			deleted_at_ms = excluded.deleted_at_ms`,
 		rec.SessionID, rec.AgentID, rec.AccountID, rec.NativeID, wsID, wsRoot,
 		string(authRoots), rec.Title, int32(rec.Origin), int32(rec.Kind), rec.HeadSeq,
 		string(cfgJSON), string(capsJSON), rec.ReadonlyHint, string(tagsJSON),
-		rec.CreatedAtMs, rec.UpdatedAtMs, rec.DeletedAtMs,
+		rec.CreatedAtMs, rec.UpdatedAtMs, rec.DeletedAtMs, rec.RemoteArchived, rec.DetachedAtMs,
 	)
 	return err
 }
 
-func (s *Store) GetSession(sessionID string) (*model.SessionRecord, error) {
-	row := s.readDB.QueryRow(`
-		SELECT session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
+const selectSessions = `SELECT session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
 		       authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
-		       readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms
-		FROM sessions WHERE session_id = ?`, sessionID)
+		       readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms, remote_archived, detached_at_ms
+		FROM sessions`
+
+func (s *Store) GetSession(sessionID string) (*model.SessionRecord, error) {
+	row := s.readDB.QueryRow(selectSessions+` WHERE session_id = ?`, sessionID)
 	rec, err := scanSessionRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -144,12 +146,9 @@ func (s *Store) GetSession(sessionID string) (*model.SessionRecord, error) {
 }
 
 func (s *Store) ListSessions(includeDeleted bool) ([]model.SessionRecord, error) {
-	q := `SELECT session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
-	             authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
-	             readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms
-	      FROM sessions`
+	q := selectSessions
 	if !includeDeleted {
-		q += ` WHERE deleted_at_ms = 0`
+		q += ` WHERE deleted_at_ms = 0 AND detached_at_ms = 0`
 	}
 	q += ` ORDER BY updated_at_ms DESC`
 	rows, err := s.readDB.Query(q)
@@ -202,7 +201,7 @@ func scanSessionRow(sc scannable) (*model.SessionRecord, error) {
 	err := sc.Scan(
 		&rec.SessionID, &rec.AgentID, &rec.AccountID, &rec.NativeID, &wsID, &wsRoot,
 		&authJSON, &rec.Title, &origin, &kind, &rec.HeadSeq, &cfgJSON, &capsJSON,
-		&rec.ReadonlyHint, &tagsJSON, &rec.CreatedAtMs, &rec.UpdatedAtMs, &rec.DeletedAtMs,
+		&rec.ReadonlyHint, &tagsJSON, &rec.CreatedAtMs, &rec.UpdatedAtMs, &rec.DeletedAtMs, &rec.RemoteArchived, &rec.DetachedAtMs,
 	)
 	if err != nil {
 		return nil, err
@@ -541,4 +540,37 @@ func (s *Store) UnreadInputNotifications() (map[string][]model.HostNotification,
 		result[n.SessionID] = append(result[n.SessionID], n)
 	}
 	return result, rows.Err()
+}
+
+func (s *Store) FindSessionByNative(agentID, accountID, nativeID string) (*model.SessionRecord, error) {
+	rec, err := scanSessionRow(s.readDB.QueryRow(selectSessions+` WHERE agent_id=? AND account_id=? AND native_id=? AND native_id!='' AND deleted_at_ms=0`, agentID, accountID, nativeID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return rec, err
+}
+
+func (s *Store) SetSessionDetached(sessionID string, detachedAtMs int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec("UPDATE sessions SET detached_at_ms=? WHERE session_id=? AND deleted_at_ms=0", detachedAtMs, sessionID)
+	return err
+}
+
+func (s *Store) ClearSessionDetached(sessionID string) error {
+	return s.SetSessionDetached(sessionID, 0)
+}
+
+func (s *Store) ClearAnnotationArchived(sessionID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec("UPDATE session_annotations SET archived=NULL WHERE session_id=?", sessionID)
+	return err
+}
+
+func (s *Store) DeleteWorkspace(workspaceID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec("DELETE FROM workspaces WHERE workspace_id=?", workspaceID)
+	return err
 }

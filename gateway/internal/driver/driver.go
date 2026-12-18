@@ -31,10 +31,25 @@ type AuthorizedRootsProvider interface {
 	DefaultAuthorizedRoots(nativeID string) []string
 }
 
-// TopLevelReconciler is optionally implemented by driver runtimes (e.g. Antigravity)
-// to verify local USER sessions missing from a complete online top-level list (#419).
+type ReconcileAction uint8
+
+const (
+	ReconcileKeep ReconcileAction = iota
+	ReconcileArchive
+	ReconcileReclassify
+	ReconcileDetach
+	ReconcileDelete
+)
+
+type ReconcileResult struct {
+	Action   ReconcileAction
+	NewKind  model.SessionKind
+	Archived bool
+}
+
+// TopLevelReconciler verifies missing sessions in a single account. Missing results mean Keep.
 type TopLevelReconciler interface {
-	ReconcileMissingSession(ctx context.Context, nativeID string) (reconcileKind model.SessionKind, deleted bool, ok bool)
+	ReconcileMissingSessions(ctx context.Context, nativeIDs []string) (map[string]ReconcileResult, error)
 }
 
 // IdleReleaser is optionally implemented by driver runtimes (e.g. Codex) so RuntimePool

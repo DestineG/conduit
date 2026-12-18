@@ -181,6 +181,7 @@ type Runtime struct {
 	seenArtifacts     map[string]bool
 	hotSessions       map[string]bool
 	lastFullList      time.Time
+	emptyFullStreak   int
 	lastOfflineScan   time.Time // protected by pollMu
 	lsFailStreak      int       // #459: consecutive LS failure counter (>=2 -> ActivityUnknown)
 	taskCache         map[string]taskCacheEntry

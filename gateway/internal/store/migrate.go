@@ -127,6 +127,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 	tags_json TEXT NOT NULL DEFAULT '[]',
 	created_at_ms INTEGER NOT NULL,
 	updated_at_ms INTEGER NOT NULL,
+	remote_archived INTEGER NOT NULL DEFAULT 0,
+	detached_at_ms INTEGER NOT NULL DEFAULT 0,
 	deleted_at_ms INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_agent ON sessions(agent_id, deleted_at_ms);
@@ -381,9 +383,20 @@ CREATE TABLE IF NOT EXISTS usage_daily (
 			}
 		}
 	}
-	// Ensure physical uniqueness on (agent_id, native_id) for active sessions (#419).
-	if _, err := s.writeDB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_agent_native ON sessions(agent_id, native_id) WHERE native_id != '' AND deleted_at_ms = 0;`); err != nil {
-		return fmt.Errorf("create idx_sessions_agent_native: %w", err)
+	// v6 keeps detached sessions available for rediscovery within their owning account.
+	for _, column := range []string{"remote_archived", "detached_at_ms"} {
+		var present bool
+		if err := s.writeDB.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name=?)", column).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			if _, err := s.writeDB.Exec("ALTER TABLE sessions ADD COLUMN " + column + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := s.writeDB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_agent_account_native ON sessions(agent_id,account_id,native_id) WHERE native_id != '' AND deleted_at_ms = 0; DROP INDEX IF EXISTS idx_sessions_agent_native;"); err != nil {
+		return fmt.Errorf("scope native sessions by account: %w", err)
 	}
 
 	// 5. Ensure host_epoch exists (regenerated on upgrade to force clean client ResyncRequired)

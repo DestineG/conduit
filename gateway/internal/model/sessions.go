@@ -131,6 +131,8 @@ type SessionLineage struct {
 }
 
 type SessionRecord struct {
+	RemoteArchived  bool
+	DetachedAtMs    int64
 	SessionID       string
 	AgentID         string
 	AccountID       string

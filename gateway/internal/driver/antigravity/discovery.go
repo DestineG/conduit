@@ -38,26 +38,38 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 	return r.driver.convsToFacts(r.env.AccountID, convs, fromLS), nil
 }
 
-// ReconcileMissingSession queries LS GetConversation for a local USER session missing from
-// the complete top-level list (#419 Root Cause B).
-func (r *Runtime) ReconcileMissingSession(ctx context.Context, nativeID string) (model.SessionKind, bool, bool) {
-	if !r.client.HasLS() || strings.TrimSpace(nativeID) == "" {
-		return 0, false, false
+func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []string) (map[string]driver.ReconcileResult, error) {
+	out := make(map[string]driver.ReconcileResult)
+	if !r.client.HasLS() {
+		return out, nil
 	}
-	conv, err := r.client.GetConversation(ctx, nativeID)
-	if err != nil {
-		if errors.Is(err, ErrIsSideQuestion) {
-			return model.SessionKindBranch, false, true
+	for _, id := range nativeIDs {
+		if len(out) >= 50 || ctx.Err() != nil {
+			break
 		}
-		if errors.Is(err, ErrConversationNotFound) {
-			return 0, true, true
+		if _, seen := out[id]; seen || strings.TrimSpace(id) == "" {
+			continue
 		}
-		return 0, false, false
+		conv, err := r.client.GetConversation(ctx, id)
+		out[id] = classifyMissing(conv, err)
 	}
-	if conv != nil && conv.Metadata.ParentConversationID != "" {
-		return model.SessionKindSubagent, false, true
+	return out, nil
+}
+
+func classifyMissing(conv *Conversation, err error) driver.ReconcileResult {
+	switch {
+	case errors.Is(err, ErrIsSideQuestion):
+		return driver.ReconcileResult{Action: driver.ReconcileReclassify, NewKind: model.SessionKindBranch}
+	case errors.Is(err, ErrConversationNotFound):
+		return driver.ReconcileResult{Action: driver.ReconcileDelete}
+	case err != nil || conv == nil:
+		return driver.ReconcileResult{}
+	case conv.Metadata.ParentConversationID != "":
+		return driver.ReconcileResult{Action: driver.ReconcileReclassify, NewKind: model.SessionKindSubagent}
+	case conv.Annotations.Archived:
+		return driver.ReconcileResult{Action: driver.ReconcileArchive, Archived: true}
 	}
-	return 0, false, false
+	return driver.ReconcileResult{}
 }
 
 func firstNonEmptyStr(vals ...string) string {

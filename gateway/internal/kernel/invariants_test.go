@@ -40,6 +40,7 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 }
 
 type invFakeRuntime struct {
+	reconcile        func([]string) map[string]driver.ReconcileResult
 	createRPC        func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error)
 	onSend           func(driver.SendTurnReq)
 	onCreate         func(driver.CreateSessionReq) driver.CreateSessionResult

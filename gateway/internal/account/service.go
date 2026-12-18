@@ -33,6 +33,7 @@ type Service struct {
 	refreshing       map[string]chan struct{}
 	refreshSlots     chan struct{}
 	mu               sync.Mutex
+	homeMu           sync.Mutex
 	activeLogins     map[string]driver.LoginSession
 	onLoginUpdate    LoginUpdateCallback
 	onAccountsChg    AccountsChangedCallback
@@ -132,7 +133,7 @@ func (s *Service) EnsureDefaultAccountsForDrivers() error {
 			CreatedAtMs: now,
 			UpdatedAtMs: now,
 		}
-		if err := s.st.UpsertAccount(acc); err != nil {
+		if err := s.saveAccount(acc); err != nil {
 			return err
 		}
 	}
@@ -176,30 +177,6 @@ func (s *Service) DefaultAccountID(agentID string) string {
 		}
 	}
 	return accs[0].AccountID
-}
-
-func (s *Service) ResolveAccountEnv(accountID string) (driver.AccountEnv, error) {
-	acc, err := s.st.GetAccount(accountID)
-	if err != nil {
-		return driver.AccountEnv{}, model.NewError(model.ErrorCodeNotFound, "account not found: "+accountID)
-	}
-	var apiKey string
-	if acc.SecretRef != "" {
-		apiKey, err = s.box.Open(acc.SecretRef)
-		if err != nil {
-			return driver.AccountEnv{}, fmt.Errorf("decrypt account secret: %w", err)
-		}
-	}
-	return driver.AccountEnv{
-		AccountID: acc.AccountID,
-		AgentID:   acc.AgentID,
-		Label:     acc.Label,
-		Kind:      acc.Kind,
-		HomeDir:   acc.HomeDir,
-		APIKey:    apiKey,
-		BaseURL:   acc.BaseURL,
-		Resident:  acc.Kind == model.AccountKindHostManaged || acc.IsDefault,
-	}, nil
 }
 
 func (s *Service) AcquireRuntime(ctx context.Context, accountID string) (driver.Runtime, error) {
@@ -269,7 +246,7 @@ func (s *Service) AddAccount(ctx context.Context, p AddAccountParams) (*model.Ac
 		CreatedAtMs: now,
 		UpdatedAtMs: now,
 	}
-	if err := s.st.UpsertAccount(acc); err != nil {
+	if err := s.saveAccount(acc); err != nil {
 		return nil, err
 	}
 	if p.SetAsDefault {
@@ -341,7 +318,7 @@ func (s *Service) updateProfileLocked(p UpdateAccountParams) (*model.Account, bo
 		evict = true
 	}
 	acc.UpdatedAtMs = time.Now().UnixMilli()
-	if err := s.st.UpsertAccount(acc); err != nil {
+	if err := s.saveAccount(acc); err != nil {
 		return nil, false, err
 	}
 	return acc, evict, nil

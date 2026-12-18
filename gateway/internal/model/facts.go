@@ -57,6 +57,7 @@ func (FactSessionDeleted) factMarker() {}
 // FactTopLevelSnapshot delivers a complete authoritative list of top-level native IDs from a driver
 // so the kernel can reconcile stale/side-question/deleted local USER sessions (#419).
 type FactTopLevelSnapshot struct {
+	IncludeArchived bool
 	FactMeta
 	AgentID           string
 	AccountID         string

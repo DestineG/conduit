@@ -66,6 +66,9 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		}
 	}
 	if !r.client.HasLS() {
+		r.mu.Lock()
+		r.emptyFullStreak = 0
+		r.mu.Unlock()
 		offlineScan()
 		// Offline fallback: ONLY cold-discover sessions on initial/full poll; NEVER emit Busy/Idle!
 		if needFull {
@@ -91,6 +94,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	if err != nil || !fromLS {
 		offlineScan()
 		r.mu.Lock()
+		r.emptyFullStreak = 0
 		r.lsFailStreak++
 		streak := r.lsFailStreak
 		r.mu.Unlock()
@@ -108,6 +112,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 
 	r.mu.Lock()
+	emitSnapshot := r.observeListLocked(needFull, complete, len(convs))
 	prevFailStreak := r.lsFailStreak
 	wasDown := prevFailStreak >= 2
 	r.lsFailStreak = 0
@@ -142,12 +147,12 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 
 	// Emit FactSessionDiscovered + FactTopLevelSnapshot on full poll (initial + 60s).
-	if needFull && len(convs) > 0 {
+	if needFull {
 		for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, true) {
 			sink(f)
 		}
-		if complete {
-			topIDs := make([]string, 0, len(convs))
+		if emitSnapshot {
+			var topIDs []string
 			for _, c := range convs {
 				pNat := strings.TrimSpace(c.Metadata.ParentConversationID)
 				if c.ID != "" && (pNat == "" || strings.EqualFold(pNat, "swarm")) {
@@ -626,4 +631,19 @@ func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, s
 			})
 		}
 	}
+}
+
+// Empty page-one probes between full polls carry no completeness signal.
+func (r *Runtime) observeListLocked(full, complete bool, count int) bool {
+	if count > 0 || (full && !complete) {
+		r.emptyFullStreak = 0
+	}
+	if !full || !complete {
+		return false
+	}
+	if count > 0 {
+		return true
+	}
+	r.emptyFullStreak++
+	return r.emptyFullStreak >= 2
 }
