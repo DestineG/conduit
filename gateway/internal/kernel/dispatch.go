@@ -30,6 +30,9 @@ type dispatchResult struct {
 // beginDispatchLocked is the SOLE primitive in internal/kernel allowed to construct FGDispatching (#520 Rule 8).
 // Caller MUST hold actor.mu.
 func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now int64) (dispatchResult, error) {
+	if !k.currentActorLocked(actor) {
+		return dispatchResult{}, model.NewError(model.ErrorCodeNotFound, "session unavailable")
+	}
 	turnID := ids.NewPrefixed("trn")
 	clientToken := ids.NewPrefixed("ctt")
 	cfg := actor.state.Record.ActiveConfig
@@ -162,7 +165,9 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 
 func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	now := k.clk.NowMs()
-	actor.mu.Lock()
+	if k.lockForSubmit(actor) != nil {
+		return
+	}
 	idx, ok := FindPendingFlushItem(actor.state)
 	if ok && actor.state.AwaitingInputScan {
 		actor.deferredIdleFlush = true
@@ -232,7 +237,9 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 		}
 		return model.QueueState{}, model.SessionDraft{}, 0, false, err
 	}
-	actor.mu.Lock()
+	if err := k.lockForSubmit(actor); err != nil {
+		return model.QueueState{}, model.SessionDraft{}, 0, false, err
+	}
 	var draftPatch *model.SessionDraft
 	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, clearDraft, baseDraftRev, deviceID, text, now); cleared {
 		actor.state.Draft = nextDraft
@@ -293,7 +300,9 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 	failTurn := func(err error, outcome, errClass string) {
 		now := k.clk.NowMs()
 		// #400 #5: Explicitly mark userItem as FAILED and append a visible SystemNotice error bubble!
-		actor.mu.Lock()
+		if k.lockForSubmit(actor) != nil {
+			return
+		}
 		var userItemCopy *model.Item
 		if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.UserItemID != "" {
 			if idx, ok := actor.state.ItemIndex[actor.state.Foreground.UserItemID]; ok {
@@ -339,6 +348,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 	}
 	k.accounts.Pool().Pin(accID)
 	defer k.accounts.Pool().Unpin(accID)
+	if k.lockForSubmit(actor) != nil {
+		return
+	}
+	actor.mu.Unlock()
 	nativeTurnID, err := rt.SendTurn(context.Background(), req)
 	if err != nil {
 		outcome := "failed"
@@ -358,7 +371,9 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 	var updateRow bool
 	var row model.SessionRow
 	var canSend bool
-	actor.mu.Lock()
+	if k.lockForSubmit(actor) != nil {
+		return
+	}
 	if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.TurnID == req.TurnID {
 		actor.state.Foreground.NativeTurnID = nativeTurnID
 		actor.state.Foreground.Dispatched = true
@@ -403,6 +418,10 @@ func (k *Kernel) tryDequeue(sessionID string) {
 // autoDispatchAndUnlock consumes the actor lock. Both automatic paths pick a
 // QUEUED item under this lock, so only attachment validation can fail here.
 func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) {
+	if !k.currentActorLocked(actor) {
+		actor.mu.Unlock()
+		return
+	}
 	s := actor.state
 	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: s.Queue.Items[idx].ItemID}, now)
 	if err != nil {

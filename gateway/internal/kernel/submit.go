@@ -75,7 +75,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	if dispatched {
 		return k.recordInitialTurn(actor, p.Text)
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return nil, err
 	}
 	atts, err := k.resolveAttachmentRefs(actor.state.Record.SessionID, p.BlobIDs)
@@ -124,7 +124,9 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 		if rErr != nil {
 			return nil, rErr
 		}
-		actor.mu.Lock()
+		if err := k.lockForSubmit(actor); err != nil {
+			return nil, err
+		}
 		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
 			actor.state.Draft = nextDraft
 			_ = k.st.SaveDraft(&nextDraft)
@@ -199,7 +201,9 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			// Explicit Conflict/Unsupported (e.g. turn just ended): atomically downgrade to AUTO.
 			mode = model.SubmitInputModeAuto
 			downgraded = true
-			actor.mu.Lock()
+			if err := k.lockForSubmit(actor); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -246,7 +250,9 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 					return nil, cErr
 				}
 			}
-			actor.mu.Lock()
+			if err := k.lockForSubmit(actor); err != nil {
+				return nil, err
+			}
 			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
 				actor.state.Draft = nextDraft
 				_ = k.st.SaveDraft(&nextDraft)
@@ -534,6 +540,7 @@ func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*
 			return nil, err
 		}
 		if stub != nil {
+			stub.retired = true
 			stub.state.Record.DeletedAtMs = rec.UpdatedAtMs
 			k.mu.Lock()
 			delete(k.actors, stubID)

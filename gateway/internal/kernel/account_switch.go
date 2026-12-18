@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"os"
@@ -115,7 +116,7 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	_, _ = k.performAccountSwitchNow(context.Background(), actor, targetAcc, pas.AutoResumeQueue)
 }
 
-func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue bool) (*SwitchAccountResult, error) {
+func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue bool) (result *SwitchAccountResult, retErr error) {
 	now := k.clk.NowMs()
 	actor.mu.Lock()
 	fromAccID := actor.state.Record.AccountID
@@ -148,13 +149,24 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 
 	sid := actor.SessionID()
 	var copied string
-	cleanup := func() {
-		if copied != "" {
-			_ = os.Remove(copied)
-			copied = ""
+	cleanup := func() error {
+		if copied == "" {
+			return nil
 		}
+		path := copied
+		copied = ""
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("remove ported rollout %q: %w", path, err)
+			k.logger.Printf("%v", err)
+			return err
+		}
+		return nil
 	}
-	defer cleanup()
+	defer func() {
+		if err := cleanup(); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
 	if targetAcc.SwitchMode == model.AccountSwitchModeHot {
 		resolvedMode = model.AccountSwitchModeHot
 	} else if targetAcc.SwitchMode == model.AccountSwitchModePort {
@@ -188,7 +200,9 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	var stub *SessionActor
 	for {
 		if resolvedMode == model.AccountSwitchModeRebind {
-			cleanup()
+			if err := cleanup(); err != nil {
+				return nil, err
+			}
 			rt, err := k.accounts.AcquireRuntime(ctx, targetAcc.AccountID)
 			if err != nil {
 				return nil, err
@@ -342,6 +356,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		delete(k.actors, conflictSID)
 		k.mu.Unlock()
 		if stub != nil {
+			stub.retired = true
 			stub.mu.Unlock()
 			stub.Close()
 			stub = nil
@@ -454,7 +469,9 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 
 // Caller holds bindingMu and, if loaded, the conflicting actor lock through commit.
 func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwitchMode, switchStartMs int64, k *Kernel) bool {
-	return mode == model.AccountSwitchModeRebind && conflict.CreatedAtMs >= switchStartMs && k.isEmptyDiscoveryStub(conflict)
+	// Codex discovery timestamps can have whole-second precision.
+	switchStartFloorMs := switchStartMs / 1000 * 1000
+	return mode == model.AccountSwitchModeRebind && conflict.CreatedAtMs >= switchStartFloorMs && k.isEmptyDiscoveryStub(conflict)
 }
 
 func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {

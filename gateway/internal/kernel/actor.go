@@ -50,6 +50,7 @@ func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
 	mu                sync.Mutex
+	retired           bool
 	state             *SessionState
 	deferredIdleFlush bool     // Idle observed while awaiting the startup input scan.
 	staleInputs       []string // Pre-restart notification IDs awaiting first authoritative scan.
@@ -66,10 +67,34 @@ type SessionActor struct {
 	onSettle    func(sessionID string)
 }
 
+func (a *SessionActor) unavailableLocked() bool {
+	return a.retired || a.state.Record.DeletedAtMs > 0 || a.state.Record.DetachedAtMs > 0
+}
+
+func (k *Kernel) currentActorLocked(a *SessionActor) bool {
+	cur, ok := k.getActor(a.state.Record.SessionID)
+	return ok && cur == a && !a.unavailableLocked()
+}
+
+func (k *Kernel) lockForSubmit(a *SessionActor) error {
+	if err := a.lockForWrite(); err != nil {
+		return err
+	}
+	if !k.currentActorLocked(a) {
+		a.mu.Unlock()
+		return model.NewError(model.ErrorCodeNotFound, "session unavailable")
+	}
+	return nil
+}
+
 // lockForWrite leaves the actor locked on success only. Check the current
 // kind under the same lock as the mutation, including after rediscovery.
 func (a *SessionActor) lockForWrite() error {
 	a.mu.Lock()
+	if a.unavailableLocked() {
+		a.mu.Unlock()
+		return model.NewError(model.ErrorCodeNotFound, "session unavailable")
+	}
 	if a.state.Record.Kind == model.SessionKindSubagent {
 		a.mu.Unlock()
 		return model.NewError(model.ErrorCodeForbidden, "子代理会话只读，无法执行写操作")

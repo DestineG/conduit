@@ -513,6 +513,7 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		return false
 	}
 	if actor != nil {
+		actor.retired = true
 		if deleting {
 			actor.state.Record.DeletedAtMs = now
 		} else {
@@ -523,6 +524,7 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 			delete(k.actors, sessionID)
 		}
 		k.mu.Unlock()
+		k.proj.RemoveSessionRow(sessionID)
 		prev := actor.state.PendingInputs
 		actor.state.PendingInputs = make(map[string]model.PendingInput)
 		if len(prev) > 0 {
@@ -548,8 +550,9 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		if hadTasks {
 			k.propagateTasksFrom(sessionID, actor, k.findParentActor)
 		}
+	} else {
+		k.proj.RemoveSessionRow(sessionID)
 	}
-	k.proj.RemoveSessionRow(sessionID)
 	return true
 }
 

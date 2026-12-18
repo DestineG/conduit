@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,7 +23,7 @@ func (d copyingDriver) PortHistory(_ context.Context, r driver.PortHistoryReq) (
 }
 
 func TestPortBindingAndRollback(t *testing.T) {
-	for _, scenario := range []string{"existing", "racing", "failed", "success"} {
+	for _, scenario := range []string{"existing", "racing", "cleanup", "failed", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			k, rt, _, st := newInvariantKernel(t, model.Capabilities{})
 			for _, id := range []string{"a", "b"} {
@@ -55,6 +56,13 @@ func TestPortBindingAndRollback(t *testing.T) {
 			calls := 0
 			k.accounts.Pool().RegisterDriver(copyingDriver{&invFakeDriver{id: "codex", rt: rt}, func() string {
 				calls++
+				if scenario == "cleanup" {
+					bind()
+					if err := os.WriteFile(path, []byte("history"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					return target.HomeDir
+				}
 				if err := os.WriteFile(path, []byte("history"), 0600); err != nil {
 					t.Fatal(err)
 				}
@@ -69,6 +77,13 @@ func TestPortBindingAndRollback(t *testing.T) {
 				return path
 			}})
 			res, err := k.performAccountSwitchNow(t.Context(), a, target, false)
+			if scenario == "cleanup" {
+				var pathErr *os.PathError
+				if res != nil || !errors.As(err, &pathErr) || pathErr.Path != target.HomeDir {
+					t.Fatal("expected cleanup failure", res, err)
+				}
+				return
+			}
 			if (err != nil) != (scenario == "failed") || (calls == 0) != (scenario == "existing") {
 				t.Fatal(err, calls)
 			}
@@ -102,7 +117,7 @@ func TestUnloadedSwitchStub(t *testing.T) {
 		t.Fatal(err)
 	}
 	eligible := func(start int64) bool { return isRetirableSwitchStub(rec, model.AccountSwitchModeRebind, start, k) }
-	if !eligible(now) || eligible(now+1) {
+	if !eligible(now) || eligible(now+1000) {
 		t.Fatal("creation cutoff")
 	}
 	d := &model.SessionDraft{SessionID: "stub", Text: "pending"}
@@ -211,8 +226,12 @@ func TestConfigCapturedBeforeUnload(t *testing.T) {
 			close(release)
 			ok := <-removed
 			e, _ := (<-done).(*model.DomainError)
-			if !ok || e == nil || e.Code != model.ErrorCodeConflict {
+			if !ok || e == nil || e.Code != model.ErrorCodeNotFound {
 				t.Fatal(ok, e)
+			}
+			assertRetiredActor(t, k, rt, a)
+			if rows := k.proj.Snapshot(false).Sessions; len(rows) != 0 {
+				t.Fatal("removed row republished", rows)
 			}
 			if _, ok := k.getActor("s"); ok {
 				t.Fatal("still registered")
@@ -301,5 +320,68 @@ func TestReconcileRemovalAndLineageRetry(t *testing.T) {
 				t.Fatal(rec)
 			}
 		})
+	}
+}
+
+func TestSwitchStubSecondBoundary(t *testing.T) {
+	for _, created := range []int64{1700000000000, 1699999999000} {
+		k, rt, clk, st := newInvariantKernel(t, model.Capabilities{SendMessage: true})
+		clk.Advance(time.Duration(1700000000512-clk.NowMs()) * time.Millisecond)
+		k.IngestFact(auditFact("source", rt.accID))
+		source, _ := k.getActor("source")
+		target, err := st.GetAccount("inv/acc2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.SwitchMode = model.AccountSwitchModeRebind
+		var stub *SessionActor
+		rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
+			f := auditFact("stub", target.AccountID)
+			f.CreatedAtMs = created
+			k.IngestFact(f)
+			stub, _ = k.getActor("stub")
+			return driver.CreateSessionResult{NativeID: "stub"}
+		}
+		_, err = k.performAccountSwitchNow(t.Context(), source, target, false)
+		_, loaded := k.getActor("stub")
+		if created == 1699999999000 {
+			if err == nil || !loaded {
+				t.Fatal("earlier stub retired", err)
+			}
+			continue
+		}
+		if err != nil || loaded || stub == nil {
+			t.Fatal("same-second stub retained", err)
+		}
+		assertRetiredActor(t, k, rt, stub)
+	}
+}
+
+func assertRetiredActor(t *testing.T, k *Kernel, rt *invFakeRuntime, a *SessionActor) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if e, ok := err.(*model.DomainError); !ok || e.Code != model.ErrorCodeNotFound {
+			t.Fatalf("expected NotFound, got %v", err)
+		}
+	}
+	sid := a.SessionID()
+	check(a.lockForWrite())
+	check(k.lockForSubmit(a))
+	a.mu.Lock()
+	retired := a.retired
+	version := a.state.Queue.Version
+	_, err := k.beginDispatchLocked(a, dispatchSpec{Text: "late"}, k.clk.NowMs())
+	a.mu.Unlock()
+	check(err)
+	for _, mode := range []model.SubmitInputMode{model.SubmitInputModeEnqueue, model.SubmitInputModeDispatchNow} {
+		_, err = k.SubmitInput(t.Context(), SubmitInputParams{SessionID: sid, Text: "late", Mode: mode})
+		check(err)
+	}
+	k.dispatchTurnEffect(a, rt.accID, driver.SendTurnReq{SessionID: sid})
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !retired || rt.sendCalls.Load() != 0 || len(a.state.Queue.Items) != 0 || a.state.Queue.Version != version || a.state.Foreground.Kind != FGNone {
+		t.Fatal("retired actor accepted work")
 	}
 }

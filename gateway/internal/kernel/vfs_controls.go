@@ -68,8 +68,8 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return cfg, rev, nil
 }
 
