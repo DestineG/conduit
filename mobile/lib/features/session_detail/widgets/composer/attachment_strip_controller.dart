@@ -155,6 +155,7 @@ mixin AttachmentStripController on State<SessionComposerPanel> {
                       filePath: img.remoteFilePath ?? '',
                       blobId: img.uploadedBlobId ?? '',
                       sizeBytes: img.sizeBytes,
+                      sha256Hex: img.sha256Hex ?? '',
                     ),
                   )
                   .toList(),

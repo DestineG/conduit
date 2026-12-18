@@ -11,7 +11,7 @@ import '../../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../../../theme/conduit_theme.dart';
 import '../../../widgets/conduit_snackbar.dart';
 import 'local_preview_pages.dart';
-import 'file_actions.dart';
+import 'file_transfer_flow.dart';
 export 'file_actions.dart';
 
 export 'local_preview_pages.dart';
@@ -163,9 +163,31 @@ class FilePreviewPage extends StatefulWidget {
 class _FilePreviewPageState extends State<FilePreviewPage> {
   PrepareFileAccessResponse? _meta;
   Uint8List? _imageBytes;
+  String? _imageHost;
   Object? _errorObj;
   String? _error;
   bool _loading = true;
+  bool _busy = false;
+  Future<void> _transfer(FileAction action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await executeFileTransfer(
+        context: context,
+        media: widget.media,
+        sessionId: widget.sessionId,
+        filePath: widget.filePath,
+        action: action,
+        bytes: _imageHost == widget.media.downloads.hostId()
+            ? _imageBytes
+            : null,
+        seedBlobId: _meta?.blobId ?? '',
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   bool _showMarkdownSource = false;
 
   @override
@@ -181,6 +203,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
       _error = null;
     });
     try {
+      final host = widget.media.downloads.hostId();
       final meta = await widget.media.prepareFileAccess(
         widget.sessionId,
         widget.filePath,
@@ -196,6 +219,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
       setState(() {
         _meta = meta;
         _imageBytes = imgBytes;
+        _imageHost = host;
         _loading = false;
       });
     } catch (e) {
@@ -216,23 +240,25 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
         : ParsedTimelineLink.parse(widget.filePath).displayName;
 
     return Scaffold(
-      backgroundColor: (meta?.isImage == true)
-          ? context.palette.canvas
-          : context.palette.canvas,
+      backgroundColor: context.palette.canvas,
       appBar: AppBar(
         backgroundColor: (meta?.isImage == true)
             ? context.palette.canvas
             : null,
         title: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               title,
+              maxLines: 1,
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
               overflow: TextOverflow.ellipsis,
             ),
-            if (meta != null)
+            if (meta != null && MediaQuery.textScalerOf(context).scale(15) < 22)
               Text(
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 '${formatPreviewBytes(meta.sizeBytes.toInt())} · ${meta.mimeType}',
                 style: TextStyle(
                   fontSize: 11,
@@ -265,18 +291,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
                 }
               },
             ),
-          if (meta != null)
-            IconButton(
-              tooltip: '下载 / 保存',
-              icon: const Icon(Icons.download_rounded, size: 20),
-              onPressed: () => downloadAndShareOrSaveFile(
-                context: context,
-                media: widget.media,
-                sessionId: widget.sessionId,
-                filePath: widget.filePath,
-                preloaded: meta,
-              ),
-            ),
+          if (meta != null) ...transferIcons(_busy ? null : _transfer),
         ],
       ),
       body: _buildBody(meta),
@@ -411,7 +426,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
     }
 
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -437,16 +452,11 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
               ),
             ),
             const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: () => downloadAndShareOrSaveFile(
-                context: context,
-                media: widget.media,
-                sessionId: widget.sessionId,
-                filePath: widget.filePath,
-                preloaded: meta,
-              ),
-              icon: const Icon(Icons.download_rounded, size: 18),
-              label: const Text('下载 / 分享到本机'),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: transferButtons(context, _busy ? null : _transfer),
             ),
           ],
         ),

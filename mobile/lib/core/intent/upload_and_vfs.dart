@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -9,16 +10,63 @@ import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../link/conduit_connection.dart';
 import '../platform/file_transfer_service.dart';
+import '../storage/download_cache.dart';
+import 'download_coordinator.dart';
 
-/// Stateless L3 VFS & binary transfer client for `UploadBlobChunk`,
+/// L3 VFS & binary transfer client for `UploadBlobChunk`,
 /// `PrepareFileAccess`, `ReadFileChunk`, `GetImageThumbnail` (raw bytes),
 /// and chunked `FetchBlob` downloads.
 class VfsClient {
   VfsClient({
     required ConduitConnection? Function() connectionGetter,
     FileTransferService? fileTransferService,
-  })  : _getConn = connectionGetter,
-        fileTransferService = fileTransferService ?? FileTransferService();
+    String Function()? hostIdGetter,
+    Directory? downloadRoot,
+    DownloadCache? cache,
+  }) : _getConn = connectionGetter,
+       fileTransferService = fileTransferService ?? FileTransferService() {
+    downloads = DownloadCoordinator(
+      this,
+      cache ??
+          DownloadCache(
+            root: () async {
+              if (downloadRoot != null) return downloadRoot;
+              final path = await this.fileTransferService.getDownloadCacheDir();
+              if (path == null || path.isEmpty) throw StateError('无法访问下载缓存');
+              return Directory(path);
+            },
+          ),
+      hostIdGetter ?? () => '',
+    );
+  }
+
+  late final DownloadCoordinator downloads;
+
+  Future<DownloadLease> seedCachedBytes({
+    required String sessionId,
+    required String filePath,
+    required String blobId,
+    required String filename,
+    required String mimeType,
+    required int sizeBytes,
+    required String sha256Hex,
+    required Uint8List bytes,
+    required String seedBlobId,
+    DownloadToken? token,
+    void Function(int, int)? onProgress,
+  }) => downloads.download(
+    sessionId: sessionId,
+    filePath: filePath,
+    blobId: blobId,
+    filename: filename,
+    mimeType: mimeType,
+    sizeBytes: sizeBytes,
+    sha256Hex: sha256Hex,
+    seed: bytes,
+    seedBlobId: seedBlobId,
+    token: token,
+    onProgress: onProgress,
+  );
 
   static const _uuid = Uuid();
   static const int _maxThumbnailCacheEntries = 64;
@@ -151,10 +199,19 @@ class VfsClient {
     return utf8.decode(bytes, allowMalformed: true);
   }
 
+  // An outstanding RPC may take seconds to time out. Stop waiting for its
+  // result as soon as the last consumer leaves, so the part file can close.
+  final _chunks = <String, Completer<CommandResult>>{};
+  void cancelPendingChunk(String path) {
+    _chunks.remove(path)?.completeError(DownloadCancelled());
+  }
+
   Future<File> downloadBlobToFile({
     required String sessionId,
     required String blobId,
     required String targetPath,
+    bool Function()? isCancelled,
+    int? expectedTotalBytes,
     void Function(int receivedBytes)? onProgress,
   }) async {
     final conn = _requireConn();
@@ -162,31 +219,57 @@ class VfsClient {
     final sink = file.openWrite();
     var offset = 0;
     var received = 0;
+    void check() {
+      if (isCancelled?.call() == true) throw DownloadCancelled();
+    }
+
     try {
       while (true) {
-        final res = await conn.sendCommandOrThrow(
-          Command(
-            fetchBlob: FetchBlobRequest(
-              sessionId: sessionId,
-              blobId: blobId,
-              offset: Int64(offset),
-              maxBytes: _downloadChunkBytes,
+        check();
+        final interrupted = Completer<CommandResult>();
+        _chunks[targetPath] = interrupted;
+        final res = await Future.any([
+          interrupted.future,
+          conn.sendCommandOrThrow(
+            Command(
+              fetchBlob: FetchBlobRequest(
+                sessionId: sessionId,
+                blobId: blobId,
+                offset: Int64(offset),
+                maxBytes: _downloadChunkBytes,
+              ),
             ),
+            fallbackError: '流式下载失败',
           ),
-          fallbackError: '流式下载失败',
-        );
+        ]);
+        _chunks.remove(targetPath);
+        check();
         final chunk = res.fetchBlob;
         if (chunk.data.isNotEmpty) {
+          if (expectedTotalBytes != null &&
+              received + chunk.data.length > expectedTotalBytes) {
+            throw StateError("下载文件大小不匹配");
+          }
           sink.add(chunk.data);
           received += chunk.data.length;
           onProgress?.call(received);
         }
-        if (chunk.eof || chunk.data.isEmpty) break;
-        offset = chunk.nextOffset.toInt();
+        if (chunk.eof) break;
+        if (chunk.data.isEmpty ||
+            chunk.nextOffset.toInt() != received ||
+            received <= offset) {
+          throw StateError("下载偏移量异常");
+        }
+        offset = received;
+      }
+      if (expectedTotalBytes != null && received != expectedTotalBytes) {
+        throw StateError("下载文件大小不匹配");
       }
       await sink.flush();
+      check();
       return file;
     } finally {
+      _chunks.remove(targetPath);
       await sink.close();
     }
   }
@@ -266,23 +349,8 @@ class VfsClient {
     }
   }
 
-  Future<void> pruneStaleTempCache() async {
-    try {
-      final dir = Directory.systemTemp;
-      final cutoff = DateTime.now().subtract(const Duration(hours: 12));
-      await for (final entity in dir.list()) {
-        if (entity is! File) continue;
-        final name = entity.path.split(Platform.pathSeparator).last;
-        if (!name.startsWith('conduit_dl_')) continue;
-        final stat = await entity.stat();
-        if (stat.modified.isBefore(cutoff)) {
-          await entity.delete();
-        }
-      }
-    } catch (_) {}
-  }
-
   void clearCache() {
+    downloads.abort();
     _thumbnailCache.clear();
   }
 }
