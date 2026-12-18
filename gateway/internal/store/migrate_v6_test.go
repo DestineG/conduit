@@ -20,9 +20,9 @@ func TestUpgradeV5AccountScope(t *testing.T) {
 	}
 	before, err := s.HostEpoch()
 	check(err)
-	r := model.SessionRecord{SessionID: "one", AgentID: "test", AccountID: "a", NativeID: "same"}
+	r := model.SessionRecord{SessionID: "one", AgentID: "codex", AccountID: "a", NativeID: "same"}
 	check(s.UpsertSession(&r))
-	_, err = s.writeDB.Exec(`DROP INDEX idx_sessions_agent_account_native;
+	_, err = s.writeDB.Exec(`DROP INDEX idx_sessions_agent_account_native; DROP INDEX idx_sessions_noncodex_native;
 CREATE UNIQUE INDEX idx_sessions_agent_native ON sessions(agent_id,native_id) WHERE native_id!='' AND deleted_at_ms=0;
 ALTER TABLE sessions DROP COLUMN remote_archived;
 ALTER TABLE sessions DROP COLUMN detached_at_ms;
@@ -55,7 +55,7 @@ PRAGMA user_version=5;`)
 	if len(rows) != 1 || rows[0].SessionID != "one" {
 		t.Fatal(rows)
 	}
-	got, err = s.FindSessionByNative("test", "b", "same")
+	got, err = s.FindSessionByNative("codex", "b", "same")
 	check(err)
 	if !got.RemoteArchived || got.DetachedAtMs != 123 || got.DeletedAtMs != 0 {
 		t.Fatal(got)
@@ -76,5 +76,45 @@ PRAGMA user_version=5;`)
 	check(err)
 	if len(rows) != 2 {
 		t.Fatal(rows)
+	}
+	r.AgentID = "antigravity"
+	r.SessionID = "ag"
+	check(s.UpsertSession(&r))
+	r.SessionID = "ag2"
+	r.AccountID = "other"
+	if s.UpsertSession(&r) == nil {
+		t.Fatal("duplicate non-codex native")
+	}
+}
+func TestSwitchRollbackRestoresStubAndBindings(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, id := range []string{"original", "stub"} {
+		if err := s.UpsertSession(&model.SessionRecord{SessionID: id, AgentID: "codex", AccountID: id, NativeID: "n"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddSessionBinding(&model.SessionBinding{SessionID: id, AccountID: id, NativeID: "n", Active: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.writeDB.Exec(`CREATE TRIGGER reject_switch BEFORE UPDATE OF account_id ON sessions BEGIN SELECT RAISE(ABORT,'failed switch'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	err = s.CommitSessionAccountSwitch(&model.SessionRecord{SessionID: "original", AgentID: "codex", AccountID: "stub", NativeID: "n"}, &model.SessionBinding{SessionID: "original", Ordinal: 1, AccountID: "stub", NativeID: "n", Active: true}, "stub")
+	if err == nil {
+		t.Fatal("expected rollback")
+	}
+	for _, id := range []string{"original", "stub"} {
+		rec, err := s.FindSessionByNative("codex", id, "n")
+		if err != nil || rec.SessionID != id {
+			t.Fatal(rec, err)
+		}
+		bindings, err := s.ListSessionBindings(id)
+		if err != nil || len(bindings) != 1 || !bindings[0].Active {
+			t.Fatal(bindings, err)
+		}
 	}
 }

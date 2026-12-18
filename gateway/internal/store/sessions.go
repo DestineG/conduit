@@ -345,9 +345,59 @@ func (s *Store) AddSessionBinding(b *model.SessionBinding) error {
 	if err != nil {
 		return err
 	}
-	if b.Active {
-		_, _ = tx.Exec(`UPDATE session_bindings SET active = 0 WHERE session_id = ?`, b.SessionID)
+
+	defer tx.Rollback()
+	if err := insertBinding(tx, b); err != nil {
+		return err
 	}
+	return tx.Commit()
+}
+
+// CommitSessionAccountSwitch retires the racing discovery and transfers ownership atomically.
+func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.SessionBinding, conflictSessionID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if conflictSessionID != "" && conflictSessionID != rec.SessionID {
+		retired, err := tx.Exec("UPDATE sessions SET deleted_at_ms=? WHERE session_id=? AND agent_id=? AND account_id=? AND native_id=? AND deleted_at_ms=0", time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.AccountID, rec.NativeID)
+		if err != nil {
+			return err
+		}
+		if n, err := retired.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return ErrNotFound
+		}
+		if _, err = tx.Exec("UPDATE session_bindings SET active=0 WHERE session_id=?", conflictSessionID); err != nil {
+			return err
+		}
+	}
+	if err := insertBinding(tx, b); err != nil {
+		return err
+	}
+	res, err := tx.Exec("UPDATE sessions SET account_id=?,native_id=?,updated_at_ms=? WHERE session_id=? AND deleted_at_ms=0 AND detached_at_ms=0", rec.AccountID, rec.NativeID, rec.UpdatedAtMs, rec.SessionID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
+func insertBinding(tx *sql.Tx, b *model.SessionBinding) error {
+	if b.Active {
+		if _, err := tx.Exec("UPDATE session_bindings SET active = 0 WHERE session_id = ?", b.SessionID); err != nil {
+			return err
+		}
+	}
+
 	portAtt, active := 0, 0
 	if b.PortAttempt {
 		portAtt = 1
@@ -355,16 +405,12 @@ func (s *Store) AddSessionBinding(b *model.SessionBinding) error {
 	if b.Active {
 		active = 1
 	}
-	_, err = tx.Exec(`
-		INSERT OR REPLACE INTO session_bindings (session_id, ordinal, account_id, native_id, switch_mode, port_attempted, port_result, active, created_at_ms)
+	_, err := tx.Exec(`
+INSERT OR REPLACE INTO session_bindings (session_id, ordinal, account_id, native_id, switch_mode, port_attempted, port_result, active, created_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.SessionID, b.Ordinal, b.AccountID, b.NativeID, int32(b.SwitchMode), portAtt, b.PortResult, active, b.CreatedAtMs,
 	)
-	if err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 
 func (s *Store) ListSessionBindings(sessionID string) ([]model.SessionBinding, error) {

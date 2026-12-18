@@ -63,7 +63,7 @@ func (r *Runtime) rolloutPollOnce() {
 			// scan the last 256 KiB to derive current level state (Busy if task_started && mtime <= 10m).
 			if !inRPC && ScanRolloutTailActivity(m.Path, time.Now()) == model.ActivityBusy {
 				sink(model.FactActivityObserved{
-					FactMeta:      model.FactMeta{SID: r.resolveSessionID(m.ThreadID), TsMs: time.Now().UnixMilli()},
+					FactMeta:      r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
 					AgentID:       AgentID,
 					AccountID:     r.env.AccountID,
 					SourceQuality: model.ActivityQualityLifecycle,
@@ -85,7 +85,7 @@ func (r *Runtime) rolloutPollOnce() {
 			// #466 P1-2: If hot thread has not written to rollout for >10m, emit Idle so crashed desktop turns clear!
 			if hot[m.ThreadID] && time.Since(info.ModTime()) > 10*time.Minute {
 				sink(model.FactActivityObserved{
-					FactMeta:      model.FactMeta{SID: r.resolveSessionID(m.ThreadID), TsMs: time.Now().UnixMilli()},
+					FactMeta:      r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
 					AgentID:       AgentID,
 					AccountID:     r.env.AccountID,
 					SourceQuality: model.ActivityQualityLifecycle,
@@ -103,9 +103,10 @@ func (r *Runtime) rolloutPollOnce() {
 		}
 		now := time.Now().UnixMilli()
 		for _, it := range items {
-			sink(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+			sink(model.FactItemUpsert{FactMeta: r.sessionMeta(m.ThreadID, now), Item: it})
 		}
 		if act != nil {
+			act.FactMeta = r.sessionMeta(m.ThreadID, act.TsMs)
 			act.AccountID = r.env.AccountID
 			sink(*act)
 		}

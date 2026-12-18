@@ -22,6 +22,7 @@ func TestWorkspaceRemovalDelta(t *testing.T) {
 	e.SetWorkspace(model.Workspace{WorkspaceID: "w"})
 	child := model.SessionRow{SessionID: "child", WorkspaceID: "w", Kind: model.SessionKindSubagent, ActiveRuns: 1}
 	e.UpsertSessionRow(child, false, true)
+	e.UpsertSessionRow(model.SessionRow{SessionID: "partial", WorkspaceID: "w"}, false, true)
 	user := model.SessionRow{SessionID: "user", WorkspaceID: "w", Kind: model.SessionKindUser}
 	e.UpsertSessionRow(user, true, true)
 	if list := e.Snapshot(false).Workspaces; len(list) != 1 || list[0].SessionCount != 1 || list[0].RunningCount != 0 {

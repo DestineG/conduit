@@ -29,7 +29,7 @@ func (e *Engine) recomputeWorkspacesLocked() []model.Workspace {
 	sessCnt := make(map[string]int32)
 	latestMs := make(map[string]int64)
 	for _, r := range e.sessions {
-		if (r.Kind != model.SessionKindUser && r.Kind != model.SessionKindUnspecified) || r.Archived || r.WorkspaceID == "" {
+		if r.Kind != model.SessionKindUser || r.Archived || r.WorkspaceID == "" {
 			continue
 		}
 		sessCnt[r.WorkspaceID]++

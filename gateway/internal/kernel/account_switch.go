@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"fmt"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
@@ -174,10 +175,32 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		newNativeID = created.NativeID
 	}
 
-	bindings, _ := k.st.ListSessionBindings(actor.SessionID())
-	nextOrd := int32(len(bindings))
-	_ = k.st.AddSessionBinding(&model.SessionBinding{
-		SessionID:   actor.SessionID(),
+	k.bindingMu.Lock()
+	defer k.bindingMu.Unlock()
+	sid := actor.SessionID()
+	current, loaded := k.getActor(sid)
+	if !loaded || current != actor {
+		return nil, store.ErrNotFound
+	}
+	conflictSID := ""
+	if conflict, err := k.st.FindSessionByNative(agentID, targetAcc.AccountID, newNativeID); err == nil {
+		if conflict.SessionID != sid {
+			conflictSID = conflict.SessionID
+		}
+	} else if err != store.ErrNotFound {
+		return nil, err
+	}
+	bindings, err := k.st.ListSessionBindings(sid)
+	if err != nil {
+		return nil, err
+	}
+
+	var nextOrd int32
+	if len(bindings) > 0 {
+		nextOrd = bindings[len(bindings)-1].Ordinal + 1
+	}
+	binding := &model.SessionBinding{
+		SessionID:   sid,
 		Ordinal:     nextOrd,
 		AccountID:   targetAcc.AccountID,
 		NativeID:    newNativeID,
@@ -186,7 +209,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		PortResult:  portResult,
 		Active:      true,
 		CreatedAtMs: now,
-	})
+	}
 
 	swInfo := &model.AccountSwitchedInfo{
 		FromAccountID:  fromAccID,
@@ -200,8 +223,30 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	}
 
 	actor.mu.Lock()
-	actor.state.Record.AccountID = targetAcc.AccountID
-	actor.state.Record.NativeID = newNativeID
+	rec := actor.state.Record
+	if rec.AccountID != fromAccID || rec.NativeID != oldNativeID {
+		actor.mu.Unlock()
+		return nil, fmt.Errorf("session owner changed during switch")
+	}
+	rec.AccountID, rec.NativeID, rec.UpdatedAtMs = targetAcc.AccountID, newNativeID, now
+	if err := k.st.CommitSessionAccountSwitch(&rec, binding, conflictSID); err != nil {
+		actor.mu.Unlock()
+		return nil, fmt.Errorf("commit account switch: %w", err)
+	}
+	if conflictSID != "" {
+		actor.mu.Unlock()
+		k.mu.Lock()
+		stub := k.actors[conflictSID]
+		delete(k.actors, conflictSID)
+		k.mu.Unlock()
+		if stub != nil {
+			stub.Close()
+		}
+		k.proj.RemoveSessionRow(conflictSID)
+		actor.mu.Lock()
+	}
+	actor.state.Record.AccountID, actor.state.Record.NativeID, actor.state.Record.UpdatedAtMs = rec.AccountID, rec.NativeID, rec.UpdatedAtMs
+
 	actor.state.AccountLabel = targetAcc.Label
 	actor.state.PendingAccountSwitch = nil
 	actor.state.AccountSwitchSugg = nil
@@ -221,7 +266,6 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	var swPhRes ReduceResult
 	updatePhase(actor.state, now, &swPhRes)
 	actor.ensureDequeueScheduledLocked(now)
-	_ = k.st.UpsertSession(&actor.state.Record)
 
 	divider := model.Item{
 		ItemID:          ids.NewPrefixed("sw"),

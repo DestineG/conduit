@@ -154,7 +154,7 @@ func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]mod
 			title = m.ThreadID
 		}
 		out = append(out, model.FactSessionDiscovered{
-			FactMeta:        model.FactMeta{SID: CanonicalSessionIDForAccount(env.AccountID, m.ThreadID), TsMs: now},
+			FactMeta:        model.FactMeta{SID: CanonicalSessionIDForAccount(env.AccountID, m.ThreadID), OwnerAgentID: AgentID, OwnerAccountID: env.AccountID, OwnerNativeID: m.ThreadID, TsMs: now},
 			AgentID:         AgentID,
 			AccountID:       env.AccountID,
 			NativeID:        m.ThreadID,
@@ -257,8 +257,10 @@ type Runtime struct {
 	stopCh              chan struct{}
 	stopped             bool
 	authGen             uint64
-	lastSyncedAuthGen   uint64
-	hasSynced           bool
+	reconciledAuthGen   uint64
+	evidenceEpoch       uint64
+	hasReconciled       bool
+	reconcileMu         sync.Mutex
 	syncMu              sync.Mutex
 	syncTriggerCh       chan struct{}
 	syncIncludeArchived bool

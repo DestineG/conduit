@@ -96,7 +96,7 @@ func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method str
 			title = "权限申请审批"
 		}
 		r.emitFact(model.FactApprovalRequested{
-			FactMeta: model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+			FactMeta: r.sessionMeta(p.ThreadID, now),
 			Approval: model.Approval{
 				ApprovalID:  apID,
 				SessionID:   r.resolveSessionID(p.ThreadID),
@@ -150,7 +150,7 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 			log.Print(reason)
 			return
 		}
-		r.emitFact(model.FactItemUpsert{FactMeta: model.FactMeta{SID: r.resolveSessionID(req.ThreadID), TsMs: now}, Item: model.Item{
+		r.emitFact(model.FactItemUpsert{FactMeta: r.sessionMeta(req.ThreadID, now), Item: model.Item{
 			ItemID: ids.NewPrefixed("notice"), TurnID: req.TurnID, Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: reason, StartedAtMs: now, UpdatedAtMs: now,
 		}})
 	}
@@ -194,5 +194,5 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 	defer r.inputMu.Unlock()
 	r.pendingInputs[key] = &pendingInput{id: bytes.Clone(id), input: in, gen: gen}
 	r.mu.Unlock()
-	r.emitFact(model.FactInputRequested{FactMeta: model.FactMeta{SID: r.resolveSessionID(req.ThreadID), TsMs: now}, RequestID: in.RequestID, TurnID: in.TurnID, Input: in})
+	r.emitFact(model.FactInputRequested{FactMeta: r.sessionMeta(req.ThreadID, now), RequestID: in.RequestID, TurnID: in.TurnID, Input: in})
 }

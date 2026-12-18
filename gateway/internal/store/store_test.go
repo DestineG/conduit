@@ -303,7 +303,7 @@ func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 		t.Fatalf("sql.Open raw: %v", err)
 	}
 	// Drop unique index temporarily to simulate pre-v4 dirty state.
-	_, _ = rawDB.Exec(`DROP INDEX IF EXISTS idx_sessions_agent_account_native;`)
+	_, _ = rawDB.Exec(`DROP INDEX IF EXISTS idx_sessions_agent_account_native; DROP INDEX IF EXISTS idx_sessions_noncodex_native;`)
 	_, _ = rawDB.Exec(`PRAGMA user_version = 3;`)
 
 	// Insert virtual valid workspace + denied Documents/Codex workspace

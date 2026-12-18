@@ -1,6 +1,7 @@
 package account
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,7 +11,7 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
-func TestCodexHomeAndIdentity(t *testing.T) {
+func TestCodexHome(t *testing.T) {
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -33,15 +34,16 @@ func TestCodexHomeAndIdentity(t *testing.T) {
 	if s.saveAccount(&a) == nil {
 		t.Fatal("shared home accepted")
 	}
-	var updates []model.Account
-	s.SetCallbacks(nil, func(rows []model.Account, _ []string) { updates = append(updates, rows...) })
-	for i := 0; i < 2; i++ {
-		if err := s.UpdateAccountIdentity("a", "hint", "plan"); err != nil {
-			t.Fatal(err)
-		}
+	t.Setenv("CODEX_HOME", "")
+	root, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(updates) != 1 || updates[0].IdentityHint != "hint" || updates[0].Plan != "plan" {
-		t.Fatal(updates)
+	if err := s.saveAccount(&model.Account{AgentID: "codex", AccountID: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.CheckCodexHome("explicit", filepath.Join(root, ".codex")) == nil {
+		t.Fatal("implicit default collision")
 	}
 	if err := st.UpsertAccount(&a); err != nil {
 		t.Fatal(err)

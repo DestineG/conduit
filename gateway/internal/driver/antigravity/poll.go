@@ -448,9 +448,9 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 				if qErr != nil || conv == nil {
 					if errors.Is(qErr, ErrConversationNotFound) {
 						emitLSActivity(id, "RUN_STATE_IDLE")
-						sink(model.FactSessionDeleted{
-							FactMeta: model.FactMeta{SID: CanonicalSessionID(id), TsMs: now},
-						})
+						r.mu.Lock()
+						r.lastFullList = time.Time{}
+						r.mu.Unlock()
 					}
 					return
 				}

@@ -42,14 +42,21 @@ const (
 )
 
 type ReconcileResult struct {
-	Action   ReconcileAction
-	NewKind  model.SessionKind
-	Archived bool
+	ParentNativeID string
+	Action         ReconcileAction
+	NewKind        model.SessionKind
+	Archived       bool
+}
+
+// ReconcileRequest binds a lookup to the snapshot that identified missing sessions.
+type ReconcileRequest struct {
+	NativeIDs                           []string
+	ExpectedAuthGen, ExpectedRuntimeGen uint64
 }
 
 // TopLevelReconciler verifies missing sessions in a single account. Missing results mean Keep.
 type TopLevelReconciler interface {
-	ReconcileMissingSessions(ctx context.Context, nativeIDs []string) (map[string]ReconcileResult, error)
+	ReconcileMissingSessions(ctx context.Context, req ReconcileRequest) (map[string]ReconcileResult, error)
 }
 
 // IdleReleaser is optionally implemented by driver runtimes (e.g. Codex) so RuntimePool

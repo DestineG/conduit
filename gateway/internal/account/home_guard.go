@@ -2,10 +2,10 @@ package account
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -57,7 +57,7 @@ func canonicalHome(path string) string {
 }
 
 func (s *Service) CheckCodexHome(accountID, home string) error {
-	key := canonicalHome(home)
+	key := canonicalHome(effectiveCodexHome(home))
 	if key == "" {
 		return nil
 	}
@@ -66,7 +66,7 @@ func (s *Service) CheckCodexHome(accountID, home string) error {
 		return err
 	}
 	for _, a := range accounts {
-		if a.AccountID != accountID && canonicalHome(a.HomeDir) == key {
+		if a.AccountID != accountID && canonicalHome(effectiveCodexHome(a.HomeDir)) == key {
 			return model.NewError(model.ErrorCodeInvalidArgument, "CODEX_HOME already used by "+a.AccountID)
 		}
 	}
@@ -84,24 +84,16 @@ func (s *Service) saveAccount(a *model.Account) error {
 	return s.st.UpsertAccount(a)
 }
 
-func (s *Service) UpdateAccountIdentity(accountID, identityHint, plan string) error {
-	mu := s.quotaLock(accountID)
-	mu.Lock()
-	a, err := s.st.GetAccount(accountID)
-	if err != nil || (a.IdentityHint == identityHint && a.Plan == plan) {
-		mu.Unlock()
-		return err
+func effectiveCodexHome(home string) string {
+	if strings.TrimSpace(home) != "" {
+		return home
 	}
-	a.IdentityHint, a.Plan = identityHint, plan
-	a.UpdatedAtMs = time.Now().UnixMilli()
-	err = s.st.UpdateAccountHealthState(a)
-	mu.Unlock()
+	if env := os.Getenv("CODEX_HOME"); strings.TrimSpace(env) != "" {
+		return env
+	}
+	root, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return ""
 	}
-	a, err = s.GetAccount(accountID)
-	if err == nil {
-		s.notifyAccountsChanged([]model.Account{*a}, nil)
-	}
-	return err
+	return filepath.Join(root, ".codex")
 }

@@ -179,6 +179,9 @@ func resolveWorktreeMainRepo(dir string) (mainRepo string, branch string, ok boo
 	if repoRoot == "" {
 		return "", "", false
 	}
+	if _, err := os.Stat(filepath.Join(repoRoot, ".git")); err != nil {
+		return "", "", false
+	}
 	return repoRoot, readGitBranch(filepath.Join(gd, "HEAD")), true
 }
 

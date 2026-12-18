@@ -10,28 +10,64 @@ import (
 )
 
 func (k *Kernel) setRemoteArchivedLocked(s *SessionState, archived bool, now int64) bool {
-	if s.RemoteArchived == archived {
-		return false
-	}
+	changed := s.RemoteArchived != archived
 	s.RemoteArchived = archived
 	s.Record.RemoteArchived = archived
 	if ann := s.Annotation; ann != nil && ann.Archived != nil && *ann.Archived != archived && now-ann.UpdatedAtMs > 5000 {
 		if err := k.st.ClearAnnotationArchived(s.Record.SessionID); err == nil {
 			ann.Archived = nil
+			changed = true
 		}
 	}
-	return true
+	return changed
 }
 
 func missingCandidate(s *SessionState, f model.FactTopLevelSnapshot, top map[string]bool, now int64) bool {
 	r := s.Record
 	return r.AgentID == f.AgentID && r.AccountID == f.AccountID && r.Kind == model.SessionKindUser &&
 		r.NativeID != "" && !top[r.NativeID] && (!s.RemoteArchived || f.IncludeArchived) &&
-		s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && len(s.PendingApprovals) == 0 && len(s.PendingInputs) == 0 &&
+		s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && len(s.LiveTasks) == 0 && len(s.ChildrenTasks) == 0 && len(s.PendingApprovals) == 0 && len(s.PendingInputs) == 0 &&
 		len(s.Queue.Items) == 0 && strings.TrimSpace(s.Draft.Text) == "" && len(s.Draft.Attachments) == 0 && now-r.CreatedAtMs >= 30000
 }
 
-func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
+type reconcileSlot struct {
+	seq    uint64
+	latest model.FactTopLevelSnapshot
+}
+
+func (k *Kernel) enqueueSnapshot(f model.FactTopLevelSnapshot) {
+	key := [2]string{f.AgentID, f.AccountID}
+	k.reconcileMu.Lock()
+	defer k.reconcileMu.Unlock()
+	if k.reconcileSlots == nil {
+		k.reconcileSlots = make(map[[2]string]*reconcileSlot)
+	}
+	slot := k.reconcileSlots[key]
+	if slot == nil {
+		slot = &reconcileSlot{}
+		k.reconcileSlots[key] = slot
+		go k.runSnapshots(key, slot)
+	}
+	slot.seq++
+	slot.latest = f
+}
+
+func (k *Kernel) runSnapshots(key [2]string, slot *reconcileSlot) {
+	k.reconcileMu.Lock()
+	for {
+		seq, f := slot.seq, slot.latest
+		k.reconcileMu.Unlock()
+		k.reconcileTopLevelSnapshot(f, slot, seq)
+		k.reconcileMu.Lock()
+		if seq == slot.seq {
+			delete(k.reconcileSlots, key)
+			k.reconcileMu.Unlock()
+			return
+		}
+	}
+}
+
+func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *reconcileSlot, seq uint64) {
 	rt, ok := k.accounts.Pool().ListActiveRuntimes()[f.AccountID].(driver.TopLevelReconciler)
 	if !ok {
 		return
@@ -63,10 +99,12 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	results, err := rt.ReconcileMissingSessions(ctx, ids)
+	results, err := rt.ReconcileMissingSessions(ctx, driver.ReconcileRequest{NativeIDs: ids, ExpectedAuthGen: f.AuthGen, ExpectedRuntimeGen: f.RuntimeGen})
 	if err != nil {
 		return
 	}
+	k.bindingMu.Lock()
+	defer k.bindingMu.Unlock()
 	now = k.clk.NowMs()
 	for id, sid := range candidates {
 		res := results[id]
@@ -77,7 +115,10 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
 		a.mu.Lock()
 		s := a.state
 		// Recheck after the RPC while holding the actor lock through each mutation.
-		if s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
+		k.reconcileMu.Lock()
+		stale := slot.seq != seq
+		k.reconcileMu.Unlock()
+		if stale || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
 			a.mu.Unlock()
 			continue
 		}
@@ -89,9 +130,20 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot) {
 			k.detachSessionAndUnlock(sid, now, a)
 			continue
 		case driver.ReconcileArchive:
-			k.setRemoteArchivedLocked(s, true, now)
+			if !k.setRemoteArchivedLocked(s, true, now) {
+				a.mu.Unlock()
+				continue
+			}
 		case driver.ReconcileReclassify:
 			s.Record.Kind = res.NewKind
+			if res.ParentNativeID != "" {
+				s.Lineage.SessionID = sid
+				s.Lineage.Kind = res.NewKind
+				s.Lineage.ParentSessionID = res.ParentNativeID
+				if err := k.st.UpsertSessionLineage(&s.Lineage); err != nil {
+					k.logger.Printf("save reconciled lineage: %v", err)
+				}
+			}
 			s.Record.Capabilities = s.Record.Capabilities.ForSessionKind(res.NewKind)
 		default:
 			a.mu.Unlock()

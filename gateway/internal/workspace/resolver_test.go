@@ -84,3 +84,14 @@ func TestResolverGitToplevelAndCaseFold(t *testing.T) {
 		t.Fatalf("expected linked worktree to fold into %s, got %+v", ws2.WorkspaceID, wsFolded)
 	}
 }
+
+func TestMissingWorktreeMain(t *testing.T) {
+	dir := t.TempDir()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(root, ".git", "worktrees", "gone")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := resolveWorktreeMainRepo(dir); ok {
+		t.Fatal("missing main .git accepted")
+	}
+}

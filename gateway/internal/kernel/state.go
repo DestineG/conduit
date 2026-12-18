@@ -85,36 +85,37 @@ func (f ForegroundSlot) clone() *ForegroundSlot {
 
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
 type SessionState struct {
-	Record                model.SessionRecord
-	Annotation            *model.SessionAnnotation
-	Lineage               model.SessionLineage
-	Foreground            ForegroundSlot
-	ChildrenBusy          map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
-	LiveTasks             map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
-	ChildrenTasks         map[string][]model.LiveTask // childSessionID -> aggregated display-only tasks (5-hop; #476/#478)
-	DriverUnhealthy       bool                        // true while backing driver/LS is unreachable (freezes dequeue)
-	PendingApprovals      map[string]model.Approval
-	PendingInputs         map[string]model.PendingInput
-	AwaitingInputScan     bool // Unread transcript notifications recovered before first authoritative scan.
-	Queue                 model.QueueState
-	QueuePausedBySystem   bool
-	Draft                 model.SessionDraft
-	LastPullRev           uint64
-	PendingAccountSwitch  *model.PendingAccountSwitch
-	Items                 []model.Item
-	ItemIndex             map[string]int
-	AbsorbedUserItems     map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
-	ReferencedFiles       map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
-	ReferencedScanMtimeNs int64               // #557: mtime cache for lazy transcript referenced-file scan
-	Usage                 model.UsageMetrics
-	ContextUsage          *model.ContextUsage
-	SubagentGraph         *model.SubagentGraph
-	History               model.HistoryWindow
-	Hydrated              bool
-	AccountBlocked        bool
-	AccountBlockKind      string
-	AccountBlockReason    string
-	AccountSwitchSugg     *model.AccountSwitchSuggestion
+	LastAuthoritativeSeenMs int64
+	Record                  model.SessionRecord
+	Annotation              *model.SessionAnnotation
+	Lineage                 model.SessionLineage
+	Foreground              ForegroundSlot
+	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
+	LiveTasks               map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
+	ChildrenTasks           map[string][]model.LiveTask // childSessionID -> aggregated display-only tasks (5-hop; #476/#478)
+	DriverUnhealthy         bool                        // true while backing driver/LS is unreachable (freezes dequeue)
+	PendingApprovals        map[string]model.Approval
+	PendingInputs           map[string]model.PendingInput
+	AwaitingInputScan       bool // Unread transcript notifications recovered before first authoritative scan.
+	Queue                   model.QueueState
+	QueuePausedBySystem     bool
+	Draft                   model.SessionDraft
+	LastPullRev             uint64
+	PendingAccountSwitch    *model.PendingAccountSwitch
+	Items                   []model.Item
+	ItemIndex               map[string]int
+	AbsorbedUserItems       map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
+	ReferencedFiles         map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
+	ReferencedScanMtimeNs   int64               // #557: mtime cache for lazy transcript referenced-file scan
+	Usage                   model.UsageMetrics
+	ContextUsage            *model.ContextUsage
+	SubagentGraph           *model.SubagentGraph
+	History                 model.HistoryWindow
+	Hydrated                bool
+	AccountBlocked          bool
+	AccountBlockKind        string
+	AccountBlockReason      string
+	AccountSwitchSugg       *model.AccountSwitchSuggestion
 
 	Phase            model.SessionPhase
 	PhaseSinceMs     int64

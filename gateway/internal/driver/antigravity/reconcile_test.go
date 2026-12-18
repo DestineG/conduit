@@ -60,7 +60,7 @@ func TestReconcileRPCLimitAndEmptySnapshot(t *testing.T) {
 	for i := 0; i < 60; i++ {
 		ids = append(ids, strconv.Itoa(i))
 	}
-	out, err := r.ReconcileMissingSessions(t.Context(), ids)
+	out, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: ids})
 	if err != nil || calls.Load() != 50 || len(out) != 50 || out["0"].Action != driver.ReconcileArchive {
 		t.Fatal(err, calls.Load(), out)
 	}
@@ -78,5 +78,67 @@ func TestReconcileRPCLimitAndEmptySnapshot(t *testing.T) {
 	r.pollOnce(t.Context())
 	if len(snapshots) != 1 || snapshots[0].TopLevelNativeIDs != nil {
 		t.Fatal(snapshots)
+	}
+}
+func TestHotMissingSchedulesFullList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/GetConversation") {
+			http.NotFound(w, req)
+			return
+		}
+		_, _ = w.Write([]byte(`{"conversations":[]}`))
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	rt, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rt.(*Runtime)
+	r.lsStartTimeFn = func(string) int64 { return 1 }
+	r.SetHotSessions([]string{"missing"})
+	r.lastFullList = time.Now()
+	var idle atomic.Bool
+	r.sink = func(f model.Fact) {
+		switch v := f.(type) {
+		case model.FactSessionDeleted:
+			t.Error("direct deletion")
+		case model.FactActivityObserved:
+			if v.SID == CanonicalSessionID("missing") {
+				idle.Store(true)
+			}
+		}
+	}
+	r.pollOnce(t.Context())
+	if !r.lastFullList.IsZero() || !idle.Load() {
+		t.Fatal("missing hot session did not force full poll")
+	}
+	for _, ls := range []bool{false, true} {
+		f := d.convsToFacts("test", []Conversation{{ID: "x"}}, ls)[0]
+		if f.AllowRevive != ls || f.HasRemoteAnnotations != ls {
+			t.Fatal(f)
+		}
+	}
+}
+
+func TestLongListAndTokenCycle(t *testing.T) {
+	for _, cycle := range []bool{false, true} {
+		var pages atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			i := int(pages.Add(1))
+			token := strconv.Itoa(i)
+			if cycle {
+				token = "repeat"
+			} else if i == 11 {
+				token = ""
+			}
+			_, _ = w.Write([]byte(`{"conversations":[{"id":"` + strconv.Itoa(i) + `"}],"nextPageToken":"` + token + `"}`))
+		}))
+		client := NewSidecarClientWithConfig(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+		rows, complete, ls, err := client.ListConversationsWithStatus(t.Context())
+		server.Close()
+		if err != nil || !ls || complete == cycle || cycle && len(rows) != 2 || !cycle && len(rows) != 11 {
+			t.Fatal(len(rows), complete, ls, err)
+		}
 	}
 }

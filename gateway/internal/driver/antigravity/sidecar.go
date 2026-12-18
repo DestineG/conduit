@@ -334,7 +334,7 @@ func (c *SidecarClient) ListConversationsPage(ctx context.Context, pageSize int,
 	return out.Conversations, out.NextPageToken, nil
 }
 
-// ListConversations paginates up to 10 pages (1000 conversations, includeArchived=true),
+// ListConversations paginates up to 100 pages (10000 conversations, includeArchived=true),
 // falling back to strict UUID brain scan only when LS is offline.
 func (c *SidecarClient) ListConversations(ctx context.Context) ([]Conversation, error) {
 	convs, _, _, err := c.ListConversationsWithStatus(ctx)
@@ -351,7 +351,8 @@ func (c *SidecarClient) ListConversationsWithStatus(ctx context.Context) ([]Conv
 	seen := make(map[string]bool)
 	pageToken := ""
 	complete := false
-	for page := 0; page < 10; page++ {
+	seenPageTokens := map[string]bool{}
+	for page := 0; page < 100; page++ {
 		convs, nextToken, err := c.ListConversationsPage(ctx, 100, pageToken, true)
 		if err != nil {
 			if len(all) > 0 {
@@ -369,6 +370,10 @@ func (c *SidecarClient) ListConversationsWithStatus(ctx context.Context) ([]Conv
 			complete = true
 			break
 		}
+		if seenPageTokens[nextToken] {
+			break
+		}
+		seenPageTokens[nextToken] = true
 		pageToken = nextToken
 	}
 	return all, complete, true, nil

@@ -38,12 +38,12 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 	return r.driver.convsToFacts(r.env.AccountID, convs, fromLS), nil
 }
 
-func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []string) (map[string]driver.ReconcileResult, error) {
+func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.ReconcileRequest) (map[string]driver.ReconcileResult, error) {
 	out := make(map[string]driver.ReconcileResult)
 	if !r.client.HasLS() {
 		return out, nil
 	}
-	for _, id := range nativeIDs {
+	for _, id := range req.NativeIDs {
 		if len(out) >= 50 || ctx.Err() != nil {
 			break
 		}
@@ -173,7 +173,7 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 			Pinned:               c.Annotations.Pinned,
 			Starred:              c.Annotations.Starred,
 			Archived:             c.Annotations.Archived,
-			TitleAuthoritative:   fromLS,
+			TitleAuthoritative:   fromLS, HasRemoteAnnotations: fromLS, AllowRevive: fromLS,
 		})
 	}
 	return out

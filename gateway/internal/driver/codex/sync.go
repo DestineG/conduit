@@ -31,7 +31,7 @@ func (r *Runtime) resolveAccountScope(ctx context.Context, rpc rpcSnapshot) (onl
 		only = true
 		f.Plan = a.PlanType
 		f.IdentityHint = firstNonEmpty(a.Email, a.WorkspaceName)
-	case a != nil && strings.EqualFold(a.Type, "apiKey"), a == nil && r.env.Kind == model.AccountKindAPIKey && r.env.APIKey != "":
+	case a != nil && strings.EqualFold(a.Type, "apiKey"):
 		f.Plan = "api_key"
 		f.IdentityHint = r.env.BaseURL
 	default:
@@ -105,6 +105,7 @@ func (r *Runtime) syncLoop(ctx context.Context) {
 func (r *Runtime) syncOnce(ctx context.Context) {
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
+	started := time.Now().UnixMilli()
 	gen := r.currentAuthGen()
 	rpc, err := r.snapshotRPC()
 	if err != nil {
@@ -133,17 +134,18 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 		r.mu.Unlock()
 		return
 	}
-	include := r.syncIncludeArchived || !r.hasSynced || r.lastSyncedAuthGen != gen
+	include := r.syncIncludeArchived || !r.hasReconciled || r.reconciledAuthGen != gen
 	r.syncIncludeArchived = false
-	r.hasSynced = true
-	r.lastSyncedAuthGen = gen
+	if len(facts) > 0 {
+		r.evidenceEpoch++
+	}
 	for _, f := range facts {
 		delete(r.notFoundStreaks, f.NativeID)
 	}
 	r.mu.Unlock()
 	r.emitFact(model.FactTopLevelSnapshot{
-		FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli()},
-		AgentID:  AgentID, AccountID: r.env.AccountID,
+		FactMeta: model.FactMeta{TsMs: started}, AuthGen: gen, RuntimeGen: rpc.gen,
+		AgentID: AgentID, AccountID: r.env.AccountID,
 		TopLevelNativeIDs: ids, IncludeArchived: include,
 	})
 }
@@ -245,8 +247,8 @@ func (r *Runtime) threadToFact(th codexWireThread, now int64) model.FactSessionD
 	}
 	caps := r.driver.Capabilities()
 	return model.FactSessionDiscovered{
-		FactMeta: model.FactMeta{SID: r.resolveSessionID(th.ID), TsMs: now},
-		AgentID:  AgentID, AccountID: r.env.AccountID, NativeID: th.ID,
+		FactMeta: r.sessionMeta(th.ID, now), HasRemoteAnnotations: true, AllowRevive: true,
+		AgentID: AgentID, AccountID: r.env.AccountID, NativeID: th.ID,
 		Title:              firstNonEmpty(strings.TrimSpace(th.Name), cleanSingleLine(th.Preview, 80), th.ID),
 		TitleAuthoritative: true, WorkspaceRoot: th.Cwd, Origin: model.SessionOriginAttached,
 		Kind: kind, ParentNativeID: parent, ForkedFromID: th.ForkedFromID,

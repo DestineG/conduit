@@ -3,10 +3,12 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,7 +102,7 @@ func TestAccountSyncPages(t *testing.T) {
 			t.Fatal(*f)
 		}
 		snap := (*f)[6].(model.FactTopLevelSnapshot)
-		if snap.IncludeArchived != (i == 0) || !reflect.DeepEqual(snap.TopLevelNativeIDs, []string{"fork", "two", "three"}) {
+		if !snap.IncludeArchived || !reflect.DeepEqual(snap.TopLevelNativeIDs, []string{"fork", "two", "three"}) {
 			t.Fatal(snap)
 		}
 		*f = nil
@@ -140,36 +142,39 @@ func TestIncompleteSync(t *testing.T) {
 }
 
 func TestAPIKeySync(t *testing.T) {
-	for _, resp := range []string{`{"account":{"type":"apiKey"}}`, `{"account":null}`} {
-		r, f := scriptedRuntime(t, syncCall{"account/read", "{}", resp}, syncCall{"thread/list", `{"currentAccountOnly":false,"archived":false,"modelProviders":[],"sortKey":"updated_at","limit":100}`, `{"data":[]}`})
-		r.env.Kind = model.AccountKindAPIKey
-		r.env.APIKey = "fake"
-		r.syncOnce(t.Context())
-		if len(*f) != 2 || (*f)[0].(model.FactAccountStatusChanged).Plan != "api_key" || !(*f)[1].(model.FactTopLevelSnapshot).IncludeArchived {
-			t.Fatal(*f)
-		}
+	resp := `{"account":{"type":"apiKey"}}`
+	r, f := scriptedRuntime(t, syncCall{"account/read", "{}", resp}, syncCall{"thread/list", `{"currentAccountOnly":false,"archived":false,"modelProviders":[],"sortKey":"updated_at","limit":100}`, `{"data":[]}`})
+	r.env.Kind = model.AccountKindAPIKey
+	r.env.APIKey = "fake"
+	r.syncOnce(t.Context())
+	if len(*f) != 2 || (*f)[0].(model.FactAccountStatusChanged).Plan != "api_key" || !(*f)[1].(model.FactTopLevelSnapshot).IncludeArchived {
+		t.Fatal(*f)
 	}
 }
 
 func TestReconcileBatch(t *testing.T) {
+	const prefix = "00000000-0000-0000-0000-00000000000"
+	ids := []string{prefix + "a", prefix + "b", prefix + "c", prefix + "d", prefix + "e", prefix + "f", prefix + "7"}
+	list := func(offset int, scoped, archived bool, match string) syncCall {
+		params, _ := json.Marshal(map[string]any{"currentAccountOnly": scoped, "archived": archived, "modelProviders": []string{}, "includedThreadIds": ids[offset:], "limit": len(ids) - offset, "useStateDbOnly": true})
+		return syncCall{"thread/list", string(params), fmt.Sprintf(`{"data":[{"id":%q}]}`, match)}
+	}
 	round := []syncCall{chat,
-		{"thread/list", `{"currentAccountOnly":true,"archived":true,"modelProviders":[],"includedThreadIds":["a","b","c","d","e","f","g"],"limit":7,"useStateDbOnly":true}`, `{"data":[{"id":"a"}]}`},
-		{"thread/list", `{"currentAccountOnly":false,"archived":false,"modelProviders":[],"includedThreadIds":["b","c","d","e","f","g"],"limit":6,"useStateDbOnly":true}`, `{"data":[{"id":"b"}]}`},
-		{"thread/list", `{"currentAccountOnly":false,"archived":true,"modelProviders":[],"includedThreadIds":["c","d","e","f","g"],"limit":5,"useStateDbOnly":true}`, `{"data":[{"id":"g"}]}`},
-		{"thread/read", `{"threadId":"c","includeTurns":false}`, `{"thread":{"source":{"subagent":"review"}}}`},
-		{"thread/read", `{"threadId":"d","includeTurns":false}`, `{"thread":{"source":"exec"}}`},
-		{"thread/read", `{"threadId":"e","includeTurns":false}`, "!no rollout found"},
-		{"thread/read", `{"threadId":"f","includeTurns":false}`, "!timeout"},
+		list(0, true, true, ids[0]), list(1, false, false, ids[1]), list(2, false, true, ids[6]),
+		{"thread/read", `{"threadId":"00000000-0000-0000-0000-00000000000c","includeTurns":false}`, `{"thread":{"source":{"subagent":"review"}}}`},
+		{"thread/read", `{"threadId":"00000000-0000-0000-0000-00000000000d","includeTurns":false}`, `{"thread":{"source":"exec"}}`},
+		{"thread/read", `{"threadId":"00000000-0000-0000-0000-00000000000e","includeTurns":false}`, "!no rollout found"},
+		{"thread/read", `{"threadId":"00000000-0000-0000-0000-00000000000f","includeTurns":false}`, "!timeout"},
 	}
 	r, _ := scriptedRuntime(t, append(round, round...)...)
 	for _, action := range []driver.ReconcileAction{driver.ReconcileKeep, driver.ReconcileDelete} {
-		got, err := r.ReconcileMissingSessions(t.Context(), []string{"a", "b", "", "c", "d", "e", "f", "g", "e"})
+		got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: append(ids, "", ids[4])})
 		want := map[string]driver.ReconcileResult{
-			"a": {Action: driver.ReconcileArchive, Archived: true}, "b": {Action: driver.ReconcileDetach}, "g": {Action: driver.ReconcileDetach},
-			"c": {Action: driver.ReconcileReclassify, NewKind: model.SessionKindSubagent}, "d": {Action: driver.ReconcileReclassify, NewKind: model.SessionKindBackground},
-			"e": {Action: action}, "f": {Action: driver.ReconcileKeep},
+			ids[0]: {Action: driver.ReconcileArchive, Archived: true}, ids[1]: {Action: driver.ReconcileDetach}, ids[6]: {Action: driver.ReconcileDetach},
+			ids[2]: {Action: driver.ReconcileReclassify, NewKind: model.SessionKindSubagent}, ids[3]: {Action: driver.ReconcileReclassify, NewKind: model.SessionKindBackground},
+			ids[4]: {Action: action}, ids[5]: {Action: driver.ReconcileKeep},
 		}
-		if err != nil || !reflect.DeepEqual(got, want) || r.notFoundStreaks["f"] != 0 {
+		if err != nil || !reflect.DeepEqual(got, want) || r.notFoundStreaks[ids[5]] != 0 {
 			t.Fatal(got, err)
 		}
 	}
@@ -188,7 +193,7 @@ func TestLiveThreadNotifications(t *testing.T) {
 	}
 	for i, want := range []string{"Original", "Changed", "", ""} {
 		got := (*f)[i].(model.FactSessionDiscovered)
-		if got.SID != "ported" || got.Title != want || got.Archived != (i == 2) || got.TitleAuthoritative != (i < 2) {
+		if got.SID != "ported" || got.Title != want || got.PartialUpdate != (i != 0) || got.HasRemoteAnnotations != (i == 0) || got.AllowRevive || got.OwnerNativeID != "fork" || (got.ArchivedOverride != nil) != (i >= 2) || i >= 2 && *got.ArchivedOverride != (i == 2) || got.TitleAuthoritative != (i < 2) {
 			t.Fatal(got)
 		}
 	}
@@ -221,7 +226,7 @@ func TestSyncAnnotationsAndIdle(t *testing.T) {
 	}
 	gen := r.rpcGen
 	r.syncOnce(t.Context())
-	if _, err := r.ReconcileMissingSessions(t.Context(), []string{"id"}); err == nil {
+	if _, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{"id"}}); err == nil {
 		t.Fatal("expected disconnect")
 	}
 	if r.rpc != nil || r.rpcGen != gen {
@@ -259,7 +264,7 @@ func TestColdAccountDiscovery(t *testing.T) {
 			if account == "work" {
 				prefix += "work:"
 			}
-			if f.SID != prefix+f.NativeID {
+			if f.AllowRevive || f.HasRemoteAnnotations || f.SID != prefix+f.NativeID {
 				t.Fatal(f)
 			}
 			switch f.NativeID {
@@ -285,7 +290,7 @@ func TestColdAccountDiscovery(t *testing.T) {
 func TestReconcileChunksAndReadLimit(t *testing.T) {
 	var ids []string
 	for i := 0; i < 101; i++ {
-		ids = append(ids, fmt.Sprint(i))
+		ids = append(ids, fmt.Sprintf("00000000-0000-0000-0000-%012x", i))
 	}
 	script := []syncCall{{"account/read", "{}", `{"account":{"type":"apiKey"}}`}}
 	for _, chunk := range [][]string{ids[:100], ids[100:]} {
@@ -299,7 +304,7 @@ func TestReconcileChunksAndReadLimit(t *testing.T) {
 		script = append(script, syncCall{"thread/read", fmt.Sprintf(`{"threadId":%q,"includeTurns":false}`, id), `{"thread":{"source":"cli"}}`})
 	}
 	r, _ := scriptedRuntime(t, script...)
-	got, err := r.ReconcileMissingSessions(t.Context(), ids)
+	got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: ids})
 	if err != nil || len(got) != 50 {
 		t.Fatal(got, err)
 	}
@@ -311,9 +316,9 @@ func TestReconcileChunksAndReadLimit(t *testing.T) {
 }
 
 func TestStaleReconciliation(t *testing.T) {
-	r, _ := scriptedRuntime(t, chat, syncCall{"thread/list", `{"currentAccountOnly":true,"archived":true,"modelProviders":[],"includedThreadIds":["a"],"limit":1,"useStateDbOnly":true}`, `@{"data":[{"id":"a"}]}`})
-	r.notFoundStreaks = map[string]int{"a": 1}
-	got, err := r.ReconcileMissingSessions(t.Context(), []string{"a"})
+	r, _ := scriptedRuntime(t, chat, syncCall{"thread/list", `{"currentAccountOnly":true,"archived":true,"modelProviders":[],"includedThreadIds":["00000000-0000-0000-0000-00000000000a"],"limit":1,"useStateDbOnly":true}`, `@{"data":[{"id":"00000000-0000-0000-0000-00000000000a"}]}`})
+	r.notFoundStreaks = map[string]int{"00000000-0000-0000-0000-00000000000a": 1}
+	got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{"00000000-0000-0000-0000-00000000000a"}})
 	if err != nil || got != nil || len(r.notFoundStreaks) != 0 {
 		t.Fatal(got, err)
 	}
@@ -344,5 +349,100 @@ func TestSyncLoopCoalescesTriggers(t *testing.T) {
 				r.triggerSync(j == 4)
 			}
 		}
+	}
+}
+func TestNullAccountAndGenerationGuards(t *testing.T) {
+	null := syncCall{"account/read", "{}", `{"account":null}`}
+	r, f := scriptedRuntime(t, null, null)
+	r.env.Kind = model.AccountKindAPIKey
+	r.env.APIKey = "configured"
+	r.syncOnce(t.Context())
+	for _, req := range []driver.ReconcileRequest{{NativeIDs: []string{"legacy"}}, {ExpectedAuthGen: 1}, {ExpectedRuntimeGen: 1}} {
+		if got, err := r.ReconcileMissingSessions(t.Context(), req); err != nil || got != nil || len(*f) != 0 {
+			t.Fatal(got, err, *f)
+		}
+	}
+}
+
+func TestLookupPagesAndLegacyID(t *testing.T) {
+	const id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const params = `{"currentAccountOnly":true,"archived":true,"modelProviders":[],"includedThreadIds":["` + id + `"],"limit":1,"useStateDbOnly":true`
+	r, _ := scriptedRuntime(t, chat, syncCall{"thread/list", params + "}", `{"data":[],"nextCursor":"more"}`}, syncCall{"thread/list", params + `,"cursor":"more"}`, `{"data":[{"id":"` + id + `"}]}`}, syncCall{"thread/read", `{"threadId":"dirty","includeTurns":false}`, `{"thread":{"source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}`})
+	r.authGen = 3
+	res, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{id, "dirty"}, ExpectedAuthGen: 3})
+	if err != nil || res[id].Action != driver.ReconcileArchive || res["dirty"].ParentNativeID != "parent" || r.reconciledAuthGen != 3 {
+		t.Fatal(res, err)
+	}
+}
+
+func TestMissMustBeConsecutive(t *testing.T) {
+	var script []syncCall
+	for _, msg := range []string{"thread not found", "timeout", "no rollout found", "file not found", "conversation not found", "thread does not exist"} {
+		script = append(script, chat, syncCall{"thread/read", `{"threadId":"dirty","includeTurns":false}`, "!" + msg})
+	}
+	r, _ := scriptedRuntime(t, script...)
+	req := driver.ReconcileRequest{NativeIDs: []string{"dirty", "dirty"}}
+	for i := range 6 {
+		got, err := r.ReconcileMissingSessions(t.Context(), req)
+		if err != nil || (got["dirty"].Action == driver.ReconcileDelete) != (i == 5) {
+			t.Fatal(i, got, err)
+		}
+	}
+	if isDefiniteThreadNotFound(&RPCError{Code: -32602, Message: "thread not found"}) {
+		t.Fatal("invalid params counted")
+	}
+	r.notFoundStreaks["dirty"] = 1
+	r.handleNotification("thread/started", json.RawMessage(`{"thread":{"id":"dirty"}}`))
+	if r.notFoundStreaks["dirty"] != 0 {
+		t.Fatal("start retained miss")
+	}
+	r.notFoundStreaks["dirty"] = 1
+	r.handleNotification("thread/unarchived", json.RawMessage(`{"threadId":"dirty"}`))
+	if r.notFoundStreaks["dirty"] != 0 {
+		t.Fatal("unarchive retained miss")
+	}
+}
+
+func TestImmediateEOFWithProcess(t *testing.T) {
+	for range 20 {
+		p := &procx.Process{}
+		client := newRPCClient(nil, strings.NewReader(""), p, nil, nil)
+		<-client.Done()
+		if client.proc != p {
+			t.Fatal("missing process")
+		}
+		client.Close()
+	}
+}
+
+func TestRetryArchivedUntilSuccessfulLookup(t *testing.T) {
+	const id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const params = `{"currentAccountOnly":true,"archived":true,"modelProviders":[],"includedThreadIds":["` + id + `"],"limit":1,"useStateDbOnly":true}`
+	page := syncCall{"thread/list", active, `{"data":[]}`}
+	r, f := scriptedRuntime(t, chat, page, chat, syncCall{"thread/list", params, "!offline"}, chat, page, chat, syncCall{"thread/list", params, `{"data":[{"id":"` + id + `"}]}`}, chat, page)
+	r.authGen = 2
+	r.rpcGen = 4
+	for i := range 3 {
+		r.syncOnce(t.Context())
+		s := (*f)[len(*f)-1].(model.FactTopLevelSnapshot)
+		if s.IncludeArchived != (i < 2) || s.AuthGen != 2 || s.RuntimeGen != 4 {
+			t.Fatal(i, s)
+		}
+		if i < 2 {
+			_, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{id}, ExpectedAuthGen: s.AuthGen, ExpectedRuntimeGen: s.RuntimeGen})
+			if (err != nil) != (i == 0) {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+func TestOverlappingLookupCannotAdvanceMiss(t *testing.T) {
+	r, _ := scriptedRuntime(t)
+	r.notFoundStreaks = map[string]int{"x": 1}
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+	got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{"x"}})
+	if err == nil || got != nil || r.notFoundStreaks["x"] != 1 {
+		t.Fatal(got, err, r.notFoundStreaks)
 	}
 }

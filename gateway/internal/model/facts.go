@@ -9,14 +9,24 @@ type Fact interface {
 }
 
 type FactMeta struct {
-	SID  string
-	TsMs int64
+	OwnerAgentID, OwnerAccountID, OwnerNativeID string
+	SID                                         string
+	TsMs                                        int64
 }
 
+// OwnerTuple identifies the native session even when a switch has made SID stale.
+func (m FactMeta) OwnerTuple() (agentID, accountID, nativeID string) {
+	return m.OwnerAgentID, m.OwnerAccountID, m.OwnerNativeID
+}
 func (m FactMeta) SessionID() string  { return m.SID }
 func (m FactMeta) TimestampMs() int64 { return m.TsMs }
 
 type FactSessionDiscovered struct {
+	PartialUpdate        bool  // Sparse push: never create or reload an actor.
+	HasRemoteAnnotations bool  // Full authoritative pin, star and archive baseline.
+	AllowRevive          bool  // Confirmed online discovery in this account.
+	ArchivedOverride     *bool // Archive-only push, taking precedence over Archived.
+
 	FactMeta
 	AgentID              string
 	AccountID            string
@@ -57,7 +67,8 @@ func (FactSessionDeleted) factMarker() {}
 // FactTopLevelSnapshot delivers a complete authoritative list of top-level native IDs from a driver
 // so the kernel can reconcile stale/side-question/deleted local USER sessions (#419).
 type FactTopLevelSnapshot struct {
-	IncludeArchived bool
+	AuthGen, RuntimeGen uint64
+	IncludeArchived     bool
 	FactMeta
 	AgentID           string
 	AccountID         string

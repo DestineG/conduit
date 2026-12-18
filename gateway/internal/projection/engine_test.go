@@ -25,9 +25,9 @@ func TestWorkspaceSortKeyRecencyAndActivityFirst(t *testing.T) {
 	eng.SetWorkspace(model.Workspace{WorkspaceID: "ws_run", DisplayName: "m-running"})
 	eng.SetWorkspace(model.Workspace{WorkspaceID: "ws_ghost", DisplayName: "ghost-empty"})
 
-	eng.UpsertSessionRow(model.SessionRow{SessionID: "s1", WorkspaceID: "ws_aaa", Phase: model.SessionPhaseIdle, UpdatedAtMs: 1000}, true, true)
-	eng.UpsertSessionRow(model.SessionRow{SessionID: "s2", WorkspaceID: "ws_zzz", Phase: model.SessionPhaseIdle, UpdatedAtMs: 9000}, true, true)
-	eng.UpsertSessionRow(model.SessionRow{SessionID: "s3", WorkspaceID: "ws_run", Phase: model.SessionPhaseRunning, UpdatedAtMs: 5000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{Kind: model.SessionKindUser, SessionID: "s1", WorkspaceID: "ws_aaa", Phase: model.SessionPhaseIdle, UpdatedAtMs: 1000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{Kind: model.SessionKindUser, SessionID: "s2", WorkspaceID: "ws_zzz", Phase: model.SessionPhaseIdle, UpdatedAtMs: 9000}, true, true)
+	eng.UpsertSessionRow(model.SessionRow{Kind: model.SessionKindUser, SessionID: "s3", WorkspaceID: "ws_run", Phase: model.SessionPhaseRunning, UpdatedAtMs: 5000}, true, true)
 
 	ws := eng.ListWorkspaces(false)
 	if len(ws) != 3 {

@@ -22,13 +22,16 @@ import (
 // Kernel is the central Conduit v3 orchestrator owning SessionActors, Fact ingestion,
 // asynchronous Effect Runner, cross-account switching, and all business commands.
 type Kernel struct {
-	st       *store.Store
-	clk      clock.Clock
-	resolver *workspace.Resolver
-	accounts *account.Service
-	proj     *projection.Engine
-	vfsSvc   *vfs.Service
-	logger   *log.Logger
+	bindingMu      sync.Mutex // Serializes discovery, ownership changes and reconcile application.
+	reconcileMu    sync.Mutex
+	reconcileSlots map[[2]string]*reconcileSlot
+	st             *store.Store
+	clk            clock.Clock
+	resolver       *workspace.Resolver
+	accounts       *account.Service
+	proj           *projection.Engine
+	vfsSvc         *vfs.Service
+	logger         *log.Logger
 
 	creates sync.Map // device/command digest -> *createCall
 	mu      sync.RWMutex

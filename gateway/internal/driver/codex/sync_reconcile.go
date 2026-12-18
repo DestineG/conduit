@@ -13,19 +13,38 @@ import (
 
 var _ driver.TopLevelReconciler = (*Runtime)(nil)
 
-func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []string) (map[string]driver.ReconcileResult, error) {
-	gen := r.currentAuthGen()
+func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.ReconcileRequest) (map[string]driver.ReconcileResult, error) {
+	if !r.reconcileMu.TryLock() {
+		return nil, errors.New("reconciliation already running")
+	}
+	defer r.reconcileMu.Unlock()
+	r.mu.Lock()
+	gen, epoch := r.authGen, r.evidenceEpoch
+	r.mu.Unlock()
 	rpc, err := r.snapshotRPC()
 	if err != nil {
 		return nil, err
 	}
+	if req.ExpectedAuthGen != 0 && req.ExpectedAuthGen != gen || req.ExpectedRuntimeGen != 0 && req.ExpectedRuntimeGen != rpc.gen {
+		return nil, nil
+	}
+	finished := false
+	defer func() {
+		if !finished {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if gen == r.authGen {
+				clear(r.notFoundStreaks)
+			}
+		}
+	}()
 	only, ok := r.resolveAccountScope(ctx, rpc)
 	if !ok || r.currentAuthGen() != gen {
 		return nil, nil
 	}
 	var ids []string
 	seen := map[string]bool{}
-	for _, id := range nativeIDs {
+	for _, id := range req.NativeIDs {
 		if id != "" && !seen[id] {
 			ids = append(ids, id)
 			seen[id] = true
@@ -34,27 +53,44 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []stri
 	results := make(map[string]driver.ReconcileResult)
 	// Only a complete lookup may advance an ID to the next, less certain check.
 	lookup := func(scoped, archived bool, action driver.ReconcileAction) error {
-		for chunk := range slices.Chunk(ids, 100) {
-			if r.currentAuthGen() != gen {
-				return nil
-			}
-			var page threadPage
-			callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			err := rpc.Call(callCtx, "thread/list", map[string]any{
-				"archived": archived, "currentAccountOnly": scoped, "useStateDbOnly": true,
-				"modelProviders": []string{}, "includedThreadIds": chunk, "limit": len(chunk),
-			}, &page)
-			cancel()
-			if err != nil {
-				return err
-			}
-			if page.Data == nil || page.NextCursor != "" {
-				return errors.New("incomplete codex reconciliation page")
-			}
-			for _, th := range page.Data {
-				if slices.Contains(chunk, th.ID) {
-					results[th.ID] = driver.ReconcileResult{Action: action, Archived: action == driver.ReconcileArchive}
+		valid := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !isCodexUUID(id) })
+		for chunk := range slices.Chunk(valid, 100) {
+			seenCursors := map[string]bool{}
+			cursor := ""
+			for {
+				if len(seenCursors) >= 20 {
+					return errors.New("codex lookup page limit")
 				}
+				if r.currentAuthGen() != gen {
+					return nil
+				}
+				var page threadPage
+				callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				params := map[string]any{
+					"archived": archived, "currentAccountOnly": scoped, "useStateDbOnly": true,
+					"modelProviders": []string{}, "includedThreadIds": chunk, "limit": len(chunk),
+				}
+				if cursor != "" {
+					params["cursor"] = cursor
+				}
+				err := rpc.Call(callCtx, "thread/list", params, &page)
+				cancel()
+				if err != nil {
+					return err
+				}
+				if page.Data == nil || seenCursors[page.NextCursor] {
+					return errors.New("incomplete codex reconciliation page")
+				}
+				for _, th := range page.Data {
+					if slices.Contains(chunk, th.ID) {
+						results[th.ID] = driver.ReconcileResult{Action: action, Archived: action == driver.ReconcileArchive}
+					}
+				}
+				if page.NextCursor == "" {
+					break
+				}
+				cursor = page.NextCursor
+				seenCursors[cursor] = true
 			}
 		}
 		ids = slices.DeleteFunc(ids, func(id string) bool { _, found := results[id]; return found })
@@ -75,6 +111,7 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []stri
 	}
 
 	// Stage evidence until the generation is checked under the same lock as the streaks.
+	complete := len(ids) <= 50
 	var missing []string
 	for _, id := range ids[:min(len(ids), 50)] {
 		if r.currentAuthGen() != gen {
@@ -85,35 +122,40 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []stri
 		err := rpc.Call(callCtx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &resp)
 		cancel()
 		if err != nil {
-			if isCodexThreadNotFoundErr(err) {
+			if isDefiniteThreadNotFound(err) {
 				missing = append(missing, id)
+				complete = false
+			} else {
+				complete = false
+				results[id] = driver.ReconcileResult{Action: driver.ReconcileKeep}
 			}
 			continue
 		}
-		kind, _ := classifyCodexSource(resp.Thread.Source, resp.Thread.ParentThreadID)
+		kind, parent := classifyCodexSource(resp.Thread.Source, resp.Thread.ParentThreadID)
 		res := driver.ReconcileResult{Action: driver.ReconcileKeep}
 		if kind == model.SessionKindSubagent || kind == model.SessionKindBackground {
-			res = driver.ReconcileResult{Action: driver.ReconcileReclassify, NewKind: kind}
+			res = driver.ReconcileResult{Action: driver.ReconcileReclassify, NewKind: kind, ParentNativeID: parent}
 		}
 		results[id] = res
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if gen != r.authGen {
+	if gen != r.authGen || rpc.gen != r.rpcGen || epoch != r.evidenceEpoch {
 		return nil, nil
 	}
-	if r.notFoundStreaks == nil {
-		r.notFoundStreaks = make(map[string]int)
+	if complete && ctx.Err() == nil {
+		r.reconciledAuthGen = req.ExpectedAuthGen
+		r.hasReconciled = true
 	}
-	for id := range results {
-		delete(r.notFoundStreaks, id)
-	}
+	// Keep only evidence from this round. Skipped or capped IDs break a streak.
+	previous := r.notFoundStreaks
+	r.notFoundStreaks = make(map[string]int, len(missing))
 	for _, id := range missing {
-		r.notFoundStreaks[id]++
-		if r.notFoundStreaks[id] >= 2 {
+		if previous[id] > 0 {
 			results[id] = driver.ReconcileResult{Action: driver.ReconcileDelete}
-			delete(r.notFoundStreaks, id)
+		} else {
+			r.notFoundStreaks[id] = 1
 		}
 	}
 	for _, id := range ids[:min(len(ids), 50)] {
@@ -121,20 +163,44 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, nativeIDs []stri
 			results[id] = driver.ReconcileResult{Action: driver.ReconcileKeep}
 		}
 	}
+	finished = true
 	return results, nil
 }
 
-func isCodexThreadNotFoundErr(err error) bool {
+func isDefiniteThreadNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
 	var rpcErr *RPCError
-	if errors.As(err, &rpcErr) && rpcErr.Code == -32601 {
+	if errors.As(err, &rpcErr) && (rpcErr.Code == -32601 || rpcErr.Code == -32602) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "method not found") {
 		return false
 	}
-	return strings.Contains(msg, "not found") || strings.Contains(msg, "no rollout found") || strings.Contains(msg, "does not exist")
+
+	if strings.Contains(msg, "-32602") || strings.Contains(msg, "invalid params") {
+		return false
+	}
+	return strings.Contains(msg, "thread not found") || strings.Contains(msg, "no rollout found") || strings.Contains(msg, "conversation not found") || strings.Contains(msg, "thread does not exist")
+}
+
+func isCodexUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch i {
+		case 8, 13, 18, 23:
+			if s[i] != '-' {
+				return false
+			}
+		default:
+			if !strings.ContainsRune("0123456789abcdefABCDEF", rune(s[i])) {
+				return false
+			}
+		}
+	}
+	return true
 }

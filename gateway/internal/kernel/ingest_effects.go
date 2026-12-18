@@ -16,6 +16,14 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	// Host-level facts
 	switch f := fact.(type) {
 	case model.FactUsageObserved:
+		if _, _, _, bound := factOwner(f); bound {
+			a, ok := k.lockOwnedActor(f)
+			if !ok {
+				return
+			}
+			defer a.mu.Unlock()
+			f.SID = a.state.Record.SessionID
+		}
 		_ = k.accounts.Ledger().Record(f)
 		return
 	case model.FactQuotaUpdated:
@@ -79,10 +87,24 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		k.handleSessionDiscovered(f, now)
 		return
 	case model.FactSessionDeleted:
-		k.handleSessionDeleted(f.SID, now)
+		k.bindingMu.Lock()
+		defer k.bindingMu.Unlock()
+		a, ok := k.resolveOwnedActor(f)
+		if !ok {
+			if _, _, _, bound := factOwner(f); !bound {
+				k.handleSessionDeleted(f.SID, now)
+			}
+			return
+		}
+		a.mu.Lock()
+		if !matchesOwner(a.state.Record, f) {
+			a.mu.Unlock()
+			return
+		}
+		k.deleteSessionAndUnlock(a.state.Record.SessionID, now, a)
 		return
 	case model.FactTopLevelSnapshot:
-		go k.reconcileTopLevelSnapshot(f)
+		k.enqueueSnapshot(f)
 		return
 	case model.FactRuntimeLost:
 		k.handleAccountScopedFact(f.AccountID, f.AgentID, f, now)
@@ -95,39 +117,36 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	}
 
 	// Session-scoped facts
-	sid := fact.SessionID()
-	if sid == "" {
-		return
-	}
-	actor, ok := k.getActor(sid)
+	actor, ok := k.lockOwnedActor(fact)
 	if !ok {
 		return
+	}
+	sid := actor.state.Record.SessionID
+	// Approvals also carry a session key in their persisted payload.
+	switch f := fact.(type) {
+	case model.FactApprovalRequested:
+		f.Approval.SessionID = sid
+		fact = f
+	case model.FactApprovalResolved:
+		f.Approval.SessionID = sid
+		fact = f
 	}
 
 	// If TurnCompleted with quota_exhausted, precompute fallback suggestion before Reduce.
 	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "quota_exhausted" {
-		actor.mu.Lock()
 		agID := actor.state.Record.AgentID
 		accID := actor.state.Record.AccountID
-		actor.mu.Unlock()
 		sugg := k.accounts.FindFallbackAccount(agID, accID)
-		actor.mu.Lock()
 		actor.state.AccountSwitchSugg = sugg
-		actor.mu.Unlock()
 	}
-
 	// Auto-downgrade PORT -> REBIND once if first turn after PORT fails with scope/4xx error (#360).
 	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "failed" && tc.ErrorClass == "scope" {
-		actor.mu.Lock()
 		shouldDowngrade := actor.state.PortPendingCheck
 		actor.state.PortPendingCheck = false
-		actor.mu.Unlock()
 		if shouldDowngrade {
 			go k.downgradePortToRebind(actor)
 		}
 	}
-
-	actor.mu.Lock()
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
 	res := Reduce(actor.state, fact, now)
@@ -189,6 +208,8 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 }
 
 func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int64) {
+	k.bindingMu.Lock()
+	defer k.bindingMu.Unlock()
 	accID := f.AccountID
 	if accID == "" && f.AgentID != "" {
 		accID = k.accounts.DefaultAccountID(f.AgentID)
@@ -197,12 +218,15 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	collision := false
 	if exists {
 		actor.mu.Lock()
-		collision = (accID != "" && actor.state.Record.AccountID != accID) || (f.AgentID != "" && actor.state.Record.AgentID != f.AgentID)
+		collision = (f.NativeID != "" && actor.state.Record.NativeID != f.NativeID) || (accID != "" && actor.state.Record.AccountID != accID) || (f.AgentID != "" && actor.state.Record.AgentID != f.AgentID)
 		actor.mu.Unlock()
 		exists = !collision
 	}
 	if !exists && f.NativeID != "" {
 		actor, exists = k.findActorByNativeAccount(f.AgentID, accID, f.NativeID)
+	}
+	if !exists && f.PartialUpdate {
+		return
 	}
 	revived := false
 	if !exists {
@@ -210,18 +234,21 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		if err != nil && err != store.ErrNotFound {
 			return
 		}
-		if rec != nil && ((accID != "" && rec.AccountID != accID) || (f.AgentID != "" && rec.AgentID != f.AgentID)) {
+		if rec != nil && ((f.NativeID != "" && rec.NativeID != f.NativeID) || (accID != "" && rec.AccountID != accID) || (f.AgentID != "" && rec.AgentID != f.AgentID)) {
 			collision = true
 			rec = nil
 		}
-		if rec != nil && rec.DeletedAtMs != 0 {
-			return
-		}
-		if rec == nil && f.NativeID != "" {
+		// A retired switch stub can share its canonical SID with the incoming fact.
+		// Prefer a surviving (possibly detached) binding over that tombstone.
+		tombstone := rec != nil && rec.DeletedAtMs != 0
+		if (rec == nil || tombstone) && f.NativeID != "" {
 			rec, err = k.st.FindSessionByNative(f.AgentID, accID, f.NativeID)
 			if err != nil && err != store.ErrNotFound {
 				return
 			}
+		}
+		if tombstone && (rec == nil || rec.DeletedAtMs != 0) {
+			return
 		}
 		if rec != nil {
 			anns, err := k.st.ListAnnotations()
@@ -229,6 +256,9 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 				return
 			}
 			if rec.DetachedAtMs != 0 {
+				if !f.AllowRevive {
+					return
+				}
 				rec.DetachedAtMs = 0
 				if err := k.st.ClearSessionDetached(rec.SessionID); err != nil {
 					return
@@ -272,7 +302,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		}
 		rec := model.SessionRecord{
 			SessionID:       f.SID,
-			RemoteArchived:  f.Archived,
+			RemoteArchived:  f.HasRemoteAnnotations && f.Archived,
 			AgentID:         f.AgentID,
 			AccountID:       accID,
 			NativeID:        f.NativeID,
@@ -286,6 +316,9 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			ReadonlyHint:    f.ReadonlyHint,
 			CreatedAtMs:     createdAt,
 			UpdatedAtMs:     updatedAt,
+		}
+		if f.ArchivedOverride != nil {
+			rec.RemoteArchived = *f.ArchivedOverride
 		}
 		if f.Model != nil {
 			rec.ActiveConfig.Model = f.Model
@@ -315,8 +348,13 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.mu.Lock()
 		actor.state.WorkspaceName = wsName
 		actor.state.History = model.HistoryWindow{HasOlder: f.HasOlderHistory, OldestCursor: f.OldestCursor}
-		actor.state.RemotePinned = f.Pinned
-		actor.state.RemoteStarred = f.Starred
+		if f.AllowRevive {
+			actor.state.LastAuthoritativeSeenMs = now
+		}
+		if f.HasRemoteAnnotations {
+			actor.state.RemotePinned = f.Pinned
+			actor.state.RemoteStarred = f.Starred
+		}
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
 		actor.mu.Unlock()
@@ -325,6 +363,9 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	}
 
 	actor.mu.Lock()
+	if f.AllowRevive {
+		actor.state.LastAuthoritativeSeenMs = now
+	}
 	recordChanged := revived
 	if f.TitleAuthoritative && wsID == "" && f.WorkspaceRoot != "" && actor.state.Record.WorkspaceID != "" && actor.state.Record.Origin != model.SessionOriginManaged {
 		actor.state.Record.WorkspaceID = ""
@@ -395,15 +436,18 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		updatedChanged = true
 	}
 	// #405 P0-3: Sync remote Pinned/Starred/Archived as baseline (user session_annotations override wins).
-	remoteAnnChanged := actor.state.RemotePinned != f.Pinned ||
-		actor.state.RemoteStarred != f.Starred ||
-		actor.state.RemoteArchived != f.Archived
-	actor.state.RemotePinned = f.Pinned
-	actor.state.RemoteStarred = f.Starred
-	if k.setRemoteArchivedLocked(actor.state, f.Archived, now) {
-		recordChanged = true
+	remoteAnnChanged := false
+	if f.HasRemoteAnnotations {
+		remoteAnnChanged = actor.state.RemotePinned != f.Pinned || actor.state.RemoteStarred != f.Starred
+		actor.state.RemotePinned = f.Pinned
+		actor.state.RemoteStarred = f.Starred
 	}
-	if recordChanged {
+	if f.ArchivedOverride != nil {
+		recordChanged = k.setRemoteArchivedLocked(actor.state, *f.ArchivedOverride, now) || recordChanged
+	} else if f.HasRemoteAnnotations {
+		recordChanged = k.setRemoteArchivedLocked(actor.state, f.Archived, now) || recordChanged
+	}
+	if recordChanged || updatedChanged {
 		if err := k.st.UpsertSession(&actor.state.Record); err != nil {
 			k.logger.Printf("persist discovered session: %v", err)
 		}
@@ -489,4 +533,42 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, loaded *Ses
 		actor.Close()
 	}
 	k.proj.RemoveSessionRow(sessionID)
+}
+
+func factOwner(f model.Fact) (string, string, string, bool) {
+	if m, ok := f.(interface {
+		OwnerTuple() (string, string, string)
+	}); ok {
+		a, b, n := m.OwnerTuple()
+		return a, b, n, a != "" && b != "" && n != ""
+	}
+	return "", "", "", false
+}
+
+func matchesOwner(r model.SessionRecord, f model.Fact) bool {
+	a, b, n, ok := factOwner(f)
+	return !ok || r.AgentID == a && r.AccountID == b && r.NativeID == n
+}
+
+// lockOwnedActor holds the binding stable until the actor lock protects the record.
+func (k *Kernel) lockOwnedActor(f model.Fact) (*SessionActor, bool) {
+	k.bindingMu.Lock()
+	defer k.bindingMu.Unlock()
+	a, ok := k.resolveOwnedActor(f)
+	if !ok {
+		return nil, false
+	}
+	a.mu.Lock()
+	if !matchesOwner(a.state.Record, f) {
+		a.mu.Unlock()
+		return nil, false
+	}
+	return a, true
+}
+
+func (k *Kernel) resolveOwnedActor(f model.Fact) (*SessionActor, bool) {
+	if a, b, n, ok := factOwner(f); ok {
+		return k.findActorByNativeAccount(a, b, n)
+	}
+	return k.getActor(f.SessionID())
 }

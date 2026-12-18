@@ -65,7 +65,12 @@ func (c *RPCClient) SetOnUnexpectedExit(fn func(error)) {
 }
 
 func NewRPCClientFromStreams(stdin io.WriteCloser, stdout io.Reader, onNotif NotificationHandler, onReq ServerRequestHandler) *RPCClient {
+	return newRPCClient(stdin, stdout, nil, onNotif, onReq)
+}
+
+func newRPCClient(stdin io.WriteCloser, stdout io.Reader, proc *procx.Process, onNotif NotificationHandler, onReq ServerRequestHandler) *RPCClient {
 	c := &RPCClient{
+		proc:            proc,
 		stdin:           stdin,
 		stdout:          stdout,
 		pending:         make(map[string]chan rpcEnvelope),
@@ -100,8 +105,7 @@ func StartStdioAppServer(ctx context.Context, binary, codexHome string, extraEnv
 		_, _ = io.Copy(io.Discard, p.Stderr())
 	}()
 
-	c := NewRPCClientFromStreams(p.Stdin(), p.Stdout(), onNotif, onReq)
-	c.proc = p
+	c := newRPCClient(p.Stdin(), p.Stdout(), p, onNotif, onReq)
 	go func() {
 		waitErr := p.Wait()
 		_ = c.closeInternal()

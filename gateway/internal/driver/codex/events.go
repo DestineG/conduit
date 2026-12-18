@@ -26,31 +26,51 @@ func (r *Runtime) resolveSessionID(threadID string) string {
 	return CanonicalSessionIDForAccount(r.env.AccountID, threadID)
 }
 
+func (r *Runtime) sessionMeta(id string, ts int64) model.FactMeta {
+	return model.FactMeta{SID: r.resolveSessionID(id), TsMs: ts, OwnerAgentID: AgentID, OwnerAccountID: r.env.AccountID, OwnerNativeID: id}
+}
+
+func (r *Runtime) seenActive(id string) {
+	r.mu.Lock()
+	delete(r.notFoundStreaks, id)
+	r.evidenceEpoch++
+	r.mu.Unlock()
+}
+
 func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 	now := time.Now().UnixMilli()
 	switch method {
 	case "thread/started":
 		var p struct{ Thread codexWireThread }
 		if json.Unmarshal(params, &p) == nil && p.Thread.ID != "" && !p.Thread.Ephemeral {
-			r.emitFact(r.threadToFact(p.Thread, now))
+			r.seenActive(p.Thread.ID)
+			f := r.threadToFact(p.Thread, now)
+			f.AllowRevive = false
+			r.emitFact(f)
 		}
 	case "thread/name/updated", "thread/archived", "thread/unarchived", "thread/deleted":
 		var p struct{ ThreadID, ThreadName, Name string }
 		if json.Unmarshal(params, &p) != nil || p.ThreadID == "" {
 			return
 		}
-		meta := model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now}
+		meta := r.sessionMeta(p.ThreadID, now)
 		if method == "thread/deleted" {
 			r.emitFact(model.FactSessionDeleted{FactMeta: meta})
 			return
 		}
-		f := model.FactSessionDiscovered{FactMeta: meta, AgentID: AgentID, AccountID: r.env.AccountID, NativeID: p.ThreadID, Archived: method == "thread/archived"}
+		f := model.FactSessionDiscovered{FactMeta: meta, AgentID: AgentID, AccountID: r.env.AccountID, NativeID: p.ThreadID, PartialUpdate: true}
 		if method == "thread/name/updated" {
 			f.Title = firstNonEmpty(p.ThreadName, p.Name)
 			if f.Title == "" {
 				return
 			}
 			f.TitleAuthoritative = true
+		} else {
+			archived := method == "thread/archived"
+			f.ArchivedOverride = &archived
+			if !archived {
+				r.seenActive(p.ThreadID)
+			}
 		}
 		r.emitFact(f)
 		if method == "thread/unarchived" {
@@ -70,7 +90,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			r.activeRPCTurns[p.ThreadID] = true
 			r.mu.Unlock()
 			r.emitFact(model.FactTurnStarted{
-				FactMeta:     model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				FactMeta:     r.sessionMeta(p.ThreadID, now),
 				TurnID:       p.Turn.ID,
 				NativeTurnID: p.Turn.ID,
 				AccountID:    r.env.AccountID,
@@ -114,7 +134,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 				}
 			}
 			r.emitFact(model.FactTurnCompleted{
-				FactMeta:     model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				FactMeta:     r.sessionMeta(p.ThreadID, now),
 				TurnID:       p.Turn.ID,
 				NativeTurnID: p.Turn.ID,
 				Outcome:      outcome,
@@ -131,7 +151,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.emitFact(model.FactItemDelta{
-				FactMeta:  model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				FactMeta:  r.sessionMeta(p.ThreadID, now),
 				TurnID:    p.TurnID,
 				ItemID:    p.ItemID,
 				Kind:      model.ItemKindMarkdown,
@@ -147,7 +167,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.emitFact(model.FactItemDelta{
-				FactMeta:  model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				FactMeta:  r.sessionMeta(p.ThreadID, now),
 				TurnID:    p.TurnID,
 				ItemID:    p.ItemID,
 				Kind:      model.ItemKindThinking,
@@ -163,7 +183,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.emitFact(model.FactItemDelta{
-				FactMeta:      model.FactMeta{SID: r.resolveSessionID(p.ThreadID), TsMs: now},
+				FactMeta:      r.sessionMeta(p.ThreadID, now),
 				TurnID:        p.TurnID,
 				ItemID:        p.ItemID,
 				Kind:          model.ItemKindTerminalOutput,
@@ -177,9 +197,8 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			Item     codexWireItem `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" && p.Item.ID != "" {
-			sid := r.resolveSessionID(p.ThreadID)
 			for _, it := range convertCodexWireItem(p.TurnID, p.Item, model.ItemStatusInProgress, now) {
-				r.emitFact(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+				r.emitFact(model.FactItemUpsert{FactMeta: r.sessionMeta(p.ThreadID, now), Item: it})
 			}
 		}
 	case "item/completed":
@@ -189,9 +208,8 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			Item     codexWireItem `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" && p.Item.ID != "" {
-			sid := r.resolveSessionID(p.ThreadID)
 			for _, it := range convertCodexWireItem(p.TurnID, p.Item, model.ItemStatusCompleted, now) {
-				r.emitFact(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+				r.emitFact(model.FactItemUpsert{FactMeta: r.sessionMeta(p.ThreadID, now), Item: it})
 			}
 		}
 	case "thread/tokenUsage/updated":
@@ -217,7 +235,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			} `json:"tokenUsage"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
-			sid := r.resolveSessionID(p.ThreadID)
+
 			win := p.TokenUsage.ModelContextWindow
 			if win <= 0 {
 				win = 200_000
@@ -232,7 +250,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 				pct = 100
 			}
 			r.emitFact(model.FactContextUsageUpdated{
-				FactMeta: model.FactMeta{SID: sid, TsMs: now},
+				FactMeta: r.sessionMeta(p.ThreadID, now),
 				Usage: model.ContextUsage{
 					ContextWindowTokens:         win,
 					UsedTokens:                  used,
@@ -257,7 +275,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 					mdl = readDefaultModelFromConfigTOML(r.homeDir)
 				}
 				r.emitFact(model.FactUsageObserved{
-					FactMeta:        model.FactMeta{SID: sid, TsMs: now},
+					FactMeta:        r.sessionMeta(p.ThreadID, now),
 					AgentID:         AgentID,
 					AccountID:       r.env.AccountID,
 					TurnID:          p.TurnID,

@@ -290,16 +290,16 @@ func TestKernelSubmitQueuePullAndAccountSwitch(t *testing.T) {
 	// and always refreshes Capabilities on existing sessions (e.g. READ_ONLY -> NEXT_TURN)!
 	roCaps := model.Capabilities{SendMessage: true, ModelScope: model.ControlScopeReadOnly}
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "fake:remote1", TsMs: clk.NowMs()},
-		AgentID:      "fake",
-		AccountID:    "fake/default",
-		NativeID:     "remote1",
-		Title:        "Remote Archived",
-		Capabilities: &roCaps,
-		Archived:     true,
-		Pinned:       true,
-		CreatedAtMs:  clk.NowMs(),
-		UpdatedAtMs:  clk.NowMs(),
+		FactMeta:             model.FactMeta{SID: "fake:remote1", TsMs: clk.NowMs()},
+		AgentID:              "fake",
+		AccountID:            "fake/default",
+		NativeID:             "remote1",
+		Title:                "Remote Archived",
+		Capabilities:         &roCaps,
+		HasRemoteAnnotations: true, Archived: true,
+		Pinned:      true,
+		CreatedAtMs: clk.NowMs(),
+		UpdatedAtMs: clk.NowMs(),
 	})
 	remActor, ok := k.getActor("fake:remote1")
 	if !ok {
@@ -315,14 +315,14 @@ func TestKernelSubmitQueuePullAndAccountSwitch(t *testing.T) {
 	// Re-discover with ModelScope=NEXT_TURN -> must refresh Capabilities on existing session!
 	ntCaps := model.Capabilities{SendMessage: true, ModelScope: model.ControlScopeNextTurn}
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "fake:remote1", TsMs: clk.NowMs()},
-		AgentID:      "fake",
-		AccountID:    "fake/default",
-		NativeID:     "remote1",
-		Capabilities: &ntCaps,
-		Archived:     true,
-		Pinned:       true,
-		UpdatedAtMs:  clk.NowMs(),
+		FactMeta:             model.FactMeta{SID: "fake:remote1", TsMs: clk.NowMs()},
+		AgentID:              "fake",
+		AccountID:            "fake/default",
+		NativeID:             "remote1",
+		Capabilities:         &ntCaps,
+		HasRemoteAnnotations: true, Archived: true,
+		Pinned:      true,
+		UpdatedAtMs: clk.NowMs(),
 	})
 	remActor.mu.Lock()
 	refreshedScope := remActor.state.Record.Capabilities.ModelScope
