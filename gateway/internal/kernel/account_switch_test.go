@@ -286,7 +286,7 @@ func TestPendingSwitchWinsScopeFailure(t *testing.T) {
 	a.mu.Lock()
 	a.state.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
 	a.mu.Unlock()
-	k.downgradePortToRebind(a)
+	k.downgradePortToRebind(a, &portReservation{"inv/acc1", "s1"})
 	a.mu.Lock()
 	if a.state.PendingAccountSwitch == nil {
 		a.mu.Unlock()

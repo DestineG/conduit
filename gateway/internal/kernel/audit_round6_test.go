@@ -69,6 +69,7 @@ func TestUnloadWaitsForRowPublication(t *testing.T) {
 			a.mu.Lock()
 			a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "turn"}
 			if op == "dispatch" {
+				a.state.Foreground.Kind = FGDispatching
 				a.state.Foreground.QueueItemID = "q"
 				a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s"}}
 			}
@@ -86,7 +87,7 @@ func TestUnloadWaitsForRowPublication(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if op == "dispatch" {
-					k.dispatchTurnEffect(a, rt.accID, driver.SendTurnReq{SessionID: "s", NativeID: "s", TurnID: "turn"})
+					k.dispatchTurnEffect(a, dispatchResult{AgentID: "inv", OwnerAccountID: rt.accID, AccountID: rt.accID, SendReq: driver.SendTurnReq{SessionID: "s", NativeID: "s", TurnID: "turn"}})
 					done <- nil
 					return
 				}

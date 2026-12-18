@@ -135,7 +135,9 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		}
 	case "completed":
 		resolveActiveRetryNotices(s, true, nowMs, res)
-		s.PortPendingCheck = false
+		if fg.Kind != FGNone {
+			s.PortPendingCheck = false
+		}
 		if s.Record.Kind == model.SessionKindUser || s.Record.Kind == model.SessionKindUnspecified {
 			res.Notification = &model.HostNotification{
 				Kind:        model.NotificationKindTurnDone,
@@ -148,7 +150,9 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		}
 	case "cancelled":
 		// #459: Cancelling -> None records cancelled and NEVER emits a TurnDone notification!
-		s.PortPendingCheck = false
+		if fg.Kind != FGNone {
+			s.PortPendingCheck = false
+		}
 	}
 
 	res.Events = append(res.Events, model.SessionEvent{

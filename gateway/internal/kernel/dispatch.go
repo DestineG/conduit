@@ -19,12 +19,13 @@ type dispatchSpec struct {
 }
 
 type dispatchResult struct {
-	TurnID    string
-	AccountID string
-	SendReq   driver.SendTurnReq
-	Queue     model.QueueState
-	Row       model.SessionRow
-	CanSend   bool
+	AgentID, OwnerAccountID string
+	TurnID                  string
+	AccountID               string
+	SendReq                 driver.SendTurnReq
+	Queue                   model.QueueState
+	Row                     model.SessionRow
+	CanSend                 bool
 }
 
 // beginDispatchLocked is the SOLE primitive in internal/kernel allowed to construct FGDispatching (#520 Rule 8).
@@ -149,8 +150,10 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	actor.state.Record.UpdatedAtMs = now
 
 	return dispatchResult{
-		TurnID:    turnID,
-		AccountID: accID,
+		AgentID:        actor.state.Record.AgentID,
+		OwnerAccountID: actor.state.Record.AccountID,
+		TurnID:         turnID,
+		AccountID:      accID,
 		SendReq: driver.SendTurnReq{
 			SessionID:       actor.state.Record.SessionID,
 			NativeID:        actor.state.Record.NativeID,
@@ -225,6 +228,10 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	if err == nil {
 		actor.mu.Lock()
 		s := actor.state
+		if s.SwitchInFlight || s.PendingAccountSwitch != nil {
+			actor.mu.Unlock()
+			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "account switch pending")
+		}
 		valid := k.currentActorLocked(actor) && s.Record.AccountID == accID && s.Record.NativeID == nativeID &&
 			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
 		actor.mu.Unlock()
@@ -311,7 +318,19 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	return qCopy, draftCopy, rev, false, nil
 }
 
-func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req driver.SendTurnReq) {
+func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
+	accID, req := dr.AccountID, dr.SendReq
+	matches := func(a *SessionActor) bool {
+		s := a.state
+		fg := s.Foreground
+		if fg.Kind == FGCancelling && fg.Saved != nil {
+			fg = *fg.Saved
+		}
+		return a == actor && k.currentActorLocked(a) &&
+			s.Record.AgentID == dr.AgentID && s.Record.AccountID == dr.OwnerAccountID &&
+			s.Record.NativeID == req.NativeID && fg.Kind != FGNone &&
+			fg.TurnID == req.TurnID && fg.ClientTurnToken == req.ClientTurnToken
+	}
 	k.syncHotSessions()
 	failTurn := func(err error, outcome, errClass string) {
 		now := k.clk.NowMs()
@@ -319,6 +338,12 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		if k.lockForSubmit(actor) != nil {
 			return
 		}
+		if !matches(actor) {
+			actor.mu.Unlock()
+			return
+		}
+		// Each fact reacquires the actor lock, so recheck the reservation at reduction time.
+		emit := func(f model.Fact) { k.ingestSessionFact(f, now, matches) }
 		var userItemCopy *model.Item
 		if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.UserItemID != "" {
 			if idx, ok := actor.state.ItemIndex[actor.state.Foreground.UserItemID]; ok {
@@ -331,12 +356,12 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		actor.mu.Unlock()
 
 		if userItemCopy != nil {
-			k.IngestFact(model.FactItemUpsert{
+			emit(model.FactItemUpsert{
 				FactMeta: model.FactMeta{SID: req.SessionID, TsMs: now},
 				Item:     *userItemCopy,
 			})
 		}
-		k.IngestFact(model.FactItemUpsert{
+		emit(model.FactItemUpsert{
 			FactMeta: model.FactMeta{SID: req.SessionID, TsMs: now},
 			Item: model.Item{
 				ItemID:      ids.NewPrefixed("err"),
@@ -348,7 +373,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 				UpdatedAtMs: now,
 			},
 		})
-		k.IngestFact(model.FactTurnCompleted{
+		emit(model.FactTurnCompleted{
 			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: now},
 			TurnID:       req.TurnID,
 			Outcome:      outcome,
@@ -358,16 +383,22 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 	}
 
 	rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
+	if err == nil {
+		k.accounts.Pool().Pin(accID)
+		defer k.accounts.Pool().Unpin(accID)
+	}
+	if k.lockForSubmit(actor) != nil {
+		return
+	}
+	valid := matches(actor) && actor.state.Foreground.Kind == FGDispatching && !actor.state.SwitchInFlight && actor.state.PendingAccountSwitch == nil
+	actor.mu.Unlock()
+	if !valid {
+		return
+	}
 	if err != nil {
 		failTurn(err, "failed", "fatal")
 		return
 	}
-	k.accounts.Pool().Pin(accID)
-	defer k.accounts.Pool().Unpin(accID)
-	if k.lockForSubmit(actor) != nil {
-		return
-	}
-	actor.mu.Unlock()
 	nativeTurnID, err := rt.SendTurn(context.Background(), req)
 	if err != nil {
 		outcome := "failed"
@@ -387,7 +418,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 	if k.lockForSubmit(actor) != nil {
 		return
 	}
-	if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.TurnID == req.TurnID {
+	if matches(actor) {
 		actor.state.Foreground.NativeTurnID = nativeTurnID
 		actor.state.Foreground.Dispatched = true
 		if actor.state.Foreground.QueueItemID != "" {
@@ -455,5 +486,5 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 	}
 	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 	actor.mu.Unlock()
-	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+	go k.dispatchTurnEffect(actor, dr)
 }

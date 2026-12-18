@@ -378,7 +378,7 @@ func assertRetiredActor(t *testing.T, k *Kernel, rt *invFakeRuntime, a *SessionA
 		_, err = k.SubmitInput(t.Context(), SubmitInputParams{SessionID: sid, Text: "late", Mode: mode})
 		check(err)
 	}
-	k.dispatchTurnEffect(a, rt.accID, driver.SendTurnReq{SessionID: sid})
+	k.dispatchTurnEffect(a, dispatchResult{AccountID: rt.accID, SendReq: driver.SendTurnReq{SessionID: sid}})
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !retired || rt.sendCalls.Load() != 0 || len(a.state.Queue.Items) != 0 || a.state.Queue.Version != version || a.state.Foreground.Kind != FGNone {

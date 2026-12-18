@@ -116,11 +116,45 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	return result, err
 }
 
+func (k *Kernel) confirmDeferredLocked(a *SessionActor, now int64) {
+	q := &a.state.Queue
+	changed := false
+	for i := range q.Items {
+		it := &q.Items[i]
+		if a.switchDeferred[it.ItemID] && it.State == model.QueueItemStateQueued {
+			it.State = model.QueueItemStateNeedsConfirm
+			it.UpdatedAtMs = now
+			changed = true
+		}
+	}
+	a.switchDeferred = nil
+	if !changed {
+		return
+	}
+	q.Version++
+	if err := k.st.SaveQueueState(*q); err != nil {
+		k.logger.Printf("persist switch confirmation: %v", err)
+	}
+	RefreshDerivedFlags(a.state)
+	snapshot := *q
+	snapshot.Items = append([]model.QueueItem(nil), q.Items...)
+	a.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &snapshot}}})
+}
+
 func (k *Kernel) releaseFailedSwitch(actor *SessionActor) {
 	actor.mu.Lock()
+	k.releaseFailedSwitchLocked(actor)
+	actor.mu.Unlock()
+}
+
+func (k *Kernel) releaseFailedSwitchLocked(actor *SessionActor) {
+	k.confirmDeferredLocked(actor, k.clk.NowMs())
 	actor.state.SwitchInFlight = false
 	actor.ensureDequeueScheduledLocked(k.clk.NowMs())
-	actor.mu.Unlock()
+	k.proj.UpsertSessionRow(BuildSessionRow(actor.state), actor.state.Record.Capabilities.SendMessage, true)
+	if actor.state.PendingAccountSwitch != nil {
+		go k.executePendingAccountSwitch(actor)
+	}
 }
 
 func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
@@ -143,6 +177,7 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	actor.mu.Lock()
 	now := k.clk.NowMs()
 	s := actor.state
+	k.confirmDeferredLocked(actor, now)
 	s.PendingAccountSwitch = nil
 	s.SwitchInFlight = false
 	notice := model.Item{ItemID: ids.NewPrefixed("sw"), Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: "账号切换失败，请检查目标账号后重试", StartedAtMs: now, UpdatedAtMs: now}
@@ -158,8 +193,16 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 }
 
 func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue, clearPending bool) (result *SwitchAccountResult, retErr error) {
+	return k.performReservedSwitch(ctx, actor, targetAcc, autoResumeQueue, clearPending, nil)
+}
+
+func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue, clearPending bool, reservation *portReservation) (result *SwitchAccountResult, retErr error) {
 	now := k.clk.NowMs()
 	actor.mu.Lock()
+	if reservation != nil && !reservation.validLocked(actor) {
+		actor.mu.Unlock()
+		return nil, store.ErrNotFound
+	}
 	fromAccID := actor.state.Record.AccountID
 	oldNativeID := actor.state.Record.NativeID
 	wsRoot := actor.state.Record.WorkspaceRoot
@@ -343,7 +386,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 
 	actor.mu.Lock()
 	rec := actor.state.Record
-	if rec.AccountID != fromAccID || rec.NativeID != oldNativeID || !CanSwitchAccountNow(actor.state) {
+	if (reservation != nil && !reservation.validLocked(actor)) || rec.AccountID != fromAccID || rec.NativeID != oldNativeID || !CanSwitchAccountNow(actor.state) {
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeConflict, "session owner or activity changed during switch")
 	}
@@ -362,6 +405,8 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	if clearPending {
 		actor.state.PendingAccountSwitch = nil
 	}
+	actor.switchDeferred = nil
+	actor.portReservation = nil
 	actor.state.SwitchInFlight = false
 	actor.state.AccountSwitchSugg = nil
 	actor.state.AccountBlocked = false
@@ -393,6 +438,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	actor.state.ItemIndex[divider.ItemID] = len(actor.state.Items)
 	actor.state.Items = append(actor.state.Items, divider)
 	qCopy := actor.state.Queue
+	qCopy.Items = append([]model.QueueItem(nil), qCopy.Items...)
 	actor.appendEventsLocked([]model.SessionEvent{
 		{TsMs: now, ItemID: divider.ItemID, Kind: model.EventItemUpsert, ItemUpsert: &divider},
 		{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{
@@ -432,23 +478,35 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	}, nil
 }
 
-func (k *Kernel) downgradePortToRebind(actor *SessionActor) {
+// Pointer identity distinguishes successive reservations even if a binding tuple is reused.
+type portReservation struct{ accountID, nativeID string }
+
+func (r *portReservation) validLocked(a *SessionActor) bool {
+	s := a.state
+	return a.portReservation == r && s.SwitchInFlight && !a.retired && s.Record.AccountID == r.accountID && s.Record.NativeID == r.nativeID && s.PendingAccountSwitch == nil && CanSwitchAccountNow(s)
+}
+
+func (k *Kernel) downgradePortToRebind(actor *SessionActor, r *portReservation) {
 	actor.mu.Lock()
-	if actor.state.PendingAccountSwitch != nil || actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
-		actor.mu.Unlock()
-		return
-	}
-	actor.state.SwitchInFlight = true
-	accID := actor.state.Record.AccountID
+	valid := r.validLocked(actor)
 	actor.mu.Unlock()
-	acc, err := k.accounts.GetAccount(accID)
-	if err == nil {
-		cp := *acc
-		cp.SwitchMode = model.AccountSwitchModeRebind
-		_, err = k.performAccountSwitchNow(context.Background(), actor, &cp, true, false)
+	if valid {
+		acc, err := k.accounts.GetAccount(r.accountID)
+		if err == nil {
+			cp := *acc
+			cp.SwitchMode = model.AccountSwitchModeRebind
+			if _, err = k.performReservedSwitch(context.Background(), actor, &cp, true, false, r); err == nil {
+				return
+			}
+		}
 	}
-	if err != nil {
-		k.releaseFailedSwitch(actor)
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	if actor.portReservation == r {
+		actor.portReservation = nil
+		if actor.state.SwitchInFlight && !actor.retired {
+			k.releaseFailedSwitchLocked(actor)
+		}
 	}
 }
 

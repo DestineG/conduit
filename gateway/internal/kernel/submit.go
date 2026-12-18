@@ -100,12 +100,14 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
 	}
+	switchDeferred := false
 	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
 		if mode == model.SubmitInputModeDispatchNow {
 			actor.mu.Unlock()
 			return nil, model.NewError(model.ErrorCodeConflict, "正在切换账号，请稍后重试")
 		}
 		if mode == model.SubmitInputModeAuto {
+			switchDeferred = true
 			mode = model.SubmitInputModeEnqueue
 		}
 	}
@@ -239,7 +241,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			}
 			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 			actor.mu.Unlock()
-			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			go k.dispatchTurnEffect(actor, dr)
 			return &SubmitInputResult{
 				Disposition: model.SubmitDispositionDispatching,
 				SessionID:   sid,
@@ -315,7 +317,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 		}
 		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 		actor.mu.Unlock()
-		go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+		go k.dispatchTurnEffect(actor, dr)
 		return &SubmitInputResult{
 			Disposition: model.SubmitDispositionDispatching,
 			SessionID:   sid,
@@ -339,6 +341,12 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 		CreatedByDevice: p.DeviceID,
 		CreatedAtMs:     now,
 		UpdatedAtMs:     now,
+	}
+	if switchDeferred || (mode == model.SubmitInputModeAuto && (actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil)) {
+		if actor.switchDeferred == nil {
+			actor.switchDeferred = make(map[string]bool)
+		}
+		actor.switchDeferred[item.ItemID] = true
 	}
 	actor.state.Queue.Items = append(actor.state.Queue.Items, item)
 	actor.state.Queue.Version++

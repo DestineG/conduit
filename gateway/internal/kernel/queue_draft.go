@@ -359,7 +359,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 			}
 			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
-			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			go k.dispatchTurnEffect(actor, dr)
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
@@ -390,7 +390,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 			}
 			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
-			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+			go k.dispatchTurnEffect(actor, dr)
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if mode != model.SubmitInputModeDispatchNow && CanSteer(actor.state) {
@@ -537,7 +537,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 			return model.QueueState{}, 0, err
 		}
 		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
-		go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
+		go k.dispatchTurnEffect(actor, dr)
 		return dr.Queue, rev, nil
 	}
 

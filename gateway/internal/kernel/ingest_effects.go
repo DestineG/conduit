@@ -124,9 +124,16 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		}
 	}
 
-	// Session-scoped facts
+	k.ingestSessionFact(fact, now, nil)
+}
+
+func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*SessionActor) bool) {
 	actor, ok := k.lockOwnedActor(fact)
 	if !ok {
+		return
+	}
+	if guard != nil && !guard(actor) {
+		actor.mu.Unlock()
 		return
 	}
 	sid := actor.state.Record.SessionID
@@ -155,17 +162,20 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		sugg := k.accounts.FindFallbackAccountForModel(agID, accID, modelID)
 		actor.state.AccountSwitchSugg = sugg
 	}
-	// Auto-downgrade PORT -> REBIND once if first turn after PORT fails with scope/4xx error (#360).
-	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "failed" && tc.ErrorClass == "scope" {
-		shouldDowngrade := actor.state.PortPendingCheck && actor.state.PendingAccountSwitch == nil
-		actor.state.PortPendingCheck = false
-		if shouldDowngrade {
-			go k.downgradePortToRebind(actor)
-		}
-	}
+	hadForeground := !SlotFree(actor.state)
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
 	res := Reduce(actor.state, fact, now)
+	if tc, ok := fact.(model.FactTurnCompleted); ok && hadForeground && SlotFree(actor.state) && tc.Outcome == "failed" && tc.ErrorClass == "scope" && actor.state.PortPendingCheck {
+		s := actor.state
+		s.PortPendingCheck = false
+		if s.PendingAccountSwitch == nil && !s.SwitchInFlight {
+			r := &portReservation{s.Record.AccountID, s.Record.NativeID}
+			actor.portReservation = r
+			s.SwitchInFlight = true
+			go k.downgradePortToRebind(actor, r)
+		}
+	}
 	obs, observed := fact.(model.FactInputsObserved)
 	if observed {
 		k.reconcileInputNotificationsLocked(actor, res.PreviousInputs)

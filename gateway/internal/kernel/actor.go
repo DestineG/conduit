@@ -51,6 +51,8 @@ func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 type SessionActor struct {
 	mu                sync.Mutex
 	retired           bool
+	switchDeferred    map[string]bool
+	portReservation   *portReservation
 	state             *SessionState
 	deferredIdleFlush bool     // Idle observed while awaiting the startup input scan.
 	staleInputs       []string // Pre-restart notification IDs awaiting first authoritative scan.
