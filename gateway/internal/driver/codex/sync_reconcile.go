@@ -13,9 +13,9 @@ import (
 
 var _ driver.TopLevelReconciler = (*Runtime)(nil)
 
-func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.ReconcileRequest) (map[string]driver.ReconcileResult, error) {
+func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.ReconcileRequest) (driver.ReconcileResponse, error) {
 	if !r.reconcileMu.TryLock() {
-		return nil, errors.New("reconciliation already running")
+		return driver.ReconcileResponse{}, errors.New("reconciliation already running")
 	}
 	defer r.reconcileMu.Unlock()
 	r.mu.Lock()
@@ -23,10 +23,10 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.Recon
 	r.mu.Unlock()
 	rpc, err := r.snapshotRPC()
 	if err != nil {
-		return nil, err
+		return driver.ReconcileResponse{}, err
 	}
 	if req.ExpectedAuthGen != 0 && req.ExpectedAuthGen != gen || req.ExpectedRuntimeGen != 0 && req.ExpectedRuntimeGen != rpc.gen {
-		return nil, nil
+		return driver.ReconcileResponse{}, nil
 	}
 	finished := false
 	defer func() {
@@ -40,7 +40,7 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.Recon
 	}()
 	only, ok := r.resolveAccountScope(ctx, rpc)
 	if !ok || r.currentAuthGen() != gen {
-		return nil, nil
+		return driver.ReconcileResponse{}, nil
 	}
 	var ids []string
 	seen := map[string]bool{}
@@ -104,10 +104,10 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.Recon
 		}
 	}
 	if r.currentAuthGen() != gen {
-		return nil, nil
+		return driver.ReconcileResponse{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return driver.ReconcileResponse{}, err
 	}
 
 	// Stage evidence until the generation is checked under the same lock as the streaks.
@@ -115,7 +115,7 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.Recon
 	var missing []string
 	for _, id := range ids[:min(len(ids), 50)] {
 		if r.currentAuthGen() != gen {
-			return nil, nil
+			return driver.ReconcileResponse{}, nil
 		}
 		var resp struct{ Thread codexWireThread }
 		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -142,11 +142,19 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.Recon
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if gen != r.authGen || rpc.gen != r.rpcGen || epoch != r.evidenceEpoch {
-		return nil, nil
+		return driver.ReconcileResponse{}, nil
 	}
+	resp := driver.ReconcileResponse{Results: results, Token: epoch}
 	if complete && ctx.Err() == nil {
-		r.reconciledAuthGen = req.ExpectedAuthGen
-		r.hasReconciled = true
+		resp.OnApplied = func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.freshLocked(req, epoch) {
+				r.reconciledAuthGen = gen
+				r.hasReconciled = true
+				r.syncIncludeArchived = false
+			}
+		}
 	}
 	// Keep only evidence from this round. Skipped or capped IDs break a streak.
 	previous := r.notFoundStreaks
@@ -164,7 +172,7 @@ func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.Recon
 		}
 	}
 	finished = true
-	return results, nil
+	return resp, nil
 }
 
 func isDefiniteThreadNotFound(err error) bool {
@@ -176,7 +184,7 @@ func isDefiniteThreadNotFound(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "method not found") {
+	if strings.Contains(msg, "parent thread") || strings.Contains(msg, "method not found") {
 		return false
 	}
 
@@ -203,4 +211,13 @@ func isCodexUUID(s string) bool {
 		}
 	}
 	return true
+}
+
+func (r *Runtime) IsReconcileFresh(req driver.ReconcileRequest, token uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.freshLocked(req, token)
+}
+func (r *Runtime) freshLocked(req driver.ReconcileRequest, token uint64) bool {
+	return !r.stopped && (req.ExpectedAuthGen == 0 || r.authGen == req.ExpectedAuthGen) && (req.ExpectedRuntimeGen == 0 || (r.rpc != nil && r.rpcGen == req.ExpectedRuntimeGen)) && r.evidenceEpoch == token
 }

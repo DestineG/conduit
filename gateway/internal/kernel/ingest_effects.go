@@ -266,6 +266,8 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			}
 			actor = k.hydrateSession(*rec, anns)
 			exists, revived = true, true
+		} else if deleted, err := k.st.IsNativeSessionDeleted(f.AgentID, accID, f.NativeID); err != nil || deleted {
+			return
 		} else if collision {
 			f.SID = ids.NewPrefixed("ses")
 		}
@@ -366,6 +368,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	if f.AllowRevive {
 		actor.state.LastAuthoritativeSeenMs = now
 	}
+	before := *actor.state
 	recordChanged := revived
 	if f.TitleAuthoritative && wsID == "" && f.WorkspaceRoot != "" && actor.state.Record.WorkspaceID != "" && actor.state.Record.Origin != model.SessionOriginManaged {
 		actor.state.Record.WorkspaceID = ""
@@ -442,15 +445,25 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		actor.state.RemotePinned = f.Pinned
 		actor.state.RemoteStarred = f.Starred
 	}
+	archive := f.Archived
 	if f.ArchivedOverride != nil {
-		recordChanged = k.setRemoteArchivedLocked(actor.state, *f.ArchivedOverride, now) || recordChanged
-	} else if f.HasRemoteAnnotations {
-		recordChanged = k.setRemoteArchivedLocked(actor.state, f.Archived, now) || recordChanged
+		archive = *f.ArchivedOverride
+	}
+	hasArchive := f.ArchivedOverride != nil || f.HasRemoteAnnotations
+	if hasArchive && archive != actor.state.RemoteArchived {
+		actor.state.Record.RemoteArchived = archive
+		recordChanged = true
 	}
 	if recordChanged || updatedChanged {
 		if err := k.st.UpsertSession(&actor.state.Record); err != nil {
+			*actor.state = before
+			actor.mu.Unlock()
 			k.logger.Printf("persist discovered session: %v", err)
+			return
 		}
+	}
+	if hasArchive {
+		recordChanged = k.setRemoteArchivedLocked(actor.state, archive, now) || recordChanged
 	}
 	projDirty := recordChanged || linToSave != nil || updatedChanged || remoteAnnChanged
 	var row model.SessionRow
@@ -486,12 +499,13 @@ func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *Ses
 	k.unloadSessionAndUnlock(sessionID, now, loaded)
 }
 
-func (k *Kernel) detachSessionAndUnlock(sessionID string, now int64, actor *SessionActor) {
+func (k *Kernel) detachSessionAndUnlock(sessionID string, now int64, actor *SessionActor) bool {
 	if err := k.st.SetSessionDetached(sessionID, now); err != nil {
 		actor.mu.Unlock()
-		return
+		return false
 	}
 	k.unloadSessionAndUnlock(sessionID, now, actor)
+	return true
 }
 
 func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) {

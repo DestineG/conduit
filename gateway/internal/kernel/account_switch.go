@@ -136,7 +136,10 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	portAttempted := false
 	portResult := ""
 
-	fromEnv, _ := k.accounts.ResolveAccountEnv(fromAccID)
+	fromEnv, err := k.accounts.ResolveAccountEnv(fromAccID)
+	if err != nil {
+		return nil, err
+	}
 	toEnv, err := k.accounts.ResolveAccountEnv(targetAcc.AccountID)
 	if err != nil {
 		return nil, err
@@ -160,35 +163,62 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		}
 	}
 
-	if resolvedMode == model.AccountSwitchModeRebind {
-		rt, err := k.accounts.AcquireRuntime(ctx, targetAcc.AccountID)
-		if err != nil {
-			return nil, err
-		}
-		created, err := rt.CreateSession(ctx, driver.CreateSessionReq{
-			Title:         title,
-			WorkspaceRoot: wsRoot,
-		})
-		if err != nil {
-			return nil, err
-		}
-		newNativeID = created.NativeID
-	}
-
-	k.bindingMu.Lock()
-	defer k.bindingMu.Unlock()
 	sid := actor.SessionID()
-	current, loaded := k.getActor(sid)
-	if !loaded || current != actor {
-		return nil, store.ErrNotFound
-	}
-	conflictSID := ""
-	if conflict, err := k.st.FindSessionByNative(agentID, targetAcc.AccountID, newNativeID); err == nil {
-		if conflict.SessionID != sid {
-			conflictSID = conflict.SessionID
+	var conflictSID string
+	var stub *SessionActor
+	for {
+		if resolvedMode == model.AccountSwitchModeRebind {
+			rt, err := k.accounts.AcquireRuntime(ctx, targetAcc.AccountID)
+			if err != nil {
+				return nil, err
+			}
+			created, err := rt.CreateSession(ctx, driver.CreateSessionReq{
+				Title:         title,
+				WorkspaceRoot: wsRoot,
+			})
+			if err != nil {
+				return nil, err
+			}
+			newNativeID = created.NativeID
 		}
-	} else if err != store.ErrNotFound {
-		return nil, err
+
+		k.bindingMu.Lock()
+
+		conflict, err := k.st.FindSessionByNative(agentID, targetAcc.AccountID, newNativeID)
+		if err != nil && err != store.ErrNotFound {
+			k.bindingMu.Unlock()
+			return nil, err
+		}
+		if conflict == nil || conflict.SessionID == sid {
+			break
+		}
+		if resolvedMode == model.AccountSwitchModePort {
+			k.bindingMu.Unlock()
+			resolvedMode = model.AccountSwitchModeRebind
+			continue
+		}
+		conflictSID = conflict.SessionID
+		stub, _ = k.getActor(conflictSID)
+		if stub != nil {
+			stub.mu.Lock()
+		}
+		if !isRetirableSwitchStub(conflict, resolvedMode, k) {
+			if stub != nil {
+				stub.mu.Unlock()
+			}
+			k.bindingMu.Unlock()
+			return nil, model.NewError(model.ErrorCodeConflict, "target session binding already owned by another live session")
+		}
+		break
+	}
+	defer k.bindingMu.Unlock()
+	defer func() {
+		if stub != nil {
+			stub.mu.Unlock()
+		}
+	}()
+	if current, loaded := k.getActor(sid); !loaded || current != actor {
+		return nil, store.ErrNotFound
 	}
 	bindings, err := k.st.ListSessionBindings(sid)
 	if err != nil {
@@ -224,27 +254,16 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 
 	actor.mu.Lock()
 	rec := actor.state.Record
-	if rec.AccountID != fromAccID || rec.NativeID != oldNativeID {
+	if rec.AccountID != fromAccID || rec.NativeID != oldNativeID || !CanSwitchAccountNow(actor.state) {
 		actor.mu.Unlock()
-		return nil, fmt.Errorf("session owner changed during switch")
+		return nil, model.NewError(model.ErrorCodeConflict, "session owner or activity changed during switch")
 	}
 	rec.AccountID, rec.NativeID, rec.UpdatedAtMs = targetAcc.AccountID, newNativeID, now
 	if err := k.st.CommitSessionAccountSwitch(&rec, binding, conflictSID); err != nil {
 		actor.mu.Unlock()
 		return nil, fmt.Errorf("commit account switch: %w", err)
 	}
-	if conflictSID != "" {
-		actor.mu.Unlock()
-		k.mu.Lock()
-		stub := k.actors[conflictSID]
-		delete(k.actors, conflictSID)
-		k.mu.Unlock()
-		if stub != nil {
-			stub.Close()
-		}
-		k.proj.RemoveSessionRow(conflictSID)
-		actor.mu.Lock()
-	}
+
 	actor.state.Record.AccountID, actor.state.Record.NativeID, actor.state.Record.UpdatedAtMs = rec.AccountID, rec.NativeID, rec.UpdatedAtMs
 
 	actor.state.AccountLabel = targetAcc.Label
@@ -293,6 +312,17 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	canSend := actor.state.Record.Capabilities.SendMessage
 	actor.mu.Unlock()
 
+	if conflictSID != "" {
+		k.mu.Lock()
+		delete(k.actors, conflictSID)
+		k.mu.Unlock()
+		if stub != nil {
+			stub.mu.Unlock()
+			stub.Close()
+			stub = nil
+		}
+		k.proj.RemoveSessionRow(conflictSID)
+	}
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
 	if autoResumeQueue {
 		go k.tryDequeue(actor.SessionID())
@@ -395,4 +425,32 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 	for _, a := range toFlush {
 		go k.tryFlushPendingOnIdle(a)
 	}
+}
+
+// Caller holds bindingMu and, if loaded, the conflicting actor lock through commit.
+func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwitchMode, k *Kernel) bool {
+	if mode != model.AccountSwitchModeRebind || conflict.Origin == model.SessionOriginManaged || conflict.HeadSeq != 0 || conflict.DetachedAtMs != 0 {
+		return false
+	}
+	if _, err := k.st.GetAnnotation(conflict.SessionID); err != store.ErrNotFound {
+		return false
+	}
+	if a, ok := k.getActor(conflict.SessionID); ok {
+		s := a.state
+		return s.Record.Origin != model.SessionOriginManaged &&
+			s.Record.HeadSeq == 0 &&
+			s.Annotation == nil &&
+			len(s.Items) == 0 &&
+			len(s.Queue.Items) == 0 &&
+			s.Draft.Text == "" &&
+			len(s.Draft.Attachments) == 0 &&
+			len(s.PendingApprovals) == 0 &&
+			len(s.PendingInputs) == 0 &&
+			len(s.ChildrenBusy) == 0 &&
+			CanSwitchAccountNow(s) &&
+			len(s.LiveTasks) == 0 &&
+			len(s.ChildrenTasks) == 0
+	}
+	_, err := k.st.GetSessionSnapshot(conflict.SessionID)
+	return err == store.ErrNotFound
 }

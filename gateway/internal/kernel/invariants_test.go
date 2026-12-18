@@ -40,6 +40,9 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 }
 
 type invFakeRuntime struct {
+	epoch            atomic.Uint64
+	beforeValidation func()
+	onApplied        func()
 	reconcile        func([]string) map[string]driver.ReconcileResult
 	createRPC        func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error)
 	onSend           func(driver.SendTurnReq)
@@ -182,7 +185,11 @@ func (r *invFakeRuntime) RespondInput(ctx context.Context, nativeID, requestID, 
 
 func newInvariantKernel(t *testing.T, caps model.Capabilities) (*Kernel, *invFakeRuntime, *clock.FakeClock, *store.Store) {
 	t.Helper()
-	st, err := store.Open(":memory:")
+	return invariantKernelAt(t, caps, ":memory:")
+}
+func invariantKernelAt(t *testing.T, caps model.Capabilities, path string) (*Kernel, *invFakeRuntime, *clock.FakeClock, *store.Store) {
+	t.Helper()
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}

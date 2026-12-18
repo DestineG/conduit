@@ -353,6 +353,12 @@ func (s *Store) AddSessionBinding(b *model.SessionBinding) error {
 	return tx.Commit()
 }
 
+func (s *Store) IsNativeSessionDeleted(agentID, accountID, nativeID string) (bool, error) {
+	var deleted bool
+	err := s.readDB.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE agent_id=? AND account_id=? AND native_id=? AND deleted_at_ms>0)", agentID, accountID, nativeID).Scan(&deleted)
+	return deleted, err
+}
+
 // CommitSessionAccountSwitch retires the racing discovery and transfers ownership atomically.
 func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.SessionBinding, conflictSessionID string) error {
 	s.writeMu.Lock()
@@ -363,7 +369,14 @@ func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.Se
 	}
 	defer tx.Rollback()
 	if conflictSessionID != "" && conflictSessionID != rec.SessionID {
-		retired, err := tx.Exec("UPDATE sessions SET deleted_at_ms=? WHERE session_id=? AND agent_id=? AND account_id=? AND native_id=? AND deleted_at_ms=0", time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.AccountID, rec.NativeID)
+		if b.SwitchMode != model.AccountSwitchModeRebind {
+			return ErrNotFound
+		}
+		retired, err := tx.Exec(`UPDATE sessions SET deleted_at_ms=?
+WHERE session_id=? AND agent_id=? AND account_id=? AND native_id=?
+AND deleted_at_ms=0 AND detached_at_ms=0 AND head_seq=0 AND origin<>?
+AND NOT EXISTS(SELECT 1 FROM session_annotations WHERE session_id=?)`,
+			time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.AccountID, rec.NativeID, model.SessionOriginManaged, conflictSessionID)
 		if err != nil {
 			return err
 		}

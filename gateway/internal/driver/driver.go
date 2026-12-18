@@ -54,9 +54,17 @@ type ReconcileRequest struct {
 	ExpectedAuthGen, ExpectedRuntimeGen uint64
 }
 
+type ReconcileResponse struct {
+	Results map[string]ReconcileResult
+	Token   uint64
+	// OnApplied acknowledges a complete round after all kernel writes succeed.
+	OnApplied func()
+}
+
 // TopLevelReconciler verifies missing sessions in a single account. Missing results mean Keep.
 type TopLevelReconciler interface {
-	ReconcileMissingSessions(ctx context.Context, req ReconcileRequest) (map[string]ReconcileResult, error)
+	ReconcileMissingSessions(ctx context.Context, req ReconcileRequest) (ReconcileResponse, error)
+	IsReconcileFresh(req ReconcileRequest, token uint64) bool
 }
 
 // IdleReleaser is optionally implemented by driver runtimes (e.g. Codex) so RuntimePool

@@ -174,7 +174,7 @@ func TestReconcileBatch(t *testing.T) {
 			ids[2]: {Action: driver.ReconcileReclassify, NewKind: model.SessionKindSubagent}, ids[3]: {Action: driver.ReconcileReclassify, NewKind: model.SessionKindBackground},
 			ids[4]: {Action: action}, ids[5]: {Action: driver.ReconcileKeep},
 		}
-		if err != nil || !reflect.DeepEqual(got, want) || r.notFoundStreaks[ids[5]] != 0 {
+		if err != nil || !reflect.DeepEqual(got.Results, want) || r.notFoundStreaks[ids[5]] != 0 {
 			t.Fatal(got, err)
 		}
 	}
@@ -305,11 +305,11 @@ func TestReconcileChunksAndReadLimit(t *testing.T) {
 	}
 	r, _ := scriptedRuntime(t, script...)
 	got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: ids})
-	if err != nil || len(got) != 50 {
+	if err != nil || len(got.Results) != 50 {
 		t.Fatal(got, err)
 	}
 	for _, id := range ids[:50] {
-		if v, ok := got[id]; !ok || v.Action != driver.ReconcileKeep {
+		if v, ok := got.Results[id]; !ok || v.Action != driver.ReconcileKeep {
 			t.Fatal(id, v)
 		}
 	}
@@ -319,7 +319,7 @@ func TestStaleReconciliation(t *testing.T) {
 	r, _ := scriptedRuntime(t, chat, syncCall{"thread/list", `{"currentAccountOnly":true,"archived":true,"modelProviders":[],"includedThreadIds":["00000000-0000-0000-0000-00000000000a"],"limit":1,"useStateDbOnly":true}`, `@{"data":[{"id":"00000000-0000-0000-0000-00000000000a"}]}`})
 	r.notFoundStreaks = map[string]int{"00000000-0000-0000-0000-00000000000a": 1}
 	got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{"00000000-0000-0000-0000-00000000000a"}})
-	if err != nil || got != nil || len(r.notFoundStreaks) != 0 {
+	if err != nil || got.Results != nil || len(r.notFoundStreaks) != 0 {
 		t.Fatal(got, err)
 	}
 }
@@ -358,7 +358,7 @@ func TestNullAccountAndGenerationGuards(t *testing.T) {
 	r.env.APIKey = "configured"
 	r.syncOnce(t.Context())
 	for _, req := range []driver.ReconcileRequest{{NativeIDs: []string{"legacy"}}, {ExpectedAuthGen: 1}, {ExpectedRuntimeGen: 1}} {
-		if got, err := r.ReconcileMissingSessions(t.Context(), req); err != nil || got != nil || len(*f) != 0 {
+		if got, err := r.ReconcileMissingSessions(t.Context(), req); err != nil || got.Results != nil || len(*f) != 0 {
 			t.Fatal(got, err, *f)
 		}
 	}
@@ -370,21 +370,25 @@ func TestLookupPagesAndLegacyID(t *testing.T) {
 	r, _ := scriptedRuntime(t, chat, syncCall{"thread/list", params + "}", `{"data":[],"nextCursor":"more"}`}, syncCall{"thread/list", params + `,"cursor":"more"}`, `{"data":[{"id":"` + id + `"}]}`}, syncCall{"thread/read", `{"threadId":"dirty","includeTurns":false}`, `{"thread":{"source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}}`})
 	r.authGen = 3
 	res, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{id, "dirty"}, ExpectedAuthGen: 3})
-	if err != nil || res[id].Action != driver.ReconcileArchive || res["dirty"].ParentNativeID != "parent" || r.reconciledAuthGen != 3 {
+	if res.OnApplied == nil || r.hasReconciled {
+		t.Fatal("premature completion")
+	}
+	res.OnApplied()
+	if err != nil || res.Results[id].Action != driver.ReconcileArchive || res.Results["dirty"].ParentNativeID != "parent" || r.reconciledAuthGen != 3 {
 		t.Fatal(res, err)
 	}
 }
 
 func TestMissMustBeConsecutive(t *testing.T) {
 	var script []syncCall
-	for _, msg := range []string{"thread not found", "timeout", "no rollout found", "file not found", "conversation not found", "thread does not exist"} {
+	for _, msg := range []string{"parent thread not found", "parent thread not found", "thread not found", "timeout", "no rollout found", "file not found", "conversation not found", "thread does not exist"} {
 		script = append(script, chat, syncCall{"thread/read", `{"threadId":"dirty","includeTurns":false}`, "!" + msg})
 	}
 	r, _ := scriptedRuntime(t, script...)
 	req := driver.ReconcileRequest{NativeIDs: []string{"dirty", "dirty"}}
-	for i := range 6 {
+	for i := range 8 {
 		got, err := r.ReconcileMissingSessions(t.Context(), req)
-		if err != nil || (got["dirty"].Action == driver.ReconcileDelete) != (i == 5) {
+		if err != nil || (got.Results["dirty"].Action == driver.ReconcileDelete) != (i == 7) {
 			t.Fatal(i, got, err)
 		}
 	}
@@ -429,7 +433,10 @@ func TestRetryArchivedUntilSuccessfulLookup(t *testing.T) {
 			t.Fatal(i, s)
 		}
 		if i < 2 {
-			_, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{id}, ExpectedAuthGen: s.AuthGen, ExpectedRuntimeGen: s.RuntimeGen})
+			resp, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{id}, ExpectedAuthGen: s.AuthGen, ExpectedRuntimeGen: s.RuntimeGen})
+			if resp.OnApplied != nil {
+				resp.OnApplied()
+			}
 			if (err != nil) != (i == 0) {
 				t.Fatal(err)
 			}
@@ -442,7 +449,23 @@ func TestOverlappingLookupCannotAdvanceMiss(t *testing.T) {
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
 	got, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: []string{"x"}})
-	if err == nil || got != nil || r.notFoundStreaks["x"] != 1 {
+	if err == nil || got.Results != nil || r.notFoundStreaks["x"] != 1 {
 		t.Fatal(got, err, r.notFoundStreaks)
+	}
+}
+
+func TestEventsInvalidateReturnedDelete(t *testing.T) {
+	for _, event := range []string{"thread/unarchived", "thread/archived", "thread/started", "account/updated", "account/login/completed"} {
+		r, _ := scriptedRuntime(t, chat, syncCall{"thread/read", `{"threadId":"dirty","includeTurns":false}`, "!thread not found"})
+		r.notFoundStreaks = map[string]int{"dirty": 1}
+		req := driver.ReconcileRequest{NativeIDs: []string{"dirty"}}
+		resp, err := r.ReconcileMissingSessions(t.Context(), req)
+		if err != nil || resp.Results["dirty"].Action != driver.ReconcileDelete || !r.IsReconcileFresh(req, resp.Token) {
+			t.Fatal(event, resp, err)
+		}
+		r.handleNotification(event, json.RawMessage(`{"thread":{"id":"dirty"},"threadId":"dirty","success":true}`))
+		if r.IsReconcileFresh(req, resp.Token) {
+			t.Fatal(event)
+		}
 	}
 }

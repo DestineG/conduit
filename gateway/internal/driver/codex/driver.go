@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/fsx"
 )
 
 const AgentID = "codex"
@@ -179,6 +180,9 @@ func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]mod
 // - Otherwise atomically copy rollout JSONL into target CODEX_HOME/sessions/YYYY/MM/DD/ so target runtime can thread/resume{threadId}.
 func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (driver.PortHistoryResult, error) {
 	fromHome := req.FromAccount.HomeDir
+	if fromHome == "" && req.FromAccount.AccountID != "" {
+		return driver.PortHistoryResult{Result: "missing_source_home"}, nil
+	}
 	if fromHome == "" {
 		fromHome = ResolveCodexHome("")
 	}
@@ -199,7 +203,13 @@ func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (dr
 	}
 	dstDir := filepath.Join(toHome, "sessions", t.Format("2006"), t.Format("01"), t.Format("02"))
 	dstPath := filepath.Join(dstDir, filepath.Base(meta.Path))
-	if err := fsx.CopyFileAtomic(meta.Path, dstPath, 0o600); err != nil {
+	if _, err := FindRolloutByThreadID(toHome, req.NativeID); err == nil {
+		return driver.PortHistoryResult{Result: "target_rollout_exists"}, nil
+	}
+	if err := publishRollout(meta.Path, dstPath); err != nil {
+		if os.IsExist(err) {
+			return driver.PortHistoryResult{Result: "target_rollout_exists"}, nil
+		}
 		return driver.PortHistoryResult{Attempted: true, Result: "copy_failed:" + err.Error()}, err
 	}
 	return driver.PortHistoryResult{
@@ -207,6 +217,33 @@ func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (dr
 		Attempted:      true,
 		Result:         "copied",
 	}, nil
+}
+
+// Publish a complete file without replacing a rollout created during the copy.
+func publishRollout(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".port-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = io.Copy(tmp, in)
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Link(tmp.Name(), dst)
 }
 
 func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {}
@@ -385,6 +422,7 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 	}
 	r.rpc = rpc
 	r.authGen++
+	r.evidenceEpoch++
 	clear(r.notFoundStreaks)
 	r.mu.Unlock()
 	rpc.SetOnUnexpectedExit(func(error) { r.disconnect(rpc, true) })
@@ -415,6 +453,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	}
 	r.rpc = nil
 	r.authGen++
+	r.evidenceEpoch++
 	clear(r.notFoundStreaks)
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0

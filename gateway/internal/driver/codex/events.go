@@ -68,9 +68,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		} else {
 			archived := method == "thread/archived"
 			f.ArchivedOverride = &archived
-			if !archived {
-				r.seenActive(p.ThreadID)
-			}
+			r.seenActive(p.ThreadID)
 		}
 		r.emitFact(f)
 		if method == "thread/unarchived" {
@@ -298,6 +296,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil {
 			r.mu.Lock()
+			r.evidenceEpoch++
 			sess := r.loginSessions[p.LoginID]
 			delete(r.loginSessions, p.LoginID)
 			r.mu.Unlock()

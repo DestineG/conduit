@@ -61,7 +61,7 @@ func TestReconcileRPCLimitAndEmptySnapshot(t *testing.T) {
 		ids = append(ids, strconv.Itoa(i))
 	}
 	out, err := r.ReconcileMissingSessions(t.Context(), driver.ReconcileRequest{NativeIDs: ids})
-	if err != nil || calls.Load() != 50 || len(out) != 50 || out["0"].Action != driver.ReconcileArchive {
+	if err != nil || calls.Load() != 50 || len(out.Results) != 50 || out.Results["0"].Action != driver.ReconcileArchive {
 		t.Fatal(err, calls.Load(), out)
 	}
 	var snapshots []model.FactTopLevelSnapshot
@@ -76,7 +76,7 @@ func TestReconcileRPCLimitAndEmptySnapshot(t *testing.T) {
 	}
 	r.lastFullList = time.Time{}
 	r.pollOnce(t.Context())
-	if len(snapshots) != 1 || snapshots[0].TopLevelNativeIDs != nil {
+	if len(snapshots) != 1 || !snapshots[0].IncludeArchived || snapshots[0].TopLevelNativeIDs != nil {
 		t.Fatal(snapshots)
 	}
 }

@@ -55,6 +55,7 @@ func (r *Runtime) currentAuthGen() uint64 {
 func (r *Runtime) accountChanged() {
 	r.mu.Lock()
 	r.authGen++
+	r.evidenceEpoch++
 	clear(r.notFoundStreaks)
 	r.mu.Unlock()
 	r.triggerSync(true)
@@ -134,8 +135,8 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 		r.mu.Unlock()
 		return
 	}
+	// Keep forced archive coverage until the kernel confirms persistence.
 	include := r.syncIncludeArchived || !r.hasReconciled || r.reconciledAuthGen != gen
-	r.syncIncludeArchived = false
 	if len(facts) > 0 {
 		r.evidenceEpoch++
 	}

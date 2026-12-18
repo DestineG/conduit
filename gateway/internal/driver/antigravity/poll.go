@@ -160,6 +160,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 				}
 			}
 			sink(model.FactTopLevelSnapshot{
+				IncludeArchived:   true,
 				FactMeta:          model.FactMeta{TsMs: now},
 				AgentID:           AgentID,
 				AccountID:         r.env.AccountID,

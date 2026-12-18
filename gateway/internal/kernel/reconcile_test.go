@@ -12,11 +12,11 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
-func (r *invFakeRuntime) ReconcileMissingSessions(_ context.Context, req driver.ReconcileRequest) (map[string]driver.ReconcileResult, error) {
+func (r *invFakeRuntime) ReconcileMissingSessions(_ context.Context, req driver.ReconcileRequest) (driver.ReconcileResponse, error) {
 	if r.reconcile == nil {
-		return nil, nil
+		return driver.ReconcileResponse{}, nil
 	}
-	return r.reconcile(req.NativeIDs), nil
+	return driver.ReconcileResponse{Results: r.reconcile(req.NativeIDs), Token: r.epoch.Load(), OnApplied: r.onApplied}, nil
 }
 
 func TestBatchReconcileRevival(t *testing.T) {
@@ -359,12 +359,16 @@ func TestPortIdenticalNativeAcrossAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.IngestFact(model.FactSessionDeleted{FactMeta: model.FactMeta{SID: "a", OwnerAgentID: "codex", OwnerAccountID: "a", OwnerNativeID: "n"}})
-	if current, ok := k.findActorByNativeAccount("codex", "b", "n"); !ok || current != a {
-		t.Fatal("port lost")
+	if current, ok := k.findActorByNativeAccount("codex", "b", "n"); !ok || current == a || current.SessionID() != "b" {
+		t.Fatal("live B binding lost")
+	}
+	bindings, err := st.ListSessionBindings("a")
+	if err != nil || len(bindings) != 2 || bindings[1].SwitchMode != model.AccountSwitchModeRebind || bindings[1].NativeID != "new" {
+		t.Fatal(bindings, err)
 	}
 	a.mu.Lock()
 	k.detachSessionAndUnlock("a", clk.NowMs(), a)
-	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "b"}, AgentID: "codex", AccountID: "b", NativeID: "n"}
+	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "a"}, AgentID: "codex", AccountID: "b", NativeID: "new"}
 	k.IngestFact(f)
 	if _, ok := k.getActor("a"); ok {
 		t.Fatal("offline revival")
@@ -372,6 +376,13 @@ func TestPortIdenticalNativeAcrossAccounts(t *testing.T) {
 	f.AllowRevive = true
 	k.IngestFact(f)
 	if _, ok := k.getActor("a"); !ok {
-		t.Fatal("retired stub masked switched binding")
+		t.Fatal("authoritative revival lost rebound session")
 	}
+}
+
+func (r *invFakeRuntime) IsReconcileFresh(_ driver.ReconcileRequest, token uint64) bool {
+	if r.beforeValidation != nil {
+		r.beforeValidation()
+	}
+	return token == r.epoch.Load()
 }

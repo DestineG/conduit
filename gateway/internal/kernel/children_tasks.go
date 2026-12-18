@@ -12,6 +12,9 @@ import (
 // propagateChildBusy recursively updates parent.ChildrenBusy along ParentSessionID up to 5 hops
 // with cycle protection so subagents and grandchildren roll up cleanly to their root session (#459).
 func (k *Kernel) propagateChildBusy(childSID string) {
+	k.propagateChildBusyWithLookup(childSID, k.findParentActor)
+}
+func (k *Kernel) propagateChildBusyWithLookup(childSID string, lookup func(string, string, string) (*SessionActor, bool)) {
 	now := k.clk.NowMs()
 	visited := map[string]bool{childSID: true}
 	curSID := childSID
@@ -32,11 +35,15 @@ func (k *Kernel) propagateChildBusy(childSID string) {
 		if parentRef == "" || parentRef == "swarm" {
 			return
 		}
-		parentActor, ok := k.findParentActor(agentID, accountID, parentRef)
+		parentActor, ok := lookup(agentID, accountID, parentRef)
 		if !ok {
 			return
 		}
 		parentActor.mu.Lock()
+		if !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
+			parentActor.mu.Unlock()
+			return
+		}
 		parentSID := parentActor.state.Record.SessionID
 		if visited[parentSID] {
 			parentActor.mu.Unlock()
@@ -88,6 +95,9 @@ func (k *Kernel) propagateChildBusy(childSID string) {
 // propagateChildTasks recursively aggregates display-only LiveTasks + ChildrenTasks along ParentSessionID
 // up to 5 hops with cycle protection (#476/#478). Display-only: NEVER touches control-plane or dequeue!
 func (k *Kernel) propagateChildTasks(childSID string) {
+	k.propagateChildTasksWithLookup(childSID, k.findParentActor)
+}
+func (k *Kernel) propagateChildTasksWithLookup(childSID string, lookup func(string, string, string) (*SessionActor, bool)) {
 	now := k.clk.NowMs()
 	visited := map[string]bool{childSID: true}
 	curSID := childSID
@@ -113,11 +123,15 @@ func (k *Kernel) propagateChildTasks(childSID string) {
 		if parentRef == "" || parentRef == "swarm" {
 			return
 		}
-		parentActor, ok := k.findParentActor(agentID, accountID, parentRef)
+		parentActor, ok := lookup(agentID, accountID, parentRef)
 		if !ok {
 			return
 		}
 		parentActor.mu.Lock()
+		if !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
+			parentActor.mu.Unlock()
+			return
+		}
 		parentSID := parentActor.state.Record.SessionID
 		if visited[parentSID] {
 			parentActor.mu.Unlock()
@@ -164,6 +178,10 @@ func (k *Kernel) propagateChildTasks(childSID string) {
 	}
 }
 
+func ownsParent(r model.SessionRecord, agentID, accountID, ref string) bool {
+	return r.AgentID == agentID && r.AccountID == accountID && (r.SessionID == ref || r.NativeID == ref)
+}
+
 func (k *Kernel) findParentActor(agentID, accountID, ref string) (*SessionActor, bool) {
 	if a, ok := k.getActor(ref); ok {
 		a.mu.Lock()
@@ -178,8 +196,12 @@ func (k *Kernel) findParentActor(agentID, accountID, ref string) (*SessionActor,
 
 func (k *Kernel) findActorByNativeAccount(agentID, accountID, nativeID string) (*SessionActor, bool) {
 	k.mu.RLock()
-	defer k.mu.RUnlock()
+	actors := make([]*SessionActor, 0, len(k.actors))
 	for _, a := range k.actors {
+		actors = append(actors, a)
+	}
+	k.mu.RUnlock()
+	for _, a := range actors {
 		a.mu.Lock()
 		match := a.state.Record.AgentID == agentID && a.state.Record.NativeID == nativeID && a.state.Record.AccountID == accountID
 		a.mu.Unlock()

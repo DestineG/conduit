@@ -24,8 +24,10 @@ func (k *Kernel) setRemoteArchivedLocked(s *SessionState, archived bool, now int
 
 func missingCandidate(s *SessionState, f model.FactTopLevelSnapshot, top map[string]bool, now int64) bool {
 	r := s.Record
+	ann := s.Annotation
+	staleOverride := ann != nil && ann.Archived != nil && !*ann.Archived && now-ann.UpdatedAtMs > 5000
 	return r.AgentID == f.AgentID && r.AccountID == f.AccountID && r.Kind == model.SessionKindUser &&
-		r.NativeID != "" && !top[r.NativeID] && (!s.RemoteArchived || f.IncludeArchived) &&
+		r.NativeID != "" && !top[r.NativeID] && (!s.RemoteArchived || f.IncludeArchived || staleOverride) &&
 		s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && len(s.LiveTasks) == 0 && len(s.ChildrenTasks) == 0 && len(s.PendingApprovals) == 0 && len(s.PendingInputs) == 0 &&
 		len(s.Queue.Items) == 0 && strings.TrimSpace(s.Draft.Text) == "" && len(s.Draft.Attachments) == 0 && now-r.CreatedAtMs >= 30000
 }
@@ -99,15 +101,17 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	results, err := rt.ReconcileMissingSessions(ctx, driver.ReconcileRequest{NativeIDs: ids, ExpectedAuthGen: f.AuthGen, ExpectedRuntimeGen: f.RuntimeGen})
+	req := driver.ReconcileRequest{NativeIDs: ids, ExpectedAuthGen: f.AuthGen, ExpectedRuntimeGen: f.RuntimeGen}
+	resp, err := rt.ReconcileMissingSessions(ctx, req)
 	if err != nil {
 		return
 	}
 	k.bindingMu.Lock()
 	defer k.bindingMu.Unlock()
 	now = k.clk.NowMs()
+	applied := true
 	for id, sid := range candidates {
-		res := results[id]
+		res := resp.Results[id]
 		a, ok := k.getActor(sid)
 		if !ok || a != actors[sid] || res.Action == driver.ReconcileKeep {
 			continue
@@ -118,16 +122,36 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 		k.reconcileMu.Lock()
 		stale := slot.seq != seq
 		k.reconcileMu.Unlock()
-		if stale || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
+		if stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
+			applied = false
 			a.mu.Unlock()
 			continue
+		}
+		next := s.Record
+		switch res.Action {
+		case driver.ReconcileArchive:
+			next.RemoteArchived = true
+		case driver.ReconcileReclassify:
+			next.Kind = res.NewKind
+			next.Capabilities = next.Capabilities.ForSessionKind(res.NewKind)
+		}
+		if res.Action == driver.ReconcileArchive || res.Action == driver.ReconcileReclassify {
+			if err := k.st.UpsertSession(&next); err != nil {
+				applied = false
+				a.mu.Unlock()
+				k.logger.Printf("persist reconciled session: %v", err)
+				continue
+			}
+			s.Record = next
 		}
 		switch res.Action {
 		case driver.ReconcileDelete:
 			k.deleteSessionAndUnlock(sid, now, a)
 			continue
 		case driver.ReconcileDetach:
-			k.detachSessionAndUnlock(sid, now, a)
+			if !k.detachSessionAndUnlock(sid, now, a) {
+				applied = false
+			}
 			continue
 		case driver.ReconcileArchive:
 			if !k.setRemoteArchivedLocked(s, true, now) {
@@ -135,25 +159,25 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 				continue
 			}
 		case driver.ReconcileReclassify:
-			s.Record.Kind = res.NewKind
 			if res.ParentNativeID != "" {
 				s.Lineage.SessionID = sid
 				s.Lineage.Kind = res.NewKind
 				s.Lineage.ParentSessionID = res.ParentNativeID
 				if err := k.st.UpsertSessionLineage(&s.Lineage); err != nil {
+					applied = false
 					k.logger.Printf("save reconciled lineage: %v", err)
 				}
 			}
-			s.Record.Capabilities = s.Record.Capabilities.ForSessionKind(res.NewKind)
 		default:
 			a.mu.Unlock()
 			continue
 		}
-		if err := k.st.UpsertSession(&s.Record); err != nil {
-			k.logger.Printf("persist reconciled session: %v", err)
-		}
+
 		row, send := BuildSessionRow(s), s.Record.Capabilities.SendMessage
 		a.mu.Unlock()
 		k.proj.UpsertSessionRow(row, send, true)
+	}
+	if applied && resp.OnApplied != nil {
+		resp.OnApplied()
 	}
 }
