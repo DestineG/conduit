@@ -291,7 +291,10 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	recordChanged := false
 	if wsID != "" && (actor.state.Record.WorkspaceID == "" || (f.TitleAuthoritative && actor.state.Record.WorkspaceID != wsID)) {
 		actor.state.Record.WorkspaceID = wsID
-		actor.state.Record.WorkspaceRoot = wsRoot
+		// Managed sessions need their original working directory for account rebinds.
+		if actor.state.Record.Origin != model.SessionOriginManaged || actor.state.Record.WorkspaceRoot == "" {
+			actor.state.Record.WorkspaceRoot = wsRoot
+		}
 		actor.state.WorkspaceName = wsName
 		recordChanged = true
 	}

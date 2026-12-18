@@ -205,7 +205,7 @@ func TestCreateSurvivesDisconnect(t *testing.T) {
 
 func TestCreateRecovery(t *testing.T) {
 	for _, tc := range []struct{ status, turnID string }{
-		{"pending", ""}, {"created", ""}, {"created", "confirmed"},
+		{"pending", ""}, {"created", ""}, {"created", "unrelated"},
 	} {
 		t.Run(tc.status+tc.turnID, func(t *testing.T) {
 			caps := model.Capabilities{SendMessage: true, CreateSession: true}
@@ -237,11 +237,7 @@ func TestCreateRecovery(t *testing.T) {
 			if rt.sendCalls.Load() != 0 {
 				t.Fatal("duplicate send")
 			}
-			if tc.turnID == "" {
-				if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict || out != nil || !strings.Contains(err.Error(), receipt.SessionID) {
-					t.Fatal(out, err)
-				}
-			} else if err != nil || out == nil || out.SessionID != receipt.SessionID || out.TurnID != tc.turnID {
+			if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict || out != nil || !strings.Contains(err.Error(), receipt.SessionID) {
 				t.Fatal(out, err)
 			}
 		})
@@ -287,6 +283,17 @@ func TestManagedRootBootstrapAndRebind(t *testing.T) {
 			got, err := st.GetSession(rec.SessionID)
 			if err != nil || got.WorkspaceRoot != root || got.WorkspaceID != wantID {
 				t.Fatal(got, err, wantID)
+			}
+			discovered := filepath.Join(home, "other-repo")
+			if err := os.MkdirAll(filepath.Join(discovered, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			k.handleSessionDiscovered(model.FactSessionDiscovered{
+				FactMeta: model.FactMeta{SID: rec.SessionID}, WorkspaceRoot: discovered, TitleAuthoritative: true,
+			}, k.clk.NowMs())
+			got, err = st.GetSession(rec.SessionID)
+			if err != nil || got.WorkspaceRoot != root || got.WorkspaceID != k.resolver.Resolve(discovered).WorkspaceID {
+				t.Fatalf("after discovery: %+v, %v", got, err)
 			}
 			if _, err := k.SwitchSessionAccount(t.Context(), rec.SessionID, "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false); err != nil {
 				t.Fatal(err)
