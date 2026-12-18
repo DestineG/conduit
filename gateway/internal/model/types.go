@@ -211,6 +211,17 @@ const (
 	AccountStateDisabled       AccountState = 7
 )
 
+func (a Account) EligibleSwitchTarget() bool {
+	if a.Disabled || a.Kind == AccountKindHostManaged {
+		return false
+	}
+	switch a.State {
+	case AccountStateDisabled, AccountStateLoggedOut, AccountStateExpired, AccountStateError, AccountStateLoggingIn, AccountStateQuotaExhausted:
+		return false
+	}
+	return true
+}
+
 type AccountSwitchMode int32
 
 const (

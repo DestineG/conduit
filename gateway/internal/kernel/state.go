@@ -102,6 +102,7 @@ type SessionState struct {
 	Draft                   model.SessionDraft
 	LastPullRev             uint64
 	PendingAccountSwitch    *model.PendingAccountSwitch
+	SwitchInFlight          bool
 	Items                   []model.Item
 	ItemIndex               map[string]int
 	AbsorbedUserItems       map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT

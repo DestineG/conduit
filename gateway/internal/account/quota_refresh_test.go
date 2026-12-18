@@ -126,7 +126,7 @@ func TestFallbackEligibility(t *testing.T) {
 	}
 	defer st.Close()
 	svc := NewService(st, nil, NewQuotaLedger(st), nil, t.TempDir())
-	a := model.Account{AgentID: "codex", AccountID: "backup", Label: "默认账号", IdentityHint: "work"}
+	a := model.Account{AgentID: "codex", AccountID: "backup", Label: "默认账号", IdentityHint: "work", QuotaWindows: []model.QuotaWindow{{HasOfficialQuota: true, RemainingPercent: 42, GroupLabel: "Codex"}}}
 	for _, state := range []model.AccountState{model.AccountStateDisabled, model.AccountStateLoggedOut, model.AccountStateExpired, model.AccountStateQuotaExhausted, model.AccountStateError, model.AccountStateLoggingIn, model.AccountStateReady} {
 		a.State = state
 		if err := st.UpsertAccount(&a); err != nil {
@@ -134,7 +134,7 @@ func TestFallbackEligibility(t *testing.T) {
 		}
 		got := svc.FindFallbackAccount("codex", "current")
 		if state == model.AccountStateReady {
-			if got == nil || got.TargetAccountLabel != "work" || got.Summary != "可一键切换至「work」继续" {
+			if got == nil || got.TargetAccountLabel != "work" || got.Summary != "可一键切换至「work」继续（剩余 42%）" {
 				t.Fatal(got)
 			}
 		} else if got != nil {
@@ -148,4 +148,33 @@ func TestFallbackEligibility(t *testing.T) {
 	if got := svc.FindFallbackAccount("codex", "current"); got != nil {
 		t.Fatal(got)
 	}
+}
+
+func TestFallbackModelGroup(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(st, nil, NewQuotaLedger(st), nil, t.TempDir())
+	a := model.Account{AgentID: "antigravity", AccountID: "backup", State: model.AccountStateReady}
+	check := func(want float64) {
+		t.Helper()
+		if err := st.UpsertAccount(&a); err != nil {
+			t.Fatal(err)
+		}
+		got := svc.FindFallbackAccountForModel(a.AgentID, "current", "claude-sonnet")
+		if want == 0 && got != nil || want > 0 && (got == nil || got.RemainingPercent != want) {
+			t.Fatalf("got %+v want %v", got, want)
+		}
+	}
+	check(0)
+	a.QuotaWindows = []model.QuotaWindow{{GroupLabel: "Gemini 模型", HasOfficialQuota: true, RemainingPercent: 95}}
+	check(0)
+	a.QuotaWindows = append(a.QuotaWindows, model.QuotaWindow{GroupLabel: "第三方模型（Claude）", HasOfficialQuota: true})
+	check(0)
+	a.QuotaWindows[1].RemainingPercent = 34
+	check(34)
+	a.QuotaWindows[1].Stale = true
+	check(0)
 }

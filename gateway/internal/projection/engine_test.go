@@ -137,6 +137,9 @@ func TestUpsertSessionRowIdempotentNoRevBump(t *testing.T) {
 }
 
 func TestQuotaSummaryPriority(t *testing.T) {
+	if got := quotaSummaryLine([]model.AccountBrief{{Label: "Codex", D7LocalTokens: 12300000, Stale: true, AsOfMs: 123}}); got != "Codex 7d 本地消耗 12.3M (已过期)" {
+		t.Fatal(got)
+	}
 	q := account.NewQuotaLedger(nil)
 	local := model.Account{AgentID: "antigravity", Label: "桌面端账号", QuotaWindows: []model.QuotaWindow{{WindowID: "5h", InputTokens: 12300000}}}
 	a := model.Account{AgentID: "codex", Label: "默认账号", IdentityHint: "work", QuotaWindows: []model.QuotaWindow{{WindowID: "5h", HasOfficialQuota: true, RemainingPercent: 95}}}

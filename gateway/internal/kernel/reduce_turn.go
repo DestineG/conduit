@@ -127,8 +127,8 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		res.Notification = &model.HostNotification{
 			Kind:         model.NotificationKindTurnError,
 			SessionID:    s.Record.SessionID,
-			Title:        effectiveTitle(s),
-			Body:         s.AttentionSummary,
+			Title:        account.AgentDisplayName(s.Record.AgentID),
+			Body:         blockedBody(s, "回复失败"),
 			CollapseKey:  "err:" + s.Record.SessionID,
 			HighPriority: true,
 			CreatedAtMs:  nowMs,

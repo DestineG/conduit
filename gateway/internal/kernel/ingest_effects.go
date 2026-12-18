@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
@@ -30,7 +31,10 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		_ = k.accounts.UpdateAccountQuota(f)
 		return
 	case model.FactAccountStatusChanged:
-		if acc, err := k.accounts.UpdateHealth(f, now); err == nil {
+		acc, err := k.accounts.UpdateHealth(f, now)
+		var label string
+		if err == nil {
+			label = account.EffectiveSwitchLabel(*acc, 1)
 			k.proj.SetAccounts([]model.Account{*acc}, nil)
 		}
 		// #373 P2: Propagate account health to bound sessions' AccountBlocked state + level-triggered dequeue check.
@@ -71,7 +75,11 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 					a.state.AccountBlockReason = ""
 				}
 			}
-			changed := prevBlocked != a.state.AccountBlocked || prevFlags != a.state.AttentionFlags
+			labelChanged := err == nil && a.state.AccountLabel != label
+			if labelChanged {
+				a.state.AccountLabel = label
+			}
+			changed := labelChanged || prevBlocked != a.state.AccountBlocked || prevFlags != a.state.AttentionFlags
 			var r ReduceResult
 			updatePhase(a.state, now, &r)
 			a.ensureDequeueScheduledLocked(now)
@@ -136,7 +144,11 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "quota_exhausted" {
 		agID := actor.state.Record.AgentID
 		accID := actor.state.Record.AccountID
-		sugg := k.accounts.FindFallbackAccount(agID, accID)
+		var modelID string
+		if m := actor.state.Record.ActiveConfig.Model; m != nil {
+			modelID = m.ModelID
+		}
+		sugg := k.accounts.FindFallbackAccountForModel(agID, accID, modelID)
 		actor.state.AccountSwitchSugg = sugg
 	}
 	// Auto-downgrade PORT -> REBIND once if first turn after PORT fails with scope/4xx error (#360).

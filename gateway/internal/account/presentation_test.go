@@ -7,6 +7,9 @@ import (
 )
 
 func TestAccountPresentation(t *testing.T) {
+	if got := DisplayName(model.Account{Kind: model.AccountKindAPIKey, BaseURL: "//relay.example.com/v1"}); got != "relay.example.com" {
+		t.Fatal(got)
+	}
 	for _, p := range []string{" ", " 默认账号 ", "桌面端账号", "Default", "HOST_MANAGED", "未命名账号"} {
 		if !IsPlaceholderAccountLabel(p) {
 			t.Error(p)

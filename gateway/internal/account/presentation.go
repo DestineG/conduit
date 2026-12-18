@@ -38,7 +38,9 @@ func DisplayName(a model.Account) string {
 		return ""
 	case model.AccountKindAPIKey:
 		raw := strings.TrimSpace(a.BaseURL)
-		if !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "//") {
+		if strings.HasPrefix(raw, "//") {
+			raw = "https:" + raw
+		} else if !strings.Contains(raw, "://") {
 			raw = "//" + raw
 		}
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {

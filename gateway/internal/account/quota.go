@@ -109,6 +109,50 @@ func availableQuota(windows []model.QuotaWindow) (float64, bool) {
 	return best, len(groups) > 0
 }
 
+func quotaFamily(label string) string {
+	label = strings.ToLower(label)
+	switch {
+	case strings.Contains(label, "gemini"):
+		return "gemini"
+	case strings.Contains(label, "claude"), strings.Contains(label, "3p"), strings.Contains(label, "第三方"), strings.Contains(label, "gpt"):
+		return "3p"
+	}
+	return ""
+}
+
+func quotaForModel(windows []model.QuotaWindow, agentID, modelID string) (float64, bool) {
+	if modelID == "" {
+		return availableQuota(windows)
+	}
+	var group string
+	multiple := false
+	var matched []model.QuotaWindow
+	family := quotaFamily(modelID)
+	for _, w := range windows {
+		if w.GroupLabel == "" {
+			continue
+		}
+		if group != "" && group != w.GroupLabel {
+			multiple = true
+		}
+		group = w.GroupLabel
+		if family != "" && quotaFamily(w.GroupLabel) == family {
+			matched = append(matched, w)
+		}
+	}
+	if group == "" {
+		return availableQuota(windows)
+	}
+	if agentID == "codex" && !multiple && quotaFamily(group) == "" {
+		for _, w := range windows {
+			if w.GroupLabel == group {
+				matched = append(matched, w)
+			}
+		}
+	}
+	return availableQuota(matched)
+}
+
 func quotaState(a model.Account) model.AccountState {
 	if a.Stale || (a.State != model.AccountStateReady && a.State != model.AccountStateQuotaExhausted) {
 		return a.State
@@ -206,23 +250,25 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 }
 func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string, now time.Time) (*model.UsageStatsReport, error) {
 	nowMs := now.UnixMilli()
-	today := midnight(now)
+	first := civil(now)
 	var sinceMs int64
 	switch strings.ToLower(strings.TrimSpace(rangeStr)) {
 	case "today", "1d", "24h":
 		rangeStr = "today"
-		sinceMs = today.UnixMilli()
 	case "30d":
 		rangeStr = "30d"
-		sinceMs = today.AddDate(0, 0, -29).UnixMilli()
+		first = first.AddDate(0, 0, -29)
 	case "all":
 		rangeStr = "all"
 		sinceMs = 0
 	default:
 		rangeStr = "7d"
-		sinceMs = today.AddDate(0, 0, -6).UnixMilli()
+		first = first.AddDate(0, 0, -6)
 	}
 
+	if rangeStr != "all" {
+		sinceMs = dayStart(first, now.Location()).UnixMilli()
+	}
 	entries, err := q.st.QueryUsageLedger(sinceMs, agentFilter, accountFilter)
 	if err != nil {
 		return nil, err
@@ -247,7 +293,9 @@ func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string,
 	agentSet := make(map[string]bool)
 	byAcc := make(map[string]*model.AccountUsageSummary)
 	byModel := make(map[string]*model.ModelUsageBreakdown)
-	buckets := usageBuckets(rangeStr, now, sinceMs, entries)
+	buckets := usageBuckets(rangeStr, now, first, entries)
+	modelTotals := map[string]map[string]int64{}
+	leaders := map[string]string{}
 	bySession := make(map[string]*model.SessionUsageSummary)
 
 	// #432 P1-5: Batch-load sessions (including deleted), annotations, and lineage for root-session
@@ -343,6 +391,9 @@ func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string,
 	}
 
 	for _, e := range entries {
+		if e.TsMs <= 0 {
+			continue
+		}
 		if rangeStr != "all" && e.TsMs > nowMs {
 			break
 		}
@@ -404,7 +455,13 @@ func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string,
 		mb.OutputTokens += e.OutputTokens
 
 		// Time bucket
-		bk := buckets[usageKey(time.UnixMilli(e.TsMs).In(now.Location()), rangeStr)]
+		local := time.UnixMilli(e.TsMs).In(now.Location())
+		key := usageKey(local, rangeStr)
+		bk := buckets[key]
+		if bk == nil {
+			bk = &model.UsageBucket{Label: local.Format("06-01-02"), BucketStartMs: dayStart(civil(local), now.Location()).UnixMilli()}
+			buckets[key] = bk
+		}
 		bk.TotalTokens += tot
 		bk.InputTokens += e.InputTokens
 		bk.CacheReadTokens += e.CacheReadTokens
@@ -416,33 +473,28 @@ func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string,
 			rootSID := resolveRootSID(e.SessionID, e.AgentID)
 			ss := bySession[rootSID]
 			if ss == nil {
-				mLbl := strings.TrimSpace(e.ModelLabel)
-				if mLbl == "" {
-					mLbl = strings.TrimSpace(e.ModelID)
-				}
-				if mLbl == "" {
-					mLbl = "默认模型"
-				}
+				modelTotals[rootSID] = map[string]int64{}
 				ss = &model.SessionUsageSummary{
 					SessionID:  rootSID,
 					Title:      resolveSessionTitle(rootSID),
 					AgentID:    e.AgentID,
 					AccountID:  e.AccountID,
-					ModelLabel: mLbl,
+					ModelLabel: mb.DisplayLabel,
 				}
 				bySession[rootSID] = ss
+			} else if ss.AccountID != e.AccountID {
+				ss.AccountID = ""
+			}
+			totals := modelTotals[rootSID]
+			totals[mk] += tot
+			if totals[mk] > totals[leaders[rootSID]] {
+				leaders[rootSID] = mk
+				ss.ModelLabel = mb.DisplayLabel
 			}
 			ss.TotalTokens += tot
 			ss.Calls += e.Calls
 			if e.TsMs > ss.UpdatedAtMs {
 				ss.UpdatedAtMs = e.TsMs
-				ml := strings.TrimSpace(e.ModelLabel)
-				if ml == "" {
-					ml = strings.TrimSpace(e.ModelID)
-				}
-				if ml != "" {
-					ss.ModelLabel = ml
-				}
 			}
 		}
 	}

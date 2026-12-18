@@ -150,7 +150,7 @@ func ComputeActionBlockReason(s *SessionState) string {
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):
 // CanAcceptForegroundTurn && children_busy==0 && !paused && head item is QUEUED.
 func ShouldScheduleDequeue(s *SessionState) bool {
-	if !CanDispatchNow(s) {
+	if s.PendingAccountSwitch != nil || s.SwitchInFlight || !CanDispatchNow(s) {
 		return false
 	}
 	return !s.Queue.Paused &&

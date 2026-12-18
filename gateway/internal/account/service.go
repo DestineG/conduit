@@ -104,11 +104,9 @@ func (s *Service) EnsureDefaultAccountsForDrivers() error {
 		}
 		caps := drv.Capabilities()
 		kind := model.AccountKindHostManaged
-		label := "桌面端账号"
 		homeDir := ""
 		if caps.OAuthHomeProfile {
 			kind = model.AccountKindOAuthHome
-			label = "默认账号"
 			if info.AgentID == "codex" {
 				homeDir = strings.TrimSpace(os.Getenv("CODEX_HOME"))
 				if homeDir == "" {
@@ -119,12 +117,11 @@ func (s *Service) EnsureDefaultAccountsForDrivers() error {
 			}
 		} else if caps.APIKeyProfile {
 			kind = model.AccountKindAPIKey
-			label = "默认账号"
 		}
 		acc := &model.Account{
 			AccountID:   accID,
 			AgentID:     info.AgentID,
-			Label:       label,
+			Label:       "",
 			Kind:        kind,
 			State:       model.AccountStateReady,
 			HomeDir:     homeDir,
@@ -627,6 +624,10 @@ func (s *Service) writeQuota(accountID string, apply func(*model.Account) bool) 
 
 // FindFallbackAccount finds a healthy backup account for the same agent when quota is exhausted.
 func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.AccountSwitchSuggestion {
+	return s.FindFallbackAccountForModel(agentID, excludeAccountID, "")
+}
+
+func (s *Service) FindFallbackAccountForModel(agentID, excludeAccountID, modelID string) *model.AccountSwitchSuggestion {
 	accs, err := s.st.ListAccounts(agentID)
 	if err != nil {
 		return nil
@@ -635,14 +636,11 @@ func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.A
 	bestRem := -1.0
 	for i := range accs {
 		a := &accs[i]
-		if a.AgentID != agentID || a.AccountID == excludeAccountID || a.Disabled || a.State != model.AccountStateReady {
+		if a.AgentID != agentID || a.AccountID == excludeAccountID || !a.EligibleSwitchTarget() || a.State != model.AccountStateReady {
 			continue
 		}
-		rem, ok := availableQuota(a.QuotaWindows)
-		if a.Stale || (len(a.QuotaWindows) > 0 && (!ok || rem <= 0)) {
-			continue
-		}
-		if best == nil || rem > bestRem {
+		rem, ok := quotaForModel(a.QuotaWindows, agentID, modelID)
+		if !a.Stale && ok && rem > 0 && (best == nil || rem > bestRem) {
 			best = a
 			bestRem = rem
 		}
@@ -651,10 +649,7 @@ func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.A
 		return nil
 	}
 	label := EffectiveSwitchLabel(*best, len(accs))
-	summary := fmt.Sprintf("可一键切换至「%s」继续", label)
-	if bestRem > 0 {
-		summary += fmt.Sprintf("（剩余 %.0f%%）", bestRem)
-	}
+	summary := fmt.Sprintf("可一键切换至「%s」继续（剩余 %.0f%%）", label, bestRem)
 	return &model.AccountSwitchSuggestion{
 		TargetAccountID:    best.AccountID,
 		TargetAccountLabel: label,

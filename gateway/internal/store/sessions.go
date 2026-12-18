@@ -374,6 +374,13 @@ func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.Se
 		return err
 	}
 	defer tx.Rollback()
+	var target model.Account
+	if err := tx.QueryRow("SELECT state, kind FROM accounts WHERE account_id = ?", rec.AccountID).Scan(&target.State, &target.Kind); err != nil {
+		return err
+	}
+	if !target.EligibleSwitchTarget() {
+		return model.NewError(model.ErrorCodeAccountAuthRequired, "target account unavailable")
+	}
 	if conflictSessionID != "" && conflictSessionID != rec.SessionID {
 		if b.SwitchMode != model.AccountSwitchModeRebind {
 			return ErrNotFound

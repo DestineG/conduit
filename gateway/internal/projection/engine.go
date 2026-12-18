@@ -625,7 +625,7 @@ func quotaSummaryLine(accounts []model.AccountBrief) string {
 			if b.IsDefault {
 				r = 3
 			}
-		case b.H5LocalTokens > 0:
+		case b.H5LocalTokens > 0 || b.D7LocalTokens > 0:
 			r = 1
 		}
 		if r > rank || r == 1 && rank == 1 && b.H5LocalTokens > best.H5LocalTokens {
@@ -652,6 +652,9 @@ func quotaSummaryLine(accounts []model.AccountBrief) string {
 		return label + " 额度已用尽" + suffix
 	}
 	if rank == 1 {
+		if best.H5LocalTokens == 0 {
+			return label + " 7d 本地消耗 " + formatCompactTokens(best.D7LocalTokens) + suffix
+		}
 		return label + " 5h 本地消耗 " + formatCompactTokens(best.H5LocalTokens) + suffix
 	}
 	rem := best.LowestRemaining

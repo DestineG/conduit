@@ -147,3 +147,46 @@ func TestCalendarReport(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestSkippedMidnightAndSparseHistory(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2025, 9, 9, 12, 0, 0, 0, loc)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	entries := []model.UsageLedgerEntry{{},
+		{ID: "old", TsMs: now.AddDate(0, 0, -500).UnixMilli(), InputTokens: 1},
+		{ID: "a", AccountID: "a", SessionID: "root", ModelID: "x", ModelLabel: "Heavy", TsMs: now.AddDate(0, 0, -1).UnixMilli(), InputTokens: 6},
+		{ID: "b", AccountID: "b", SessionID: "root", ModelID: "x", ModelLabel: "Heavy", TsMs: now.Add(-time.Hour).UnixMilli(), InputTokens: 6},
+		{ID: "c", AccountID: "b", SessionID: "root", ModelID: "y", ModelLabel: "Last", TsMs: now.UnixMilli(), InputTokens: 10}}
+	// RecordUsage replaces zero timestamps, so exercise dirty anchors directly.
+	if got := usageBuckets("all", now, now, entries[:2]); len(got) != 1 {
+		t.Fatal(got)
+	}
+	for _, e := range entries[1:] {
+		if err := st.RecordUsage(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := NewQuotaLedger(st)
+	r, err := q.buildReportAt("7d", "", "", now)
+	if err != nil || len(r.Buckets) != 7 || r.Buckets[5].Label != "09-08" || r.Buckets[5].TotalTokens != 6 {
+		t.Fatal(r, err)
+	}
+	var sum int64
+	for _, b := range r.Buckets {
+		sum += b.TotalTokens
+	}
+	if sum != 22 || sum != r.TotalTokens || len(r.TopSessions) != 1 || r.TopSessions[0].AccountID != "" || r.TopSessions[0].ModelLabel != "Heavy" {
+		t.Fatal(r)
+	}
+	r, err = q.buildReportAt("all", "", "", now)
+	if err != nil || len(r.Buckets) != 3 || r.Buckets[0].TotalTokens != 1 || r.TotalTokens != 23 {
+		t.Fatal(r, err)
+	}
+}

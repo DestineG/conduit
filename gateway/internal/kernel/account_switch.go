@@ -30,6 +30,10 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	if err := actor.lockForWrite(); err != nil {
 		return nil, err
 	}
+	if actor.state.SwitchInFlight {
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeConflict, "account switch in progress")
+	}
 	targetAcc, err := k.accounts.GetAccount(targetAccountID)
 	if err != nil {
 		actor.mu.Unlock()
@@ -110,16 +114,35 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	actor.mu.Lock()
 	pas := actor.state.PendingAccountSwitch
-	actor.state.PendingAccountSwitch = nil
+	if pas == nil || actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
+		actor.mu.Unlock()
+		return
+	}
+	actor.state.SwitchInFlight = true
 	actor.mu.Unlock()
-	if pas == nil {
+	target, err := k.accounts.GetAccount(pas.TargetAccountID)
+	if err == nil {
+		_, err = k.performAccountSwitchNow(context.Background(), actor, target, pas.AutoResumeQueue)
+	}
+	if err == nil {
 		return
 	}
-	targetAcc, err := k.accounts.GetAccount(pas.TargetAccountID)
-	if err != nil {
-		return
-	}
-	_, _ = k.performAccountSwitchNow(context.Background(), actor, targetAcc, pas.AutoResumeQueue)
+
+	actor.mu.Lock()
+	now := k.clk.NowMs()
+	s := actor.state
+	s.PendingAccountSwitch = nil
+	s.SwitchInFlight = false
+	notice := model.Item{ItemID: ids.NewPrefixed("sw"), Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: "账号切换失败，请检查目标账号后重试", StartedAtMs: now, UpdatedAtMs: now}
+	s.ItemIndex[notice.ItemID] = len(s.Items)
+	s.Items = append(s.Items, notice)
+	actor.appendEventsLocked([]model.SessionEvent{
+		{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{PendingAccountSwitchCleared: true}},
+		{TsMs: now, Kind: model.EventItemUpsert, ItemID: notice.ItemID, ItemUpsert: &notice},
+	})
+	actor.ensureDequeueScheduledLocked(now)
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	actor.mu.Unlock()
 }
 
 func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue bool) (result *SwitchAccountResult, retErr error) {
@@ -325,6 +348,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	actor.state.ChildrenTasks = nil
 	actor.state.AccountLabel = toLabel
 	actor.state.PendingAccountSwitch = nil
+	actor.state.SwitchInFlight = false
 	actor.state.AccountSwitchSugg = nil
 	actor.state.AccountBlocked = false
 	actor.state.AccountBlockKind = ""
@@ -528,7 +552,7 @@ func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {
 }
 
 func validateSwitchTarget(a *model.Account) error {
-	if a.Disabled || a.State == model.AccountStateDisabled || a.State == model.AccountStateLoggedOut || a.State == model.AccountStateExpired {
+	if a == nil || !a.EligibleSwitchTarget() {
 		return model.NewError(model.ErrorCodeAccountAuthRequired, "账号已停用或需要重新登录")
 	}
 	return nil
