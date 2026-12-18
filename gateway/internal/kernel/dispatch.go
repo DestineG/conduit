@@ -192,8 +192,8 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 		}
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
-		actor.mu.Unlock()
 		k.proj.UpsertSessionRow(row, canSend, true)
+		actor.mu.Unlock()
 		return
 	}
 	k.autoDispatchAndUnlock(actor, idx, now)
@@ -215,6 +215,14 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	defer cancel()
 	rt, err := k.accounts.AcquireRuntime(steerCtx, accID)
 	if err == nil {
+		actor.mu.Lock()
+		s := actor.state
+		valid := k.currentActorLocked(actor) && s.Record.AccountID == accID && s.Record.NativeID == nativeID &&
+			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
+		actor.mu.Unlock()
+		if !valid {
+			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
+		}
 		err = rt.SteerTurn(steerCtx, driver.SteerTurnReq{
 			SessionID:            actor.SessionID(),
 			NativeID:             nativeID,
@@ -290,8 +298,8 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 	RefreshDerivedFlags(actor.state)
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return qCopy, draftCopy, rev, false, nil
 }
 
@@ -368,9 +376,6 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 		failTurn(err, outcome, errClass)
 		return
 	}
-	var updateRow bool
-	var row model.SessionRow
-	var canSend bool
 	if k.lockForSubmit(actor) != nil {
 		return
 	}
@@ -389,16 +394,11 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, accID string, req drive
 					Kind:        model.EventDetailPatch,
 					DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
 				}})
-				row = BuildSessionRow(actor.state)
-				canSend = actor.state.Record.Capabilities.SendMessage
-				updateRow = true
+				k.proj.UpsertSessionRow(BuildSessionRow(actor.state), actor.state.Record.Capabilities.SendMessage, false)
 			}
 		}
 	}
 	actor.mu.Unlock()
-	if updateRow {
-		k.proj.UpsertSessionRow(row, canSend, false)
-	}
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {
@@ -441,11 +441,11 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 		q.Items = append([]model.QueueItem(nil), q.Items...)
 		actor.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}})
 		row, canSend := BuildSessionRow(s), s.Record.Capabilities.SendMessage
-		actor.mu.Unlock()
 		k.proj.UpsertSessionRow(row, canSend, true)
+		actor.mu.Unlock()
 		return
 	}
-	actor.mu.Unlock()
 	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+	actor.mu.Unlock()
 	go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 }

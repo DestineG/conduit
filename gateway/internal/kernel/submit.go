@@ -140,8 +140,8 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
 		}})
 		row := BuildSessionRow(actor.state)
-		actor.mu.Unlock()
 		rev := k.proj.UpsertSessionRow(row, caps.SendMessage, true)
+		actor.mu.Unlock()
 		return &SubmitInputResult{
 			Disposition: model.SubmitDispositionInputAnswered,
 			SessionID:   sid,
@@ -224,11 +224,12 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 				Draft:        &draftCopy,
 				SkipUserItem: p.SkipUserItem,
 			}, now)
-			actor.mu.Unlock()
 			if dErr != nil {
+				actor.mu.Unlock()
 				return nil, dErr
 			}
 			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			actor.mu.Unlock()
 			go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 			return &SubmitInputResult{
 				Disposition: model.SubmitDispositionDispatching,
@@ -243,8 +244,8 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
 			row := BuildSessionRow(actor.state)
 			canSend := caps.SendMessage
-			actor.mu.Unlock()
 			k.proj.UpsertSessionRow(row, canSend, true)
+			actor.mu.Unlock()
 			if needCancel {
 				if cErr := k.cancelTurnSync(ctx, actor, accID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
 					return nil, cErr
@@ -299,11 +300,12 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			Draft:        &draftCopy,
 			SkipUserItem: p.SkipUserItem,
 		}, now)
-		actor.mu.Unlock()
 		if dErr != nil {
+			actor.mu.Unlock()
 			return nil, dErr
 		}
 		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+		actor.mu.Unlock()
 		go k.dispatchTurnEffect(actor, dr.AccountID, dr.SendReq)
 		return &SubmitInputResult{
 			Disposition: model.SubmitDispositionDispatching,
@@ -343,9 +345,8 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	actor.ensureDequeueScheduledLocked(now)
 	row := BuildSessionRow(actor.state)
 	canSend := caps.SendMessage
-	actor.mu.Unlock()
-
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return &SubmitInputResult{
 		Disposition:   model.SubmitDispositionQueued,
 		SessionID:     sid,
