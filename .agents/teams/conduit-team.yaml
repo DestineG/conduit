@@ -1,0 +1,27 @@
+version: 1
+summary: 跨端双域并行实现与双架构双审协作团队
+template:
+  topology: P3
+  seats:
+    - {stage: S0~S5, role: C, index: 1, needs: []}
+    - {stage: S1, role: A, index: 1, needs: [S0~S5/C/1]}
+    - {stage: S1, role: A, index: 2, needs: [S0~S5/C/1]}
+    - {stage: S2, role: K, index: 1, needs: [S1/A/1, S1/A/2]}
+    - {stage: S2, role: W, index: 1, needs: [S1/A/1, S1/A/2]}
+    - {stage: S4, role: R, index: 1, needs: [S2/K/1, S2/W/1]}
+    - {stage: S4, role: F, index: 1, needs: [S2/K/1, S2/W/1]}
+preferences:
+  - seat: S0~S5/C/1
+    candidates: [{alias: Neon, tier: Medium, host: Antigravity}]
+  - seat: S1/A/1
+    candidates: [{alias: Neon, tier: XHigh, host: Swarm}]
+  - seat: S1/A/2
+    candidates: [{alias: Astra, tier: High, host: Orca}]
+  - seat: S2/K/1
+    candidates: [{alias: Astra, tier: Medium, host: Orca}]
+  - seat: S2/W/1
+    candidates: [{alias: Astra, tier: Medium, host: Orca}]
+  - seat: S4/R/1
+    candidates: [{alias: Astra, tier: High, host: Orca}]
+  - seat: S4/F/1
+    candidates: [{alias: Neon, tier: XHigh, host: Swarm}]
