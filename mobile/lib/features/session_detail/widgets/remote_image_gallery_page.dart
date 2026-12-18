@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/intent/upload_and_vfs.dart';
 import '../../../gen/proto/conduit/v3/event.pb.dart';
 import '../../../theme/conduit_theme.dart';
-import 'file_preview_page.dart';
+import 'file_transfer_flow.dart';
 
 /// Unified descriptor for one image in [RemoteImageGalleryPage], supporting
 /// local files (drafts), remote VFS `filePath`, and direct `blobId`.
@@ -17,6 +17,7 @@ class GalleryImageItem {
     this.mimeType = 'image/png',
     this.filePath = '',
     this.blobId = '',
+    this.sha256Hex = '',
     this.localFile,
     this.sizeBytes = 0,
   });
@@ -27,13 +28,14 @@ class GalleryImageItem {
         mimeType: ref.mimeType.isNotEmpty ? ref.mimeType : 'image/png',
         filePath: ref.filePath,
         blobId: ref.blobId,
+        sha256Hex: ref.sha256Hex,
         sizeBytes: ref.sizeBytes.toInt(),
       );
 
   final String filename;
   final String mimeType;
   final String filePath;
-  final String blobId;
+  final String blobId, sha256Hex;
   final File? localFile;
   final int sizeBytes;
 
@@ -76,6 +78,34 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
   late int _currentIndex;
   bool _isZoomed = false;
 
+  bool _busy = false;
+  final _versions = <String, (String, String)>{};
+  Future<void> _transfer(FileAction action) async {
+    if (_busy) return;
+    final item = _items[_currentIndex];
+    setState(() => _busy = true);
+    try {
+      await executeFileTransfer(
+        context: context,
+        media: widget.media,
+        sessionId: widget.sessionId,
+        filePath: item.filePath,
+        action: action,
+        bytes: _versions[item.cacheKey]?.$1 == widget.media.downloads.hostId()
+            ? _bytesCache[item.cacheKey]
+            : null,
+        seedBlobId: _versions[item.cacheKey]?.$2 ?? '',
+        blobId: item.blobId,
+        filename: item.filename,
+        mimeType: item.mimeType,
+        sha256Hex: item.sha256Hex,
+        sizeBytes: item.sizeBytes > 0 ? item.sizeBytes : -1,
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   final Map<String, Uint8List> _bytesCache = {};
   final Map<String, String> _errorCache = {};
   final Set<String> _loadingKeys = {};
@@ -110,6 +140,7 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
     _bytesCache.remove(key);
     _bytesCache[key] = bytes;
     while (_bytesCache.length > _maxCacheEntries) {
+      _versions.remove(_bytesCache.keys.first);
       _bytesCache.remove(_bytesCache.keys.first);
     }
   }
@@ -127,6 +158,8 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
 
     try {
       Uint8List? bytes;
+      final host = widget.media.downloads.hostId();
+      var version = item.blobId;
       final canTryDirectBlob =
           item.blobId.isNotEmpty && !item.blobId.startsWith('file_');
       if (canTryDirectBlob) {
@@ -145,6 +178,7 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
           if (meta.blobId.isEmpty) {
             throw StateError('无法获取图片数据');
           }
+          version = meta.blobId;
           bytes = await widget.media.fetchBlob(widget.sessionId, meta.blobId);
         } else if (item.blobId.isNotEmpty) {
           bytes = await widget.media.fetchBlob(widget.sessionId, item.blobId);
@@ -152,6 +186,7 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
           throw StateError('图片缺少可用路径');
         }
       }
+      _versions[key] = (host, version);
       _putCache(key, bytes);
     } catch (e) {
       _errorCache[key] = e.toString().replaceFirst('Bad state: ', '');
@@ -186,7 +221,7 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
     final canDownload =
         current != null &&
         current.localFile == null &&
-        current.filePath.isNotEmpty;
+        (current.filePath.isNotEmpty || current.blobId.isNotEmpty);
 
     return Scaffold(
       key: const Key('remote_image_gallery_page'),
@@ -215,17 +250,7 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
           ],
         ),
         actions: [
-          if (canDownload)
-            IconButton(
-              tooltip: '下载 / 保存',
-              icon: const Icon(Icons.download_rounded, size: 21),
-              onPressed: () => downloadAndShareOrSaveFile(
-                context: context,
-                media: widget.media,
-                sessionId: widget.sessionId,
-                filePath: current.filePath,
-              ),
-            ),
+          if (canDownload) ...transferIcons(_busy ? null : _transfer),
           if (widget.onDeleteAt != null)
             IconButton(
               tooltip: '移除图片',

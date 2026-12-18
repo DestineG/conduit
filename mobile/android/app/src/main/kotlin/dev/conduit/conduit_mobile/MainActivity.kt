@@ -1,7 +1,6 @@
 package dev.conduit.conduit_mobile
 
 import android.Manifest
-import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,23 +15,19 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
-import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "dev.conduit/deep_links"
         private const val EVENT_CHANNEL = "dev.conduit/deep_link_events"
         private const val NOTIF_CHANNEL = "dev.conduit/notifications"
-        private const val FILE_CHANNEL = "dev.conduit/file_transfer"
 
         private val requestCodes = java.util.concurrent.atomic.AtomicInteger()
         private const val REQ_POST_NOTIFICATIONS = 4101
-        private const val REQ_CREATE_DOCUMENT = 4102
 
         private const val CHANNEL_APPROVALS = "conduit_approvals"
         private const val CHANNEL_TASKS = "conduit_tasks_v2"
@@ -41,8 +36,6 @@ class MainActivity : FlutterActivity() {
     private var initialLink: String? = null
     private var eventSink: EventChannel.EventSink? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
-    private var pendingSaveResult: MethodChannel.Result? = null
-    private var pendingSaveSourcePath: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -149,57 +142,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FILE_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "saveFile" -> {
-                        val sourcePath = call.argument<String>("source_path") ?: ""
-                        val filename = call.argument<String>("filename") ?: "download"
-                        val rawMime = call.argument<String>("mime_type") ?: "application/octet-stream"
-                        val mimeType = rawMime.substringBefore(';').trim().ifEmpty { "application/octet-stream" }
-                        if (sourcePath.isEmpty() || !File(sourcePath).exists()) {
-                            result.success(false)
-                            return@setMethodCallHandler
-                        }
-                        pendingSaveResult?.success(false)
-                        pendingSaveResult = result
-                        pendingSaveSourcePath = sourcePath
-                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = mimeType
-                            putExtra(Intent.EXTRA_TITLE, filename)
-                        }
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(intent, REQ_CREATE_DOCUMENT)
-                    }
-                    "shareFile" -> {
-                        val sourcePath = call.argument<String>("source_path") ?: ""
-                        val filename = call.argument<String>("filename") ?: "file"
-                        val rawMime = call.argument<String>("mime_type") ?: "*/*"
-                        val mimeType = rawMime.substringBefore(';').trim().ifEmpty { "application/octet-stream" }
-                        try {
-                            val file = File(sourcePath)
-                            if (!file.exists()) {
-                                result.success(false)
-                                return@setMethodCallHandler
-                            }
-                            val authority = "${applicationContext.packageName}.fileprovider"
-                            val uri = FileProvider.getUriForFile(this, authority, file)
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = mimeType
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, filename)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            startActivity(Intent.createChooser(shareIntent, filename))
-                            result.success(true)
-                        } catch (_: Exception) {
-                            result.success(false)
-                        }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
+        FileTransferChannel(this).register(flutterEngine.dartExecutor.binaryMessenger)
     }
 
     private fun ensureNotificationChannels() {
@@ -340,42 +283,6 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingNotifPermResult?.success(granted)
             pendingNotifPermResult = null
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_CREATE_DOCUMENT) {
-            val res = pendingSaveResult
-            val srcPath = pendingSaveSourcePath
-            pendingSaveResult = null
-            pendingSaveSourcePath = null
-            val destUri = data?.data
-            if (resultCode == Activity.RESULT_OK && destUri != null && !srcPath.isNullOrEmpty()) {
-                Thread {
-                    val ok = try {
-                        val output = contentResolver.openOutputStream(destUri)
-                        if (output == null) {
-                            false
-                        } else {
-                            File(srcPath).inputStream().use { input ->
-                                output.use { out ->
-                                    input.copyTo(out)
-                                }
-                            }
-                            true
-                        }
-                    } catch (_: Exception) {
-                        false
-                    }
-                    runOnUiThread {
-                        res?.success(ok)
-                    }
-                }.start()
-            } else {
-                res?.success(false)
-            }
         }
     }
 

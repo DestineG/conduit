@@ -224,7 +224,7 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                   subtitle: Text(
-                    '${statusMeta.label} · Conduit v3.4.0',
+                    '${statusMeta.label} · Conduit v3.4.1',
                     style: TextStyle(
                       fontSize: 12,
                       color: context.palette.textSecondary,

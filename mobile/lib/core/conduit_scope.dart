@@ -76,6 +76,7 @@ class ConduitAppScope {
       selfDeviceIdGetter: () => link.identity?.deviceId,
     );
     vfs = VfsClient(
+      hostIdGetter: () => link.activeHost?.hostId ?? '',
       connectionGetter: () => link.activeConnection,
       fileTransferService: fileTransferService,
     );
@@ -155,7 +156,7 @@ class ConduitAppScope {
         unawaited(previewStore.purgeLegacy(host.hostId));
       }
     }
-    unawaited(vfs.pruneStaleTempCache());
+    unawaited(vfs.downloads.cache.prune());
 
     _deepLinkSub = deepLinkService.links.listen(_handleIncomingDeepLink);
     await deepLinkService.start();

@@ -1,11 +1,10 @@
-import 'dart:async';
-import 'dart:io';
+import '../../../widgets/conduit_sheet.dart';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/intent/upload_and_vfs.dart';
-import '../../../gen/proto/conduit/v3/command.pb.dart';
+import 'file_transfer_flow.dart';
 import '../../../theme/conduit_theme.dart';
 import '../../../widgets/conduit_snackbar.dart';
 import 'file_preview_page.dart';
@@ -24,104 +23,121 @@ Future<void> showFileActionBottomSheet({
   final action = await showModalBottomSheet<String>(
     context: context,
     barrierColor: context.palette.scrim,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      side: BorderSide(color: context.palette.borderStrong),
-    ),
-    builder: (sheetCtx) => SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 10),
-                decoration: BoxDecoration(
-                  color: sheetCtx.palette.borderStrong,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '${link.displayName}${link.lineSuffix}',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: sheetCtx.palette.textPrimary,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetCtx) => Padding(
+      padding: MediaQuery.viewInsetsOf(sheetCtx),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(sheetCtx).height * .85,
+        ),
+        child: ConduitSheetFrame(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${link.displayName}${link.lineSuffix}',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: sheetCtx.palette.textPrimary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        link.filePath,
+                        style: ConduitTheme.monoStyle.copyWith(
+                          fontSize: 11,
+                          color: sheetCtx.palette.textMuted,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    link.filePath,
-                    style: ConduitTheme.monoStyle.copyWith(
-                      fontSize: 11,
-                      color: sheetCtx.palette.textMuted,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            Divider(height: 1, color: sheetCtx.palette.border),
-            ListTile(
-              key: const Key('file_action_preview'),
-              leading: Icon(
-                Icons.visibility_outlined,
-                color: sheetCtx.palette.cyan,
-              ),
-              title: const Text('在线预览'),
-              subtitle: const Text(
-                '暗黑模式查看代码、Markdown 或图片',
-                style: TextStyle(fontSize: 12),
-              ),
-              onTap: () => Navigator.of(sheetCtx).pop('preview'),
-            ),
-            ListTile(
-              key: const Key('file_action_download'),
-              leading: Icon(
-                Icons.download_rounded,
-                color: sheetCtx.palette.emerald,
-              ),
-              title: const Text('下载 / 保存到手机'),
-              subtitle: const Text(
-                '不限大小流式下载，支持保存到本机或分享',
-                style: TextStyle(fontSize: 12),
-              ),
-              onTap: () => Navigator.of(sheetCtx).pop('download'),
-            ),
-            if (onQuoteIntoComposer != null)
-              ListTile(
-                key: const Key('file_action_quote'),
-                leading: Icon(
-                  Icons.format_quote_rounded,
-                  color: sheetCtx.palette.accent,
                 ),
-                title: const Text('引用到输入框'),
-                onTap: () => Navigator.of(sheetCtx).pop('quote'),
-              ),
-            ListTile(
-              key: const Key('file_action_copy'),
-              leading: Icon(
-                Icons.copy_rounded,
-                color: sheetCtx.palette.textSecondary,
-              ),
-              title: const Text('复制路径'),
-              onTap: () => Navigator.of(sheetCtx).pop('copy'),
+                Divider(height: 1, color: sheetCtx.palette.border),
+                ListTile(
+                  key: const Key('file_action_preview'),
+                  leading: Icon(
+                    Icons.visibility_outlined,
+                    color: sheetCtx.palette.cyan,
+                  ),
+                  title: const Text('在线预览'),
+                  subtitle: const Text(
+                    '查看代码、Markdown 或图片',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  onTap: () => Navigator.of(sheetCtx).pop('preview'),
+                ),
+                if (onQuoteIntoComposer != null)
+                  ListTile(
+                    key: const Key('file_action_quote'),
+                    leading: Icon(
+                      Icons.format_quote_rounded,
+                      color: sheetCtx.palette.accent,
+                    ),
+                    title: const Text('引用到输入框'),
+                    onTap: () => Navigator.of(sheetCtx).pop('quote'),
+                  ),
+                ListTile(
+                  key: const Key('file_action_copy'),
+                  leading: Icon(
+                    Icons.copy_rounded,
+                    color: sheetCtx.palette.textSecondary,
+                  ),
+                  title: const Text('复制路径'),
+                  onTap: () => Navigator.of(sheetCtx).pop('copy'),
+                ),
+                const SizedBox(height: 8),
+                LayoutBuilder(
+                  builder: (ctx, box) {
+                    final buttons = transferButtons(
+                      ctx,
+                      (a) => Navigator.of(ctx).pop(a.name),
+                    );
+                    if (box.maxWidth < 330 ||
+                        MediaQuery.textScalerOf(ctx).scale(14) > 19) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          buttons.first,
+                          const SizedBox(height: 8),
+                          buttons.last,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: buttons.first),
+                        const SizedBox(width: 10),
+                        Expanded(child: buttons.last),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '自动保存到 Download/Conduit/',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: sheetCtx.palette.textMuted,
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     ),
@@ -142,8 +158,10 @@ Future<void> showFileActionBottomSheet({
           ),
         ),
       );
-    case 'download':
-      await downloadAndShareOrSaveFile(
+    case 'save':
+    case 'share':
+      await executeFileTransfer(
+        action: FileAction.values.byName(action),
         context: context,
         media: media,
         sessionId: sessionId,
@@ -158,170 +176,5 @@ Future<void> showFileActionBottomSheet({
       if (context.mounted) {
         showConduitSnackBar(messenger, '已复制文件路径');
       }
-  }
-}
-
-Future<void> downloadAndShareOrSaveFile({
-  required BuildContext context,
-  required VfsClient media,
-  required String sessionId,
-  required String filePath,
-  PrepareFileAccessResponse? preloaded,
-}) async {
-  final messenger = ScaffoldMessenger.of(context);
-  final receivedNotifier = ValueNotifier<int>(0);
-  int totalBytes = preloaded?.sizeBytes.toInt() ?? 0;
-  var dialogOpen = true;
-
-  unawaited(
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      barrierColor: context.palette.scrim,
-      builder: (context) => AlertDialog(
-        backgroundColor: context.palette.surface,
-        title: const Text('正在流式下载', style: TextStyle(fontSize: 15)),
-        content: ValueListenableBuilder<int>(
-          valueListenable: receivedNotifier,
-          builder: (_, received, _) {
-            final pct = totalBytes > 0
-                ? (received / totalBytes).clamp(0.0, 1.0)
-                : null;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                LinearProgressIndicator(
-                  value: pct,
-                  color: context.palette.cyan,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  totalBytes > 0
-                      ? '${formatPreviewBytes(received)} / ${formatPreviewBytes(totalBytes)}'
-                      : '已下载 ${formatPreviewBytes(received)}',
-                  style: ConduitTheme.monoStyle.copyWith(
-                    fontSize: 12,
-                    color: context.palette.textSecondary,
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    ).then((_) => dialogOpen = false),
-  );
-
-  File? downloaded;
-  PrepareFileAccessResponse? meta;
-  try {
-    meta = preloaded ?? await media.prepareFileAccess(sessionId, filePath);
-    totalBytes = meta.sizeBytes.toInt();
-    final safeName = meta.name.isNotEmpty
-        ? meta.name.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_')
-        : 'conduit_file';
-    final tempPath =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}conduit_dl_${DateTime.now().millisecondsSinceEpoch}_$safeName';
-    if (meta.blobId.isNotEmpty) {
-      downloaded = await media.downloadBlobToFile(
-        sessionId: sessionId,
-        blobId: meta.blobId,
-        targetPath: tempPath,
-        onProgress: (r) => receivedNotifier.value = r,
-      );
-    } else if (meta.previewText.isNotEmpty) {
-      downloaded = await File(tempPath).writeAsString(meta.previewText);
-    } else {
-      throw StateError('网关未返回可下载的文件句柄');
-    }
-  } catch (e) {
-    if (context.mounted && dialogOpen) {
-      Navigator.of(context, rootNavigator: true).pop();
-    }
-    receivedNotifier.dispose();
-    if (context.mounted) {
-      showConduitSnackBar(
-        messenger,
-        '下载失败: ${e.toString().replaceFirst('Bad state: ', '')}',
-      );
-    }
-    return;
-  }
-
-  if (context.mounted && dialogOpen) {
-    Navigator.of(context, rootNavigator: true).pop();
-  }
-  receivedNotifier.dispose();
-  if (!context.mounted) {
-    try {
-      await downloaded.delete();
-    } catch (_) {}
-    return;
-  }
-
-  final destAction = await showModalBottomSheet<String>(
-    context: context,
-    barrierColor: context.palette.scrim,
-    builder: (sheetCtx) => SafeArea(
-      top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ListTile(
-            leading: Icon(
-              Icons.save_alt_rounded,
-              color: sheetCtx.palette.emerald,
-            ),
-            title: const Text('保存到手机'),
-            subtitle: Text(
-              '${meta!.name} (${formatPreviewBytes(meta.sizeBytes.toInt())})',
-              style: const TextStyle(fontSize: 12),
-            ),
-            onTap: () => Navigator.of(sheetCtx).pop('save'),
-          ),
-          ListTile(
-            leading: Icon(Icons.share_outlined, color: sheetCtx.palette.cyan),
-            title: const Text('分享 / 用其他应用打开'),
-            onTap: () => Navigator.of(sheetCtx).pop('share'),
-          ),
-          const SizedBox(height: 6),
-        ],
-      ),
-    ),
-  );
-
-  if (!context.mounted || destAction == null) {
-    try {
-      await downloaded.delete();
-    } catch (_) {}
-    return;
-  }
-  if (destAction == 'save') {
-    final saved = await media.fileTransferService.saveFileToDevice(
-      sourcePath: downloaded.path,
-      filename: meta.name,
-      mimeType: meta.mimeType,
-    );
-    try {
-      await downloaded.delete();
-    } catch (_) {}
-    if (context.mounted) {
-      showConduitSnackBar(messenger, saved ? '已保存到手机' : '已取消保存');
-    }
-  } else if (destAction == 'share') {
-    final ok = await media.fileTransferService.shareFile(
-      sourcePath: downloaded.path,
-      filename: meta.name,
-      mimeType: meta.mimeType,
-    );
-    if (!ok) {
-      try {
-        await downloaded.delete();
-      } catch (_) {}
-      if (context.mounted) {
-        showConduitSnackBar(messenger, '无法调起系统分享');
-      }
-    }
   }
 }

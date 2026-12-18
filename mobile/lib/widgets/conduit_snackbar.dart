@@ -8,18 +8,20 @@ void showConduitSnackBar(
   SnackBarAction? action,
   Duration? duration,
   Color? backgroundColor,
+  VoidCallback? onClosed,
 }) {
-  messenger
-    ..clearSnackBars()
-    ..showSnackBar(
-      SnackBar(
-        content: Text(message),
-        action: action,
-        backgroundColor: backgroundColor,
-        duration: duration ??
-            (action != null
-                ? const Duration(milliseconds: 3500)
-                : const Duration(milliseconds: 2200)),
-      ),
-    );
+  messenger.clearSnackBars();
+  final controller = messenger.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      action: action,
+      backgroundColor: backgroundColor,
+      duration:
+          duration ??
+          (action != null
+              ? const Duration(milliseconds: 3500)
+              : const Duration(milliseconds: 2200)),
+    ),
+  );
+  if (onClosed != null) controller.closed.then((_) => onClosed());
 }
