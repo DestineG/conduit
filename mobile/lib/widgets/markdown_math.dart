@@ -7,7 +7,10 @@ import '../theme/conduit_theme.dart';
 
 List<md.BlockSyntax> conduitMarkdownBlockSyntaxes() => [_DisplaySyntax()];
 
-List<md.InlineSyntax> conduitMarkdownInlineSyntaxes() => [_InlineSyntax()];
+List<md.InlineSyntax> conduitMarkdownInlineSyntaxes() => [
+  _InlineSyntax(),
+  _MathLinkSyntax(),
+];
 
 Map<String, MarkdownElementBuilder> conduitMarkdownMathBuilders(
   ConduitPalette palette,
@@ -22,7 +25,10 @@ class _DisplaySyntax extends md.BlockSyntax {
   final pattern = RegExp(r'^ {0,3}(\$\$|\\\[)');
 
   @override
-  md.Node? parse(md.BlockParser parser) {
+  bool canParse(md.BlockParser parser) => _closingLine(parser) != null;
+
+  int? _closingLine(md.BlockParser parser) {
+    if (!pattern.hasMatch(parser.current.content)) return null;
     final first = parser.current.content.trimLeft();
     final close = first.startsWith(r'$$') ? r'$$' : r'\]';
     // Look ahead without consuming a partial equation during streaming.
@@ -35,15 +41,47 @@ class _DisplaySyntax extends md.BlockSyntax {
       if (!end.endsWith(close) || (i == 0 && first.trimRight().length < 5)) {
         continue;
       }
-      final raw = List.generate(
-        i + 1,
-        (n) => parser.peek(n)!.content,
-      ).join('\n').trim();
-      for (var n = 0; n <= i; n++) {
-        parser.advance();
-      }
-      return md.Element.text('latex-block', raw);
+      return i;
     }
+  }
+
+  @override
+  md.Node parse(md.BlockParser parser) {
+    final end = _closingLine(parser)!;
+    final lines = <String>[];
+    for (var i = 0; i <= end; i++) {
+      lines.add(parser.current.content);
+      parser.advance();
+    }
+    return md.Element.text('latex-block', lines.join('\n').trim());
+  }
+}
+
+// Markdown's link recognizer only covers text runs. Carry the parsed link
+// through to embedded widgets without replacing the normal anchor builder.
+class _MathLinkSyntax extends md.LinkSyntax {
+  @override
+  md.Node createNode(
+    String destination,
+    String? title, {
+    required List<md.Node> Function() getChildren,
+  }) {
+    final link = super.createNode(
+      destination,
+      title,
+      getChildren: getChildren,
+    ) as md.Element;
+    void annotate(md.Element node) {
+      if (node.tag == 'latex-inline') {
+        node.attributes.addAll(link.attributes);
+        node.attributes['label'] = link.textContent;
+      } else {
+        node.children?.whereType<md.Element>().forEach(annotate);
+      }
+    }
+
+    annotate(link);
+    return link;
   }
 }
 
@@ -51,7 +89,7 @@ class _InlineSyntax extends md.InlineSyntax {
   _InlineSyntax()
     : super(
         r'\\\(([^\r\n]+?)\\\)'
-        r'|(?<![\\$])\$(?![\s$])((?:\\\$|[^$\r\n`])+?)(?<![\\\s])\$(?![0-9$])',
+        r'|(?<![\\$])\$(?![\s$])((?:\\\$|[^$\r\n`])+?)(?<![\\\s])\$(?![A-Za-z0-9_$])',
       );
 
   static final _numericProse = RegExp(r'^[0-9].*\s');
@@ -100,7 +138,29 @@ class _MathBuilder extends MarkdownElementBuilder {
       textStyle: style,
       onErrorFallback: (_) => Text(raw, style: style),
     );
-    if (!block) return FittedBox(fit: BoxFit.scaleDown, child: math);
+    if (!block) {
+      Widget child = FittedBox(fit: BoxFit.scaleDown, child: math);
+      final href = element.attributes['href'];
+      if (href != null && context.widget is MarkdownWidget) {
+        final markdown = context.widget as MarkdownWidget;
+        child = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => markdown.onTapLink?.call(
+            element.attributes['label']!,
+            href,
+            element.attributes['title'] ?? '',
+          ),
+          child: child,
+        );
+      }
+      return Text.rich(
+        TextSpan(
+          children: [
+            WidgetSpan(alignment: PlaceholderAlignment.middle, child: child),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Center(

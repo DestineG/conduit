@@ -1,7 +1,9 @@
 import 'package:conduit_mobile/features/session_detail/widgets/timeline/markdown_code_blocks.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
 import 'package:conduit_mobile/theme/conduit_theme.dart';
+import 'package:conduit_mobile/widgets/markdown_math.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +41,58 @@ Future<void> showMarkdown(
 }
 
 void main() {
+  testWidgets('unclosed displays stay in the streaming paragraph', (
+    tester,
+  ) async {
+    for (final opener in [r'$$a', r'\[a']) {
+      await showMarkdown(tester, '$opener\n|---|---|', streaming: true);
+      expect(find.byType(Math), findsNothing);
+      expect(
+        find.textContaining(opener.replaceAll('\\', ''), findRichText: true),
+        findsWidgets,
+      );
+    }
+    await showMarkdown(
+      tester,
+      'Paragraph line 1\n'
+      r'$$x + 1',
+      streaming: true,
+    );
+    expect(
+      find.textContaining(
+        RegExp(r'Paragraph line 1\s+\$\$x \+ 1'),
+        findRichText: true,
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('math delimiters accept punctuation and Chinese text', (
+    tester,
+  ) async {
+    await showMarkdown(
+      tester,
+      r'''$\rightarrow$ 多流 $x$ $x$, $x$. $x$) $x$的 $\frac{1}{2}$ \(x + y\)
+
+$$E = mc^2$$
+
+\[a^2 + b^2 = c^2\]''',
+    );
+    expect(tester.widgetList<Math>(find.byType(Math)).map((m) => m.mathStyle), [
+      ...List.filled(8, MathStyle.text),
+      MathStyle.display,
+      MathStyle.display,
+    ]);
+  });
+
+  testWidgets('math-only link forwards a real tap', (tester) async {
+    final taps = <String>[];
+    await showMarkdown(tester, r'[$x$](file:///a)', open: taps.add);
+    await tester.tap(find.byType(Math));
+    await tester.pump();
+    expect(taps, ['file:///a']);
+  });
+
   testWidgets('CUDA timing arrows are inline math', (tester) async {
     await showMarkdown(
       tester,
@@ -53,6 +107,48 @@ void main() {
 
   for (final dark in [true, false]) {
     for (final size in [const Size(320, 480), const Size(412, 915)]) {
+      for (final selectable in [false, true]) {
+        testWidgets(
+          'inline flow dark=$dark size=$size selectable=$selectable',
+          (tester) async {
+            tester.view.devicePixelRatio = 1;
+            tester.view.physicalSize = size;
+            addTearDown(tester.view.reset);
+            final palette = dark ? ConduitPalette.dark : ConduitPalette.light;
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: dark ? ConduitTheme.dark() : ConduitTheme.light(),
+                home: Scaffold(
+                  body: SelectionArea(
+                    child: MarkdownBody(
+                      data: r'This is a long sentence with $\alpha + \beta$ and $\frac{1}{2}$ continuing smoothly on the line',
+                      selectable: selectable,
+                      styleSheet: ConduitTheme.markdownStyleSheet(palette),
+                      inlineSyntaxes: conduitMarkdownInlineSyntaxes(),
+                      builders: conduitMarkdownMathBuilders(palette),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull);
+            expect(find.byType(Math), findsNWidgets(2));
+            expect(
+              find.byWidgetPredicate((w) {
+                final text = selectable
+                    ? (w is EditableText ? w.controller.text : null)
+                    : (w is RichText ? w.text.toPlainText() : null);
+                return text?.contains(
+                      'sentence with \uFFFC and \uFFFC continuing',
+                    ) ??
+                    false;
+              }),
+              findsOneWidget,
+            );
+          },
+        );
+      }
       testWidgets('display and inline math dark=$dark size=$size', (
         tester,
       ) async {
@@ -95,6 +191,15 @@ a^2+b^2
       r'Costs $10 to $20',
       r'$10 and $20',
       r'$5.99',
+      r'$5 and $10',
+      r'$100/mo',
+      r'\$x\$',
+      r'`$x$`',
+      r'$x + 1',
+      r'export PATH=$HOME/bin:$PATH',
+      r'echo $FOO/$BAR',
+      r'$PATH:$HOME',
+      r'$HOME/.config/$APP',
       r'$PATH and $HOME',
       r'$10 to twenty$',
       r'`$\rightarrow$`',
