@@ -255,10 +255,12 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
 			row := BuildSessionRow(actor.state)
 			canSend := caps.SendMessage
+			cancelSaved := actor.state.Foreground.Saved
+			agentID := actor.state.Record.AgentID
 			k.proj.UpsertSessionRow(row, canSend, true)
 			actor.mu.Unlock()
 			if needCancel {
-				if cErr := k.cancelTurnSync(ctx, actor, accID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, accID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
 					return nil, cErr
 				}
 			}
@@ -531,7 +533,7 @@ func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*
 		actor.mu.Lock()
 		defer actor.mu.Unlock()
 		next := actor.state.Record
-		if next.AgentID != rec.AgentID || next.AccountID != rec.AccountID || next.NativeID != rec.NativeID || next.DeletedAtMs != 0 || next.DetachedAtMs != 0 {
+		if !k.currentActorLocked(actor) || next.AgentID != rec.AgentID || next.AccountID != rec.AccountID || next.NativeID != rec.NativeID {
 			return nil, conflict
 		}
 		next.Origin, next.Kind = rec.Origin, rec.Kind

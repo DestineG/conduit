@@ -121,13 +121,15 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		turnID = actor.state.Foreground.NativeTurnID
 	}
 	res := BeginCancel(actor.state, now)
+	cancelSaved := actor.state.Foreground.Saved
+	agentID := actor.state.Record.AgentID
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
 	actor.mu.Unlock()
-	if err := k.cancelTurnSync(ctx, actor, accID, nativeID, turnID, true, ""); err != nil {
+	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, accID, nativeID, turnID, true, ""); err != nil {
 		return false, err.Error(), err
 	}
 	return true, "已发送停止信号", nil
@@ -444,7 +446,7 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 // (CancelTurn, FlushQueueItem, SubmitInput, SwitchSessionAccount; #534/#535).
 // Never fire-and-forget: on RPC failure, rolls back FGCancelling -> Saved (ONLY if still FGCancelling),
 // clears FlushOnIdle or removes newly inserted item, logs, and returns the real error!
-func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, accID, nativeID, turnID string, clearFlushOnRollback bool, removeItemIDOnRollback string) error {
+func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, accID, nativeID, turnID string, clearFlushOnRollback bool, removeItemIDOnRollback string) error {
 	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -475,11 +477,14 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, accID,
 		}
 		return err
 	}
-	if actor.state.Foreground.Saved != nil {
-		actor.state.Foreground = *actor.state.Foreground.Saved
-	} else {
-		actor.state.Foreground = ForegroundSlot{Kind: FGNone}
+	// BeginCancel clones the slot once per reservation, even for a retry.
+	rec, fg := actor.state.Record, actor.state.Foreground
+	if cancelSaved == nil || fg.Saved != cancelSaved || fg.TurnID != cancelSaved.TurnID ||
+		rec.AgentID != agentID || rec.AccountID != accID || rec.NativeID != nativeID {
+		actor.mu.Unlock()
+		return err
 	}
+	actor.state.Foreground = *cancelSaved
 	queueChanged := false
 	if removeItemIDOnRollback != "" {
 		if removeQueueItemByID(&actor.state.Queue, removeItemIDOnRollback) {

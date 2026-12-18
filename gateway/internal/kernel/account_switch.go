@@ -99,11 +99,13 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 			Kind:        model.EventDetailPatch,
 			DetailPatch: &model.SessionDetailPatch{PendingAccountSwitch: pas},
 		}})
+		cancelSaved := actor.state.Foreground.Saved
+		agentID := actor.state.Record.AgentID
 		rev := k.proj.UpsertSessionRow(row, canSend, true)
 		actor.mu.Unlock()
 		notice := fmt.Sprintf("已预约在本轮结束后切换至「%s」", toLabel)
 		if needCancel {
-			if cErr := k.cancelTurnSync(ctx, actor, cancelAccID, cancelNativeID, cancelTurnID, false, ""); cErr != nil {
+			if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, cancelAccID, cancelNativeID, cancelTurnID, false, ""); cErr != nil {
 				notice = "停止失败，已改为本轮结束后自动切换"
 			} else {
 				notice = fmt.Sprintf("正在停止当前轮次，随后切换至「%s」", toLabel)

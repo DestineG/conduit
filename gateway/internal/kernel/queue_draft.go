@@ -12,7 +12,7 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	if !ok {
 		return model.SessionDraft{}, false, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.SessionDraft{}, false, err
 	}
 	atts, err := k.resolveAttachmentRefs(sessionID, blobIDs)
@@ -42,9 +42,8 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
-
 	k.proj.UpsertSessionRow(row, canSend, false)
+	actor.mu.Unlock()
 	return next, merged, nil
 }
 
@@ -53,7 +52,7 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 	if !ok {
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
 	atts, err := k.resolveAttachmentRefs(sessionID, blobIDs)
@@ -111,7 +110,7 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
 	if expectedVer > 0 && actor.state.Queue.Version != expectedVer {
@@ -168,7 +167,7 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
 	if expectedVer > 0 && actor.state.Queue.Version != expectedVer {
@@ -197,8 +196,8 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return qCopy, rev, nil
 }
 
@@ -208,7 +207,7 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, model.SessionDraft{}, 0, err
 	}
 	draft := actor.state.Draft
@@ -279,9 +278,8 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
-
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return qCopy, nextDraft, rev, nil
 }
 
@@ -292,7 +290,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 	}
 	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
@@ -357,11 +355,12 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		}
 		if CanAcceptForegroundTurn(actor.state) {
 			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID, Attachments: it.Attachments}, now)
-			actor.mu.Unlock()
 			if err != nil {
+				actor.mu.Unlock()
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 			}
-			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			rev := k.publishQueueDispatchLocked(actor, dr)
+			actor.mu.Unlock()
 			go k.dispatchTurnEffect(actor, dr)
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
@@ -371,11 +370,13 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 			row := BuildSessionRow(actor.state)
 			canSend := actor.state.Record.Capabilities.SendMessage
-			actor.mu.Unlock()
+			cancelSaved := actor.state.Foreground.Saved
+			agentID := actor.state.Record.AgentID
 			rev := k.proj.UpsertSessionRow(row, canSend, true)
+			actor.mu.Unlock()
 			if needCancel {
 				// #534/#535: Synchronous cancelTurnSync — never return fake OK on cancel failure!
-				if cErr := k.cancelTurnSync(ctx, actor, accID, nativeID, nativeTurnID, true, ""); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, accID, nativeID, nativeTurnID, true, ""); cErr != nil {
 					return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, cErr
 				}
 			}
@@ -388,11 +389,12 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 	default: // Unspecified / Auto / DispatchNow
 		if CanAcceptForegroundTurn(actor.state) {
 			dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: it.ItemID, Attachments: it.Attachments}, now)
-			actor.mu.Unlock()
 			if err != nil {
+				actor.mu.Unlock()
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 			}
-			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+			rev := k.publishQueueDispatchLocked(actor, dr)
+			actor.mu.Unlock()
 			go k.dispatchTurnEffect(actor, dr)
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
@@ -428,7 +430,7 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
 	actor.state.Queue.Paused = paused
@@ -451,9 +453,8 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	shouldSwitch := actor.state.PendingAccountSwitch != nil && CanSwitchAccountNow(actor.state)
-	actor.mu.Unlock()
-
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	if shouldSwitch {
 		go k.executePendingAccountSwitch(actor)
 	}
@@ -466,7 +467,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
 	if action == model.DispatchConfirmActionDiscard {
@@ -483,8 +484,8 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		}})
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
-		actor.mu.Unlock()
 		rev := k.proj.UpsertSessionRow(row, canSend, true)
+		actor.mu.Unlock()
 		return qCopy, rev, nil
 	}
 
@@ -541,11 +542,12 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 
 	if CanAcceptForegroundTurn(actor.state) {
 		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID, Attachments: atts}, now)
-		actor.mu.Unlock()
 		if err != nil {
+			actor.mu.Unlock()
 			return model.QueueState{}, 0, err
 		}
-		rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
+		rev := k.publishQueueDispatchLocked(actor, dr)
+		actor.mu.Unlock()
 		go k.dispatchTurnEffect(actor, dr)
 		return dr.Queue, rev, nil
 	}
@@ -561,7 +563,14 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return qCopy, rev, nil
+}
+
+func (k *Kernel) publishQueueDispatchLocked(actor *SessionActor, dr dispatchResult) uint64 {
+	if actor.beforeQueuePublish != nil {
+		actor.beforeQueuePublish()
+	}
+	return k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 }

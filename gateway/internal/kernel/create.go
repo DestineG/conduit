@@ -113,8 +113,8 @@ func (k *Kernel) recordInitialTurn(actor *SessionActor, text string) (*SubmitInp
 	updatePhase(actor.state, now, &ReduceResult{})
 	row := BuildSessionRow(actor.state)
 	draft := actor.state.Draft
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, dr.CanSend, true)
+	actor.mu.Unlock()
 	k.syncHotSessions()
 	return &SubmitInputResult{SessionID: dr.SendReq.SessionID, Disposition: model.SubmitDispositionDispatching, TurnID: dr.TurnID, AppliedRev: rev, Queue: dr.Queue, Draft: draft}, nil
 }

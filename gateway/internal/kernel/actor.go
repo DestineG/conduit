@@ -67,8 +67,9 @@ type SessionActor struct {
 	commitBuf   []model.SessionEvent
 	commitTimer *time.Timer
 
-	settleTimer *time.Timer
-	onSettle    func(sessionID string)
+	settleTimer        *time.Timer
+	onSettle           func(sessionID string)
+	beforeQueuePublish func() // test barrier at manual dispatch publication
 }
 
 func (a *SessionActor) unavailableLocked() bool {

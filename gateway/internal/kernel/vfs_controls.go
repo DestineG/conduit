@@ -40,7 +40,7 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		}
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.SessionConfig{}, 0, err
 	}
 	if current, ok := k.getActor(sessionID); !ok || current != actor || actor.state.Record.SessionID != sessionID || (mdl != nil && actor.state.Record.AccountID != accountID) {
@@ -165,7 +165,7 @@ func (k *Kernel) ExecuteSlashCommand(ctx context.Context, sessionID, cmdName, ar
 	allowed := func() bool {
 		return HardGate(actor.state) && len(actor.state.PendingInputs) == 0 && len(actor.state.PendingApprovals) == 0
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return "", err
 	}
 	if !allowed() {
@@ -194,7 +194,7 @@ func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starre
 	if !ok {
 		return model.SessionRow{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.SessionRow{}, 0, err
 	}
 	now := k.clk.NowMs()
@@ -217,8 +217,8 @@ func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starre
 	nativeID := actor.state.Record.NativeID
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	// #400 #1: Sync user annotations back to desktop host if runtime implements SessionAnnotator.
 	go func() {
 		if rt, err := k.accounts.AcquireRuntime(context.Background(), accID); err == nil {
@@ -238,7 +238,7 @@ func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly 
 		return false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		k.bindingMu.Unlock()
 		return false, 0, err
 	}
@@ -455,7 +455,7 @@ func (k *Kernel) UploadBlobChunk(uploadID, sessionID, filename, mimeType string,
 	if !ok {
 		return nil, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return nil, err
 	}
 	defer actor.mu.Unlock()
