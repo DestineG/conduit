@@ -10,9 +10,9 @@ import (
 	"image/png"
 	"io"
 	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
-
 	"strings"
 	"sync"
 	"time"
@@ -109,16 +109,10 @@ func (s *Service) PrepareFileAccess(sessionID, rawPath, wsRoot string, authRoots
 	mimeType := detectMime(resolved)
 	isImg := strings.HasPrefix(mimeType, "image/")
 	isTxt := isTextMime(mimeType)
-	blobID := "file_" + ids.HashString(sessionID+"|"+resolved)
-	_ = s.st.PutBlobFile(&store.BlobFileRecord{
-		BlobID:      blobID,
-		SessionID:   sessionID,
-		Filename:    filepath.Base(resolved),
-		MimeType:    mimeType,
-		FilePath:    resolved,
-		SizeBytes:   info.Size(),
-		CreatedAtMs: time.Now().UnixMilli(),
-	})
+	blobID, err := s.registerPreparedFile(sessionID, resolved, info, mimeType)
+	if err != nil {
+		return nil, err
+	}
 
 	var preview string
 	if isTxt {
@@ -157,7 +151,7 @@ func (s *Service) ReadFileChunk(sessionID, rawPath, wsRoot string, authRoots []s
 	if err != nil {
 		return nil, err
 	}
-	return readLocalChunk(resolved, detectMime(resolved), offset, maxBytes)
+	return readLocalChunk(resolved, detectMime(resolved), offset, maxBytes, "")
 }
 
 func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes uint32) (mimeType string, data []byte, total uint64, next uint64, eof bool, err error) {
@@ -178,7 +172,15 @@ func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes ui
 		}
 		return b.MimeType, b.Data[offset:end], total, end, end >= total, nil
 	}
-	if bf, fErr := s.st.GetBlobFile(blobID); fErr == nil {
+	base, ver := blobID, ""
+	if strings.HasPrefix(blobID, "file_") {
+		var ok bool
+		base, ver, _, ok = parseFileBlobID(blobID)
+		if !ok {
+			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "invalid file handle")
+		}
+	}
+	if bf, fErr := s.st.GetBlobFile(base); fErr == nil {
 		if sessionID == "" || bf.SessionID != sessionID {
 			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "blob belongs to a different session")
 		}
@@ -186,7 +188,7 @@ func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes ui
 			if err := s.validateUpload(sessionID, bf); err != nil {
 				return "", nil, 0, 0, true, err
 			}
-		} else if blobID != "file_"+ids.HashString(sessionID+"|"+bf.FilePath) {
+		} else if base != baseFileBlobID(sessionID, bf.FilePath) {
 			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "invalid file reference")
 		}
 		if IsSensitivePath(bf.FilePath) {
@@ -195,7 +197,7 @@ func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes ui
 		if realPath, rErr := filepath.EvalSymlinks(bf.FilePath); rErr == nil && IsSensitivePath(realPath) {
 			return "", nil, 0, 0, true, model.NewError(model.ErrorCodeForbidden, "access to sensitive file is blocked")
 		}
-		ch, err := readLocalChunk(bf.FilePath, bf.MimeType, offset, maxBytes)
+		ch, err := readLocalChunk(bf.FilePath, bf.MimeType, offset, maxBytes, ver)
 		if err != nil {
 			return "", nil, 0, 0, true, err
 		}
@@ -204,7 +206,7 @@ func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes ui
 	return "", nil, 0, 0, true, model.NewError(model.ErrorCodeNotFound, "blob not found: "+blobID)
 }
 
-func readLocalChunk(path, mimeType string, offset uint64, maxBytes uint32) (*FileChunk, error) {
+func readLocalChunk(path, mimeType string, offset uint64, maxBytes uint32, ver string) (*FileChunk, error) {
 	if maxBytes == 0 {
 		maxBytes = DefaultChunkBytes
 	}
@@ -213,19 +215,41 @@ func readLocalChunk(path, mimeType string, offset uint64, maxBytes uint32) (*Fil
 		return nil, model.NewError(model.ErrorCodeNotFound, "file not found")
 	}
 	defer f.Close()
+	return readOpenChunk(f, path, mimeType, offset, maxBytes, ver)
+}
+
+type chunkFile interface {
+	io.ReaderAt
+	Stat() (os.FileInfo, error)
+}
+
+// An empty version denotes a legacy handle, upload or direct path read.
+func readOpenChunk(f chunkFile, path, mimeType string, offset uint64, maxBytes uint32, ver string) (*FileChunk, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, model.NewError(model.ErrorCodeForbidden, "not a regular file")
+	}
+	if ver != "" && fileVersionTag(info.Size(), info.ModTime().UnixNano()) != ver {
+		return nil, model.NewError(model.ErrorCodeConflict, "文件已更新，请重新下载")
 	}
 	total := uint64(info.Size())
 	if offset >= total {
 		return &FileChunk{ResolvedPath: path, MimeType: mimeType, TotalSize: total, NextOffset: total, EOF: true}, nil
 	}
-	if _, err := f.Seek(int64(offset), io.SeekStart); err != nil {
-		return nil, err
+	buf := make([]byte, min(uint64(maxBytes), total-offset))
+	n, rErr := f.ReadAt(buf, int64(offset))
+	if ver != "" {
+		postInfo, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if fileVersionTag(postInfo.Size(), postInfo.ModTime().UnixNano()) != ver {
+			return nil, model.NewError(model.ErrorCodeConflict, "文件已更新，请重新下载")
+		}
 	}
-	buf := make([]byte, maxBytes)
-	n, rErr := f.Read(buf)
 	if rErr != nil && rErr != io.EOF {
 		return nil, rErr
 	}
@@ -263,16 +287,10 @@ func (s *Service) GetImageThumbnail(sessionID, rawPath, wsRoot string, authRoots
 	img, format, decErr := image.Decode(f)
 	if decErr != nil {
 		mt := detectMime(resolved)
-		blobID := "file_" + ids.HashString(sessionID+"|"+resolved)
-		_ = s.st.PutBlobFile(&store.BlobFileRecord{
-			BlobID:      blobID,
-			SessionID:   sessionID,
-			Filename:    filepath.Base(resolved),
-			MimeType:    mt,
-			FilePath:    resolved,
-			SizeBytes:   info.Size(),
-			CreatedAtMs: time.Now().UnixMilli(),
-		})
+		blobID, err := s.registerPreparedFile(sessionID, resolved, info, mt)
+		if err != nil {
+			return "", nil, 0, 0, "", err
+		}
 		if info.Size() <= MaxThumbnailRawBytes {
 			raw, _ := os.ReadFile(resolved)
 			return mt, raw, 0, 0, blobID, nil
@@ -460,23 +478,49 @@ func (s *Service) UploadBlobChunk(uploadID, sessionID, filename, mimeType string
 
 func detectMime(path string) string {
 	ext := strings.ToLower(filepath.Ext(path))
-	if mt := mime.TypeByExtension(ext); mt != "" {
-		return mt
-	}
 	switch ext {
+	case ".apk":
+		return "application/vnd.android.package-archive"
+	case ".pdf":
+		return "application/pdf"
+	case ".zip":
+		return "application/zip"
+	case ".csv":
+		return "text/csv"
+	case ".svg":
+		return "image/svg+xml"
+	case ".gif":
+		return "image/gif"
+	case ".json":
+		return "application/json"
+	case ".txt", ".log":
+		return "text/plain"
 	case ".md", ".markdown":
 		return "text/markdown"
-	case ".go", ".dart", ".ts", ".js", ".py", ".rs", ".json", ".yaml", ".yml", ".toml", ".proto", ".txt", ".log", ".sh", ".ps1":
-		return "text/plain"
 	case ".png":
 		return "image/png"
 	case ".jpg", ".jpeg":
 		return "image/jpeg"
 	case ".webp":
 		return "image/webp"
-	default:
-		return "application/octet-stream"
 	}
+	if mt := mime.TypeByExtension(ext); mt != "" {
+		return mt
+	}
+	switch ext {
+	case ".go", ".dart", ".ts", ".js", ".py", ".rs", ".yaml", ".yml", ".toml", ".proto", ".sh", ".ps1":
+		return "text/plain"
+	}
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		if f, err := os.Open(path); err == nil {
+			defer f.Close()
+			var buf [512]byte
+			if n, _ := f.Read(buf[:]); n > 0 {
+				return http.DetectContentType(buf[:n])
+			}
+		}
+	}
+	return "application/octet-stream"
 }
 
 func isTextMime(mt string) bool {
