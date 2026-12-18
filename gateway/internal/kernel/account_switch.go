@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"os"
 	"strings"
 
+	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
 type SwitchAccountResult struct {
@@ -34,6 +35,11 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeNotFound, "target account not found")
 	}
+	if err := validateSwitchTarget(targetAcc); err != nil {
+		actor.mu.Unlock()
+		return nil, err
+	}
+	toLabel := account.EffectiveSwitchLabel(*targetAcc, 1)
 	now := k.clk.NowMs()
 
 	if actor.state.Record.AgentID != targetAcc.AgentID {
@@ -49,7 +55,7 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	if !CanSwitchAccountNow(actor.state) {
 		pas := &model.PendingAccountSwitch{
 			TargetAccountID:            targetAcc.AccountID,
-			TargetAccountLabel:         targetAcc.Label,
+			TargetAccountLabel:         toLabel,
 			Mode:                       mode,
 			AutoResumeQueue:            autoResumeQueue,
 			AutoContinueAfterInterrupt: autoContinue,
@@ -81,12 +87,12 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 		actor.mu.Unlock()
 
 		rev := k.proj.UpsertSessionRow(row, canSend, true)
-		notice := fmt.Sprintf("已预约在本轮结束后切换至「%s」", targetAcc.Label)
+		notice := fmt.Sprintf("已预约在本轮结束后切换至「%s」", toLabel)
 		if needCancel {
 			if cErr := k.cancelTurnSync(ctx, actor, cancelAccID, cancelNativeID, cancelTurnID, false, ""); cErr != nil {
 				notice = "停止失败，已改为本轮结束后自动切换"
 			} else {
-				notice = fmt.Sprintf("正在停止当前轮次，随后切换至「%s」", targetAcc.Label)
+				notice = fmt.Sprintf("正在停止当前轮次，随后切换至「%s」", toLabel)
 			}
 		}
 		return &SwitchAccountResult{
@@ -120,7 +126,6 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	now := k.clk.NowMs()
 	actor.mu.Lock()
 	fromAccID := actor.state.Record.AccountID
-	fromLabel := actor.state.AccountLabel
 	oldNativeID := actor.state.Record.NativeID
 	wsRoot := actor.state.Record.WorkspaceRoot
 	title := effectiveTitle(actor.state)
@@ -128,6 +133,19 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	agentID := actor.state.Record.AgentID
 	actor.mu.Unlock()
 
+	fresh, err := k.st.GetAccount(targetAcc.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateSwitchTarget(fresh); err != nil {
+		return nil, err
+	}
+	from, err := k.st.GetAccount(fromAccID)
+	if err != nil {
+		return nil, err
+	}
+	fromLabel := account.EffectiveSwitchLabel(*from, 1)
+	toLabel := account.EffectiveSwitchLabel(*fresh, 1)
 	drv, ok := k.accounts.Pool().Driver(agentID)
 	if !ok {
 		return nil, model.NewError(model.ErrorCodeAgentUnavailable, "driver unavailable")
@@ -281,7 +299,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		FromAccountID:  fromAccID,
 		FromLabel:      firstNonEmpty(fromLabel, fromAccID),
 		ToAccountID:    targetAcc.AccountID,
-		ToLabel:        targetAcc.Label,
+		ToLabel:        toLabel,
 		Mode:           resolvedMode,
 		PortAttempted:  portAttempted,
 		PortResult:     portResult,
@@ -305,7 +323,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	copied = "" // PORT now owns the published file.
 	actor.state.ChildrenBusy = nil
 	actor.state.ChildrenTasks = nil
-	actor.state.AccountLabel = targetAcc.Label
+	actor.state.AccountLabel = toLabel
 	actor.state.PendingAccountSwitch = nil
 	actor.state.AccountSwitchSugg = nil
 	actor.state.AccountBlocked = false
@@ -314,7 +332,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	actor.state.PortPendingCheck = (resolvedMode == model.AccountSwitchModePort)
 	actor.state.AttentionFlags &^= (model.AttentionQuota | model.AttentionAuthRequired | model.AttentionError)
 	actor.state.AttentionSummary = ""
-	if autoResumeQueue && actor.state.Queue.Paused {
+	if autoResumeQueue && actor.state.Queue.Paused && actor.state.Queue.PausedBySystem && actor.state.Queue.PausedForQuota {
 		actor.state.Queue.Paused = false
 		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
@@ -329,7 +347,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		ItemID:          ids.NewPrefixed("sw"),
 		Kind:            model.ItemKindAccountSwitched,
 		Status:          model.ItemStatusCompleted,
-		Text:            fmt.Sprintf("已切换算力账号：%s → %s", swInfo.FromLabel, swInfo.ToLabel),
+		Text:            switchNotice(resolvedMode, toLabel),
 		AccountSwitched: swInfo,
 		StartedAtMs:     now,
 		UpdatedAtMs:     now,
@@ -371,7 +389,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		ResolvedMode:      resolvedMode,
 		EffectiveNextTurn: false,
 		Detail:            detail,
-		Notice:            fmt.Sprintf("已切换至「%s」并承接上下文", targetAcc.Label),
+		Notice:            switchNotice(resolvedMode, toLabel),
 		AppliedRev:        rev,
 	}, nil
 }
@@ -507,4 +525,22 @@ func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {
 	}
 	_, err = k.st.GetSessionSnapshot(conflict.SessionID)
 	return err == store.ErrNotFound
+}
+
+func validateSwitchTarget(a *model.Account) error {
+	if a.Disabled || a.State == model.AccountStateDisabled || a.State == model.AccountStateLoggedOut || a.State == model.AccountStateExpired {
+		return model.NewError(model.ErrorCodeAccountAuthRequired, "账号已停用或需要重新登录")
+	}
+	return nil
+}
+
+func switchNotice(mode model.AccountSwitchMode, label string) string {
+	text := "已切换至 " + label
+	switch mode {
+	case model.AccountSwitchModePort:
+		return text + "（已迁移记录，下一轮验证）"
+	case model.AccountSwitchModeRebind:
+		return text + "（已在新线程继续，可能需要补充背景）"
+	}
+	return text
 }

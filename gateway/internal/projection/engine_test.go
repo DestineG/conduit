@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
@@ -65,7 +66,7 @@ func TestComputeSectionRunningBackgroundAndSummaryTop5(t *testing.T) {
 	st, _ := store.Open(":memory:")
 	defer st.Close()
 	eng, _ := NewEngine(st, 10*time.Millisecond, func(accs []model.Account) []model.AccountBrief {
-		return []model.AccountBrief{{AccountID: "antigravity/default", Label: "桌面端账号", H5LocalTokens: 794_400_000}}
+		return []model.AccountBrief{{AccountID: "antigravity/default", Label: "Antigravity", H5LocalTokens: 794_400_000}}
 	})
 	defer eng.Close()
 	eng.SetAccounts([]model.Account{{AccountID: "antigravity/default", Label: "桌面端账号"}}, nil)
@@ -87,7 +88,7 @@ func TestComputeSectionRunningBackgroundAndSummaryTop5(t *testing.T) {
 			t.Fatalf("TopRows[%d] = %s, want %s", i, snap.Summary.TopRows[i].SessionID, id)
 		}
 	}
-	if snap.Summary.QuotaSummaryLine != "桌面端账号 5h 消耗 794.4M" {
+	if snap.Summary.QuotaSummaryLine != "Antigravity 5h 本地消耗 794.4M" {
 		t.Fatalf("unexpected QuotaSummaryLine: %q", snap.Summary.QuotaSummaryLine)
 	}
 }
@@ -133,4 +134,27 @@ func TestUpsertSessionRowIdempotentNoRevBump(t *testing.T) {
 	if rev4 <= rev1 {
 		t.Fatalf("expected rev bump on real row change, got %d <= %d", rev4, rev1)
 	}
+}
+
+func TestQuotaSummaryPriority(t *testing.T) {
+	q := account.NewQuotaLedger(nil)
+	local := model.Account{AgentID: "antigravity", Label: "桌面端账号", QuotaWindows: []model.QuotaWindow{{WindowID: "5h", InputTokens: 12300000}}}
+	a := model.Account{AgentID: "codex", Label: "默认账号", IdentityHint: "work", QuotaWindows: []model.QuotaWindow{{WindowID: "5h", HasOfficialQuota: true, RemainingPercent: 95}}}
+	check := func(want string, as ...model.Account) {
+		t.Helper()
+		if got := quotaSummaryLine(q.BuildAccountBriefs(as)); got != want {
+			t.Fatalf("%q want %q", got, want)
+		}
+	}
+	check("Antigravity 5h 本地消耗 12.3M", local)
+	check("Codex 5h 剩余 95%", local, a)
+	b := a
+	b.IsDefault = true
+	b.IdentityHint = "other"
+	b.Stale = true
+	check("Codex · other 5h 剩余 95% (已过期)", local, a, b)
+	a.QuotaWindows = []model.QuotaWindow{{WindowID: "5h", HasOfficialQuota: true}}
+	check("Codex · work 5h 额度已用尽", local, b, a)
+	local.QuotaWindows = []model.QuotaWindow{{WindowID: "5h", GroupLabel: "A", HasOfficialQuota: true, Blocked: true, RemainingPercent: 40}, {WindowID: "5h", GroupLabel: "B", HasOfficialQuota: true, RemainingPercent: 90}}
+	check("Antigravity · 1 组受限", b, local)
 }

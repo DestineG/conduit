@@ -106,20 +106,24 @@ type AccountSwitchSuggestion struct {
 }
 
 type AccountBrief struct {
-	AccountID          string
-	AgentID            string
-	Label              string
-	State              AccountState
-	HasH5Official      bool
-	H5RemainingPercent float64
-	H5ResetAtMs        int64
-	H5LocalTokens      int64
-	HasD7Official      bool
-	D7RemainingPercent float64
-	D7ResetAtMs        int64
-	D7LocalTokens      int64
-	AsOfMs             int64
-	Stale              bool
+	IsDefault                        bool
+	OfficialGroups, RestrictedGroups int
+	HasOfficial                      bool
+	LowestRemaining                  float64
+	AccountID                        string
+	AgentID                          string
+	Label                            string
+	State                            AccountState
+	HasH5Official                    bool
+	H5RemainingPercent               float64
+	H5ResetAtMs                      int64
+	H5LocalTokens                    int64
+	HasD7Official                    bool
+	D7RemainingPercent               float64
+	D7ResetAtMs                      int64
+	D7LocalTokens                    int64
+	AsOfMs                           int64
+	Stale                            bool
 }
 
 type ModelSelection struct {
@@ -240,6 +244,7 @@ type QuotaWindow struct {
 	Stale            bool
 	GroupLabel       string `json:"group_label,omitempty"`
 	Disabled         bool   `json:"disabled,omitempty"`
+	Blocked          bool   `json:"blocked,omitempty"`
 }
 
 type UsageBucket struct {

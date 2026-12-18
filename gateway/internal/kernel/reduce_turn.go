@@ -3,6 +3,7 @@ package kernel
 import (
 	"fmt"
 
+	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
@@ -82,8 +83,8 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		res.Notification = &model.HostNotification{
 			Kind:                    model.NotificationKindQuotaExhausted,
 			SessionID:               s.Record.SessionID,
-			Title:                   effectiveTitle(s),
-			Body:                    s.AttentionSummary,
+			Title:                   account.AgentDisplayName(s.Record.AgentID),
+			Body:                    blockedBody(s, "额度已用尽"),
 			CollapseKey:             "quota:" + s.Record.SessionID,
 			HighPriority:            true,
 			SwitchAccountSuggestion: s.AccountSwitchSugg,
@@ -96,7 +97,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AccountBlockReason = firstNonEmpty(errMsg, "账号需要重新认证")
 		s.AttentionFlags |= model.AttentionAuthRequired
 		s.AttentionSummary = s.AccountBlockReason
-		if len(s.Queue.Items) > 0 {
+		if len(s.Queue.Items) > 0 && !s.Queue.Paused {
 			s.Queue.Paused = true
 			s.setQueuePauseSource(true, false)
 			s.Queue.PausedReason = "账号认证失效，队列已暂停"
@@ -106,8 +107,8 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		res.Notification = &model.HostNotification{
 			Kind:         model.NotificationKindAccountAuthRequired,
 			SessionID:    s.Record.SessionID,
-			Title:        effectiveTitle(s),
-			Body:         s.AttentionSummary,
+			Title:        account.AgentDisplayName(s.Record.AgentID),
+			Body:         blockedBody(s, "账号需要重新登录"),
 			CollapseKey:  "auth:" + s.Record.SessionID,
 			HighPriority: true,
 			CreatedAtMs:  nowMs,
@@ -488,4 +489,14 @@ func CheckExternalTurnNoEvidenceTimeout(s *SessionState, nowMs int64) ReduceResu
 	res.DirectoryImmediate = true
 	updatePhase(s, nowMs, &res)
 	return res
+}
+
+func blockedBody(s *SessionState, reason string) string {
+	if s.Queue.Paused {
+		return reason + "，队列已暂停"
+	}
+	if len(s.Queue.Items) == 0 {
+		return reason + "，队列为空"
+	}
+	return reason + "，队列未暂停"
 }

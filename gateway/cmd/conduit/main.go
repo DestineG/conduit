@@ -196,13 +196,7 @@ func runServe(args []string) error {
 	defer stop()
 
 	ledger := account.NewQuotaLedger(st)
-	proj, err := projection.NewEngine(st, projection.DefaultCoalesceWindow, func(accs []model.Account) []model.AccountBrief {
-		out := make([]model.AccountBrief, 0, len(accs))
-		for _, a := range accs {
-			out = append(out, ledger.BuildAccountBrief(a))
-		}
-		return out
-	})
+	proj, err := projection.NewEngine(st, projection.DefaultCoalesceWindow, ledger.BuildAccountBriefs)
 	if err != nil {
 		return fmt.Errorf("init projection: %w", err)
 	}

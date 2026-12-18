@@ -21,7 +21,7 @@ func TestQuotaAcrossYears(t *testing.T) {
 		}
 	}
 	rep, err := NewQuotaLedger(st).BuildReport("all", "", "")
-	if err != nil || len(rep.Buckets) != 2 || rep.Buckets[0].BucketStartMs >= rep.Buckets[1].BucketStartMs || rep.Buckets[0].TotalTokens != 1 {
+	if err != nil || len(rep.Buckets) != 366 || rep.Buckets[0].Label != "25-12-31" || rep.Buckets[365].Label != "26-12-31" || rep.Buckets[0].BucketStartMs >= rep.Buckets[1].BucketStartMs || rep.Buckets[0].TotalTokens != 1 {
 		t.Fatal(rep, err)
 	}
 }
@@ -76,7 +76,7 @@ func TestQuotaStaleAndGroupAvailability(t *testing.T) {
 			t.Fatal(w)
 		}
 	}
-	if svc.FindFallbackAccount("missing", "other") != nil || ledger.BuildAccountBrief(*got).HasH5Official {
+	if svc.FindFallbackAccount("missing", "other") != nil || !ledger.BuildAccountBrief(*got).Stale || !ledger.BuildAccountBrief(*got).HasH5Official {
 		t.Fatal("stale quota selected")
 	}
 }
@@ -116,5 +116,36 @@ func TestLoginHealthPreservesInterveningQuotaPush(t *testing.T) {
 	got, err := st.GetAccount("a")
 	if err != nil || got.State != model.AccountStateReady || got.Stale || got.AsOfMs != 300 || len(got.QuotaWindows) != 1 || got.QuotaWindows[0].AsOfMs != 300 || got.QuotaWindows[0].RemainingPercent != 42 || got.QuotaWindows[0].Stale {
 		t.Fatal(got, err)
+	}
+}
+
+func TestFallbackEligibility(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService(st, nil, NewQuotaLedger(st), nil, t.TempDir())
+	a := model.Account{AgentID: "codex", AccountID: "backup", Label: "默认账号", IdentityHint: "work"}
+	for _, state := range []model.AccountState{model.AccountStateDisabled, model.AccountStateLoggedOut, model.AccountStateExpired, model.AccountStateQuotaExhausted, model.AccountStateError, model.AccountStateLoggingIn, model.AccountStateReady} {
+		a.State = state
+		if err := st.UpsertAccount(&a); err != nil {
+			t.Fatal(err)
+		}
+		got := svc.FindFallbackAccount("codex", "current")
+		if state == model.AccountStateReady {
+			if got == nil || got.TargetAccountLabel != "work" || got.Summary != "可一键切换至「work」继续" {
+				t.Fatal(got)
+			}
+		} else if got != nil {
+			t.Fatal(state, got)
+		}
+	}
+	a.QuotaWindows = []model.QuotaWindow{{HasOfficialQuota: true}}
+	if err := st.UpsertAccount(&a); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.FindFallbackAccount("codex", "current"); got != nil {
+		t.Fatal(got)
 	}
 }

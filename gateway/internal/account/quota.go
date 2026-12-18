@@ -1,6 +1,7 @@
 package account
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,6 +95,9 @@ func availableQuota(windows []model.QuotaWindow) (float64, bool) {
 		if w.Disabled || w.Stale || !w.HasOfficialQuota {
 			continue
 		}
+		if w.Blocked {
+			w.RemainingPercent = 0
+		}
 		if old, ok := groups[w.GroupLabel]; !ok || w.RemainingPercent < old {
 			groups[w.GroupLabel] = w.RemainingPercent
 		}
@@ -119,12 +123,24 @@ func quotaState(a model.Account) model.AccountState {
 	return model.AccountStateReady
 }
 
+func (q *QuotaLedger) BuildAccountBriefs(accounts []model.Account) []model.AccountBrief {
+	counts := agentCounts(accounts)
+	out := make([]model.AccountBrief, 0, len(accounts))
+	for _, a := range accounts {
+		b := q.BuildAccountBrief(a)
+		b.Label = ScopedName(a, counts[a.AgentID])
+		out = append(out, b)
+	}
+	return out
+}
+
 // BuildAccountBrief creates a compact AccountBrief for HostSummary.
 func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 	b := model.AccountBrief{
 		AccountID: acc.AccountID,
 		AgentID:   acc.AgentID,
-		Label:     acc.Label,
+		Label:     ScopedName(acc, 1),
+		IsDefault: acc.IsDefault,
 		State:     quotaState(acc),
 		AsOfMs:    acc.AsOfMs,
 		Stale:     acc.Stale,
@@ -133,9 +149,22 @@ func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 	if len(windows) == 0 {
 		windows = q.LocalWindows(acc.AgentID, acc.AccountID)
 	}
+	hasFresh := slices.ContainsFunc(windows, func(w model.QuotaWindow) bool { return w.HasOfficialQuota && !w.Stale && !w.Disabled })
+	groups := map[string]bool{}
 	for _, w := range windows {
-		if w.Disabled || w.Stale {
+		if w.Disabled || (w.Stale && hasFresh) {
 			continue
+		}
+		if w.HasOfficialQuota {
+			if w.Blocked {
+				w.RemainingPercent = 0
+			}
+			b.Stale = b.Stale || w.Stale
+			if !b.HasOfficial || w.RemainingPercent < b.LowestRemaining {
+				b.LowestRemaining = w.RemainingPercent
+			}
+			b.HasOfficial = true
+			groups[w.GroupLabel] = groups[w.GroupLabel] || w.RemainingPercent <= 0
 		}
 		lowID := strings.ToLower(w.WindowID)
 		if strings.Contains(lowID, "5h") || lowID == "primary" {
@@ -162,38 +191,50 @@ func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 			}
 		}
 	}
+	b.OfficialGroups = len(groups)
+	for _, restricted := range groups {
+		if restricted {
+			b.RestrictedGroups++
+		}
+	}
 	return b
 }
 
 // BuildReport generates a multi-agent, multi-account UsageStatsReport for range ("today", "7d", "30d", "all").
 func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (*model.UsageStatsReport, error) {
-	now := time.Now()
+	return q.buildReportAt(rangeStr, agentFilter, accountFilter, time.Now())
+}
+func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string, now time.Time) (*model.UsageStatsReport, error) {
 	nowMs := now.UnixMilli()
+	today := midnight(now)
 	var sinceMs int64
 	switch strings.ToLower(strings.TrimSpace(rangeStr)) {
 	case "today", "1d", "24h":
 		rangeStr = "today"
-		y, m, d := now.Date()
-		sinceMs = time.Date(y, m, d, 0, 0, 0, 0, now.Location()).UnixMilli()
+		sinceMs = today.UnixMilli()
 	case "30d":
 		rangeStr = "30d"
-		sinceMs = now.Add(-30 * 24 * time.Hour).UnixMilli()
+		sinceMs = today.AddDate(0, 0, -29).UnixMilli()
 	case "all":
 		rangeStr = "all"
 		sinceMs = 0
 	default:
 		rangeStr = "7d"
-		sinceMs = now.Add(-7 * 24 * time.Hour).UnixMilli()
+		sinceMs = today.AddDate(0, 0, -6).UnixMilli()
 	}
 
 	entries, err := q.st.QueryUsageLedger(sinceMs, agentFilter, accountFilter)
 	if err != nil {
 		return nil, err
 	}
-	accounts, _ := q.st.ListAccounts("")
-	accLabel := make(map[string]string, len(accounts))
+	accounts, err := q.st.ListAccounts("")
+	if err != nil {
+		return nil, err
+	}
+	counts := agentCounts(accounts)
+	accByID := map[string]model.Account{}
 	for _, a := range accounts {
-		accLabel[a.AccountID] = a.Label
+		accByID[a.AccountID] = a
 	}
 
 	rep := &model.UsageStatsReport{
@@ -206,7 +247,7 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 	agentSet := make(map[string]bool)
 	byAcc := make(map[string]*model.AccountUsageSummary)
 	byModel := make(map[string]*model.ModelUsageBreakdown)
-	byBucket := make(map[int64]*model.UsageBucket)
+	buckets := usageBuckets(rangeStr, now, sinceMs, entries)
 	bySession := make(map[string]*model.SessionUsageSummary)
 
 	// #432 P1-5: Batch-load sessions (including deleted), annotations, and lineage for root-session
@@ -302,6 +343,9 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 	}
 
 	for _, e := range entries {
+		if rangeStr != "all" && e.TsMs > nowMs {
+			break
+		}
 		tot := e.InputTokens + e.CacheReadTokens + e.OutputTokens
 		rep.TotalTokens += tot
 		rep.InputTokens += e.InputTokens
@@ -315,10 +359,14 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 		// Account summary
 		as := byAcc[e.AccountID]
 		if as == nil {
+			label := AgentDisplayName(e.AgentID) + " · 历史配置"
+			if a, ok := accByID[e.AccountID]; ok {
+				label = ScopedName(a, counts[a.AgentID])
+			}
 			as = &model.AccountUsageSummary{
 				AccountID: e.AccountID,
 				AgentID:   e.AgentID,
-				Label:     accLabel[e.AccountID],
+				Label:     label,
 			}
 			byAcc[e.AccountID] = as
 		}
@@ -329,7 +377,7 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 		as.Calls += e.Calls
 
 		// Model breakdown
-		mk := e.AgentID + "|" + e.AccountID + "|" + e.ModelID
+		mk := e.AgentID + "|" + e.ModelID
 		mb := byModel[mk]
 		if mb == nil {
 			lbl := strings.TrimSpace(e.ModelLabel)
@@ -347,6 +395,8 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 				AccountID:    e.AccountID,
 			}
 			byModel[mk] = mb
+		} else if mb.AccountID != e.AccountID {
+			mb.AccountID = ""
 		}
 		mb.Calls += e.Calls
 		mb.InputTokens += e.InputTokens
@@ -354,24 +404,7 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 		mb.OutputTokens += e.OutputTokens
 
 		// Time bucket
-		t := time.UnixMilli(e.TsMs)
-		var bLabel string
-		var bStart int64
-		if rangeStr == "today" {
-			h := (t.Hour() / 2) * 2
-			bt := time.Date(t.Year(), t.Month(), t.Day(), h, 0, 0, 0, t.Location())
-			bLabel = bt.Format("15:04")
-			bStart = bt.UnixMilli()
-		} else {
-			bt := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
-			bLabel = bt.Format("01-02")
-			bStart = bt.UnixMilli()
-		}
-		bk := byBucket[bStart]
-		if bk == nil {
-			bk = &model.UsageBucket{Label: bLabel, BucketStartMs: bStart}
-			byBucket[bStart] = bk
-		}
+		bk := buckets[usageKey(time.UnixMilli(e.TsMs).In(now.Location()), rangeStr)]
 		bk.TotalTokens += tot
 		bk.InputTokens += e.InputTokens
 		bk.CacheReadTokens += e.CacheReadTokens
@@ -432,7 +465,7 @@ func (q *QuotaLedger) BuildReport(rangeStr, agentFilter, accountFilter string) (
 		return rep.AvailableAccounts[i].TotalTokens > rep.AvailableAccounts[j].TotalTokens
 	})
 
-	for _, bk := range byBucket {
+	for _, bk := range buckets {
 		rep.Buckets = append(rep.Buckets, *bk)
 	}
 	sort.Slice(rep.Buckets, func(i, j int) bool { return rep.Buckets[i].BucketStartMs < rep.Buckets[j].BucketStartMs })

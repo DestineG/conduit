@@ -571,29 +571,7 @@ func (e *Engine) buildSummaryLocked() *model.HostSummary {
 	if e.accountBriefsFn != nil {
 		sum.Accounts = e.accountBriefsFn(accs)
 	}
-	if len(sum.Accounts) > 0 {
-		for _, ab := range sum.Accounts {
-			if ab.HasH5Official {
-				sum.QuotaSummaryLine = fmt.Sprintf("%s 5h 剩余 %.0f%%", ab.Label, ab.H5RemainingPercent)
-				break
-			}
-		}
-		if sum.QuotaSummaryLine == "" {
-			var best model.AccountBrief
-			for _, ab := range sum.Accounts {
-				if ab.H5LocalTokens > best.H5LocalTokens {
-					best = ab
-				}
-			}
-			if best.H5LocalTokens > 0 {
-				label := best.Label
-				if label == "" {
-					label = best.AccountID
-				}
-				sum.QuotaSummaryLine = fmt.Sprintf("%s 5h 消耗 %s", label, formatCompactTokens(best.H5LocalTokens))
-			}
-		}
-	}
+	sum.QuotaSummaryLine = quotaSummaryLine(sum.Accounts)
 	return sum
 }
 
@@ -632,4 +610,57 @@ func (e *Engine) broadcast(d model.HostDelta) {
 	for _, s := range subs {
 		s.TrySend(d)
 	}
+}
+
+func quotaSummaryLine(accounts []model.AccountBrief) string {
+	var best model.AccountBrief
+	rank := 0
+	for _, b := range accounts {
+		r := 0
+		switch {
+		case b.State == model.AccountStateQuotaExhausted || b.RestrictedGroups > 0 || b.HasH5Official && b.H5RemainingPercent <= 0 || b.HasD7Official && b.D7RemainingPercent <= 0:
+			r = 4
+		case b.HasOfficial || b.HasH5Official || b.HasD7Official:
+			r = 2
+			if b.IsDefault {
+				r = 3
+			}
+		case b.H5LocalTokens > 0:
+			r = 1
+		}
+		if r > rank || r == 1 && rank == 1 && b.H5LocalTokens > best.H5LocalTokens {
+			best, rank = b, r
+		}
+	}
+	if rank == 0 {
+		return ""
+	}
+	suffix := ""
+	if best.Stale {
+		suffix = " (已过期)"
+	}
+	label := best.Label
+	if rank == 4 {
+		if best.OfficialGroups > 1 && best.RestrictedGroups > 0 {
+			return fmt.Sprintf("%s · %d 组受限", label, best.RestrictedGroups) + suffix
+		}
+		if best.HasH5Official && best.H5RemainingPercent <= 0 {
+			label += " 5h"
+		} else if best.HasD7Official && best.D7RemainingPercent <= 0 {
+			label += " 7d"
+		}
+		return label + " 额度已用尽" + suffix
+	}
+	if rank == 1 {
+		return label + " 5h 本地消耗 " + formatCompactTokens(best.H5LocalTokens) + suffix
+	}
+	rem := best.LowestRemaining
+	if best.HasH5Official {
+		label += " 5h"
+		rem = best.H5RemainingPercent
+	} else if best.HasD7Official {
+		label += " 7d"
+		rem = best.D7RemainingPercent
+	}
+	return fmt.Sprintf("%s 剩余 %.0f%%", label, rem) + suffix
 }

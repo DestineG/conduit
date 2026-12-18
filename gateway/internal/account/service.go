@@ -627,7 +627,7 @@ func (s *Service) writeQuota(accountID string, apply func(*model.Account) bool) 
 
 // FindFallbackAccount finds a healthy backup account for the same agent when quota is exhausted.
 func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.AccountSwitchSuggestion {
-	accs, err := s.ListAccounts(agentID)
+	accs, err := s.st.ListAccounts(agentID)
 	if err != nil {
 		return nil
 	}
@@ -635,11 +635,11 @@ func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.A
 	bestRem := -1.0
 	for i := range accs {
 		a := &accs[i]
-		if a.AccountID == excludeAccountID || a.Disabled || a.State == model.AccountStateLoggedOut || a.State == model.AccountStateError {
+		if a.AgentID != agentID || a.AccountID == excludeAccountID || a.Disabled || a.State != model.AccountStateReady {
 			continue
 		}
 		rem, ok := availableQuota(a.QuotaWindows)
-		if !ok || a.Stale || rem <= 0 {
+		if a.Stale || (len(a.QuotaWindows) > 0 && (!ok || rem <= 0)) {
 			continue
 		}
 		if best == nil || rem > bestRem {
@@ -650,10 +650,15 @@ func (s *Service) FindFallbackAccount(agentID, excludeAccountID string) *model.A
 	if best == nil {
 		return nil
 	}
+	label := EffectiveSwitchLabel(*best, len(accs))
+	summary := fmt.Sprintf("可一键切换至「%s」继续", label)
+	if bestRem > 0 {
+		summary += fmt.Sprintf("（剩余 %.0f%%）", bestRem)
+	}
 	return &model.AccountSwitchSuggestion{
 		TargetAccountID:    best.AccountID,
-		TargetAccountLabel: best.Label,
-		Summary:            fmt.Sprintf("可一键切换至「%s」继续（剩余 %.0f%%）", best.Label, bestRem),
+		TargetAccountLabel: label,
+		Summary:            summary,
 		RemainingPercent:   bestRem,
 		AutoResumeQueue:    true,
 	}

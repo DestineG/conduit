@@ -484,7 +484,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 		st.Lineage = *lin
 	}
 	if acc, err := k.accounts.GetAccount(rec.AccountID); err == nil {
-		st.AccountLabel = acc.Label
+		st.AccountLabel = account.EffectiveSwitchLabel(*acc, 1)
 	}
 	if rec.WorkspaceID != "" {
 		if wsList, err := k.st.ListWorkspaces(true); err == nil {

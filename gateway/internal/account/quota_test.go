@@ -94,3 +94,56 @@ func TestQuotaReportRootRollupTitleFallbackAndModelLabels(t *testing.T) {
 		t.Fatalf("expected total 5600 tokens (no double-count on idempotent model/session backfill), got %d", rep.TotalTokens)
 	}
 }
+
+func TestCalendarReport(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 1, 3, 9, 30, 0, 0, time.FixedZone("test", 8*3600))
+	for _, id := range []string{"a", "b"} {
+		if err := st.UpsertAccount(&model.Account{AgentID: "codex", AccountID: id, Label: "默认账号", IdentityHint: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, days := range []int{0, 0, 6, 7, 29, 30} {
+		id := []string{"a", "b", "deleted", "a", "a", "b"}[i]
+		if err := st.RecordUsage(model.UsageLedgerEntry{ID: string(rune('a' + i)), AgentID: "codex", AccountID: id, ModelID: "m", TsMs: midnight(now).AddDate(0, 0, -days).UnixMilli(), InputTokens: 10, Calls: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := NewQuotaLedger(st)
+	for _, tc := range []struct {
+		period, first, last string
+		n                   int
+		total               int64
+	}{
+		{"today", "00:00", "08:00", 5, 20}, {"7d", "12-28", "01-03", 7, 30}, {"30d", "12-05", "01-03", 30, 50}, {"all", "25-12-04", "26-01-03", 31, 60},
+	} {
+		r, err := q.buildReportAt(tc.period, "", "", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Buckets) != tc.n || r.Buckets[0].Label != tc.first || r.Buckets[tc.n-1].Label != tc.last || r.Buckets[2].TotalTokens != 0 {
+			t.Fatalf("%s %+v", tc.period, r.Buckets)
+		}
+		var sum int64
+		for _, b := range r.Buckets {
+			sum += b.TotalTokens
+		}
+		if sum != tc.total || sum != r.TotalTokens || len(r.ByModel) != 1 || r.ByModel[0].AccountID != "" || r.ByModel[0].InputTokens != sum {
+			t.Fatal(r)
+		}
+		for _, a := range r.AvailableAccounts {
+			want := map[string]string{"a": "Codex · a", "b": "Codex · b", "deleted": "Codex · 历史配置"}[a.AccountID]
+			if a.Label != want {
+				t.Fatal(a)
+			}
+		}
+	}
+	r, err := q.buildReportAt("all", "", "a", now)
+	if err != nil || len(r.ByModel) != 1 || r.ByModel[0].AccountID != "a" {
+		t.Fatal(r, err)
+	}
+}
