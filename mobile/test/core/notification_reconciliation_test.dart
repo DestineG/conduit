@@ -42,6 +42,7 @@ class _Connection extends ConduitConnection {
 }
 
 class _System extends NotificationService {
+  final bodies = <String>[];
   final shown = <String>[];
   final cancelled = <String>[];
   @override
@@ -62,6 +63,7 @@ class _System extends NotificationService {
     bool vibrate = true,
   }) async {
     shown.add('$hostId|$notificationId');
+    bodies.add(body);
   }
 }
 
@@ -151,6 +153,21 @@ void main() {
     notificationService: system,
     hostIdGetter: () => host,
   );
+
+  test('legacy turn errors only show a safe summary', () async {
+    final inbox = create();
+    addTearDown(inbox.dispose);
+    inbox.applyNotification(
+      HostNotification(
+        notifId: 'legacy',
+        sessionId: 's',
+        kind: NotificationKind.NOTIFICATION_KIND_TURN_ERROR,
+        body: r'HTTP 401 at C:\Users\six\secret\token.json',
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(system.bodies.single, '请求异常，请打开应用查看详情');
+  });
 
   test(
     'resync preserves foreground suppression and host clear drops it',

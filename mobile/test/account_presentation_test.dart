@@ -93,6 +93,38 @@ void main() {
     expect(accountHealthTone(a), AccountHealthTone.critical);
   });
 
+  test('official zero survives omitted proto3 percentages', () {
+    QuotaWindow exhausted(String group) {
+      final window = QuotaWindow(
+        groupLabel: group,
+        hasOfficialQuota: true,
+        remainingPercent: 0.0,
+      );
+      // Dart retains explicit defaults. Match Go's implicit scalar encoding.
+      window.clearRemainingPercent();
+      final decoded = QuotaWindow.fromBuffer(window.writeToBuffer());
+      expect(decoded.hasRemainingPercent(), isFalse);
+      expect(decoded.remainingPercent, 0.0);
+      return decoded;
+    }
+
+    final a = AccountRow(
+      quotaWindows: [
+        exhausted('A'),
+        QuotaWindow(
+          groupLabel: 'B',
+          hasOfficialQuota: true,
+          remainingPercent: 80,
+        ),
+      ],
+    );
+    expect(accountHealthTone(a), AccountHealthTone.critical);
+    expect(accountQuotaHint(a), '部分模型组受限');
+    a.quotaWindows[1] = exhausted('B');
+    expect(accountHealthTone(a), AccountHealthTone.critical);
+    expect(accountQuotaHint(a), '额度已耗尽');
+  });
+
   test('tightest official window and independent groups', () {
     final short = QuotaWindow(
       windowId: '5h',
@@ -105,7 +137,7 @@ void main() {
       remainingPercent: 0,
     );
     final a = AccountRow(
-      quotaWindows: [short, long, QuotaWindow(hasOfficialQuota: true)],
+      quotaWindows: [short, long, QuotaWindow(hasOfficialQuota: false)],
     );
     expect(accountHealthTone(a), AccountHealthTone.critical);
     expect(accountQuotaHint(a), '额度已耗尽');

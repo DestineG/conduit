@@ -89,7 +89,7 @@ enum AccountHealthTone { healthy, caution, critical, unknown }
 Iterable<QuotaWindow> _official(AccountRow a) => a.quotaWindows.where(
   (w) =>
       w.hasOfficialQuota &&
-      w.hasRemainingPercent() &&
+      // Proto3 omits the zero scalar for exhausted official windows.
       w.remainingPercent.isFinite &&
       !w.disabled &&
       !w.stale,

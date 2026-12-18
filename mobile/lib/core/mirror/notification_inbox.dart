@@ -13,7 +13,8 @@ import '../platform/notification_service.dart';
 
 final _email = RegExp(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b');
 final _diagnostic = RegExp(
-  r'exception|error\b|stack\s*trace|traceback|panic:|#\d+\s+|(?:^|\s)at\s+\S+\s*\(|\.dart:\d+|异常堆栈',
+  r'exception|error\b|stack\s*trace|traceback|panic:|#\d+\s+|(?:^|\s)at\s+\S+\s*\(|\.dart:\d+|异常堆栈'
+  r'|\bhttp\b|\b[45]\d{2}\b|://|www\.|[a-z]:[\\/]|\\\\|(?:^|[\s:=(])/\S+',
   caseSensitive: false,
 );
 
@@ -301,12 +302,19 @@ class NotificationInbox extends ChangeNotifier {
   Future<void> _post(HostNotification n, String host, String tag) async {
     try {
       final input = n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT;
+      final failed = n.kind == NotificationKind.NOTIFICATION_KIND_TURN_ERROR;
       await _notificationService.showNotification(
         hostId: host,
         notificationId: n.notifId,
         sessionId: n.sessionId,
-        title: input ? 'Conduit 提醒' : lockScreenText(n.title, 'Conduit 提醒'),
-        body: input ? '有问题待选择' : lockScreenText(n.body, '打开 Conduit 查看详情'),
+        title: input || failed
+            ? 'Conduit 提醒'
+            : lockScreenText(n.title, 'Conduit 提醒'),
+        body: input
+            ? '有问题待选择'
+            : failed
+            ? '请求异常，请打开应用查看详情'
+            : lockScreenText(n.body, '打开 Conduit 查看详情'),
         channelId: n.kind == NotificationKind.NOTIFICATION_KIND_TURN_DONE
             ? NotificationService.channelTasks
             : null,
