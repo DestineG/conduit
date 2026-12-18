@@ -226,7 +226,9 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			}
 			// #459 §3: T2 agent output after Dispatching promotes Dispatching -> Active(Ours)
 			// and refreshes LastEvidenceMs on Active(Ours).
-			if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
+			if nowMs >= s.Foreground.StartedAtMs && preemptUnsent(s, nowMs, res) {
+				s.Foreground.TurnID = item.TurnID
+			} else if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
 				s.Foreground.Kind = FGActive
 				s.Foreground.Provenance = ProvenanceOurs
 				s.Foreground.Dispatched = true
@@ -272,7 +274,9 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				res.DirectoryDirty = true
 				res.DirectoryImmediate = true
 			}
-			if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
+			if nowMs >= s.Foreground.StartedAtMs && preemptUnsent(s, nowMs, res) {
+				s.Foreground.TurnID = f.TurnID
+			} else if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
 				s.Foreground.Kind = FGActive
 				s.Foreground.Provenance = ProvenanceOurs
 				s.Foreground.Dispatched = true

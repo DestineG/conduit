@@ -231,16 +231,21 @@ func (k *Kernel) AnnotateSession(sessionID string, title *string, pinned, starre
 }
 
 func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly bool) (bool, uint64, error) {
+	k.bindingMu.Lock()
 	actor, ok := k.getActor(sessionID)
 	if !ok {
+		k.bindingMu.Unlock()
 		return false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
 	if err := actor.lockForWrite(); err != nil {
+		k.bindingMu.Unlock()
 		return false, 0, err
 	}
 	accID, nativeID := actor.state.Record.AccountID, actor.state.Record.NativeID
-	if !k.deleteSessionAndUnlock(sessionID, now, actor) {
+	deleted := k.deleteSessionAndUnlock(sessionID, now, actor)
+	k.bindingMu.Unlock()
+	if !deleted {
 		return false, 0, model.NewError(model.ErrorCodeInternal, "failed to persist session deletion")
 	}
 

@@ -116,29 +116,42 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	return result, err
 }
 
-func (k *Kernel) confirmDeferredLocked(a *SessionActor, now int64) {
-	q := &a.state.Queue
+// The switch detail patch includes this queue. Publish the promoted copy only
+// after persistence succeeds so a failed write leaves confirmation required.
+func (k *Kernel) promoteDeferredLocked(a *SessionActor, now int64) {
+	if len(a.switchDeferred) == 0 {
+		return
+	}
+	q := a.state.Queue
+	q.Items = append([]model.QueueItem(nil), q.Items...)
 	changed := false
 	for i := range q.Items {
 		it := &q.Items[i]
-		if a.switchDeferred[it.ItemID] && it.State == model.QueueItemStateQueued {
-			it.State = model.QueueItemStateNeedsConfirm
+		if a.switchDeferred[it.ItemID] && it.State == model.QueueItemStateNeedsConfirm {
+			it.State = model.QueueItemStateQueued
 			it.UpdatedAtMs = now
 			changed = true
 		}
 	}
-	a.switchDeferred = nil
 	if !changed {
 		return
 	}
 	q.Version++
-	if err := k.st.SaveQueueState(*q); err != nil {
-		k.logger.Printf("persist switch confirmation: %v", err)
+	if err := k.st.SaveQueueState(q); err != nil {
+		k.logger.Printf("persist switch promotion: %v", err)
+		return
 	}
-	RefreshDerivedFlags(a.state)
-	snapshot := *q
-	snapshot.Items = append([]model.QueueItem(nil), q.Items...)
-	a.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &snapshot}}})
+	a.state.Queue = q
+}
+
+func (k *Kernel) finishFailedSwitchLocked(a *SessionActor) bool {
+	a.state.SwitchInFlight = false
+	a.portReservation = nil
+	if !k.currentActorLocked(a) {
+		return false
+	}
+	a.switchDeferred = nil
+	return true
 }
 
 func (k *Kernel) releaseFailedSwitch(actor *SessionActor) {
@@ -148,8 +161,9 @@ func (k *Kernel) releaseFailedSwitch(actor *SessionActor) {
 }
 
 func (k *Kernel) releaseFailedSwitchLocked(actor *SessionActor) {
-	k.confirmDeferredLocked(actor, k.clk.NowMs())
-	actor.state.SwitchInFlight = false
+	if !k.finishFailedSwitchLocked(actor) {
+		return
+	}
 	actor.ensureDequeueScheduledLocked(k.clk.NowMs())
 	k.proj.UpsertSessionRow(BuildSessionRow(actor.state), actor.state.Record.Capabilities.SendMessage, true)
 	if actor.state.PendingAccountSwitch != nil {
@@ -160,7 +174,7 @@ func (k *Kernel) releaseFailedSwitchLocked(actor *SessionActor) {
 func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	actor.mu.Lock()
 	pas := actor.state.PendingAccountSwitch
-	if pas == nil || actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
+	if !k.currentActorLocked(actor) || pas == nil || actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
 		actor.mu.Unlock()
 		return
 	}
@@ -177,9 +191,11 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	actor.mu.Lock()
 	now := k.clk.NowMs()
 	s := actor.state
-	k.confirmDeferredLocked(actor, now)
+	if !k.finishFailedSwitchLocked(actor) {
+		actor.mu.Unlock()
+		return
+	}
 	s.PendingAccountSwitch = nil
-	s.SwitchInFlight = false
 	notice := model.Item{ItemID: ids.NewPrefixed("sw"), Kind: model.ItemKindSystemNotice, Status: model.ItemStatusFailed, Text: "账号切换失败，请检查目标账号后重试", StartedAtMs: now, UpdatedAtMs: now}
 	s.ItemIndex[notice.ItemID] = len(s.Items)
 	s.Items = append(s.Items, notice)
@@ -199,7 +215,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue, clearPending bool, reservation *portReservation) (result *SwitchAccountResult, retErr error) {
 	now := k.clk.NowMs()
 	actor.mu.Lock()
-	if reservation != nil && !reservation.validLocked(actor) {
+	if !k.currentActorLocked(actor) || (reservation != nil && !reservation.validLocked(actor)) {
 		actor.mu.Unlock()
 		return nil, store.ErrNotFound
 	}
@@ -334,7 +350,7 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 		if stub != nil {
 			stub.mu.Lock()
 		}
-		if !isRetirableSwitchStub(conflict, resolvedMode, switchStartMs, k) {
+		if !isRetirableSwitchStub(conflict, resolvedMode, switchStartMs, k, stub) {
 			if stub != nil {
 				stub.mu.Unlock()
 			}
@@ -349,9 +365,6 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 			stub.mu.Unlock()
 		}
 	}()
-	if current, loaded := k.getActor(sid); !loaded || current != actor {
-		return nil, store.ErrNotFound
-	}
 	bindings, err := k.st.ListSessionBindings(sid)
 	if err != nil {
 		return nil, err
@@ -386,7 +399,7 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 
 	actor.mu.Lock()
 	rec := actor.state.Record
-	if (reservation != nil && !reservation.validLocked(actor)) || rec.AccountID != fromAccID || rec.NativeID != oldNativeID || !CanSwitchAccountNow(actor.state) {
+	if !k.currentActorLocked(actor) || (reservation != nil && !reservation.validLocked(actor)) || rec.AccountID != fromAccID || rec.NativeID != oldNativeID || !CanSwitchAccountNow(actor.state) {
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeConflict, "session owner or activity changed during switch")
 	}
@@ -405,6 +418,7 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 	if clearPending {
 		actor.state.PendingAccountSwitch = nil
 	}
+	k.promoteDeferredLocked(actor, k.clk.NowMs())
 	actor.switchDeferred = nil
 	actor.portReservation = nil
 	actor.state.SwitchInFlight = false
@@ -454,13 +468,8 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 	actor.mu.Unlock()
 
 	if conflictSID != "" {
-		k.mu.Lock()
-		delete(k.actors, conflictSID)
-		k.mu.Unlock()
 		if stub != nil {
-			stub.retired = true
-			stub.mu.Unlock()
-			stub.Close()
+			k.retireStubAndUnlock(conflictSID, stub)
 			stub = nil
 		}
 		k.proj.RemoveSessionRow(conflictSID)
@@ -504,7 +513,7 @@ func (k *Kernel) downgradePortToRebind(actor *SessionActor, r *portReservation) 
 	defer actor.mu.Unlock()
 	if actor.portReservation == r {
 		actor.portReservation = nil
-		if actor.state.SwitchInFlight && !actor.retired {
+		if actor.state.SwitchInFlight {
 			k.releaseFailedSwitchLocked(actor)
 		}
 	}
@@ -591,13 +600,13 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 }
 
 // Caller holds bindingMu and, if loaded, the conflicting actor lock through commit.
-func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwitchMode, switchStartMs int64, k *Kernel) bool {
+func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwitchMode, switchStartMs int64, k *Kernel, stub *SessionActor) bool {
 	// Codex discovery timestamps can have whole-second precision.
 	switchStartFloorMs := switchStartMs / 1000 * 1000
-	return mode == model.AccountSwitchModeRebind && conflict.CreatedAtMs >= switchStartFloorMs && k.isEmptyDiscoveryStub(conflict)
+	return mode == model.AccountSwitchModeRebind && conflict.CreatedAtMs >= switchStartFloorMs && k.isEmptyDiscoveryStub(conflict, stub)
 }
 
-func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {
+func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord, a *SessionActor) bool {
 	if conflict.Origin == model.SessionOriginManaged || conflict.HeadSeq != 0 || conflict.DetachedAtMs != 0 {
 		return false
 	}
@@ -612,7 +621,7 @@ func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {
 	if _, err := k.st.GetAnnotation(conflict.SessionID); err != store.ErrNotFound {
 		return false
 	}
-	if a, ok := k.getActor(conflict.SessionID); ok {
+	if a != nil {
 		s := a.state
 		return s.Record.Origin != model.SessionOriginManaged &&
 			s.Record.HeadSeq == 0 &&
@@ -630,6 +639,15 @@ func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {
 	}
 	_, err = k.st.GetSessionSnapshot(conflict.SessionID)
 	return err == store.ErrNotFound
+}
+
+// bindingMu excludes discovery. Mark the stub unavailable before releasing
+// its lock so there is no writable gap before registry removal.
+func (k *Kernel) retireStubAndUnlock(id string, stub *SessionActor) {
+	stub.retired = true
+	stub.mu.Unlock()
+	k.unregisterRetired(id, stub)
+	stub.Close()
 }
 
 func validateSwitchTarget(a *model.Account) error {

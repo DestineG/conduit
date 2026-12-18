@@ -7,6 +7,36 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
+// External activity during runtime acquisition owns the slot. Undo only the
+// reservation, preserving the unsent input for dequeue after external idle.
+func preemptUnsent(s *SessionState, now int64, res *ReduceResult) bool {
+	fg := s.Foreground
+	if fg.Kind != FGDispatching || fg.SendStarted {
+		return false
+	}
+	if fg.Unsent != nil {
+		it := *fg.Unsent
+		it.UpdatedAtMs = now
+		s.Queue.Items = append([]model.QueueItem{it}, s.Queue.Items...)
+		for i := range s.Queue.Items {
+			s.Queue.Items[i].Position = int64(i)
+		}
+		s.Queue.Version++
+		res.QueueDirty = true
+	} else if fg.QueueItemID != "" && restoreQueueItemQueued(&s.Queue, fg.QueueItemID, now) {
+		res.QueueDirty = true
+	}
+	if res.QueueDirty {
+		q := s.Queue
+		q.Items = append([]model.QueueItem(nil), q.Items...)
+		res.Events = append(res.Events, model.SessionEvent{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}})
+	}
+	s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceObserved, StartedAtMs: now, LastEvidenceMs: now}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	return true
+}
+
 func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool {
 	if fg.Kind == FGNone {
 		return true
@@ -17,7 +47,7 @@ func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool 
 	if nativeTurnID != "" && fg.NativeTurnID != "" && nativeTurnID == fg.NativeTurnID {
 		return true
 	}
-	if fg.NativeTurnID == "" && fg.Kind == FGDispatching {
+	if fg.NativeTurnID == "" && fg.Kind == FGDispatching && fg.SendStarted {
 		return true
 	}
 	return false
@@ -272,6 +302,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 
 	switch f.State {
 	case model.ActivityBusy:
+		preemptUnsent(s, nowMs, res)
 		if s.AttentionFlags&model.AttentionError != 0 {
 			s.AttentionFlags &^= model.AttentionError
 			s.AttentionSummary = ""

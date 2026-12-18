@@ -270,8 +270,8 @@ func TestSwitchBlocksSubmitAndFlush(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.mu.Lock()
-		if a.state.Foreground.Kind != FGNone || len(a.state.Queue.Items) != 1 || a.state.Queue.Items[0].State != model.QueueItemStateQueued {
-			t.Error("dispatched while switching")
+		if a.state.Foreground.Kind != FGNone || len(a.state.Queue.Items) != 1 || a.state.Queue.Items[0].State != model.QueueItemStateNeedsConfirm {
+			t.Error("deferred input must require confirmation until switch commit")
 		}
 		a.mu.Unlock()
 	}

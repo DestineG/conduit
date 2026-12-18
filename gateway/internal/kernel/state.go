@@ -69,6 +69,8 @@ type ForegroundSlot struct {
 	DispatchedModelKnown     bool
 	QueueItemID              string
 	UserItemID               string
+	SendStarted              bool             // Runtime acquired and SendTurn committed under the actor lock.
+	Unsent                   *model.QueueItem // Direct input to requeue if external activity wins acquisition.
 	Dispatched               bool
 	HasEvidenceAfterDispatch bool
 	IdleConfirmCount         int
@@ -460,6 +462,7 @@ func restoreQueueItemQueued(q *model.QueueState, itemID string, nowMs int64) boo
 		if q.Items[i].ItemID == itemID {
 			q.Items[i].State = model.QueueItemStateQueued
 			q.Items[i].TurnID = ""
+			q.Items[i].ClientTurnToken = ""
 			q.Items[i].UpdatedAtMs = nowMs
 			q.Version++
 			return true

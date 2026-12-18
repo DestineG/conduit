@@ -101,6 +101,15 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		DeadlineMs:           StartingDeadlineFor(actor.state.Record.Capabilities, now),
 		Reason:               "正在启动",
 	}
+	inputID := spec.QueueItemID
+	if inputID == "" {
+		inputID = ids.NewPrefixed("qi")
+		actor.state.Foreground.Unsent = &model.QueueItem{
+			ItemID: inputID, SessionID: actor.state.Record.SessionID,
+			Text: text, Attachments: atts, ConfigMode: model.QueueConfigModeInherit,
+			State: model.QueueItemStateQueued, CreatedAtMs: now,
+		}
+	}
 	if cfg.Model != nil {
 		actor.state.Foreground.ModelID = cfg.Model.ModelID
 	}
@@ -110,7 +119,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	}
 	if !spec.SkipUserItem {
 		userItem := model.Item{
-			ItemID:      ids.NewPrefixed("usr"),
+			ItemID:      "usr_" + inputID,
 			TurnID:      turnID,
 			Kind:        model.ItemKindUserMessage,
 			Status:      model.ItemStatusCompleted,
@@ -120,8 +129,13 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			UpdatedAtMs: now,
 		}
 		actor.state.Foreground.UserItemID = userItem.ItemID
-		actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
-		actor.state.Items = append(actor.state.Items, userItem)
+		// A preempted reservation already published this optimistic input.
+		if idx, ok := actor.state.ItemIndex[userItem.ItemID]; ok {
+			actor.state.Items[idx] = userItem
+		} else {
+			actor.state.ItemIndex[userItem.ItemID] = len(actor.state.Items)
+			actor.state.Items = append(actor.state.Items, userItem)
+		}
 		actor.appendEventsLocked([]model.SessionEvent{{
 			TsMs:       now,
 			TurnID:     turnID,
@@ -391,6 +405,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		return
 	}
 	valid := matches(actor) && actor.state.Foreground.Kind == FGDispatching && !actor.state.SwitchInFlight && actor.state.PendingAccountSwitch == nil
+	if valid && err == nil {
+		actor.state.Foreground.SendStarted = true
+		actor.state.Foreground.Unsent = nil
+	}
 	actor.mu.Unlock()
 	if !valid {
 		return

@@ -3,6 +3,8 @@ package kernel
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -64,6 +66,11 @@ func TestSwitchDeferredAuto(t *testing.T) {
 			if err != nil || res.Disposition != model.SubmitDispositionQueued {
 				close(resume)
 				t.Fatal(res, err)
+			}
+			saved, saveErr := k.st.LoadQueueState("s")
+			if saveErr != nil || len(saved.Items) != 1 || saved.Items[0].State != model.QueueItemStateNeedsConfirm {
+				close(resume)
+				t.Fatal(saved, saveErr)
 			}
 			close(resume)
 			if pending {
@@ -266,5 +273,210 @@ func TestPortCompletionReservation(t *testing.T) {
 	defer a.mu.Unlock()
 	if a.state.Record.AccountID != "inv/acc2" || a.state.Record.NativeID != "winner" || a.state.SwitchInFlight {
 		t.Fatal("stale reservation changed winner")
+	}
+}
+
+func TestSwitchDeferredRestart(t *testing.T) {
+	for _, pending := range []bool{true, false} {
+		caps := model.Capabilities{SendMessage: true, AccountSwitchMode: model.AccountSwitchModeRebind}
+		path := filepath.Join(t.TempDir(), "restart.db")
+		k, rt, _, st := invariantKernelAt(t, caps, path)
+		f := auditFact("s", rt.accID)
+		f.Capabilities = &caps
+		k.IngestFact(f)
+		a, _ := k.getActor("s")
+		a.mu.Lock()
+		if pending {
+			a.state.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
+		} else {
+			a.state.SwitchInFlight = true
+		}
+		a.mu.Unlock()
+		sub, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Mode: model.SubmitInputModeAuto, Text: "for B"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.Close()
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		next, runtime, _, _ := invariantKernelAt(t, caps, path)
+		if err := next.Bootstrap(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		next.tryDequeue("s")
+		restored, ok := next.getActor("s")
+		if !ok {
+			t.Fatal("missing session")
+		}
+		restored.mu.Lock()
+		state := restored.state
+		safe := state.Record.AccountID == rt.accID && len(state.Queue.Items) == 1 && state.Queue.Items[0].ItemID == sub.QueueItemID && state.Queue.Items[0].State == model.QueueItemStateNeedsConfirm && !ShouldScheduleDequeue(state) && SlotFree(state)
+		restored.mu.Unlock()
+		if !safe || runtime.sendCalls.Load() != 0 {
+			t.Fatal("restart dispatched deferred input on A")
+		}
+	}
+}
+
+func TestExternalActivityDuringAcquire(t *testing.T) {
+	meta := model.FactMeta{SID: "s"}
+	for name, fact := range map[string]model.Fact{
+		"busy":   model.FactActivityObserved{FactMeta: meta, State: model.ActivityBusy},
+		"output": model.FactItemUpsert{FactMeta: meta, Item: model.Item{ItemID: "external", TurnID: "desktop", Kind: model.ItemKindMarkdown, Text: "desktop"}},
+		"delta":  model.FactItemDelta{FactMeta: meta, ItemID: "external", Kind: model.ItemKindMarkdown, TextDelta: "desktop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k, a, rt := switchFixture(t)
+			d := &blockedOpenDriver{&invFakeDriver{id: "inv", rt: rt}, make(chan struct{}), make(chan struct{})}
+			k.accounts.Pool().RegisterDriver(d)
+			sent := make(chan driver.SendTurnReq, 1)
+			rt.onSend = func(req driver.SendTurnReq) { k.IngestFact(fact); sent <- req }
+			a.mu.Lock()
+			a.onSettle = nil
+			a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", Text: "preserve", State: model.QueueItemStateQueued}}
+			dr, err := k.beginDispatchLocked(a, dispatchSpec{QueueItemID: "q"}, k.clk.NowMs())
+			a.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); k.dispatchTurnEffect(a, dr) }()
+			waitSwitchSignal(t, d.entered)
+			k.IngestFact(fact)
+			close(d.resume)
+			waitSwitchSignal(t, done)
+			q, err := k.st.LoadQueueState("s")
+			if err != nil || len(q.Items) != 1 || q.Items[0].State != model.QueueItemStateQueued || q.Items[0].ItemID != "q" || rt.sendCalls.Load() != 0 {
+				t.Fatal(q, err)
+			}
+			a.mu.Lock()
+			external := a.state.Foreground.Provenance == ProvenanceObserved && a.state.Foreground.Kind == FGActive
+			a.mu.Unlock()
+			if !external {
+				t.Fatal("missing external turn")
+			}
+			if name == "output" {
+				k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "desktop", Outcome: "completed"})
+			} else {
+				k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle})
+			}
+			a.mu.Lock()
+			a.state.SettleUntilMs = 0
+			a.mu.Unlock()
+			k.tryDequeue("s")
+			req := waitSwitchSignal(t, sent)
+			if req.Text != "preserve" || req.TurnID == dr.TurnID || rt.sendCalls.Load() != 1 {
+				t.Fatal(req)
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			users := 0
+			for _, it := range a.state.Items {
+				if it.Kind == model.ItemKindUserMessage {
+					users++
+				}
+			}
+			if users != 1 {
+				t.Fatal("retry duplicated user input", users)
+			}
+			if a.state.Foreground.Provenance != ProvenanceOurs || a.state.Foreground.Kind != FGActive {
+				t.Fatal("synchronous evidence lost")
+			}
+		})
+	}
+}
+
+func TestDeletedDuringRebindFailure(t *testing.T) {
+	for _, name := range []string{"immediate", "pending"} {
+		t.Run(name, func(t *testing.T) {
+			k, a, rt := switchFixture(t)
+			entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			rt.createRPC = func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+				close(entered)
+				<-resume
+				return driver.CreateSessionResult{}, errors.New("failed")
+			}
+			go func() {
+				defer close(done)
+				if name == "pending" {
+					a.mu.Lock()
+					a.state.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
+					a.mu.Unlock()
+					k.executePendingAccountSwitch(a)
+				} else {
+					_, _ = k.SwitchSessionAccount(t.Context(), "s", "inv/acc2", model.SwitchAccountModeAfterCurrent, true, false)
+				}
+			}()
+			waitSwitchSignal(t, entered)
+			if _, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Text: "for B", Mode: model.SubmitInputModeAuto}); err != nil {
+				close(resume)
+				t.Fatal(err)
+			}
+			if _, _, err := k.DeleteSession(t.Context(), "s", true); err != nil {
+				close(resume)
+				t.Fatal(err)
+			}
+			before, err := k.st.LoadQueueState("s")
+			if err != nil {
+				close(resume)
+				t.Fatal(err)
+			}
+			rev := k.proj.CurrentRev()
+			a.mu.Lock()
+			seq := a.state.Record.HeadSeq
+			a.mu.Unlock()
+			close(resume)
+			waitSwitchSignal(t, done)
+			after, err := k.st.LoadQueueState("s")
+			if err != nil || !reflect.DeepEqual(before, after) || k.proj.CurrentRev() != rev || len(k.proj.Snapshot(false).Sessions) != 0 {
+				t.Fatal("retired actor published stale state", after, err)
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.state.SwitchInFlight || a.state.Record.HeadSeq != seq || a.settleTimer != nil {
+				t.Fatal("retired actor emitted events or scheduled dequeue")
+			}
+		})
+	}
+}
+
+func TestSwitchPromotesOnlyUntouchedDeferredInput(t *testing.T) {
+	k, a, rt := switchFixture(t)
+	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
+		return driver.CreateSessionResult{NativeID: "new-B"}
+	}
+	if _, _, err := k.SetQueuePaused("s", true, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.state.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
+	a.mu.Unlock()
+	submit := func(text string) string {
+		res, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Mode: model.SubmitInputModeAuto, Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.QueueItemID
+	}
+	keep, edit, discard := submit("keep"), submit("edit"), submit("discard")
+	if _, _, err := k.ResolveDispatchConfirmation("s", keep, model.DispatchConfirmActionResend); err == nil {
+		t.Fatal("confirmation bypassed switch")
+	}
+	if _, _, err := k.EditQueueItem("s", edit, 0, "changed", nil, model.QueueConfigModeInherit, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := k.ResolveDispatchConfirmation("s", discard, model.DispatchConfirmActionDiscard); err != nil {
+		t.Fatal(err)
+	}
+	k.executePendingAccountSwitch(a)
+	q, err := k.st.LoadQueueState("s")
+	if err != nil || len(q.Items) != 2 || q.Items[0].ItemID != keep || q.Items[0].State != model.QueueItemStateQueued || q.Items[1].ItemID != edit || q.Items[1].State != model.QueueItemStateNeedsConfirm || q.Items[1].Text != "changed" {
+		t.Fatal(q, err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.state.Record.AccountID != "inv/acc2" || len(a.switchDeferred) != 0 || a.state.Queue.Version != q.Version || a.state.Queue.Items[0].State != model.QueueItemStateQueued || rt.sendCalls.Load() != 0 {
+		t.Fatal("unexpected switch result")
 	}
 }

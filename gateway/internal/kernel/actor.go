@@ -51,6 +51,7 @@ func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 type SessionActor struct {
 	mu                sync.Mutex
 	retired           bool
+	superseded        atomic.Bool // Set under the registry lock when hydration replaces this actor.
 	switchDeferred    map[string]bool
 	portReservation   *portReservation
 	state             *SessionState
@@ -74,8 +75,7 @@ func (a *SessionActor) unavailableLocked() bool {
 }
 
 func (k *Kernel) currentActorLocked(a *SessionActor) bool {
-	cur, ok := k.getActor(a.state.Record.SessionID)
-	return ok && cur == a && !a.unavailableLocked()
+	return !a.superseded.Load() && !a.unavailableLocked()
 }
 
 func (k *Kernel) lockForSubmit(a *SessionActor) error {

@@ -116,7 +116,9 @@ func TestUnloadedSwitchStub(t *testing.T) {
 	if err := st.UpsertSession(rec); err != nil {
 		t.Fatal(err)
 	}
-	eligible := func(start int64) bool { return isRetirableSwitchStub(rec, model.AccountSwitchModeRebind, start, k) }
+	eligible := func(start int64) bool {
+		return isRetirableSwitchStub(rec, model.AccountSwitchModeRebind, start, k, nil)
+	}
 	if !eligible(now) || eligible(now+1000) {
 		t.Fatal("creation cutoff")
 	}
@@ -196,8 +198,8 @@ func TestConfigCapturedBeforeUnload(t *testing.T) {
 			if op == "detach" {
 				unload = k.detachSessionAndUnlock
 			}
-			// Pin the registry until its writer queues. The actor must still be
-			// locked while unregistration waits, even after the SQLite write.
+			// Pin the registry until its writer queues. Retirement must already
+			// reject writers without holding actor.mu across the registry wait.
 			pinned, release := make(chan struct{}), make(chan struct{})
 			go func() {
 				k.mu.RLock()
@@ -218,9 +220,13 @@ func TestConfigCapturedBeforeUnload(t *testing.T) {
 				}
 				time.Sleep(time.Millisecond)
 			}
-			if a.mu.TryLock() {
+			if !a.mu.TryLock() {
+				t.Error("registry writer still holds actor lock")
+			} else {
+				if !a.retired || k.currentActorLocked(a) {
+					t.Error("actor writable during unregistration")
+				}
 				a.mu.Unlock()
-				t.Error("actor unlocked before unregister")
 			}
 			close(resume)
 			close(release)

@@ -74,6 +74,7 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 				actor.mu.Unlock()
 				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法编辑")
 			}
+			delete(actor.switchDeferred, itemID)
 			actor.state.Queue.Items[i].Text = text
 			actor.state.Queue.Items[i].Attachments = atts
 			if cfgMode != model.QueueConfigModeUnspecified {
@@ -184,6 +185,7 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
+	delete(actor.switchDeferred, itemID)
 	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
@@ -231,6 +233,7 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		actor.mu.Unlock()
 		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
+	delete(actor.switchDeferred, itemID)
 	removeQueueItemByID(&actor.state.Queue, itemID)
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
@@ -467,6 +470,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return model.QueueState{}, 0, err
 	}
 	if action == model.DispatchConfirmActionDiscard {
+		delete(actor.switchDeferred, itemID)
 		removeQueueItemByID(&actor.state.Queue, itemID)
 		_ = k.st.SaveQueueState(actor.state.Queue)
 		qCopy := actor.state.Queue
@@ -495,6 +499,10 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
+	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "account switch in progress")
+	}
 	it := actor.state.Queue.Items[idx]
 	if action != model.DispatchConfirmActionResend || it.State != model.QueueItemStateNeedsConfirm {
 		actor.mu.Unlock()
@@ -505,6 +513,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, err
 	}
+	delete(actor.switchDeferred, itemID)
 	it.Attachments = atts
 
 	// #520 N5 (RESEND): Lift system pause, clear AttentionError, move item to head, and dispatch immediately

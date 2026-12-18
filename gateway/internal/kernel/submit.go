@@ -297,14 +297,17 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	if mode == model.SubmitInputModeAuto && (actor.state.AwaitingInputScan || len(actor.state.PendingInputs) > 0) {
 		p.ClearDraft = false
 	}
-	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
-		actor.state.Draft = nextDraft
-		_ = k.st.SaveDraft(&nextDraft)
+	clearDraft := func() model.SessionDraft {
+		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
+			actor.state.Draft = nextDraft
+			_ = k.st.SaveDraft(&nextDraft)
+		}
+		return actor.state.Draft
 	}
-	draftCopy := actor.state.Draft
 
 	// Explicit DISPATCH_NOW or AUTO immediate dispatch via unique beginDispatchLocked primitive!
 	if mode == model.SubmitInputModeDispatchNow || (mode == model.SubmitInputModeAuto && CanAutoDispatch(actor.state)) {
+		draftCopy := clearDraft()
 		dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
 			Text:         p.Text,
 			Attachments:  atts,
@@ -343,14 +346,23 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 		UpdatedAtMs:     now,
 	}
 	if switchDeferred || (mode == model.SubmitInputModeAuto && (actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil)) {
+		item.State = model.QueueItemStateNeedsConfirm
+	}
+	q := actor.state.Queue
+	q.Items = append(q.Items, item)
+	q.Version++
+	if err := k.st.SaveQueueState(q); err != nil {
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeInternal, "failed to persist queued input")
+	}
+	actor.state.Queue = q
+	draftCopy := clearDraft()
+	if item.State == model.QueueItemStateNeedsConfirm {
 		if actor.switchDeferred == nil {
 			actor.switchDeferred = make(map[string]bool)
 		}
 		actor.switchDeferred[item.ItemID] = true
 	}
-	actor.state.Queue.Items = append(actor.state.Queue.Items, item)
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	actor.appendEventsLocked([]model.SessionEvent{{
@@ -544,7 +556,7 @@ func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*
 			if stub != nil {
 				stub.mu.Lock()
 			}
-			if !k.isEmptyDiscoveryStub(existing) {
+			if !k.isEmptyDiscoveryStub(existing, stub) {
 				if stub != nil {
 					stub.mu.Unlock()
 				}
@@ -558,13 +570,8 @@ func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*
 			return nil, err
 		}
 		if stub != nil {
-			stub.retired = true
 			stub.state.Record.DeletedAtMs = rec.UpdatedAtMs
-			k.mu.Lock()
-			delete(k.actors, stubID)
-			k.mu.Unlock()
-			stub.mu.Unlock()
-			stub.Close()
+			k.retireStubAndUnlock(stubID, stub)
 			k.proj.RemoveSessionRow(stubID)
 		}
 		actor = k.hydrateSession(rec, nil)

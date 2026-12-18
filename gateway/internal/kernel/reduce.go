@@ -112,7 +112,10 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Foreground = *s.Foreground.Saved
 		}
 		s.DriverUnhealthy = false
-		if s.Foreground.Kind == FGNone {
+		if preemptUnsent(s, nowMs, &res) {
+			s.Foreground.TurnID = f.TurnID
+			s.Foreground.NativeTurnID = f.NativeTurnID
+		} else if s.Foreground.Kind == FGNone {
 			s.Foreground = ForegroundSlot{
 				Kind:                     FGActive,
 				Provenance:               ProvenanceOurs,

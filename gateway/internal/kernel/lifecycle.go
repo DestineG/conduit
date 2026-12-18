@@ -520,6 +520,9 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	}
 	actor := NewSessionActor(k.st, st, k.tryDequeue)
 	k.mu.Lock()
+	if old := k.actors[rec.SessionID]; old != nil {
+		old.superseded.Store(true)
+	}
 	k.actors[rec.SessionID] = actor
 	k.mu.Unlock()
 	return actor

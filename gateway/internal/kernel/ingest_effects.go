@@ -105,7 +105,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 			return
 		}
 		a.mu.Lock()
-		if !matchesOwner(a.state.Record, f) {
+		if !k.currentActorLocked(a) || !matchesOwner(a.state.Record, f) {
 			a.mu.Unlock()
 			return
 		}
@@ -544,11 +544,6 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		} else {
 			actor.state.Record.DetachedAtMs = now
 		}
-		k.mu.Lock()
-		if k.actors[sessionID] == actor {
-			delete(k.actors, sessionID)
-		}
-		k.mu.Unlock()
 		k.proj.RemoveSessionRow(sessionID)
 		prev := actor.state.PendingInputs
 		actor.state.PendingInputs = make(map[string]model.PendingInput)
@@ -568,6 +563,7 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		actor.state.LiveTasks = nil
 		actor.state.ChildrenTasks = nil
 		actor.mu.Unlock()
+		k.unregisterRetired(sessionID, actor)
 		actor.Close()
 		if hadBusy {
 			k.propagateBusyFrom(sessionID, actor, k.findParentActor)
@@ -579,6 +575,16 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		k.proj.RemoveSessionRow(sessionID)
 	}
 	return true
+}
+
+// bindingMu excludes discovery through removal. Retire under actor.mu first,
+// then release it before acquiring the registry lock.
+func (k *Kernel) unregisterRetired(id string, actor *SessionActor) {
+	k.mu.Lock()
+	if k.actors[id] == actor {
+		delete(k.actors, id)
+	}
+	k.mu.Unlock()
 }
 
 func factOwner(f model.Fact) (string, string, string, bool) {
