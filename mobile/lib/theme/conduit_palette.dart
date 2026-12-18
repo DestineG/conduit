@@ -60,6 +60,9 @@ class ConduitPalette extends ThemeExtension<ConduitPalette> {
   final Color diffHunkText;
   final Color scrim;
 
+  Color get roseSoft => rose.withValues(alpha: 0.06);
+  Color get accentSoft => accent.withValues(alpha: 0.12);
+
   static const dark = ConduitPalette(
     brightness: Brightness.dark,
     canvas: Color(0xFF09090B),
@@ -109,7 +112,7 @@ class ConduitPalette extends ThemeExtension<ConduitPalette> {
     cyan: Color(0xFF155ABB),
     emerald: Color(0xFF067052),
     amber: Color(0xFF904B00),
-    rose: Color(0xFFB42336),
+    rose: Color(0xFFA31621),
     violet: Color(0xFF6940B5),
     diffAddBg: Color(0xFFE6F6ED),
     diffAddText: Color(0xFF146C43),

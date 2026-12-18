@@ -211,17 +211,26 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
   }
 
+  void _appendToDraft(String text) {
+    final cur = _promptController.text;
+    if (text.trim().isEmpty || cur.trim() == text.trim()) return;
+    final next = cur.isEmpty ? text : '$cur\n$text';
+    _promptController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+  }
+
+  void _restoreMessage(String text) {
+    if (_readOnly) return;
+    _appendToDraft(text);
+    _promptFocusNode.requestFocus();
+    showConduitSnackBar(ScaffoldMessenger.of(context), '已恢复到输入框');
+  }
+
   void _handleRestoreIntentToDraft(PendingSubmitIntent intent) {
     widget.scope.intents.dismiss(intent.cmdId);
-    if (intent.text.trim().isNotEmpty &&
-        _promptController.text.trim() != intent.text.trim()) {
-      final cur = _promptController.text;
-      final next = cur.isEmpty ? intent.text : '$cur\n${intent.text}';
-      _promptController.value = TextEditingValue(
-        text: next,
-        selection: TextSelection.collapsed(offset: next.length),
-      );
-    }
+    _appendToDraft(intent.text);
     if (intent.attachments.isNotEmpty) {
       widget.scope.composer.addAttachments(
         widget.sessionId,
@@ -444,6 +453,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                               .getImageThumbnail(widget.sessionId, path),
                           onFetchOlderHistory: () => widget.scope.sessions
                               .fetchOlderHistory(widget.sessionId),
+                          onRestoreDraft: _readOnly ? null : _restoreMessage,
                           onRetryIntent: _handleRetryIntent,
                           onRestoreIntentToDraft: _handleRestoreIntentToDraft,
                           nowMsProvider: widget.scope.link.serverNowMs,

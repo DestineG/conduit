@@ -28,6 +28,7 @@ class LiveTimelineItemView extends StatelessWidget {
     required this.itemListenable,
     this.onOpenSubagent,
     this.onFetchBlob,
+    this.onRestoreDraft,
     this.onOpenFileLink,
     this.onPreviewImagePath,
     this.onPreviewImageGallery,
@@ -38,6 +39,7 @@ class LiveTimelineItemView extends StatelessWidget {
   final ValueListenable<Item> itemListenable;
   final SubagentTapCallback? onOpenSubagent;
   final FetchBlobCallback? onFetchBlob;
+  final ValueChanged<String>? onRestoreDraft;
   final FileLinkTapCallback? onOpenFileLink;
   final ImagePreviewCallback? onPreviewImagePath;
   final ImageGalleryCallback? onPreviewImageGallery;
@@ -52,6 +54,7 @@ class LiveTimelineItemView extends StatelessWidget {
         item: item,
         onOpenSubagent: onOpenSubagent,
         onFetchBlob: onFetchBlob,
+        onRestoreDraft: onRestoreDraft,
         onOpenFileLink: onOpenFileLink,
         onPreviewImagePath: onPreviewImagePath,
         onPreviewImageGallery: onPreviewImageGallery,

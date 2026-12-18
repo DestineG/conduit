@@ -78,10 +78,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     return Container(
       key: Key('approval_card_${approval.approvalId}'),
       decoration: BoxDecoration(
-        color: Color.alphaBlend(
-          risk.color.withValues(alpha: 0.08),
-          context.palette.surface,
-        ),
+        color: context.palette.surfaceElevated,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: risk.color.withValues(alpha: 0.65),
@@ -106,7 +103,9 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: risk.color.withValues(alpha: 0.2),
+                    color: risk.color == context.palette.rose
+                        ? context.palette.roseSoft
+                        : risk.color.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
                       color: risk.color.withValues(alpha: 0.5),

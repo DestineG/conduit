@@ -10,6 +10,7 @@ class TimelineItemView extends StatelessWidget {
     required this.item,
     this.onOpenSubagent,
     this.onFetchBlob,
+    this.onRestoreDraft,
     this.onOpenFileLink,
     this.onPreviewImagePath,
     this.onPreviewImageGallery,
@@ -20,6 +21,7 @@ class TimelineItemView extends StatelessWidget {
   final Item item;
   final SubagentTapCallback? onOpenSubagent;
   final FetchBlobCallback? onFetchBlob;
+  final ValueChanged<String>? onRestoreDraft;
   final FileLinkTapCallback? onOpenFileLink;
   final ImagePreviewCallback? onPreviewImagePath;
   final ImageGalleryCallback? onPreviewImageGallery;
@@ -33,6 +35,7 @@ class TimelineItemView extends StatelessWidget {
         return UserMessageBlock(
           item: item,
           validSlashCommands: validSlashCommands,
+          onRestoreDraft: onRestoreDraft,
           onOpenFileLink: onOpenFileLink,
           onPreviewImagePath: onPreviewImagePath,
           onPreviewImageGallery: onPreviewImageGallery,

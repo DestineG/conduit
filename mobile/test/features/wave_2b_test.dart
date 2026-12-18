@@ -8,6 +8,7 @@ import 'package:conduit_mobile/core/platform/deep_link_service.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/features/accounts/accounts_page.dart';
 import 'package:conduit_mobile/features/controls/model_picker_sheet.dart';
+import 'package:conduit_mobile/features/session_detail/widgets/timeline_widgets.dart';
 import 'package:conduit_mobile/features/sessions/create_session_sheet.dart';
 import 'package:conduit_mobile/features/sessions/sessions_page.dart';
 import 'package:conduit_mobile/features/usage/compact_tokens.dart';
@@ -30,6 +31,7 @@ class _Links extends DeepLinkService {
 
 class _Connection extends ConduitConnection {
   DirectorySnapshot snapshot = DirectorySnapshot();
+  String? createdId;
   final submissions = <Command>[];
   Future<CommandResult> Function(GetControlCatalogRequest)? onCatalog;
   final catalogs = <GetControlCatalogRequest>[];
@@ -55,6 +57,11 @@ class _Connection extends ConduitConnection {
     }
     if (command.hasSubmitInput()) {
       submissions.add(command);
+      if (createdId != null) {
+        return CommandResult(
+          submitInput: SubmitInputResponse(sessionId: createdId),
+        );
+      }
       throw const ConduitRpcException(
         code: ErrorCode.ERROR_CODE_INTERNAL,
         message: '请稍后重试',
@@ -97,6 +104,34 @@ QuotaWindow quota(String group, String label, {bool disabled = false}) =>
     );
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('only failed user messages with text offer draft recovery', (
+    t,
+  ) async {
+    String? restored;
+    Future<void> show(String text, ItemStatus status) => t.pumpWidget(
+      MaterialApp(
+        theme: ConduitTheme.light(),
+        home: Scaffold(
+          body: TimelineItemView(
+            item: Item(
+              kind: ItemKind.ITEM_KIND_USER_MESSAGE,
+              status: status,
+              text: text,
+            ),
+            onRestoreDraft: (value) => restored = value,
+          ),
+        ),
+      ),
+    );
+    final action = find.text('恢复到输入框');
+    await show('  ', ItemStatus.ITEM_STATUS_FAILED);
+    expect(action, findsNothing);
+    await show('draft', ItemStatus.ITEM_STATUS_COMPLETED);
+    expect(action, findsNothing);
+    await show('draft', ItemStatus.ITEM_STATUS_FAILED);
+    await t.tap(action);
+    expect(restored, 'draft');
+  });
   test('compact token suffixes carry at the rounded boundary', () {
     for (final e in {
       0: '0',
@@ -216,17 +251,15 @@ void main() {
           await t.pumpAndSettle();
           expect(find.text('第三方模型（Claude）'), findsOneWidget);
           expect(find.text('Gemini 模型'), findsNothing);
-          if (!small) {
+          void checkCompact() {
             expect(
               t.getSize(find.byType(ContextQuotaCard)).height,
-              lessThanOrEqualTo(780 * .18),
+              lessThanOrEqualTo(small ? 86 : 140),
             );
+            expect(find.byType(AccountQuotaStrip), findsNothing);
           }
-          final strip = t.widget<AccountQuotaStrip>(
-            find.byType(AccountQuotaStrip),
-          );
-          expect(strip.tileColor, ctx.palette.surface);
-          expect(strip.tileBorderColor, ctx.palette.border);
+
+          checkCompact();
           final close = t.widget<TextButton>(
             find.byKey(const Key('model_picker_done_button')),
           );
@@ -238,6 +271,11 @@ void main() {
           await t.pumpAndSettle();
           expect(find.text('Gemini 模型'), findsOneWidget);
           expect(t.takeException(), isNull);
+          final strip = t.widget<AccountQuotaStrip>(
+            find.byType(AccountQuotaStrip),
+          );
+          expect(strip.tileColor, ctx.palette.surface);
+          expect(strip.tileBorderColor, ctx.palette.border);
           await t.tap(find.text('收起 ▴'));
           await t.pumpAndSettle();
           final other = find.byKey(const Key('model_option_gemini-y'));
@@ -246,6 +284,11 @@ void main() {
           await t.pumpAndSettle();
           expect(find.text('Gemini 模型'), findsOneWidget);
           expect(find.text('第三方模型（Claude）'), findsNothing);
+          checkCompact();
+          expect(
+            find.textContaining('7d 92%', findRichText: true),
+            findsOneWidget,
+          );
           expect(t.takeException(), isNull);
           Navigator.of(ctx).pop();
           await t.pumpAndSettle();
@@ -371,6 +414,70 @@ void main() {
       await t.pumpWidget(const SizedBox());
     },
   );
+  for (final filter in [null, 'Codex']) {
+    testWidgets(
+      'account overrides default with agent filter $filter and empty ID keeps prompt',
+      (t) async {
+        final conn = _Connection()..createdId = '  ';
+        final scope = _scopeFor(conn);
+        scope.agents.applySnapshot(agents());
+        scope.accounts.applySnapshot([
+          AccountRow(accountId: 'chosen', agentId: 'Codex'),
+          AccountRow(accountId: 'default', agentId: 'Codex', isDefault: true),
+        ]);
+        scope.directory.applySnapshot(
+          DirectorySnapshot(
+            workspaces: [
+              WorkspaceRow(
+                workspaceId: 'v',
+                displayName: 'Virtual',
+                kind: WorkspaceKind.WORKSPACE_KIND_VIRTUAL,
+              ),
+            ],
+            sessions: [
+              SessionRow(
+                sessionId: 's',
+                workspaceId: 'v',
+                agentId: 'Antigravity',
+              ),
+            ],
+          ),
+        );
+        scope.directory.setAgentFilter(filter);
+        scope.directory.setAccountFilter('chosen');
+        await t.pumpWidget(
+          MaterialApp(theme: ConduitTheme.light(), home: const Scaffold()),
+        );
+        final result = showCreateSessionSheet(
+          context: t.element(find.byType(Scaffold)),
+          scope: scope,
+        );
+        await t.pumpAndSettle();
+        expect(conn.catalogs.single.agentId, 'Codex');
+        expect(conn.catalogs.single.accountId, 'chosen');
+        expect(find.text('Virtual'), findsNothing);
+        final prompt = find.byKey(const Key('create_session_prompt_field'));
+        final submit = find.byKey(const Key('create_session_submit_button'));
+        await t.enterText(prompt, 'keep this');
+        await t.tap(submit);
+        await t.pumpAndSettle();
+        expect(
+          conn.submissions.single.submitInput.newSession.accountId,
+          'chosen',
+        );
+        expect(find.text('创建失败：网关未返回会话 ID'), findsOneWidget);
+        expect(t.widget<TextField>(prompt).controller!.text, 'keep this');
+        await t.tap(find.text('Antigravity'));
+        await t.pumpAndSettle();
+        expect(find.text('Virtual'), findsOneWidget);
+        expect(find.byType(ChoiceChip), findsNothing);
+        conn.createdId = ' valid ';
+        await t.tap(submit);
+        await t.pumpAndSettle();
+        expect(await result, 'valid');
+      },
+    );
+  }
   testWidgets(
     'create submits exclusive workspace targets and retains cmdId on RPC retry',
     (t) async {

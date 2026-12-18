@@ -103,6 +103,7 @@ class UserMessageBlock extends StatelessWidget {
     super.key,
     required this.item,
     this.validSlashCommands = const {},
+    this.onRestoreDraft,
     this.onOpenFileLink,
     this.onPreviewImagePath,
     this.onPreviewImageGallery,
@@ -111,6 +112,7 @@ class UserMessageBlock extends StatelessWidget {
 
   final Item item;
   final Set<String> validSlashCommands;
+  final ValueChanged<String>? onRestoreDraft;
   final FileLinkTapCallback? onOpenFileLink;
   final ImagePreviewCallback? onPreviewImagePath;
   final ImageGalleryCallback? onPreviewImageGallery;
@@ -135,9 +137,10 @@ class UserMessageBlock extends StatelessWidget {
       footer: isFailed
           ? Padding(
               padding: EdgeInsets.only(top: 4),
-              child: Row(
-                key: Key('user_msg_failed_badge'),
-                mainAxisSize: MainAxisSize.min,
+              child: Wrap(
+                key: const Key('user_msg_failed_badge'),
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.end,
                 children: [
                   Icon(
                     Icons.error_outline_rounded,
@@ -153,6 +156,24 @@ class UserMessageBlock extends StatelessWidget {
                       color: context.palette.rose,
                     ),
                   ),
+                  if (bodyText.trim().isNotEmpty && onRestoreDraft != null)
+                    InkWell(
+                      onTap: () => onRestoreDraft!(bodyText),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        child: Text(
+                          '恢复到输入框',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: context.palette.accent,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             )

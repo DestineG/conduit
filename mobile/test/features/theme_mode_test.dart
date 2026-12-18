@@ -19,6 +19,37 @@ void main() {
   const storageKey = 'conduit.pref.theme_mode.v1';
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('approval text meets WCAG AA on elevated and tinted surfaces', () {
+    double contrast(Color a, Color b) {
+      final x = a.computeLuminance() + .05;
+      final y = b.computeLuminance() + .05;
+      return x > y ? x / y : y / x;
+    }
+
+    for (final p in [ConduitPalette.light, ConduitPalette.dark]) {
+      for (final bg in [
+        p.surfaceElevated,
+        Color.alphaBlend(p.roseSoft, p.surfaceElevated),
+      ]) {
+        for (final fg in [
+          p.rose,
+          p.textPrimary,
+          p.textSecondary,
+          p.textMuted,
+        ]) {
+          expect(
+            contrast(fg, bg),
+            greaterThanOrEqualTo(4.5),
+            reason: '$fg on $bg',
+          );
+        }
+        if (p.brightness == Brightness.light) {
+          expect(contrast(p.rose, bg), greaterThanOrEqualTo(5.0));
+        }
+      }
+    }
+  });
+
   test('device defaults to dark and restores each saved mode', () async {
     final prefs = DevicePrefs();
     addTearDown(prefs.dispose);

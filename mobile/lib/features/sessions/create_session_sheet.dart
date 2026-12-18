@@ -8,6 +8,7 @@ import '../../core/link/rpc_exception.dart';
 import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
+import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_sheet.dart';
@@ -60,15 +61,37 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   Timer? _debounce;
   bool _catalogFailed = false;
 
+  List<AgentRow> get _creatableAgents => widget.scope.agents.availableAgents
+      .where((a) => a.defaultCapabilities.createSession)
+      .toList();
+
+  bool _eligible(AccountRow a) =>
+      a.state != AccountState.ACCOUNT_STATE_DISABLED &&
+      a.state != AccountState.ACCOUNT_STATE_LOGGED_OUT &&
+      a.state != AccountState.ACCOUNT_STATE_EXPIRED;
+
   List<AccountRow> get _accounts => widget.scope.accounts
       .accountsForAgent(_agentId)
-      .where(
-        (a) =>
-            a.state != AccountState.ACCOUNT_STATE_DISABLED &&
-            a.state != AccountState.ACCOUNT_STATE_LOGGED_OUT &&
-            a.state != AccountState.ACCOUNT_STATE_EXPIRED,
-      )
+      .where(_eligible)
       .toList();
+
+  List<WorkspaceRow> get _workspaces {
+    final directory = widget.scope.directory;
+    final known = <String>{}, compatible = <String>{};
+    for (final row in directory.allSessions) {
+      if (row.agentId.isEmpty || row.workspaceId.isEmpty) continue;
+      known.add(row.workspaceId);
+      if (row.agentId == _agentId) compatible.add(row.workspaceId);
+    }
+    return directory.allWorkspaces
+        .where(
+          (ws) =>
+              ws.kind != WorkspaceKind.WORKSPACE_KIND_VIRTUAL ||
+              !known.contains(ws.workspaceId) ||
+              compatible.contains(ws.workspaceId),
+        )
+        .toList();
+  }
 
   String get _root =>
       _selectedWorkspaceId.isEmpty ? _workspaceCtrl.text.trim() : '';
@@ -94,15 +117,25 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   @override
   void initState() {
     super.initState();
-    final agents = widget.scope.agents.availableAgents
-        .where((a) => a.defaultCapabilities.createSession)
-        .toList();
+    final agents = _creatableAgents;
     if (agents.isNotEmpty) {
-      final preferred = widget.scope.directory.selectedAgentFilter;
-      _agentId =
-          agents.where((a) => a.agentId == preferred).firstOrNull?.agentId ??
-          agents.first.agentId;
-      _syncDefaultAccount();
+      final directory = widget.scope.directory;
+      final selected = directory.selectedAccountFilter;
+      final account = selected == null
+          ? null
+          : widget.scope.accounts.accountById(selected);
+      if (account != null &&
+          _eligible(account) &&
+          agents.any((agent) => agent.agentId == account.agentId)) {
+        _agentId = account.agentId;
+        _accountId = account.accountId;
+      } else {
+        final preferred = directory.selectedAgentFilter;
+        _agentId =
+            agents.where((a) => a.agentId == preferred).firstOrNull?.agentId ??
+            agents.first.agentId;
+        _syncDefaultAccount();
+      }
       _loadCatalog();
     }
   }
@@ -181,12 +214,20 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
         text: prompt,
       );
       if (!mounted) return;
-      nav.pop(resp.sessionId);
+      final createdId = resp.sessionId.trim();
+      if (createdId.isEmpty) {
+        throw StateError('创建失败：网关未返回会话 ID');
+      }
+      nav.pop(createdId);
     } catch (e) {
       if (mounted) {
         setState(() {
           _creating = false;
-          _error = e is ConduitRpcException ? e.message : '创建会话失败，请重试';
+          _error = switch (e) {
+            ConduitRpcException() => e.message,
+            StateError() => e.message,
+            _ => '创建会话失败，请重试',
+          };
         });
       }
     }
@@ -194,11 +235,9 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
 
   @override
   Widget build(BuildContext context) {
-    final agents = widget.scope.agents.availableAgents
-        .where((a) => a.defaultCapabilities.createSession)
-        .toList();
+    final agents = _creatableAgents;
     final accounts = _accounts;
-    final workspaces = widget.scope.directory.allWorkspaces;
+    final workspaces = _workspaces;
 
     final p = context.palette;
     return Padding(
@@ -292,21 +331,44 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                                 final ws = workspaces[idx];
                                 final sel =
                                     _selectedWorkspaceId == ws.workspaceId;
-                                return ChoiceChip(
-                                  label: Text(
-                                    ws.displayName.replaceFirst(
-                                      RegExp(r'^agy-project:'),
-                                      '',
+                                return Center(
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(24),
+                                    onTap: () => _changeTarget(() {
+                                      _selectedWorkspaceId = sel
+                                          ? ''
+                                          : ws.workspaceId;
+                                      _workspaceCtrl.clear();
+                                    }),
+                                    child: AnimatedContainer(
+                                      duration: const Duration(
+                                        milliseconds: 160,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(24),
+                                        color: sel
+                                            ? p.accentSoft
+                                            : p.surfaceElevated,
+                                        border: Border.all(
+                                          color: sel ? p.accent : p.border,
+                                        ),
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 7,
+                                      ),
+                                      child: Text(
+                                        ws.displayName,
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: sel
+                                              ? p.accent
+                                              : p.textSecondary,
+                                        ),
+                                      ),
                                     ),
-                                    style: const TextStyle(fontSize: 12),
                                   ),
-                                  selected: sel,
-                                  onSelected: (_) => _changeTarget(() {
-                                    _selectedWorkspaceId = sel
-                                        ? ''
-                                        : ws.workspaceId;
-                                    _workspaceCtrl.clear();
-                                  }),
                                 );
                               },
                             ),

@@ -25,6 +25,7 @@ class ReverseTimelineView extends StatefulWidget {
     required this.onDecideApproval,
     required this.onOpenSubagent,
     required this.onFetchBlob,
+    this.onRestoreDraft,
     required this.onOpenFileLink,
     required this.onPreviewImagePath,
     this.onPreviewImageGallery,
@@ -47,6 +48,7 @@ class ReverseTimelineView extends StatefulWidget {
   onDecideApproval;
   final SubagentTapCallback onOpenSubagent;
   final FetchBlobCallback onFetchBlob;
+  final ValueChanged<String>? onRestoreDraft;
   final FileLinkTapCallback onOpenFileLink;
   final ImagePreviewCallback onPreviewImagePath;
   final ImageGalleryCallback? onPreviewImageGallery;
@@ -339,6 +341,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
       return LiveTimelineItemView(
         key: ValueKey('live_${item.itemId}'),
         itemListenable: widget.mirror.notifierForItem(item),
+        onRestoreDraft: widget.onRestoreDraft,
         onOpenSubagent: widget.onOpenSubagent,
         onFetchBlob: widget.onFetchBlob,
         onOpenFileLink: widget.onOpenFileLink,
@@ -351,6 +354,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
     return TimelineItemView(
       key: ValueKey('older_${item.itemId}'),
       item: item,
+      onRestoreDraft: widget.onRestoreDraft,
       onOpenSubagent: widget.onOpenSubagent,
       onFetchBlob: widget.onFetchBlob,
       onOpenFileLink: widget.onOpenFileLink,
