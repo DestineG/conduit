@@ -22,7 +22,7 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 		return "", 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return "", 0, err
 	}
 	in, exists := actor.state.PendingInputs[requestID]
@@ -49,7 +49,7 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 	}
 	actor.mu.Lock()
 	current, ok := actor.state.PendingInputs[requestID]
-	valid := ok && current.Generation == in.Generation && current.ReplyMode == model.InputReplyModeText &&
+	valid := k.currentActorLocked(actor) && ok && current.Generation == in.Generation && current.ReplyMode == model.InputReplyModeText &&
 		actor.state.Record.AccountID == accID && actor.state.Record.NativeID == nativeID &&
 		actor.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC
 	actor.mu.Unlock()
@@ -61,7 +61,9 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 	}
 
 	// Only append user bubble and resolve PendingInputs AFTER RPC succeeds!
-	actor.mu.Lock()
+	if err := k.lockForSubmit(actor); err != nil {
+		return "", 0, err
+	}
 	userItem := model.Item{
 		ItemID:      ids.NewPrefixed("usr"),
 		TurnID:      turnID,
@@ -82,11 +84,11 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 	}})
 	actor.mu.Unlock()
 
-	k.IngestFact(model.FactInputResolved{
+	k.ingestSessionFact(model.FactInputResolved{
 		FactMeta:   model.FactMeta{SID: sessionID, TsMs: now},
 		RequestID:  requestID,
 		Generation: in.Generation,
-	})
+	}, now, func(a *SessionActor) bool { return a == actor && k.currentActorLocked(a) })
 	return requestID, k.proj.CurrentRev(), nil
 }
 
@@ -96,7 +98,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		return false, "", model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return false, "", err
 	}
 	// #520: Idempotent no-op when already idle or already cancelling (prevents double-click rollback bug!).
@@ -121,10 +123,10 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 	res := BeginCancel(actor.state, now)
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
+	actor.mu.Unlock()
 	if err := k.cancelTurnSync(ctx, actor, accID, nativeID, turnID, true, ""); err != nil {
 		return false, err.Error(), err
 	}
@@ -137,7 +139,7 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 		return model.Approval{}, false, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	now := k.clk.NowMs()
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return model.Approval{}, false, 0, err
 	}
 	ap, exists := actor.state.PendingApprovals[dec.ApprovalID]
@@ -173,10 +175,15 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	if rt, err := k.accounts.AcquireRuntime(ctx, accID); err == nil {
 		_ = rt.DecideApproval(ctx, ap.ApprovalID, dec)
 	}
-	k.IngestFact(model.FactApprovalResolved{
+	k.ingestSessionFact(model.FactApprovalResolved{
 		FactMeta: model.FactMeta{SID: dec.SessionID, TsMs: now},
 		Approval: ap,
-	})
+	}, now, func(a *SessionActor) bool { return a == actor && k.currentActorLocked(a) })
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	if !k.currentActorLocked(actor) {
+		return ap, false, k.proj.CurrentRev(), nil
+	}
 	rev := k.proj.PublishApproval(model.ApprovalUpdated{Approval: ap})
 	return ap, false, rev, nil
 }
@@ -186,7 +193,7 @@ func (k *Kernel) AckAttention(sessionID string, flagsMask uint32) (uint32, uint6
 	if !ok {
 		return 0, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return 0, 0, err
 	}
 	clearMask := model.AttentionFlag(flagsMask)
@@ -202,8 +209,8 @@ func (k *Kernel) AckAttention(sessionID string, flagsMask uint32) (uint32, uint6
 	actor.ensureDequeueScheduledLocked(k.clk.NowMs())
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return rem, rev, nil
 }
 
@@ -452,6 +459,10 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, accID,
 	k.logger.Printf("cancelTurnSync failed for %s: %v", actor.SessionID(), err)
 	now := k.clk.NowMs()
 	actor.mu.Lock()
+	if !k.currentActorLocked(actor) {
+		actor.mu.Unlock()
+		return err
+	}
 	// #539 P1-GW4-2: ONLY roll back Foreground and Queue if STILL in FGCancelling!
 	// If the old turn already finished naturally while CancelTurn was in flight, never delete
 	// a newly-dispatched item or return an error when the cancel goal is already achieved.
@@ -491,7 +502,7 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, accID,
 	updatePhase(actor.state, now, &r)
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	actor.mu.Unlock()
 	k.proj.UpsertSessionRow(row, canSend, true)
+	actor.mu.Unlock()
 	return err
 }

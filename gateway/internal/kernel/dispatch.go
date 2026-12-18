@@ -407,21 +407,9 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	s := actor.state
 	valid := matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
 	if valid && (s.SwitchInFlight || s.PendingAccountSwitch != nil) {
-		now := k.clk.NowMs()
-		wasBusy := s.IsExternallyBusy()
-		var res ReduceResult
-		if preserveDispatchForConfirmation(s, now) {
-			if saveErr := k.st.SaveQueueState(s.Queue); saveErr != nil {
-				k.logger.Printf("save interrupted dispatch: %v", saveErr)
-			}
-			res.Events = append(res.Events, confirmationPatch(s.Queue, now))
-		}
-		s.Foreground = ForegroundSlot{Kind: FGNone}
-		updatePhase(s, now, &res)
-		actor.appendEventsLocked(res.Events)
-		k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+		changed := k.releaseUnsentDispatchLocked(actor)
 		pending := !s.SwitchInFlight && s.PendingAccountSwitch != nil
-		changed := wasBusy != s.IsExternallyBusy()
+
 		actor.mu.Unlock()
 		if changed {
 			k.propagateChildBusy(req.SessionID)
@@ -531,4 +519,23 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 	actor.mu.Unlock()
 	go k.dispatchTurnEffect(actor, dr)
+}
+
+// releaseUnsentDispatchLocked returns whether child busy propagation is needed.
+func (k *Kernel) releaseUnsentDispatchLocked(actor *SessionActor) bool {
+	s := actor.state
+	now := k.clk.NowMs()
+	wasBusy := s.IsExternallyBusy()
+	var res ReduceResult
+	if preserveDispatchForConfirmation(s, now) {
+		if saveErr := k.st.SaveQueueState(s.Queue); saveErr != nil {
+			k.logger.Printf("save interrupted dispatch: %v", saveErr)
+		}
+		res.Events = append(res.Events, confirmationPatch(s.Queue, now))
+	}
+	s.Foreground = ForegroundSlot{Kind: FGNone}
+	updatePhase(s, now, &res)
+	actor.appendEventsLocked(res.Events)
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	return wasBusy != s.IsExternallyBusy()
 }

@@ -33,6 +33,7 @@ type stubDriver struct {
 	failSendErr  error
 	steeredCount int
 	sentTurns    int
+	firstSend    chan struct{}
 }
 
 func (d *stubDriver) ID() string { return "codex" }
@@ -93,6 +94,9 @@ func (r *stubRuntime) CreateSession(ctx context.Context, req driver.CreateSessio
 func (r *stubRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
 	r.drv.mu.Lock()
 	r.drv.sentTurns++
+	if r.drv.sentTurns == 1 && r.drv.firstSend != nil {
+		close(r.drv.firstSend)
+	}
 	err := r.drv.failSendErr
 	r.drv.mu.Unlock()
 	if err != nil {
@@ -159,7 +163,7 @@ func TestKernelSubmitQueuePullAndAccountSwitch(t *testing.T) {
 			k.IngestFact(f)
 		}
 	})
-	drv := &stubDriver{portMode: false}
+	drv := &stubDriver{portMode: false, firstSend: make(chan struct{})}
 	pool.RegisterDriver(drv)
 
 	box, _ := secrets.NewEphemeralBox()
@@ -227,6 +231,7 @@ func TestKernelSubmitQueuePullAndAccountSwitch(t *testing.T) {
 	}
 
 	// 5. SwitchSessionAccount while busy with AFTER_CURRENT schedules PendingAccountSwitch!
+	waitSwitchSignal(t, drv.firstSend)
 	sw, err := k.SwitchSessionAccount(ctx, sub1.SessionID, backupAcc.AccountID, model.SwitchAccountModeAfterCurrent, true, false)
 	if err != nil || !sw.EffectiveNextTurn || sw.Detail.PendingAccountSwitch == nil {
 		t.Fatalf("expected pending switch, got %+v, %v", sw, err)

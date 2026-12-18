@@ -12,28 +12,6 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
-func switchFixture(t *testing.T) (*Kernel, *SessionActor, *invFakeRuntime) {
-	t.Helper()
-	caps := model.Capabilities{SendMessage: true, Steer: true, AccountSwitchMode: model.AccountSwitchModeRebind}
-	k, rt, _, _ := newInvariantKernel(t, caps)
-	f := auditFact("s", rt.accID)
-	f.Capabilities = &caps
-	k.IngestFact(f)
-	a, _ := k.getActor("s")
-	return k, a, rt
-}
-
-func waitSwitchSignal[T any](t *testing.T, ch <-chan T) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(4 * time.Second):
-		t.Fatal("interleaving timed out")
-	}
-	panic("unreachable")
-}
-
 func TestSwitchDeferredAuto(t *testing.T) {
 	for _, scenario := range []string{"pending failure", "inflight failure", "success"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -128,25 +106,6 @@ func TestPendingSwitchDuringSteerAcquisition(t *testing.T) {
 	if err != nil || waitSwitchSignal(t, done) == nil || rt.steerCalls.Load() != 0 {
 		t.Fatal("steer crossed switch", err)
 	}
-}
-
-type delayedSendDriver struct {
-	*invFakeDriver
-	entered, resume chan struct{}
-}
-type delayedSendRuntime struct {
-	*invFakeRuntime
-	d *delayedSendDriver
-}
-
-func (d *delayedSendDriver) OpenRuntime(context.Context, driver.AccountEnv) (driver.Runtime, error) {
-	return &delayedSendRuntime{d.rt, d}, nil
-}
-func (r *delayedSendRuntime) SendTurn(context.Context, driver.SendTurnReq) (string, error) {
-	r.sendCalls.Add(1)
-	close(r.d.entered)
-	<-r.d.resume
-	return "", model.NewError(model.ErrorCodeQuotaExhausted, "late quota")
 }
 
 func TestExpiredDispatchCannotCrossSwitch(t *testing.T) {
@@ -577,22 +536,42 @@ func TestSwitchDuringDispatchAcquire(t *testing.T) {
 			done := make(chan struct{})
 			go func() { defer close(done); k.dispatchTurnEffect(a, dr) }()
 			waitSwitchSignal(t, d.entered)
+			// Only A should block. Idle on B can trigger a quota refresh.
+			k.accounts.Pool().RegisterDriver(&invFakeDriver{id: "inv", rt: rt})
 			want := rt.accID
 			if stage == "timeout" {
 				k.reapLeases(fg.DeadlineMs + 1)
 			} else {
 				want = target.AccountID
-				if _, err := k.SwitchSessionAccount(t.Context(), "s", want, model.SwitchAccountModeAfterCurrent, false, false); err != nil {
+				if _, err := k.SwitchSessionAccount(t.Context(), "s", want, model.SwitchAccountModeAfterCurrent, true, false); err != nil {
 					close(d.resume)
 					t.Fatal(err)
 				}
+				q, err := k.st.LoadQueueState("s")
+				a.mu.Lock()
+				ready := SlotFree(a.state) && a.state.Record.AccountID == want && a.state.PendingAccountSwitch == nil
+				a.mu.Unlock()
+				if !ready || err != nil || len(q.Items) != 1 || q.Items[0].State != model.QueueItemStateNeedsConfirm {
+					close(d.resume)
+					t.Fatal("switch waited for runtime acquisition", ready, q, err)
+				}
+				meta := model.FactMeta{SID: "s"}
+				k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityBusy})
+				a.mu.Lock()
+				busy := a.state.Foreground.Kind == FGActive && len(a.state.Queue.Items) == 1 && a.state.Queue.Items[0].State == model.QueueItemStateNeedsConfirm
+				a.mu.Unlock()
+				if !busy {
+					close(d.resume)
+					t.Fatal("busy preempted confirmation")
+				}
+				k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle})
 			}
 			close(d.resume)
 			waitSwitchSignal(t, done)
 			q, err := k.st.LoadQueueState("s")
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			if err != nil || len(q.Items) != 1 || q.Items[0].Text != "keep" || q.Items[0].State != model.QueueItemStateNeedsConfirm || "usr_"+q.Items[0].ItemID != fg.UserItemID || len(a.state.Queue.Items) != 1 || !SlotFree(a.state) || a.state.Record.AccountID != want || rt.sendCalls.Load() != 0 {
+			if err != nil || len(q.Items) != 1 || q.Items[0].Text != "keep" || q.Items[0].State != model.QueueItemStateNeedsConfirm || "usr_"+q.Items[0].ItemID != fg.UserItemID || len(a.state.Queue.Items) != 1 || ShouldScheduleDequeue(a.state) || !SlotFree(a.state) || a.state.Record.AccountID != want || rt.sendCalls.Load() != 0 {
 				t.Fatal(q, err, a.state.Foreground, a.state.Record.AccountID)
 			}
 		})
@@ -629,5 +608,85 @@ func TestCapturedAccountStatusAfterRetirement(t *testing.T) {
 				t.Fatal("retired session republished")
 			}
 		})
+	}
+}
+
+func TestInterruptFailureAfterDelete(t *testing.T) {
+	k, a, rt := switchFixture(t)
+	a.mu.Lock()
+	a.state.Record.Capabilities.Interrupt = model.InterruptCapabilityGracefulRPC
+	a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "turn", Provenance: ProvenanceOurs}
+	a.mu.Unlock()
+	entered, resume := make(chan struct{}), make(chan struct{})
+	rt.onCancelHook = func() { close(entered); <-resume }
+	rt.failCancel.Store(true)
+	done := make(chan error, 1)
+	go func() {
+		_, err := k.SwitchSessionAccount(t.Context(), "s", "inv/acc2", model.SwitchAccountModeInterrupt, false, false)
+		done <- err
+	}()
+	waitSwitchSignal(t, entered)
+	_, _, err := k.DeleteSession(t.Context(), "s", true)
+	rev := k.proj.CurrentRev()
+	close(resume)
+	if switchErr := waitSwitchSignal(t, done); err != nil || switchErr != nil {
+		t.Fatal(err, switchErr)
+	}
+	if k.proj.CurrentRev() != rev || len(k.proj.Snapshot(false).Sessions) != 0 {
+		t.Fatal("rollback republished deleted session")
+	}
+}
+
+func TestPendingSwitchWhilePoolChecksBusy(t *testing.T) {
+	k, a, _ := switchFixture(t)
+	a.mu.Lock()
+	a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "turn"}
+	a.mu.Unlock()
+	pool := k.accounts.Pool()
+	acquire := func(id string) error {
+		_, err := pool.Acquire(t.Context(), driver.AccountEnv{AgentID: "inv", AccountID: id})
+		return err
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if err := acquire(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	// Eviction holds pool.mu. A pending switch must finish before the checker takes actor.mu.
+	first := true
+	aborted := false
+	pool.SetBusyChecker(func(string) bool {
+		if first {
+			first = false
+			close(entered)
+			_, aborted = <-resume
+		}
+		if aborted {
+			return true
+		}
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return !SlotFree(a.state)
+	})
+	evicted, switched := make(chan error, 1), make(chan error, 1)
+	go func() { evicted <- acquire("e") }()
+	waitSwitchSignal(t, entered)
+	go func() {
+		_, err := k.SwitchSessionAccount(t.Context(), "s", "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false)
+		switched <- err
+	}()
+	select {
+	case err := <-switched:
+		close(resume)
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		resume <- struct{}{}
+		t.Fatal("pending switch waited for pool lock")
+	}
+	if err := waitSwitchSignal(t, evicted); err != nil {
+		t.Fatal(err)
 	}
 }

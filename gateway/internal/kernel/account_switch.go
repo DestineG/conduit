@@ -34,7 +34,8 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeConflict, "account switch in progress")
 	}
-	targetAcc, err := k.accounts.GetAccount(targetAccountID)
+	// Pool eviction locks actors under the pool lock. Read only the store here.
+	targetAcc, err := k.st.GetAccount(targetAccountID)
 	if err != nil {
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeNotFound, "target account not found")
@@ -59,6 +60,11 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	for id, target := range actor.switchDeferred {
 		if target != targetAccountID {
 			delete(actor.switchDeferred, id)
+		}
+	}
+	if fg := actor.state.Foreground; fg.Kind == FGDispatching && !fg.SendStarted {
+		if k.releaseUnsentDispatchLocked(actor) {
+			defer k.propagateChildBusy(sessionID)
 		}
 	}
 	if !CanSwitchAccountNow(actor.state) {
