@@ -7,10 +7,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
+	"google.golang.org/protobuf/proto"
 )
 
 func fileService(t *testing.T) (*Service, string) {
@@ -127,9 +130,89 @@ func TestChangeDuringChunk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := readOpenChunk(changingFile{f}, f.Name(), "text/plain", 0, 4, fileVersionTag(info.Size(), info.ModTime().UnixNano()))
+	ch, err := readOpenChunk(changingFile{f}, f.Name(), "text/plain", 0, 4, fileVersionTag(info.Size(), info.ModTime().UnixNano()), info)
 	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict || ch != nil {
 		t.Fatalf("chunk %+v: %v", ch, err)
+	}
+}
+
+func TestChunkRejectsDifferentOpenedFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "original")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.CreateTemp(root, "replacement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	ch, err := readOpenChunk(other, path, "text/plain", 0, 4, "", expected)
+	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeForbidden || ch != nil {
+		t.Fatalf("unexpected file identity accepted: chunk %+v, error %v", ch, err)
+	}
+}
+
+func TestPreviewTextUTF8(t *testing.T) {
+	s, root := fileService(t)
+	prefix := strings.Repeat("中", MaxPreviewBytes/3)
+	for _, tc := range []struct{ name, raw, want string }{
+		{"split", prefix + "文", prefix},
+		{"invalid", "before\xffafter", "before\uFFFDafter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(root, tc.name+".txt")
+			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			p := prepareTestFile(t, s, path)
+			if !utf8.ValidString(p.PreviewText) || p.PreviewText != tc.want {
+				t.Fatalf("unexpected UTF-8 preview of length %d", len(p.PreviewText))
+			}
+			if _, err := proto.Marshal(&conduitv3.PrepareFileAccessResponse{PreviewText: p.PreviewText}); err != nil {
+				t.Fatal(err)
+			}
+			_, data, _, _, _, err := s.FetchBlob("owner", p.BlobID, 0, uint32(len(tc.raw)))
+			if err != nil || string(data) != tc.raw {
+				t.Fatalf("raw content mismatch: %v", err)
+			}
+		})
+	}
+}
+
+func TestPreparedFileRedirect(t *testing.T) {
+	for _, kind := range []string{"leaf", "parent"} {
+		t.Run(kind, func(t *testing.T) {
+			s, root := fileService(t)
+			dir, outside := filepath.Join(root, "docs"), t.TempDir()
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path, target := filepath.Join(dir, "note.txt"), filepath.Join(outside, "note.txt")
+			for _, name := range []string{path, target} {
+				if err := os.WriteFile(name, []byte("text"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := prepareTestFile(t, s, path)
+			if kind == "parent" {
+				path, target = dir, outside
+			}
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			base, _, _, _ := parseFileBlobID(p.BlobID)
+			for _, id := range []string{base, p.BlobID} {
+				requireFetchError(t, s, "owner", id, 0, model.ErrorCodeForbidden)
+			}
+		})
 	}
 }
 
@@ -179,6 +262,11 @@ func TestFileHandleGuards(t *testing.T) {
 	}
 	if err := s.st.Close(); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, _, _, _, err := s.FetchBlob("owner", id, 0, 2); err == nil {
+		t.Fatal("missing storage error")
+	} else if _, ok := err.(*model.DomainError); ok {
+		t.Fatalf("masked storage error: %v", err)
 	}
 	if _, err := s.PrepareFileAccess("owner", filepath.Base(path), root, nil, nil); err == nil {
 		t.Fatal("missing registration error")
