@@ -20,7 +20,7 @@ mixin DirectorySections on State<SessionsPage> {
     BuildContext context,
     LinkStore link,
     DirectoryMirror dir,
-    bool showAccountBadge,
+    String Function(SessionRow) accountBadge,
   ) {
     if (!dir.hasSnapshot && dir.preview.isNotEmpty) {
       return ListView(
@@ -127,7 +127,7 @@ mixin DirectorySections on State<SessionsPage> {
           separatorBuilder: (_, _) => const SizedBox(height: 8),
           itemBuilder: (_, idx) => SessionRowCard(
             row: matches[idx],
-            showAccountBadge: showAccountBadge,
+            accountBadge: accountBadge,
             onTap: () => openSession(matches[idx].sessionId),
             onLongPress: () => showSessionActionsSheet(
               context: context,
@@ -163,7 +163,7 @@ mixin DirectorySections on State<SessionsPage> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: SessionRowCard(
                     row: row,
-                    showAccountBadge: showAccountBadge,
+                    accountBadge: accountBadge,
                     onTap: () => openSession(row.sessionId),
                     onLongPress: () => showSessionActionsSheet(
                       context: context,
@@ -256,7 +256,7 @@ mixin DirectorySections on State<SessionsPage> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: SessionRowCard(
                   row: row,
-                  showAccountBadge: showAccountBadge,
+                  accountBadge: accountBadge,
                   onTap: () => openSession(row.sessionId),
                   onLongPress: () => showSessionActionsSheet(
                     context: context,
@@ -282,7 +282,7 @@ mixin DirectorySections on State<SessionsPage> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: SessionRowCard(
                   row: row,
-                  showAccountBadge: showAccountBadge,
+                  accountBadge: accountBadge,
                   onTap: () => openSession(row.sessionId),
                   onLongPress: () => showSessionActionsSheet(
                     context: context,
@@ -329,7 +329,7 @@ mixin DirectorySections on State<SessionsPage> {
                   child: SessionRowCard(
                     key: Key('recent_session_card_${row.sessionId}'),
                     row: row,
-                    showAccountBadge: showAccountBadge,
+                    accountBadge: accountBadge,
                     showWorkspaceBadge: true,
                     onTap: () => openSession(row.sessionId),
                     onLongPress: () => showSessionActionsSheet(
@@ -360,7 +360,7 @@ mixin DirectorySections on State<SessionsPage> {
                   expanded: widget.scope.prefs.isWorkspaceExpanded(
                     group.workspace.workspaceId,
                   ),
-                  showAccountBadge: showAccountBadge,
+                  accountBadge: accountBadge,
                   onToggle: () => widget.scope.prefs.toggleWorkspaceExpanded(
                     group.workspace.workspaceId,
                   ),
@@ -389,7 +389,7 @@ mixin DirectorySections on State<SessionsPage> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: SessionRowCard(
                   row: row,
-                  showAccountBadge: showAccountBadge,
+                  accountBadge: accountBadge,
                   onTap: () => openSession(row.sessionId),
                   onLongPress: () => showSessionActionsSheet(
                     context: context,
@@ -438,7 +438,7 @@ mixin DirectorySections on State<SessionsPage> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: SessionRowCard(
                     row: row,
-                    showAccountBadge: showAccountBadge,
+                    accountBadge: accountBadge,
                     onTap: () => openSession(row.sessionId),
                     onLongPress: () => showSessionActionsSheet(
                       context: context,

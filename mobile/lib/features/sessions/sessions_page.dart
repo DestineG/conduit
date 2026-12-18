@@ -1,3 +1,5 @@
+import '../accounts/account_presentation.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
@@ -93,7 +95,12 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
               for (final acc in group.value)
                 ListTile(
                   selected: acc.accountId == dir.selectedAccountFilter,
-                  title: Text(acc.label.isEmpty ? acc.accountId : acc.label),
+                  title: Text(
+                    accountEffectiveTitle(
+                      acc,
+                      sameAgentCount: groups[acc.agentId]!.length,
+                    ),
+                  ),
                   onTap: () => Navigator.pop(ctx, acc.accountId),
                 ),
             ],
@@ -122,7 +129,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
         final agents = widget.scope.agents.allAgents;
         final labels = {
           for (final a in agents)
-            a.agentId: a.displayName.isEmpty ? a.agentId : a.displayName,
+            a.agentId: agentDisplayName(a.agentId, agents: agents),
         };
         final statusMeta = connectionStatusMeta(link.status, context.palette);
 
@@ -134,7 +141,9 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
         for (final acc in accountOptions) {
           (groups[acc.agentId] ??= []).add(acc);
         }
-        final showAccountBar = groups.values.any((group) => group.length >= 2);
+        final showAccountBar =
+            selectedAgent != null &&
+            isMultiSlotAgent(selectedAgent, accountOptions);
         final selected = accountOptions
             .where((a) => a.accountId == dir.selectedAccountFilter)
             .firstOrNull;
@@ -213,7 +222,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
               ),
               IconButton(
                 key: const Key('open_accounts_button'),
-                tooltip: '算力账号中心',
+                tooltip: '算力与用量',
                 icon: const Icon(Icons.manage_accounts_outlined, size: 21),
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -233,7 +242,11 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
             children: [
               if (link.isUpgradeRequired && link.error != null)
                 UpgradeBanner(message: link.error!),
-              if (agents.length > 1 || showAccountBar)
+              if (agents.length > 1 ||
+                  showAccountBar ||
+                  agents.any(
+                    (a) => isMultiSlotAgent(a.agentId, accountOptions),
+                  ))
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
                   child: Row(
@@ -275,9 +288,13 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                               children: [
                                 Flexible(
                                   child: Text(
-                                    selected == null || selected.label.isEmpty
-                                        ? '账号'
-                                        : selected.label,
+                                    selected == null
+                                        ? '配置'
+                                        : accountEffectiveTitle(
+                                            selected,
+                                            sameAgentCount:
+                                                accountOptions.length,
+                                          ),
                                     overflow: TextOverflow.ellipsis,
                                     maxLines: 1,
                                   ),
@@ -301,7 +318,24 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                       await link.connectToHost(link.activeHost!);
                     }
                   },
-                  child: buildBody(context, link, dir, showAccountBar),
+                  child: buildBody(context, link, dir, (row) {
+                    final slots = widget.scope.accounts.accountsForAgent(
+                      row.agentId,
+                    );
+                    if (!isMultiSlotAgent(row.agentId, slots)) return '';
+                    final acc = slots
+                        .where((a) => a.accountId == row.accountId)
+                        .firstOrNull;
+                    if (acc != null) {
+                      return accountEffectiveTitle(
+                        acc,
+                        sameAgentCount: slots.length,
+                      );
+                    }
+                    return isPlaceholderAccountLabel(row.accountLabel)
+                        ? ''
+                        : row.accountLabel.trim();
+                  }),
                 ),
               ),
             ],

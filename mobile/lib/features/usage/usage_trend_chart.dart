@@ -1,3 +1,5 @@
+import '../../widgets/conduit_segmented.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../gen/proto/conduit/v3/control.pb.dart';
@@ -13,6 +15,25 @@ class UsageTrendChart extends StatefulWidget {
 
 class _UsageTrendChartState extends State<UsageTrendChart> {
   UsageBucket? selected;
+  bool includeCache = false;
+  final scroll = ScrollController();
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && scroll.hasClients) {
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
+
+  int effective(UsageBucket b) => (b.inputTokens + b.outputTokens).toInt();
 
   final style = ConduitTheme.tabularMonoStyle.copyWith(fontSize: 12);
   Widget metric(String label, Object value) => Expanded(
@@ -36,11 +57,65 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
     final rate = r.inputTokens + r.cacheReadTokens == 0
         ? '—'
         : '${(r.cacheHitRate * 100).toStringAsFixed(1)}%';
-    final peak = r.buckets.fold<int>(
-      1,
-      (max, b) => b.totalTokens > max ? b.totalTokens.toInt() : max,
-    );
+    final peak = r.buckets.fold<int>(1, (max, b) {
+      final n = includeCache ? b.totalTokens.toInt() : effective(b);
+      return n > max ? n : max;
+    });
     final bucket = selected;
+    final cache = r.cacheReadTokens.toInt();
+    final share = r.totalTokens == 0
+        ? '0'
+        : (100 * cache / r.totalTokens.toInt()).toStringAsFixed(1);
+    Widget bar(int i) {
+      final b = r.buckets[i];
+      final latest = i == r.buckets.length - 1;
+      final eff = effective(b).clamp(0, peak);
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => selected = selected == b ? null : b),
+        child: ColoredBox(
+          color: selected == b
+              ? context.palette.surfaceHover
+              : Colors.transparent,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (includeCache)
+                Container(
+                  width: 20,
+                  height:
+                      96 *
+                      b.cacheReadTokens.toInt().clamp(0, peak - eff) /
+                      peak,
+                  color: context.palette.accent.withValues(alpha: .32),
+                ),
+              Container(
+                width: 20,
+                height: 96 * eff / peak,
+                color: context.palette.accent,
+              ),
+              SizedBox(
+                height: 24,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    b.label,
+                    style: style.copyWith(
+                      fontSize: 10,
+                      color: latest
+                          ? context.palette.accent
+                          : context.palette.textSecondary,
+                      fontWeight: latest ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -48,7 +123,7 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '总用量 · tokens',
+              '总处理量 · tokens',
               style: TextStyle(
                 color: context.palette.textSecondary,
                 fontSize: 12,
@@ -64,79 +139,96 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
                 ),
               ),
             ),
-            Text('${r.calls} 次调用 · 缓存命中率 $rate', style: style),
+            Wrap(
+              spacing: 10,
+              children: [
+                Text(
+                  '有效读写 ${formatCompactTokens((r.inputTokens + r.outputTokens).toInt())}',
+                  style: style.copyWith(color: context.palette.accent),
+                ),
+                Text(
+                  '缓存复用 ${formatCompactTokens(cache)} ($share%)',
+                  style: style,
+                ),
+              ],
+            ),
+            Text(
+              '${r.calls} 次调用 · 输入缓存命中率 $rate',
+              style: style.copyWith(color: context.palette.textSecondary),
+            ),
             const Divider(height: 26),
             Row(
               children: [
                 metric('输入', formatCompactTokens(r.inputTokens.toInt())),
-                metric('缓存读取', formatCompactTokens(r.cacheReadTokens.toInt())),
                 metric('输出', formatCompactTokens(r.outputTokens.toInt())),
+                metric('缓存读取', formatCompactTokens(r.cacheReadTokens.toInt())),
               ],
             ),
             if (r.buckets.isNotEmpty) ...[
               const SizedBox(height: 18),
-              Text(
-                bucket == null
-                    ? '用量趋势 · 浅色为缓存读取'
-                    : '${bucket.label} · ${formatCompactTokens(bucket.totalTokens.toInt())} tokens',
-                style: style,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      bucket == null
+                          ? (r.range == 'today' ? '时段趋势' : '每日趋势')
+                          : '${bucket.label} · 有效 ${formatCompactTokens(effective(bucket))}（入 ${formatCompactTokens(bucket.inputTokens.toInt())}/出 ${formatCompactTokens(bucket.outputTokens.toInt())}）· 缓存 ${formatCompactTokens(bucket.cacheReadTokens.toInt())} · ${bucket.calls} 次',
+                      style: style,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 138,
+                    child: ConduitSegmentedControl<bool>(
+                      value: includeCache,
+                      options: const {false: '仅有效', true: '含缓存'},
+                      onChanged: (v) => setState(() => includeCache = v),
+                    ),
+                  ),
+                ],
               ),
               SizedBox(
                 height: 128,
-                child: LayoutBuilder(
-                  builder: (context, bounds) {
-                    final width = (bounds.maxWidth / r.buckets.length).clamp(
-                      52.0,
-                      90.0,
-                    );
-                    return ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      itemExtent: width,
-                      itemCount: r.buckets.length,
-                      itemBuilder: (context, i) {
-                        final b = r.buckets[i];
-                        final total = b.totalTokens.toInt().clamp(0, peak);
-                        final cache = b.cacheReadTokens.toInt().clamp(0, total);
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => setState(() => selected = b),
-                          child: ColoredBox(
-                            color: b == selected
-                                ? context.palette.surfaceHover
-                                : Colors.transparent,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                Container(
-                                  width: 22,
-                                  height: 96 * cache / peak,
-                                  color: context.palette.accent.withValues(
-                                    alpha: .32,
-                                  ),
-                                ),
-                                Container(
-                                  width: 22,
-                                  height: 96 * (total - cache) / peak,
-                                  color: context.palette.accent,
-                                ),
-                                SizedBox(
-                                  height: 24,
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text(
-                                      b.label,
-                                      style: style.copyWith(fontSize: 10),
+                child: r.buckets.length <= 7
+                    ? Row(
+                        children: [
+                          for (int i = 0; i < r.buckets.length; i++)
+                            Expanded(child: bar(i)),
+                        ],
+                      )
+                    : Stack(
+                        children: [
+                          ListView.builder(
+                            controller: scroll,
+                            scrollDirection: Axis.horizontal,
+                            itemExtent: 52,
+                            itemCount: r.buckets.length,
+                            itemBuilder: (_, i) => bar(i),
+                          ),
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            bottom: 0,
+                            width: 14,
+                            child: IgnorePointer(
+                              child: ListenableBuilder(
+                                listenable: scroll,
+                                builder: (context, _) => DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      colors: [
+                                        scroll.hasClients && scroll.offset > 0
+                                            ? context.palette.surface
+                                            : Colors.transparent,
+                                        Colors.transparent,
+                                      ],
                                     ),
                                   ),
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        );
-                      },
-                    );
-                  },
-                ),
+                        ],
+                      ),
               ),
             ],
           ],

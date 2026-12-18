@@ -505,6 +505,9 @@ void main() {
       AccountRow(agentId: 'a', accountId: 'third'),
     ]);
     await tester.pump();
+    expect(chip, findsNothing);
+    await tester.tap(find.text('First'));
+    await tester.pumpAndSettle();
     expect(chip, findsOneWidget);
     scope.directory.setAccountFilter('third');
     await tester.pump();
@@ -607,7 +610,7 @@ void main() {
       expect(conn.ranges, ['7d', 'today', '30d', 'all', '7d']);
       await tester.tap(find.text('周一'));
       await tester.pump();
-      expect(find.text('周一 · 42 tokens'), findsOneWidget);
+      expect(find.textContaining('周一 · 有效'), findsOneWidget);
       await tester.ensureVisible(find.text('测试会话'));
       await tester.tap(find.text('测试会话'));
       await tester.pump();

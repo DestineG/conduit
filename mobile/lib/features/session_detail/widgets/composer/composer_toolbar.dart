@@ -1,3 +1,5 @@
+import '../../../accounts/account_presentation.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -245,17 +247,20 @@ mixin ComposerToolbar
     final agentAccounts = agentId.isNotEmpty
         ? widget.scope.accounts.accountsForAgent(agentId)
         : const <AccountRow>[];
-    final canSwitchAccount =
-        caps != null &&
-        caps.accountSwitchMode !=
-            AccountSwitchMode.ACCOUNT_SWITCH_MODE_HOST_MANAGED &&
-        caps.accountSwitchMode !=
-            AccountSwitchMode.ACCOUNT_SWITCH_MODE_UNSPECIFIED &&
-        agentAccounts.length > 1;
+    final canSwitchAccount = isMultiSlotAgent(agentId, agentAccounts);
     final pendingSwitch = detail?.hasPendingAccountSwitch() == true
         ? detail!.pendingAccountSwitch
         : null;
-    final currentAccountLabel = row?.accountLabel ?? '';
+    final slot = agentAccounts
+        .where(
+          (a) =>
+              a.accountId == (pendingSwitch?.targetAccountId ?? row?.accountId),
+        )
+        .firstOrNull;
+    final currentAccountLabel = slot == null
+        ? agentDisplayName(agentId)
+        : accountEffectiveTitle(slot, sameAgentCount: agentAccounts.length);
+
     final sessionBusyForSwitch = canInterrupt || canSteer;
 
     return Padding(
@@ -340,41 +345,21 @@ mixin ComposerToolbar
               ),
             ),
             if (canSwitchAccount)
-              SizedBox(
-                width: 36,
-                height: 36,
-                child: IconButton(
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 86),
+                child: TextButton(
                   key: const Key('control_account_pill'),
-                  padding: EdgeInsets.zero,
-                  tooltip: pendingSwitch != null
-                      ? '下轮切至 ${pendingSwitch.targetAccountLabel}'
-                      : (currentAccountLabel.isNotEmpty
-                            ? '切换账号（$currentAccountLabel）'
-                            : '切换账号'),
-                  icon: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Icon(
-                        Icons.person_outline_rounded,
-                        size: 19,
-                        color: pendingSwitch != null
-                            ? context.palette.cyan
-                            : context.palette.textSecondary,
-                      ),
-                      if (pendingSwitch != null)
-                        Positioned(
-                          right: -2,
-                          top: -2,
-                          child: Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              color: context.palette.cyan,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                    ],
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    backgroundColor: context.palette.surfaceElevated,
+                  ),
+                  child: Text(
+                    pendingSwitch == null
+                        ? currentAccountLabel
+                        : '待切 · $currentAccountLabel',
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: 1,
+                    style: const TextStyle(fontSize: 12),
                   ),
                   onPressed: () => showAccountSwitchSheet(
                     context: context,
@@ -384,6 +369,7 @@ mixin ComposerToolbar
                     currentAccountId: row?.accountId ?? '',
                     sessionBusy: sessionBusyForSwitch,
                     pendingSwitch: pendingSwitch,
+                    switchMode: caps?.accountSwitchMode,
                   ),
                 ),
               ),

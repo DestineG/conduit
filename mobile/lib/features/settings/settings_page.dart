@@ -7,7 +7,6 @@ import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../accounts/accounts_page.dart';
 import '../automations/automations_page.dart';
-import '../usage/usage_stats_page.dart';
 
 /// Restrained v3 Settings screen housing Compute Accounts Center, Automations,
 /// notification toggle,
@@ -64,16 +63,14 @@ class SettingsPage extends StatelessWidget {
                         size: 20,
                       ),
                       title: const Text(
-                        '算力账号中心',
+                        '算力与用量',
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       subtitle: Text(
-                        accountCount > 0
-                            ? '已配置 $accountCount 个账号 · 查看 5h/7d 余量与默认号'
-                            : '请在电脑端添加或登录账号',
+                        accountCount > 0 ? '查看实时额度、历史用量与默认配置' : '请在电脑端添加或登录账号',
                         style: TextStyle(
                           fontSize: 12,
                           color: context.palette.textSecondary,
@@ -86,32 +83,6 @@ class SettingsPage extends StatelessWidget {
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => AccountsPage(scope: scope),
-                        ),
-                      ),
-                    ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    ListTile(
-                      key: const Key('settings_usage_stats_tile'),
-                      leading: Icon(
-                        Icons.bar_chart_rounded,
-                        color: context.palette.textSecondary,
-                        size: 20,
-                      ),
-                      title: const Text(
-                        '用量统计',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: context.palette.textMuted,
-                      ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute<void>(
-                          builder: (_) => UsageStatsPage(scope: scope),
                         ),
                       ),
                     ),

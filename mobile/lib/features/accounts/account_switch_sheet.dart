@@ -1,3 +1,5 @@
+import 'account_health.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
@@ -20,10 +22,11 @@ Future<void> showAccountSwitchSheet({
   required String agentId,
   required String currentAccountId,
   required bool sessionBusy,
+  AccountSwitchMode? switchMode,
   PendingAccountSwitch? pendingSwitch,
 }) async {
   final list = scope.accounts.accountsForAgent(agentId);
-  if (list.isEmpty) {
+  if (!isMultiSlotAgent(agentId, list)) {
     showConduitSnackBar(ScaffoldMessenger.of(context), '当前 Agent 暂无可切换账号');
     return;
   }
@@ -36,6 +39,12 @@ Future<void> showAccountSwitchSheet({
       scope: scope,
       sessionId: sessionId,
       accounts: list,
+      switchMode:
+          switchMode ??
+          scope.agents
+              .agentById(agentId)
+              ?.defaultCapabilities
+              .accountSwitchMode,
       currentAccountId: currentAccountId,
       sessionBusy: sessionBusy,
       pendingSwitch: pendingSwitch,
@@ -48,6 +57,7 @@ class _AccountSwitchSheetBody extends StatefulWidget {
     required this.scope,
     required this.sessionId,
     required this.accounts,
+    this.switchMode,
     required this.currentAccountId,
     required this.sessionBusy,
     this.pendingSwitch,
@@ -56,6 +66,7 @@ class _AccountSwitchSheetBody extends StatefulWidget {
   final ConduitAppScope scope;
   final String sessionId;
   final List<AccountRow> accounts;
+  final AccountSwitchMode? switchMode;
   final String currentAccountId;
   final bool sessionBusy;
   final PendingAccountSwitch? pendingSwitch;
@@ -69,8 +80,46 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
   SwitchAccountMode _mode = SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT;
   bool _switching = false;
 
+  String get agent => agentDisplayName(
+    widget.accounts.first.agentId,
+    agents: widget.scope.agents.allAgents,
+  );
+  String title(AccountRow a) => accountEffectiveTitle(
+    a,
+    sameAgentCount: widget.accounts.length,
+    agentName: agent,
+  );
+  String get pending {
+    final target = widget.accounts
+        .where((a) => a.accountId == widget.pendingSwitch?.targetAccountId)
+        .firstOrNull;
+    return target == null ? agent : title(target);
+  }
+
   Future<void> _select(AccountRow acc) async {
     if (_switching || acc.accountId == widget.currentAccountId) return;
+    if (!isAccountSwitchEligible(acc)) return;
+    if (widget.sessionBusy &&
+        _mode == SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('中断当前轮次？'),
+          content: Text('将立即停止本轮并切换至「${title(acc)}」。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('中断并切换'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
     setState(() => _switching = true);
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context);
@@ -88,8 +137,8 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
       final notice = resp.notice.isNotEmpty
           ? resp.notice
           : (resp.effectiveNextTurn
-                ? '已预约下轮切换至「${acc.label}」'
-                : '已切换至「${acc.label}」');
+                ? '已预约下轮切换至「${title(acc)}」'
+                : '已切换至「${title(acc)}」');
       showConduitSnackBar(messenger, notice);
     } catch (e) {
       if (mounted) {
@@ -108,87 +157,112 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const Text(
-                    '切换算力账号',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                  ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '切换 $agent 配置',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
 
-                  TextButton(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => AccountsPage(scope: widget.scope),
-                        ),
-                      );
-                    },
-                    child: const Text(
-                      '查看账号与额度',
-                      style: TextStyle(fontSize: 12.5),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => AccountsPage(scope: widget.scope),
+                          ),
+                        );
+                      },
+                      child: const Text(
+                        '算力与用量',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                    ),
+                  ],
+                ),
+                if (widget.switchMode ==
+                        AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT ||
+                    widget.switchMode ==
+                        AccountSwitchMode.ACCOUNT_SWITCH_MODE_REBIND)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      widget.switchMode ==
+                              AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT
+                          ? '迁移历史记录并在下一轮验证'
+                          : '在新线程继续，可能需要补充背景',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: context.palette.textSecondary,
+                      ),
+                    ),
+                  ),
+                if (widget.pendingSwitch != null &&
+                    widget.pendingSwitch!.targetAccountId.isNotEmpty) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.palette.cyan.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: context.palette.cyan.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      '已预约：下轮将自动切换至 $pending',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: context.palette.cyan,
+                      ),
                     ),
                   ),
                 ],
-              ),
-              if (widget.pendingSwitch != null &&
-                  widget.pendingSwitch!.targetAccountId.isNotEmpty) ...[
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: context.palette.cyan.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: context.palette.cyan.withValues(alpha: 0.35),
+                if (widget.sessionBusy) ...[
+                  ConduitSegmentedControl<SwitchAccountMode>(
+                    value: _mode,
+                    options: const {
+                      SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT:
+                          '本轮结束后切换',
+                      SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT:
+                          '中断并立即切换',
+                    },
+                    segmentKey: (mode) => Key(
+                      mode ==
+                              SwitchAccountMode
+                                  .SWITCH_ACCOUNT_MODE_AFTER_CURRENT
+                          ? 'switch_mode_after_current'
+                          : 'switch_mode_interrupt',
                     ),
+                    onChanged: _switching
+                        ? null
+                        : (mode) => setState(() => _mode = mode),
                   ),
-                  child: Text(
-                    '已预约：下轮将自动切换至 ${widget.pendingSwitch!.targetAccountLabel}',
-                    style: TextStyle(fontSize: 12, color: context.palette.cyan),
-                  ),
-                ),
-              ],
-              if (widget.sessionBusy) ...[
-                ConduitSegmentedControl<SwitchAccountMode>(
-                  value: _mode,
-                  options: const {
-                    SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT:
-                        '本轮结束后切换',
-                    SwitchAccountMode.SWITCH_ACCOUNT_MODE_INTERRUPT: '中断并立即切换',
-                  },
-                  segmentKey: (mode) => Key(
-                    mode == SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT
-                        ? 'switch_mode_after_current'
-                        : 'switch_mode_interrupt',
-                  ),
-                  onChanged: _switching
-                      ? null
-                      : (mode) => setState(() => _mode = mode),
-                ),
-                const SizedBox(height: 10),
-              ],
-              Flexible(
-                child: ListView.separated(
+                  const SizedBox(height: 10),
+                ],
+                ListView.separated(
+                  physics: const NeverScrollableScrollPhysics(),
                   shrinkWrap: true,
                   itemCount: widget.accounts.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (_, idx) {
                     final acc = widget.accounts[idx];
                     final isCurrent = acc.accountId == widget.currentAccountId;
-                    final disabled =
-                        acc.state == AccountState.ACCOUNT_STATE_DISABLED ||
-                        acc.state == AccountState.ACCOUNT_STATE_LOGGED_OUT;
+                    final disabled = !isAccountSwitchEligible(acc);
                     final official = acc.quotaWindows
                         .where(
                           (w) =>
@@ -231,7 +305,7 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    accountTitle(acc),
+                                    title(acc),
                                     style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w700,
@@ -264,8 +338,9 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                                   ),
                               ],
                             ),
+                            AccountHealth(acc),
                             if (acc.identityHint.isNotEmpty &&
-                                acc.identityHint != accountTitle(acc)) ...[
+                                acc.identityHint != title(acc)) ...[
                               const SizedBox(height: 2),
                               Text(
                                 acc.identityHint,
@@ -292,8 +367,8 @@ class _AccountSwitchSheetBodyState extends State<_AccountSwitchSheetBody> {
                     );
                   },
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

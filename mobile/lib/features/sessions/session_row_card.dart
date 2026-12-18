@@ -8,7 +8,7 @@ class SessionRowCard extends StatelessWidget {
   const SessionRowCard({
     super.key,
     required this.row,
-    required this.showAccountBadge,
+    required this.accountBadge,
     required this.onTap,
     required this.onLongPress,
     this.compact = false,
@@ -16,7 +16,7 @@ class SessionRowCard extends StatelessWidget {
   });
 
   final SessionRow row;
-  final bool showAccountBadge;
+  final String Function(SessionRow) accountBadge;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   final bool compact;
@@ -24,6 +24,7 @@ class SessionRowCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final badge = accountBadge(row);
     final meta = sessionPhaseMeta(context, row.phase, row.attentionFlags);
     final hasError =
         (row.attentionFlags & AttentionFlag.ATTENTION_FLAG_ERROR.value) != 0;
@@ -140,11 +141,8 @@ class SessionRowCard extends StatelessWidget {
                       color: context.palette.textMuted,
                     ),
                   ),
-                if (showAccountBadge && row.accountLabel.isNotEmpty)
-                  MiniBadge(
-                    label: row.accountLabel,
-                    color: context.palette.textSecondary,
-                  ),
+                if (badge.isNotEmpty)
+                  MiniBadge(label: badge, color: context.palette.textSecondary),
                 if (row.activeModelLabel.isNotEmpty)
                   Text(
                     row.activeModelLabel,

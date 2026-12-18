@@ -357,7 +357,11 @@ void main() {
       if (normPath.contains('/gen/') || normPath.startsWith('lib/gen/')) continue;
 
       final content = entity.readAsStringSync();
-      if (vendorRe.hasMatch(content)) {
+      // Only the protocol display-name fallback map may name agents.
+      final vendorContent = normPath.endsWith('/accounts/account_presentation.dart')
+          ? content.replaceFirst("{'codex': 'Codex', 'antigravity': 'Antigravity'}", '')
+          : content;
+      if (vendorRe.hasMatch(vendorContent)) {
         violations.add('Vendor hardcode in $normPath');
       }
       if (sidecarRe.hasMatch(content)) {

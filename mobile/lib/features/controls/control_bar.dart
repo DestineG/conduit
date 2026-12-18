@@ -1,3 +1,5 @@
+import '../accounts/account_presentation.dart';
+import '../../gen/proto/conduit/v3/account.pb.dart';
 import 'model_picker_sheet.dart';
 export 'model_picker_sheet.dart' show showModelPickerSheet;
 
@@ -25,7 +27,9 @@ class ComposerControlBar extends StatelessWidget {
     this.activeSettings = const [],
     this.pendingSettings = const [],
     this.slashMenuOpen = false,
-    this.accountLabel = '',
+    this.agentId = '',
+    this.accounts = const [],
+    this.accountId = '',
     this.pendingAccountLabel = '',
     this.canSwitchAccount = false,
     this.onTapAccount,
@@ -43,7 +47,8 @@ class ComposerControlBar extends StatelessWidget {
   final List<SettingValue> activeSettings;
   final List<SettingValue> pendingSettings;
   final bool slashMenuOpen;
-  final String accountLabel;
+  final String agentId, accountId;
+  final List<AccountRow> accounts;
   final String pendingAccountLabel;
   final bool canSwitchAccount;
   final VoidCallback? onTapAccount;
@@ -148,9 +153,16 @@ class ComposerControlBar extends StatelessWidget {
       (s) => _isEditableScope(s.scope),
     );
 
-    final showAccount =
-        accountLabel.isNotEmpty || pendingAccountLabel.isNotEmpty;
-
+    final showAccount = isMultiSlotAgent(agentId, accounts);
+    final current = accounts
+        .where((a) => a.agentId == agentId && a.accountId == accountId)
+        .firstOrNull;
+    final accountLabel = current == null
+        ? agentDisplayName(agentId)
+        : accountEffectiveTitle(
+            current,
+            sameAgentCount: accounts.where((a) => a.agentId == agentId).length,
+          );
     if (!showModel && !showPermissions && !showAccount) {
       return const SizedBox.shrink();
     }

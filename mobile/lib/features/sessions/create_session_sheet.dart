@@ -1,3 +1,5 @@
+import '../accounts/account_health.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -65,14 +67,9 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
       .where((a) => a.defaultCapabilities.createSession)
       .toList();
 
-  bool _eligible(AccountRow a) =>
-      a.state != AccountState.ACCOUNT_STATE_DISABLED &&
-      a.state != AccountState.ACCOUNT_STATE_LOGGED_OUT &&
-      a.state != AccountState.ACCOUNT_STATE_EXPIRED;
-
   List<AccountRow> get _accounts => widget.scope.accounts
       .accountsForAgent(_agentId)
-      .where(_eligible)
+      .where(isAccountSwitchEligible)
       .toList();
 
   List<WorkspaceRow> get _workspaces {
@@ -125,7 +122,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
           ? null
           : widget.scope.accounts.accountById(selected);
       if (account != null &&
-          _eligible(account) &&
+          isAccountSwitchEligible(account) &&
           agents.any((agent) => agent.agentId == account.agentId)) {
         _agentId = account.agentId;
         _accountId = account.accountId;
@@ -236,7 +233,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   @override
   Widget build(BuildContext context) {
     final agents = _creatableAgents;
-    final accounts = _accounts;
+    final accounts = widget.scope.accounts.accountsForAgent(_agentId);
     final workspaces = _workspaces;
 
     final p = context.palette;
@@ -268,9 +265,10 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                           ConduitSegmentedControl<String>(
                             options: {
                               for (final a in agents)
-                                a.agentId: a.displayName.isEmpty
-                                    ? a.agentId
-                                    : a.displayName,
+                                a.agentId: agentDisplayName(
+                                  a.agentId,
+                                  agents: agents,
+                                ),
                             },
                             value: _agentId,
                             scroll: agents.length > 3,
@@ -287,7 +285,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                           ),
                           const SizedBox(height: 10),
                         ],
-                        if (accounts.length > 1) ...[
+                        if (isMultiSlotAgent(_agentId, accounts)) ...[
                           Text(
                             '算力账号',
                             style: TextStyle(
@@ -296,18 +294,42 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          ConduitSegmentedControl<String>(
-                            options: {
-                              for (final a in accounts)
-                                a.accountId: accountTitle(a),
-                            },
-                            value: _accountId,
-                            scroll: true,
-                            onChanged: (id) {
-                              if (id != _accountId) {
-                                _changeTarget(() => _accountId = id);
-                              }
-                            },
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final a in accounts)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      showCheckmark: false,
+                                      label: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            accountEffectiveTitle(
+                                              a,
+                                              sameAgentCount: accounts.length,
+                                            ),
+                                          ),
+                                          AccountHealth(a),
+                                        ],
+                                      ),
+                                      selected: a.accountId == _accountId,
+                                      onSelected: !isAccountSwitchEligible(a)
+                                          ? null
+                                          : (_) {
+                                              if (a.accountId != _accountId) {
+                                                _changeTarget(
+                                                  () =>
+                                                      _accountId = a.accountId,
+                                                );
+                                              }
+                                            },
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                           const SizedBox(height: 10),
                         ],
@@ -447,7 +469,17 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                     backgroundColor: p.ctaFill,
                     foregroundColor: p.ctaForeground,
                   ),
-                  onPressed: _creating || _agentId.isEmpty ? null : _submit,
+                  onPressed:
+                      _creating ||
+                          _agentId.isEmpty ||
+                          (accounts.isNotEmpty &&
+                              !accounts.any(
+                                (a) =>
+                                    a.accountId == _accountId &&
+                                    isAccountSwitchEligible(a),
+                              ))
+                      ? null
+                      : _submit,
                   child: _creating
                       ? SizedBox(
                           width: 18,

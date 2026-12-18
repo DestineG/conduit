@@ -10,7 +10,7 @@ class WorkspaceFolderCard extends StatelessWidget {
     super.key,
     required this.group,
     required this.expanded,
-    required this.showAccountBadge,
+    required this.accountBadge,
     required this.onToggle,
     required this.onOpenSession,
     required this.onLongPressSession,
@@ -18,7 +18,7 @@ class WorkspaceFolderCard extends StatelessWidget {
 
   final WorkspaceSessionGroup group;
   final bool expanded;
-  final bool showAccountBadge;
+  final String Function(SessionRow) accountBadge;
   final VoidCallback onToggle;
   final ValueChanged<String> onOpenSession;
   final ValueChanged<SessionRow> onLongPressSession;
@@ -117,7 +117,7 @@ class WorkspaceFolderCard extends StatelessWidget {
                     if (i > 0) const SizedBox(height: 6),
                     SessionRowCard(
                       row: group.sessions[i],
-                      showAccountBadge: showAccountBadge,
+                      accountBadge: accountBadge,
                       compact: true,
                       onTap: () => onOpenSession(group.sessions[i].sessionId),
                       onLongPress: () => onLongPressSession(group.sessions[i]),

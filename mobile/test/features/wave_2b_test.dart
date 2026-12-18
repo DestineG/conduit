@@ -227,11 +227,18 @@ void main() {
           expect(find.text('ProLite'), findsOneWidget);
           expect(find.text('默认'), findsNothing);
           expect(find.text('host_managed'), findsNothing);
-          expect(find.text('跟随桌面端登录 · 只读管理'), findsOneWidget);
           final refresh = t.getCenter(find.text('刷新').first);
-          final updated = t.getCenter(find.text('刚刚更新'));
-          expect(refresh.dx, greaterThan(updated.dx));
-          expect(refresh.dy, closeTo(updated.dy, 2));
+          final usage = t.getCenter(find.text('查看用量 →').first);
+          if (small) {
+            expect(usage.dy, greaterThanOrEqualTo(refresh.dy));
+          } else {
+            expect(usage.dx, greaterThan(refresh.dx));
+            expect(usage.dy, closeTo(refresh.dy, 2));
+          }
+          expect(find.text('刚刚更新'), findsOneWidget);
+          await t.scrollUntilVisible(find.text('跟随桌面端'), 140,
+              scrollable: find.byType(Scrollable).first);
+          expect(find.text('跟随桌面端'), findsOneWidget);
           expect(t.takeException(), isNull);
           await t.pumpWidget(app(const Scaffold()));
           final ctx = t.element(find.byType(Scaffold));
