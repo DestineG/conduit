@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:conduit_mobile/widgets/markdown_math.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -275,6 +276,9 @@ class _LocalFilePreviewPageState extends State<LocalFilePreviewPage> {
                     padding: const EdgeInsets.all(16),
                     child: SelectionArea(
                       child: MarkdownBody(
+                        blockSyntaxes: conduitMarkdownBlockSyntaxes(),
+                        inlineSyntaxes: conduitMarkdownInlineSyntaxes(),
+                        builders: conduitMarkdownMathBuilders(context.palette),
                         data: _textContent!,
                         selectable: false,
                         styleSheet: ConduitTheme.markdownStyleSheet(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:conduit_mobile/widgets/markdown_math.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -364,6 +365,9 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             child: MarkdownBody(
+              blockSyntaxes: conduitMarkdownBlockSyntaxes(),
+              inlineSyntaxes: conduitMarkdownInlineSyntaxes(),
+              builders: conduitMarkdownMathBuilders(context.palette),
               data: meta.previewText,
               selectable: false,
               styleSheet: ConduitTheme.markdownStyleSheet(context.palette),

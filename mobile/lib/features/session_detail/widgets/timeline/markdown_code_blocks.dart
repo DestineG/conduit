@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:conduit_mobile/widgets/markdown_math.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
@@ -34,6 +35,8 @@ class MarkdownBlock extends StatelessWidget {
         children: [
           SelectionArea(
             child: MarkdownBody(
+              blockSyntaxes: conduitMarkdownBlockSyntaxes(),
+              inlineSyntaxes: conduitMarkdownInlineSyntaxes(),
               data: content.isEmpty ? '…' : content,
               selectable: false,
               onTapLink: (text, href, title) {
@@ -44,6 +47,7 @@ class MarkdownBlock extends StatelessWidget {
               },
               styleSheet: ConduitTheme.markdownStyleSheet(context.palette),
               builders: {
+                ...conduitMarkdownMathBuilders(context.palette),
                 'pre': _CopyableCodeBlockBuilder(
                   p: context.palette,
                   onCopy: (code) => _copyText(context, code),
