@@ -145,22 +145,20 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		// #388 1(b): Re-clean persisted workspace_root on boot to fold or eliminate denied worktrees
 		// (e.g. ~/.codex/worktrees/*/new-chat -> real repo or Unscoped).
 		if rec.WorkspaceRoot != "" && !strings.HasPrefix(rec.WorkspaceRoot, "agy-project:") {
+			var id, root string
 			if ws := k.resolver.Resolve(rec.WorkspaceRoot); ws != nil {
-				// Managed sessions can execute in a subdirectory of their workspace.
-				root := ws.CanonicalPath
-				if rec.Origin == model.SessionOriginManaged && !k.resolver.IsDenied(rec.WorkspaceRoot) {
-					root = rec.WorkspaceRoot
-				}
-				if rec.WorkspaceID != ws.WorkspaceID || rec.WorkspaceRoot != root {
-					rec.WorkspaceID = ws.WorkspaceID
-					rec.WorkspaceRoot = root
+				id, root = ws.WorkspaceID, ws.CanonicalPath
+				if rec.Origin == model.SessionOriginManaged || rec.WorkspaceID != id || rec.WorkspaceRoot != root {
 					_ = k.st.UpsertWorkspace(ws)
 					k.proj.SetWorkspace(*ws)
-					_ = k.st.UpsertSession(&rec)
 				}
-			} else if rec.WorkspaceID != "" || rec.WorkspaceRoot != "" {
-				rec.WorkspaceID = ""
-				rec.WorkspaceRoot = ""
+			}
+			// Rebind needs the managed execution directory even when grouping fails.
+			if rec.Origin == model.SessionOriginManaged {
+				root = rec.WorkspaceRoot
+			}
+			if rec.WorkspaceID != id || rec.WorkspaceRoot != root {
+				rec.WorkspaceID, rec.WorkspaceRoot = id, root
 				_ = k.st.UpsertSession(&rec)
 			}
 		}

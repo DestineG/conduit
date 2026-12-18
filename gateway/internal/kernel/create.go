@@ -226,21 +226,20 @@ func (k *Kernel) replayCreate(data []byte, payload [32]byte) (*SubmitInputResult
 		return nil, uncertainCreate()
 	}
 	// The first turn may already have been sent. Report observable state without replaying it.
-	out := &SubmitInputResult{SessionID: r.SessionID, AppliedRev: k.proj.CurrentRev()}
 	if actor, ok := k.getActor(r.SessionID); ok {
 		actor.mu.Lock()
 		defer actor.mu.Unlock()
-		out.Draft = actor.state.Draft
-		out.Queue = actor.state.Queue
-		out.Queue.Items = append([]model.QueueItem(nil), out.Queue.Items...)
 		if fg := actor.state.Foreground; fg.TurnID != "" {
-			out.TurnID = fg.TurnID
-			out.Disposition = model.SubmitDispositionDispatching
+			queue := actor.state.Queue
+			queue.Items = append([]model.QueueItem(nil), queue.Items...)
+			return &SubmitInputResult{
+				SessionID: r.SessionID, TurnID: fg.TurnID, AppliedRev: k.proj.CurrentRev(),
+				Disposition: model.SubmitDispositionDispatching, Draft: actor.state.Draft, Queue: queue,
+			}, nil
 		}
-	} else if _, err := k.st.GetSession(r.SessionID); err != nil {
-		return nil, uncertainCreate()
 	}
-	return out, nil
+	return nil, model.NewError(model.ErrorCodeConflict,
+		fmt.Sprintf("会话已创建（%s），但首条消息发送状态未确认，请先进入该会话确认后再发送", r.SessionID))
 }
 
 func (k *Kernel) claimCreate(call *createCall) error {

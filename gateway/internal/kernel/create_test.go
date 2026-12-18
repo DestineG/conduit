@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -203,8 +204,10 @@ func TestCreateSurvivesDisconnect(t *testing.T) {
 }
 
 func TestCreateRecovery(t *testing.T) {
-	for _, status := range []string{"pending", "created"} {
-		t.Run(status, func(t *testing.T) {
+	for _, tc := range []struct{ status, turnID string }{
+		{"pending", ""}, {"created", ""}, {"created", "confirmed"},
+	} {
+		t.Run(tc.status+tc.turnID, func(t *testing.T) {
 			caps := model.Capabilities{SendMessage: true, CreateSession: true}
 			k, rt, _, st := newInvariantKernel(t, caps)
 			rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
@@ -214,11 +217,16 @@ func TestCreateRecovery(t *testing.T) {
 			p := SubmitInputParams{Text: "actual", NewSession: &NewSessionParams{AgentID: "inv"}}
 			raw, _ := json.Marshal(p)
 			p.CmdID = "retry"
-			receipt := createReceipt{Status: status, Payload: sha256.Sum256(raw)}
-			if status == "created" {
+			receipt := createReceipt{Status: tc.status, Payload: sha256.Sum256(raw)}
+			if tc.status == "created" {
 				receipt.SessionID = "inv:existing"
-				if err := st.UpsertSession(&model.SessionRecord{SessionID: receipt.SessionID, AgentID: "inv", NativeID: "existing", AccountID: "inv/acc1"}); err != nil {
+				rec := model.SessionRecord{SessionID: receipt.SessionID, AgentID: "inv", NativeID: "existing", AccountID: "inv/acc1"}
+				if err := st.UpsertSession(&rec); err != nil {
 					t.Fatal(err)
+				}
+				a := k.hydrateSession(rec, nil)
+				if tc.turnID != "" {
+					a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: tc.turnID}
 				}
 			}
 			data, _ := json.Marshal(receipt)
@@ -226,12 +234,65 @@ func TestCreateRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, err := k.SubmitInput(t.Context(), p)
-			if status == "pending" {
-				if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict {
+			if rt.sendCalls.Load() != 0 {
+				t.Fatal("duplicate send")
+			}
+			if tc.turnID == "" {
+				if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict || out != nil || !strings.Contains(err.Error(), receipt.SessionID) {
+					t.Fatal(out, err)
+				}
+			} else if err != nil || out == nil || out.SessionID != receipt.SessionID || out.TurnID != tc.turnID {
+				t.Fatal(out, err)
+			}
+		})
+	}
+}
+
+func TestManagedRootBootstrapAndRebind(t *testing.T) {
+	for _, name := range []string{"linked", "unscoped"} {
+		t.Run(name, func(t *testing.T) {
+			caps := model.Capabilities{SendMessage: true, CreateSession: true, AccountSwitchMode: model.AccountSwitchModeRebind}
+			k, rt, _, st := newInvariantKernel(t, caps)
+			home := t.TempDir()
+			k.resolver = workspace.NewResolverWithPaths(home, nil)
+			root := filepath.Join(home, ".codex", "worktrees", "abc", "new-chat")
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			wantID := ""
+			if name == "linked" {
+				repo := filepath.Join(home, "repo")
+				gitDir := filepath.Join(repo, ".git", "worktrees", "abc")
+				if err := os.MkdirAll(gitDir, 0700); err != nil {
 					t.Fatal(err)
 				}
-			} else if err != nil || out.SessionID != receipt.SessionID || rt.sendCalls.Load() != 0 {
-				t.Fatal(out, err)
+				if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: "+gitDir+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				wantID = k.resolver.Resolve(repo).WorkspaceID
+			}
+			rec := model.SessionRecord{SessionID: "inv:existing", AgentID: "inv", NativeID: "existing", AccountID: "inv/acc1",
+				Origin: model.SessionOriginManaged, Kind: model.SessionKindUser, WorkspaceRoot: root, WorkspaceID: "stale", Capabilities: caps}
+			if err := st.UpsertSession(&rec); err != nil {
+				t.Fatal(err)
+			}
+			var rebound string
+			rt.onCreate = func(req driver.CreateSessionReq) driver.CreateSessionResult {
+				rebound = req.WorkspaceRoot
+				return driver.CreateSessionResult{NativeID: "rebound", Capabilities: caps}
+			}
+			if err := k.Bootstrap(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.GetSession(rec.SessionID)
+			if err != nil || got.WorkspaceRoot != root || got.WorkspaceID != wantID {
+				t.Fatal(got, err, wantID)
+			}
+			if _, err := k.SwitchSessionAccount(t.Context(), rec.SessionID, "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if rebound != root {
+				t.Fatalf("rebind root %q, want %q", rebound, root)
 			}
 		})
 	}
