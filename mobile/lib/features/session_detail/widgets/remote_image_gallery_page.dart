@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/intent/download_coordinator.dart';
 import '../../../core/intent/upload_and_vfs.dart';
 import '../../../gen/proto/conduit/v3/event.pb.dart';
 import '../../../theme/conduit_theme.dart';
@@ -87,17 +88,13 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
     final bytes = version?.$1 == widget.media.downloads.hostId()
         ? _bytesCache[item.cacheKey]
         : null;
-    final directAttachment =
-        bytes != null &&
-        item.blobId.startsWith('att_') &&
-        version?.$2 == item.blobId;
     setState(() => _busy = true);
     try {
       await executeFileTransfer(
         context: context,
         media: widget.media,
         sessionId: widget.sessionId,
-        filePath: directAttachment ? '' : item.filePath,
+        filePath: item.filePath,
         action: action,
         bytes: bytes,
         seedBlobId: version?.$2 ?? '',
@@ -163,35 +160,19 @@ class _RemoteImageGalleryPageState extends State<RemoteImageGalleryPage> {
     if (mounted) setState(() {});
 
     try {
-      Uint8List? bytes;
       final host = widget.media.downloads.hostId();
       var version = item.blobId;
-      final canTryDirectBlob =
-          item.blobId.isNotEmpty && !item.blobId.startsWith('file_');
-      if (canTryDirectBlob) {
-        try {
-          bytes = await widget.media.fetchBlob(widget.sessionId, item.blobId);
-        } catch (_) {
-          if (item.filePath.isEmpty) rethrow;
-        }
+      if (shouldPrepareFileAccess(item.filePath, version)) {
+        final meta = await widget.media.prepareFileAccess(
+          widget.sessionId,
+          item.filePath,
+        );
+        if (meta.blobId.isEmpty) throw StateError('无法获取图片数据');
+        version = meta.blobId;
+      } else if (version.isEmpty) {
+        throw StateError('图片缺少可用路径');
       }
-      if (bytes == null) {
-        if (item.filePath.isNotEmpty) {
-          final meta = await widget.media.prepareFileAccess(
-            widget.sessionId,
-            item.filePath,
-          );
-          if (meta.blobId.isEmpty) {
-            throw StateError('无法获取图片数据');
-          }
-          version = meta.blobId;
-          bytes = await widget.media.fetchBlob(widget.sessionId, meta.blobId);
-        } else if (item.blobId.isNotEmpty) {
-          bytes = await widget.media.fetchBlob(widget.sessionId, item.blobId);
-        } else {
-          throw StateError('图片缺少可用路径');
-        }
-      }
+      final bytes = await widget.media.fetchBlob(widget.sessionId, version);
       _versions[key] = (host, version);
       _putCache(key, bytes);
     } catch (e) {

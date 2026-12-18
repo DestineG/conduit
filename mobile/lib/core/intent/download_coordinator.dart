@@ -6,6 +6,9 @@ import '../link/rpc_exception.dart';
 import '../storage/download_cache.dart';
 import 'upload_and_vfs.dart';
 
+bool shouldPrepareFileAccess(String filePath, String blobId) =>
+    filePath.isNotEmpty && (blobId.isEmpty || blobId.startsWith('file_'));
+
 class DownloadToken {
   bool _cancelled = false;
   bool get cancelled => _cancelled;
@@ -65,12 +68,13 @@ class DownloadCoordinator {
     final host = hostId();
     final generation = _generation;
     final request = token ?? DownloadToken();
+    final usePath = shouldPrepareFileAccess(filePath, blobId);
     bool stale() => hostId() != host || _generation != generation;
     for (var attempt = 0; ; attempt++) {
       if (stale() || request.cancelled) throw DownloadCancelled();
       try {
         Uint8List? local;
-        if (filePath.isNotEmpty) {
+        if (usePath) {
           final meta = await media.prepareFileAccess(sessionId, filePath);
           blobId = meta.blobId;
           filename = meta.name;
@@ -148,7 +152,7 @@ class DownloadCoordinator {
         }
         return lease;
       } on ConduitRpcException catch (e) {
-        if (!e.isConflict || filePath.isEmpty) rethrow;
+        if (!e.isConflict || !usePath) rethrow;
         if (attempt > 0) throw StateError('文件正在被修改，请稍后重试');
       } finally {
         request._abort = null;

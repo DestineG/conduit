@@ -27,6 +27,8 @@ class _Media extends VfsClient {
         downloadRoot: root,
       );
   Completer<void>? paused;
+  Completer<Uint8List>? pendingImage;
+  final downloadedIds = <String>[];
   bool stopped = false;
   int prepares = 0, downloadsCount = 0, images = 0;
   @override
@@ -46,6 +48,7 @@ class _Media extends VfsClient {
   @override
   Future<Uint8List> fetchBlob(String sessionId, String blobId) async {
     images++;
+    if (pendingImage != null) return pendingImage!.future;
     return png;
   }
 
@@ -59,6 +62,7 @@ class _Media extends VfsClient {
     int? expectedTotalBytes,
   }) async {
     downloadsCount++;
+    downloadedIds.add(blobId);
     await paused?.future;
     stopped = isCancelled?.call() ?? false;
     if (stopped) throw StateError("cancelled");
@@ -95,7 +99,11 @@ Widget _sheet(_Media media, {bool dark = true, double scale = 1}) =>
 
 // The managed cache uses real asynchronous files. Let the OS finish its work
 // while advancing the widget clock only a few frames.
-Future<void> _wait(WidgetTester t, bool Function() done) async {
+Future<void> _wait(
+  WidgetTester t,
+  bool Function() done, {
+  bool settle = true,
+}) async {
   for (var i = 0; i < 150 && !done(); i++) {
     await t.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 5)),
@@ -103,7 +111,7 @@ Future<void> _wait(WidgetTester t, bool Function() done) async {
     await t.pump(const Duration(milliseconds: 5));
   }
   expect(done(), isTrue);
-  await t.pumpAndSettle();
+  if (settle) await t.pumpAndSettle();
 }
 
 void main() {
@@ -246,6 +254,71 @@ void main() {
       expect(calls, isEmpty);
     },
   );
+
+  for (final validDigest in [true, false]) {
+    testWidgets('pending gallery attachment, valid digest=$validDigest', (
+      t,
+    ) async {
+      final pending = media.pendingImage = Completer<Uint8List>();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ConduitTheme.light(),
+          home: RemoteImageGalleryPage(
+            media: media,
+            sessionId: 's',
+            images: [
+              GalleryImageItem(
+                filename: 'original.png',
+                mimeType: 'image/x-png',
+                filePath: 'inbox/renamed.png',
+                blobId: 'att_pending',
+                sizeBytes: png.length,
+                sha256Hex: validDigest
+                    ? '431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460'
+                    : '0' * 64,
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(media.images, 1);
+      for (final action in ['保存到手机', '分享']) {
+        await t.tap(find.byTooltip(action));
+        await t.pump();
+        await _wait(
+          t,
+          () =>
+              t
+                  .widget<IconButton>(
+                    find.widgetWithIcon(IconButton, Icons.share_outlined),
+                  )
+                  .onPressed !=
+              null,
+          settle: false,
+        );
+        expect(pending.isCompleted, isFalse);
+        expect(media.prepares, 0);
+        if (!validDigest) {
+          expect(find.text('文件校验失败'), findsOneWidget);
+          expect(calls, isEmpty);
+          break;
+        }
+        expect(calls.last.arguments['filename'], 'original.png');
+        expect(calls.last.arguments['mime_type'], 'image/x-png');
+        expect(calls.last.arguments['expected_size'], png.length);
+      }
+      expect(media.downloadedIds, ['att_pending']);
+      if (validDigest) {
+        expect(calls.map((c) => c.method), ['saveFile', 'shareFile']);
+        expect(
+          calls.last.arguments['source_path'],
+          calls.first.arguments['source_path'],
+        );
+      }
+      pending.complete(png);
+      await t.pumpAndSettle();
+    });
+  }
 
   for (final page in ['preview', 'blob', 'path', 'attachment']) {
     testWidgets('direct save and share in $page', (t) async {
