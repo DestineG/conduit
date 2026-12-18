@@ -227,6 +227,7 @@ func TestReconcileCommitFreshnessAndPersistenceRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec("PRAGMA busy_timeout = 5000")
 	off := false
 	if err := st.UpsertAnnotation(&model.SessionAnnotation{SessionID: "archive", Archived: &off, UpdatedAtMs: clk.NowMs()}); err != nil {
 		t.Fatal(err)
