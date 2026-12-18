@@ -4,8 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -14,6 +18,7 @@ import (
 type workspaceSelection struct {
 	model.Workspace
 	driverID string
+	execRoot string
 }
 
 func (k *Kernel) resolveSelection(id, root string) (workspaceSelection, error) {
@@ -33,17 +38,23 @@ func (k *Kernel) resolveSelection(id, root string) (workspaceSelection, error) {
 		} else if ws.CanonicalPath == "" {
 			return workspaceSelection{}, invalid
 		}
-		return workspaceSelection{*ws, driverID}, nil
+		return workspaceSelection{*ws, driverID, ws.CanonicalPath}, nil
 	}
 	if strings.HasPrefix(strings.TrimSpace(root), "agy-project:") {
 		return workspaceSelection{}, invalid
 	}
 	if root != "" {
+		root = strings.TrimSpace(root)
+		cleanRoot := filepath.Clean(root)
+		if info, err := os.Stat(cleanRoot); root == "" || err != nil || !info.IsDir() {
+			return workspaceSelection{}, model.NewError(model.ErrorCodeInvalidArgument, "工作目录不存在或不是文件夹")
+		}
+		root = cleanRoot
 		if ws := k.resolver.Resolve(root); ws != nil {
-			return workspaceSelection{*ws, ws.WorkspaceID}, nil
+			return workspaceSelection{*ws, ws.WorkspaceID, root}, nil
 		}
 	}
-	return workspaceSelection{Workspace: model.Workspace{CanonicalPath: root}}, nil
+	return workspaceSelection{execRoot: root, Workspace: model.Workspace{CanonicalPath: root}}, nil
 }
 
 func validateInitialConfig(ctx context.Context, rt driver.Runtime, root string, cfg model.SessionConfig) error {
@@ -109,66 +120,161 @@ func (k *Kernel) recordInitialTurn(actor *SessionActor, text string) (*SubmitInp
 }
 
 type createCall struct {
-	done    chan struct{}
-	payload [32]byte
-	result  *SubmitInputResult
-	err     error
+	key       string
+	done      chan struct{}
+	payload   [32]byte
+	sessionID string
+	result    *SubmitInputResult
+	err       error
+	keep      bool
 }
+
 type createReceipt struct {
-	Payload [32]byte
-	Result  *SubmitInputResult
+	Status    string             `json:"status"`
+	Payload   [32]byte           `json:"payload"`
+	SessionID string             `json:"sessionId,omitempty"`
+	Result    *SubmitInputResult `json:"result,omitempty"`
+}
+
+func createKey(device, cmd string) string {
+	identity, _ := json.Marshal([2]string{device, cmd})
+	return fmt.Sprintf("create:%x", sha256.Sum256(identity))
 }
 
 func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
 	cmd := firstNonEmpty(p.CmdID, p.IdempotencyKey)
 	if p.NewSession == nil || cmd == "" {
-		return k.submitInput(ctx, p)
+		return k.submitInput(ctx, p, nil)
 	}
-	identity, _ := json.Marshal([2]string{p.DeviceID, cmd})
-	key := fmt.Sprintf("create:%x", sha256.Sum256(identity))
+	key := createKey(p.DeviceID, cmd)
 	p.CmdID, p.IdempotencyKey = "", ""
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
-	call := &createCall{done: make(chan struct{}), payload: sha256.Sum256(raw)}
-	conflict := model.NewError(model.ErrorCodeConflict, "该指令编号已用于其他请求")
+	call := &createCall{key: key, done: make(chan struct{}), payload: sha256.Sum256(raw)}
 	if value, loaded := k.creates.LoadOrStore(key, call); loaded {
 		pending := value.(*createCall)
 		if pending.payload != call.payload {
-			return nil, conflict
+			return nil, model.NewError(model.ErrorCodeConflict, "该指令编号已用于其他请求")
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-pending.done:
-			return pending.result, pending.err
-		}
+		call = pending
+	} else {
+		go k.runCreate(call, p)
 	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-call.done:
+		return call.result, call.err
+	}
+}
+
+func (k *Kernel) runCreate(call *createCall, p SubmitInputParams) {
 	defer close(call.done)
-	cached, found, err := k.st.GetIdempotency(key)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			k.logger.Printf("panic during session creation for %s: %T", call.key, recovered)
+			call.err = model.NewError(model.ErrorCodeInternal, "新建会话时发生内部错误")
+		}
+		if !call.keep {
+			k.creates.Delete(call.key)
+		}
+	}()
+	baseCtx := k.quota.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	execCtx, cancel := context.WithTimeout(baseCtx, 45*time.Second)
+	defer cancel()
+	cached, found, err := k.st.GetIdempotency(call.key)
 	if err != nil {
 		call.err = err
-	} else if found {
-		var receipt createReceipt
-		if err := json.Unmarshal(cached, &receipt); err != nil {
-			call.err = err
-		} else if receipt.Payload != call.payload {
-			call.err = conflict
-		} else {
-			call.result = receipt.Result
-		}
-	} else {
-		call.result, call.err = k.submitInput(ctx, p)
-		if call.err == nil {
-			data, err := json.Marshal(createReceipt{call.payload, call.result})
-			if err != nil || k.st.SaveIdempotency(key, call.result.SessionID, "create", data, k.clk.NowMs()) != nil {
-				// Keep a successful native creation available for retries if storage failed.
-				k.logger.Printf("could not persist create receipt for %s", call.result.SessionID)
-				return call.result, nil
-			}
+		return
+	}
+	if found {
+		call.result, call.err = k.replayCreate(cached, call.payload)
+		return
+	}
+	call.result, call.err = k.submitInput(execCtx, p, call)
+	if call.err == nil {
+		err := k.saveCreate(call, "done")
+		call.keep = err != nil
+		if err != nil {
+			k.logger.Printf("could not persist create receipt for %s: %v", call.sessionID, err)
 		}
 	}
-	k.creates.Delete(key)
-	return call.result, call.err
+}
+
+func uncertainCreate() error {
+	return model.NewError(model.ErrorCodeConflict, "上次新建会话结果未确认，请先检查会话列表后再重试")
+}
+
+func (k *Kernel) replayCreate(data []byte, payload [32]byte) (*SubmitInputResult, error) {
+	var r createReceipt
+	if err := json.Unmarshal(data, &r); err != nil {
+		return nil, err
+	}
+	if r.Payload != payload {
+		return nil, model.NewError(model.ErrorCodeConflict, "该指令编号已用于其他请求")
+	}
+	// Receipts written before staged creation only contained Payload and Result.
+	if (r.Status == "done" || r.Status == "") && r.Result != nil {
+		return r.Result, nil
+	}
+	if r.Status != "created" || r.SessionID == "" {
+		return nil, uncertainCreate()
+	}
+	// The first turn may already have been sent. Report observable state without replaying it.
+	out := &SubmitInputResult{SessionID: r.SessionID, AppliedRev: k.proj.CurrentRev()}
+	if actor, ok := k.getActor(r.SessionID); ok {
+		actor.mu.Lock()
+		defer actor.mu.Unlock()
+		out.Draft = actor.state.Draft
+		out.Queue = actor.state.Queue
+		out.Queue.Items = append([]model.QueueItem(nil), out.Queue.Items...)
+		if fg := actor.state.Foreground; fg.TurnID != "" {
+			out.TurnID = fg.TurnID
+			out.Disposition = model.SubmitDispositionDispatching
+		}
+	} else if _, err := k.st.GetSession(r.SessionID); err != nil {
+		return nil, uncertainCreate()
+	}
+	return out, nil
+}
+
+func (k *Kernel) claimCreate(call *createCall) error {
+	data, err := json.Marshal(createReceipt{Status: "pending", Payload: call.payload})
+	if err != nil {
+		return err
+	}
+	ok, err := k.st.ClaimCreate(call.key, data, k.clk.NowMs())
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return uncertainCreate()
+	}
+	return nil
+}
+
+func (k *Kernel) saveCreate(call *createCall, status string) error {
+	data, err := json.Marshal(createReceipt{Status: status, Payload: call.payload, SessionID: call.sessionID, Result: call.result})
+	if err != nil {
+		return err
+	}
+	return k.st.UpdateCreate(call.key, call.sessionID, data, k.clk.NowMs())
+}
+
+// Transport errors, timeouts and malformed replies do not prove the RPC failed.
+func definiteCreateFailure(err error) bool {
+	var de *model.DomainError
+	if !errors.As(err, &de) {
+		return false
+	}
+	switch de.Code {
+	case model.ErrorCodeInvalidArgument, model.ErrorCodeUnsupported, model.ErrorCodeQuotaExhausted, model.ErrorCodeAccountAuthRequired:
+		return true
+	}
+	return false
 }

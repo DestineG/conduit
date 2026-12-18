@@ -73,6 +73,7 @@ func TestCreateSessionAndTurnPolicy(t *testing.T) {
 	if p := <-calls; p["method"] != "thread/start" || p["cwd"] != dir || p["model"] != "requested" || p["approvalPolicy"] != "on-request" || p["sandbox"] != "workspace-write" {
 		t.Fatal(p)
 	}
+	cfg.Model = out.Model
 	for mode, want := range map[string]string{"workspace-write": "workspaceWrite", "read-only": "readOnly", "danger-full-access": "dangerFullAccess"} {
 		cfg.Settings[1].Value = mode
 		if _, err := rt.SendTurn(t.Context(), driver.SendTurnReq{NativeID: "thread", Text: "test", Config: cfg}); err != nil {
@@ -80,7 +81,7 @@ func TestCreateSessionAndTurnPolicy(t *testing.T) {
 		}
 		p := <-calls
 		policy, _ := p["sandboxPolicy"].(map[string]any)
-		if p["method"] != "turn/start" || policy["type"] != want || p["effort"] != "high" {
+		if p["method"] != "turn/start" || policy["type"] != want || p["effort"] != "high" || p["model"] != "resolved" {
 			t.Fatal(p)
 		}
 	}

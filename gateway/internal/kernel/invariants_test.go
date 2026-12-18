@@ -40,6 +40,8 @@ func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) 
 }
 
 type invFakeRuntime struct {
+	createRPC        func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error)
+	onSend           func(driver.SendTurnReq)
 	onCreate         func(driver.CreateSessionReq) driver.CreateSessionResult
 	catalogRoot      func(string)
 	catalog          model.ControlCatalog
@@ -75,7 +77,10 @@ func (r *invFakeRuntime) Health(context.Context) (model.AccountState, string, st
 func (r *invFakeRuntime) Discover(context.Context) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
 }
-func (r *invFakeRuntime) CreateSession(_ context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+func (r *invFakeRuntime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+	if r.createRPC != nil {
+		return r.createRPC(ctx, req)
+	}
 	if r.onCreate != nil {
 		return r.onCreate(req), nil
 	}
@@ -83,6 +88,9 @@ func (r *invFakeRuntime) CreateSession(_ context.Context, req driver.CreateSessi
 }
 func (r *invFakeRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
 	r.sendCalls.Add(1)
+	if r.onSend != nil {
+		r.onSend(req)
+	}
 	return "nt_" + req.TurnID, nil
 }
 func (r *invFakeRuntime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error {

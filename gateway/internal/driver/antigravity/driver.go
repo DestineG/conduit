@@ -96,7 +96,7 @@ func (d *Driver) Capabilities() model.Capabilities {
 		Interrupt:             model.InterruptCapabilityNone,
 		Steer:                 client.CanSend(),
 		SendMessage:           client.CanSend(),
-		CreateSession:         client.HasLS() || client.HasAgentAPI(),
+		CreateSession:         client.HasLS() && client.HasAgentAPI(),
 		AttachExistingDesktop: true,
 		HistoryPagination:     true,
 		MessageQueue:          true,
@@ -406,6 +406,12 @@ func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, strin
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+	if !r.client.HasLS() {
+		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeUnsupported, "未连接 Antigravity 桌面端 LS，暂不支持新建会话")
+	}
+	if !r.client.HasAgentAPI() {
+		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeUnsupported, "未检测到 Antigravity agentapi，暂不支持新建并发送会话")
+	}
 	foldedModel := FoldModelSelection(req.InitialConfig.Model)
 	if err := r.validateSelection(ctx, req.InitialConfig.Model); err != nil {
 		return driver.CreateSessionResult{}, err
@@ -423,27 +429,17 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 			return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "无法唯一匹配 Antigravity 项目，请重新选择")
 		}
 	}
-	var id string
-	var err error
-	switch {
-	case r.client.HasLS():
-		id, err = r.client.CreateConversation(ctx, req.Title, foldedModel, projectID)
-	case r.client.HasAgentAPI():
-		id, err = r.client.NewConversationViaAgentAPI(ctx, req.Title, foldedModel, req.InitialPrompt)
-	default:
-		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeAgentUnavailable, "Antigravity 服务不可用")
-	}
+	id, err := r.client.CreateConversation(ctx, req.Title, foldedModel, projectID)
 	if err != nil {
 		return driver.CreateSessionResult{}, err
 	}
 	return driver.CreateSessionResult{
-		InitialPromptDispatched: !r.client.HasLS(),
-		SessionID:               CanonicalSessionID(id),
-		NativeID:                id,
-		Title:                   req.Title,
-		WorkspaceRoot:           req.WorkspaceRoot,
-		Capabilities:            r.driver.Capabilities(),
-		Model:                   req.InitialConfig.Model,
+		SessionID:     CanonicalSessionID(id),
+		NativeID:      id,
+		Title:         req.Title,
+		WorkspaceRoot: req.WorkspaceRoot,
+		Capabilities:  r.driver.Capabilities(),
+		Model:         req.InitialConfig.Model,
 	}, nil
 }
 

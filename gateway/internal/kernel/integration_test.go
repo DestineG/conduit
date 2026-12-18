@@ -494,7 +494,7 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 		AgentID:   antigravity.AgentID,
 		AccountID: "antigravity/default",
 		Title:     "New Mobile AGY",
-	}, "hi")
+	}, "hi", nil)
 	if err != nil {
 		t.Fatalf("createManagedSession: %v", err)
 	}

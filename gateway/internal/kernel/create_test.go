@@ -1,13 +1,20 @@
 package kernel
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/workspace"
 )
 
 func TestCreateWorkspaceAndInitialTurn(t *testing.T) {
@@ -147,5 +154,222 @@ func TestCreateCommandDedup(t *testing.T) {
 	p.DeviceID = "b"
 	if out, err := k.SubmitInput(t.Context(), p); err != nil || out.SessionID != "inv:2" || calls.Load() != 2 {
 		t.Fatal(out, err, calls.Load())
+	}
+}
+
+func TestCreateSurvivesDisconnect(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, CreateSession: true}
+	k, rt, _, _ := newInvariantKernel(t, caps)
+	p := SubmitInputParams{CmdID: "disconnect", Text: "actual", NewSession: &NewSessionParams{AgentID: "inv"}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	rt.createRPC = func(ctx context.Context, _ driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-ctx.Done():
+			return driver.CreateSessionResult{}, ctx.Err()
+		case <-release:
+		}
+		return driver.CreateSessionResult{NativeID: "one", Capabilities: caps, InitialPromptDispatched: true}, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { _, err := k.SubmitInput(ctx, p); first <- err }()
+	<-started
+	cancel()
+	select {
+	case err := <-first:
+		if err != context.Canceled {
+			t.Error(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("caller still blocked")
+	}
+	second := make(chan *SubmitInputResult, 1)
+	go func() {
+		out, err := k.SubmitInput(t.Context(), p)
+		if err != nil {
+			t.Error(err)
+		}
+		second <- out
+	}()
+	close(release)
+	if out := <-second; out == nil || out.SessionID != "inv:one" || calls.Load() != 1 {
+		t.Fatal(out, calls.Load())
+	}
+}
+
+func TestCreateRecovery(t *testing.T) {
+	for _, status := range []string{"pending", "created"} {
+		t.Run(status, func(t *testing.T) {
+			caps := model.Capabilities{SendMessage: true, CreateSession: true}
+			k, rt, _, st := newInvariantKernel(t, caps)
+			rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
+				t.Error("duplicate creation")
+				return driver.CreateSessionResult{}
+			}
+			p := SubmitInputParams{Text: "actual", NewSession: &NewSessionParams{AgentID: "inv"}}
+			raw, _ := json.Marshal(p)
+			p.CmdID = "retry"
+			receipt := createReceipt{Status: status, Payload: sha256.Sum256(raw)}
+			if status == "created" {
+				receipt.SessionID = "inv:existing"
+				if err := st.UpsertSession(&model.SessionRecord{SessionID: receipt.SessionID, AgentID: "inv", NativeID: "existing", AccountID: "inv/acc1"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, _ := json.Marshal(receipt)
+			if err := st.SaveIdempotency(createKey("", p.CmdID), receipt.SessionID, "create", data, k.clk.NowMs()); err != nil {
+				t.Fatal(err)
+			}
+			out, err := k.SubmitInput(t.Context(), p)
+			if status == "pending" {
+				if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict {
+					t.Fatal(err)
+				}
+			} else if err != nil || out.SessionID != receipt.SessionID || rt.sendCalls.Load() != 0 {
+				t.Fatal(out, err)
+			}
+		})
+	}
+}
+
+func TestCreateFailureClaims(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, CreateSession: true}
+	k, rt, _, _ := newInvariantKernel(t, caps)
+	p := SubmitInputParams{CmdID: "retry", Text: "actual", NewSession: &NewSessionParams{AgentID: "inv"}}
+	calls := 0
+	rt.createRPC = func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+		calls++
+		if calls == 1 {
+			return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "path")
+		}
+		return driver.CreateSessionResult{}, context.DeadlineExceeded
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := k.SubmitInput(t.Context(), p); err == nil {
+			t.Fatal("expected failure")
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+}
+
+func TestCreateQuotaExhausted(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, CreateSession: true}
+	k, rt, _, st := newInvariantKernel(t, caps)
+	acc, _ := st.GetAccount("inv/acc1")
+	acc.State = model.AccountStateQuotaExhausted
+	if err := st.UpsertAccount(acc); err != nil {
+		t.Fatal(err)
+	}
+	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
+		t.Fatal("unexpected create")
+		return driver.CreateSessionResult{}
+	}
+	_, err := k.SubmitInput(t.Context(), SubmitInputParams{Text: "actual", NewSession: &NewSessionParams{AgentID: "inv", AccountID: acc.AccountID}})
+	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeQuotaExhausted {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateExactRootResolvedModelAndDeadline(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, CreateSession: true, TurnLifecycleEvents: true}
+	k, rt, clk, st := newInvariantKernel(t, caps)
+	k.resolver = workspace.NewResolverWithPaths("", nil)
+	repo := t.TempDir()
+	sub := filepath.Join(repo, "sub")
+	file := filepath.Join(repo, "file")
+	for _, dir := range []string{filepath.Join(repo, ".git"), sub} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ns := &NewSessionParams{AgentID: "inv", InitialConfig: model.SessionConfig{Model: &model.ModelSelection{ModelID: "A", ReasoningEffort: "high"}}}
+	p := SubmitInputParams{Text: "actual", NewSession: ns}
+	rt.onCreate = func(req driver.CreateSessionReq) driver.CreateSessionResult {
+		if req.WorkspaceRoot != sub || req.InitialConfig.Model.ModelID != "A" {
+			t.Fatal(req)
+		}
+		clk.Advance(30 * time.Second)
+		return driver.CreateSessionResult{NativeID: "new", Capabilities: caps, Model: &model.ModelSelection{ModelID: "B"}}
+	}
+	rt.catalogRoot = func(root string) {
+		if root != sub {
+			t.Fatal(root)
+		}
+	}
+	for _, path := range []string{file, filepath.Join(repo, "missing")} {
+		ns.WorkspaceRoot = path
+		_, err := k.SubmitInput(t.Context(), p)
+		if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeInvalidArgument {
+			t.Fatal(path, err)
+		}
+	}
+	ns.WorkspaceRoot = " " + sub + string(filepath.Separator) + " "
+	sent := make(chan driver.SendTurnReq, 1)
+	rt.onSend = func(req driver.SendTurnReq) { sent <- req }
+	out, err := k.SubmitInput(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := st.GetSession(out.SessionID)
+	group := k.resolver.Resolve(repo)
+	if err != nil || group == nil || group.Kind != model.WorkspaceKindGit || rec.WorkspaceRoot != sub || rec.WorkspaceID != group.WorkspaceID {
+		t.Fatal(rec, err)
+	}
+	actor, _ := k.getActor(out.SessionID)
+	actor.mu.Lock()
+	deadline := actor.state.Foreground.DeadlineMs
+	actor.mu.Unlock()
+	if want := StartingDeadlineFor(caps, clk.NowMs()); deadline != want {
+		t.Fatalf("deadline %d want %d", deadline, want)
+	}
+	select {
+	case req := <-sent:
+		for _, m := range []*model.ModelSelection{req.Config.Model, rec.ActiveConfig.Model} {
+			if m == nil || m.ModelID != "B" || m.ReasoningEffort != "high" {
+				t.Fatal(m)
+			}
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no first turn")
+	}
+}
+
+func TestCreatePanicLeavesDurableClaim(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, CreateSession: true}
+	k, rt, _, st := newInvariantKernel(t, caps)
+	p := SubmitInputParams{CmdID: "panic", Text: "actual", NewSession: &NewSessionParams{AgentID: "inv"}}
+	key := createKey("", p.CmdID)
+	calls := 0
+	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
+		calls++
+		data, found, err := st.GetIdempotency(key)
+		var receipt createReceipt
+		if err != nil || !found || json.Unmarshal(data, &receipt) != nil || receipt.Status != "pending" {
+			t.Error("missing claim before native create", err)
+		}
+		panic("lost reply")
+	}
+	if _, err := k.SubmitInput(t.Context(), p); err == nil {
+		t.Fatal("expected error")
+	}
+	if _, ok := k.creates.Load(key); ok {
+		t.Fatal("in-flight entry leaked")
+	}
+	_, err := k.SubmitInput(t.Context(), p)
+	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeConflict || calls != 1 {
+		t.Fatal(err, calls)
 	}
 }
