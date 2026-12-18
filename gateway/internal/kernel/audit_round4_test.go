@@ -76,7 +76,7 @@ func TestPortBindingAndRollback(t *testing.T) {
 				}
 				return path
 			}})
-			res, err := k.performAccountSwitchNow(t.Context(), a, target, false)
+			res, err := k.performAccountSwitchNow(t.Context(), a, target, false, true)
 			if scenario == "cleanup" {
 				var pathErr *os.PathError
 				if res != nil || !errors.As(err, &pathErr) || pathErr.Path != target.HomeDir {
@@ -342,7 +342,7 @@ func TestSwitchStubSecondBoundary(t *testing.T) {
 			stub, _ = k.getActor("stub")
 			return driver.CreateSessionResult{NativeID: "stub"}
 		}
-		_, err = k.performAccountSwitchNow(t.Context(), source, target, false)
+		_, err = k.performAccountSwitchNow(t.Context(), source, target, false, true)
 		_, loaded := k.getActor("stub")
 		if created == 1699999999000 {
 			if err == nil || !loaded {

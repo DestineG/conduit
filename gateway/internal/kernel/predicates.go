@@ -22,7 +22,7 @@ func SlotFree(s *SessionState) bool {
 // Intentionally allows bypassing ChildrenBusy > 0, Queue.Paused, and len(Queue.Items) > 0!
 func CanAcceptForegroundTurn(s *SessionState) bool {
 	return HardGate(s) &&
-		SlotFree(s) &&
+		SlotFree(s) && !s.SwitchInFlight && s.PendingAccountSwitch == nil &&
 		len(s.PendingApprovals) == 0 &&
 		len(s.PendingInputs) == 0
 }

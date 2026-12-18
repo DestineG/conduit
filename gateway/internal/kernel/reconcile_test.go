@@ -249,7 +249,7 @@ func TestSwitchRacingDiscoveryAndOldOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false); err != nil {
+	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := k.getActor("stub"); ok {
@@ -355,7 +355,7 @@ func TestPortIdenticalNativeAcrossAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false); err != nil {
+	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err != nil {
 		t.Fatal(err)
 	}
 	k.IngestFact(model.FactSessionDeleted{FactMeta: model.FactMeta{SID: "a", OwnerAgentID: "codex", OwnerAccountID: "a", OwnerNativeID: "n"}})

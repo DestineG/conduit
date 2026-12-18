@@ -193,6 +193,7 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 
 	// 7. #539 P1-GW4-1(a): steerSync passes through non-timeout errors (e.g. QuotaExhausted) untouched!
 	act.mu.Lock()
+	act.state.PendingAccountSwitch = nil // Isolate steering from the interrupted switch above.
 	act.state.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t2", NativeTurnID: "nt2", StartedAtMs: clk.NowMs()}
 	act.state.Queue.Items = nil
 	act.state.Draft = model.SessionDraft{SessionID: "inv:s1", Text: "quota test", Rev: 1}

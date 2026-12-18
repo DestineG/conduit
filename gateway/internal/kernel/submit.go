@@ -100,6 +100,15 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
 	}
+	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
+		if mode == model.SubmitInputModeDispatchNow {
+			actor.mu.Unlock()
+			return nil, model.NewError(model.ErrorCodeConflict, "正在切换账号，请稍后重试")
+		}
+		if mode == model.SubmitInputModeAuto {
+			mode = model.SubmitInputModeEnqueue
+		}
+	}
 	if mode == model.SubmitInputModeDispatchNow && !CanAcceptForegroundTurn(actor.state) {
 		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法立即发送")
 		actor.mu.Unlock()

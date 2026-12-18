@@ -93,7 +93,7 @@ func TestSwitchRefusesLiveTargetAndLostSlot(t *testing.T) {
 				}
 				return driver.CreateSessionResult{NativeID: "b"}
 			}
-			if _, err := k.performAccountSwitchNow(t.Context(), a, target, false); err == nil {
+			if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err == nil {
 				t.Fatal("unsafe switch")
 			}
 			if rec, err := st.GetSession("old"); err != nil || rec.AccountID != f.AccountID {
@@ -184,7 +184,7 @@ func TestConfigConcurrentWithLookupWriterAndSwitch(t *testing.T) {
 			}
 		}
 	}()
-	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false); err != nil {
+	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err != nil {
 		t.Fatal(err)
 	}
 	wg.Wait()
@@ -310,7 +310,7 @@ func TestConfigDuringStubRemoval(t *testing.T) {
 		return driver.CreateSessionResult{NativeID: "stub"}
 	}
 	done := make(chan error, 1)
-	go func() { _, err := k.performAccountSwitchNow(t.Context(), a, target, false); done <- err }()
+	go func() { _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); done <- err }()
 	var stub *SessionActor
 	select {
 	case stub = <-ready:

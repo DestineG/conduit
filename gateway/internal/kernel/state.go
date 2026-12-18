@@ -66,6 +66,7 @@ type ForegroundSlot struct {
 	ClientTurnToken          string
 	AccountID                string
 	ModelID                  string
+	DispatchedModelKnown     bool
 	QueueItemID              string
 	UserItemID               string
 	Dispatched               bool

@@ -181,3 +181,42 @@ func TestFallbackModelGroup(t *testing.T) {
 	a.QuotaWindows[1].Stale = true
 	check(0)
 }
+
+func TestDisabledDuringQuotaRefresh(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pool := NewRuntimePool(2, time.Minute, nil)
+	defer pool.Close()
+	pool.RegisterDriver(poolTestDriver{})
+	svc := NewService(st, pool, NewQuotaLedger(st), nil, t.TempDir())
+	a := model.Account{AccountID: "a", AgentID: "test", State: model.AccountStateReady}
+	if err := st.UpsertAccount(&a); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := svc.AcquireRuntime(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.(*poolTestRuntime).onHealth = func() {
+		a.Disabled = true
+		a.State = model.AccountStateDisabled
+		if err := st.UpsertAccount(&a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := svc.RefreshQuota(t.Context(), "a")
+	if err != nil || got.State != model.AccountStateDisabled {
+		t.Fatal(got, err)
+	}
+	stamp := got.AsOfMs + 1
+	if err := svc.UpdateAccountQuota(model.FactQuotaUpdated{AccountID: "a", AsOfMs: stamp, Windows: []model.QuotaWindow{{HasOfficialQuota: true, AsOfMs: stamp}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.GetAccount("a")
+	if err != nil || got.State != model.AccountStateDisabled || got.AsOfMs != stamp {
+		t.Fatal(got, err)
+	}
+}

@@ -89,15 +89,16 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	}
 
 	actor.state.Foreground = ForegroundSlot{
-		Kind:            FGDispatching,
-		Provenance:      ProvenanceOurs,
-		TurnID:          turnID,
-		ClientTurnToken: clientToken,
-		AccountID:       accID,
-		QueueItemID:     spec.QueueItemID,
-		StartedAtMs:     now,
-		DeadlineMs:      StartingDeadlineFor(actor.state.Record.Capabilities, now),
-		Reason:          "正在启动",
+		Kind:                 FGDispatching,
+		DispatchedModelKnown: true,
+		Provenance:           ProvenanceOurs,
+		TurnID:               turnID,
+		ClientTurnToken:      clientToken,
+		AccountID:            accID,
+		QueueItemID:          spec.QueueItemID,
+		StartedAtMs:          now,
+		DeadlineMs:           StartingDeadlineFor(actor.state.Record.Capabilities, now),
+		Reason:               "正在启动",
 	}
 	if cfg.Model != nil {
 		actor.state.Foreground.ModelID = cfg.Model.ModelID

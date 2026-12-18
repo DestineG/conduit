@@ -109,7 +109,7 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	}
 	actor.state.SwitchInFlight = true
 	actor.mu.Unlock()
-	result, err := k.performAccountSwitchNow(ctx, actor, targetAcc, autoResumeQueue)
+	result, err := k.performAccountSwitchNow(ctx, actor, targetAcc, autoResumeQueue, true)
 	if err != nil {
 		k.releaseFailedSwitch(actor)
 	}
@@ -134,7 +134,7 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	actor.mu.Unlock()
 	target, err := k.accounts.GetAccount(pas.TargetAccountID)
 	if err == nil {
-		_, err = k.performAccountSwitchNow(context.Background(), actor, target, pas.AutoResumeQueue)
+		_, err = k.performAccountSwitchNow(context.Background(), actor, target, pas.AutoResumeQueue, true)
 	}
 	if err == nil {
 		return
@@ -157,7 +157,7 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 	actor.mu.Unlock()
 }
 
-func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue bool) (result *SwitchAccountResult, retErr error) {
+func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue, clearPending bool) (result *SwitchAccountResult, retErr error) {
 	now := k.clk.NowMs()
 	actor.mu.Lock()
 	fromAccID := actor.state.Record.AccountID
@@ -359,7 +359,9 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 	actor.state.ChildrenBusy = nil
 	actor.state.ChildrenTasks = nil
 	actor.state.AccountLabel = toLabel
-	actor.state.PendingAccountSwitch = nil
+	if clearPending {
+		actor.state.PendingAccountSwitch = nil
+	}
 	actor.state.SwitchInFlight = false
 	actor.state.AccountSwitchSugg = nil
 	actor.state.AccountBlocked = false
@@ -395,7 +397,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		{TsMs: now, ItemID: divider.ItemID, Kind: model.EventItemUpsert, ItemUpsert: &divider},
 		{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{
 			ActiveAccountID:             targetAcc.AccountID,
-			PendingAccountSwitchCleared: true,
+			PendingAccountSwitchCleared: clearPending,
 			Queue:                       &qCopy,
 		}},
 	})
@@ -432,7 +434,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 
 func (k *Kernel) downgradePortToRebind(actor *SessionActor) {
 	actor.mu.Lock()
-	if actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
+	if actor.state.PendingAccountSwitch != nil || actor.state.SwitchInFlight || !CanSwitchAccountNow(actor.state) {
 		actor.mu.Unlock()
 		return
 	}
@@ -443,7 +445,7 @@ func (k *Kernel) downgradePortToRebind(actor *SessionActor) {
 	if err == nil {
 		cp := *acc
 		cp.SwitchMode = model.AccountSwitchModeRebind
-		_, err = k.performAccountSwitchNow(context.Background(), actor, &cp, true)
+		_, err = k.performAccountSwitchNow(context.Background(), actor, &cp, true, false)
 	}
 	if err != nil {
 		k.releaseFailedSwitch(actor)

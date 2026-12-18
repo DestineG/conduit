@@ -145,11 +145,11 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		agID := actor.state.Record.AgentID
 		accID := actor.state.Record.AccountID
 		fg := &actor.state.Foreground
-		for fg.ModelID == "" && fg.Saved != nil {
+		for !fg.DispatchedModelKnown && fg.ModelID == "" && fg.Saved != nil {
 			fg = fg.Saved
 		}
 		modelID := fg.ModelID
-		if m := actor.state.Record.ActiveConfig.Model; modelID == "" && m != nil {
+		if m := actor.state.Record.ActiveConfig.Model; !fg.DispatchedModelKnown && modelID == "" && m != nil {
 			modelID = m.ModelID
 		}
 		sugg := k.accounts.FindFallbackAccountForModel(agID, accID, modelID)
@@ -157,7 +157,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	}
 	// Auto-downgrade PORT -> REBIND once if first turn after PORT fails with scope/4xx error (#360).
 	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "failed" && tc.ErrorClass == "scope" {
-		shouldDowngrade := actor.state.PortPendingCheck
+		shouldDowngrade := actor.state.PortPendingCheck && actor.state.PendingAccountSwitch == nil
 		actor.state.PortPendingCheck = false
 		if shouldDowngrade {
 			go k.downgradePortToRebind(actor)

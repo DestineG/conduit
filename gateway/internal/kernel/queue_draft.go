@@ -292,6 +292,10 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 	if err := actor.lockForWrite(); err != nil {
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 	}
+	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
+		actor.mu.Unlock()
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "正在切换账号，切换完成后将自动处理队列")
+	}
 	idx := -1
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {

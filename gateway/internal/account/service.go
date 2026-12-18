@@ -548,7 +548,7 @@ func (s *Service) RefreshQuota(ctx context.Context, accountID string) (*model.Ac
 		if fresh && asOf < acc.AsOfMs {
 			return false
 		}
-		if state != model.AccountStateUnspecified && (fresh || acc.State != model.AccountStateQuotaExhausted || state != model.AccountStateReady) {
+		if !acc.Disabled && state != model.AccountStateUnspecified && (fresh || acc.State != model.AccountStateQuotaExhausted || state != model.AccountStateReady) {
 			acc.State, acc.StateReason = state, reason
 		}
 		if plan != "" {
@@ -597,7 +597,9 @@ func (s *Service) writeQuota(accountID string, apply func(*model.Account) bool) 
 		mu.Unlock()
 		return acc, err
 	}
-	if state := quotaState(*acc); state != acc.State {
+	if acc.Disabled {
+		acc.State = model.AccountStateDisabled
+	} else if state := quotaState(*acc); state != acc.State {
 		acc.State, acc.StateReason = state, ""
 	}
 	acc.UpdatedAtMs = time.Now().UnixMilli()

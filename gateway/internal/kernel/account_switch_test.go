@@ -3,6 +3,7 @@ package kernel
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -125,6 +126,10 @@ func TestSwitchTargetDisabledDuringCreate(t *testing.T) {
 }
 
 func TestQuotaFallbackUsesPinnedDispatchModel(t *testing.T) {
+	t.Run("specific", func(t *testing.T) { checkPinnedFallback(t, "gemini", "claude") })
+	t.Run("empty", func(t *testing.T) { checkPinnedFallback(t, "claude", "") })
+}
+func checkPinnedFallback(t *testing.T, active, modelID string) {
 	caps := model.Capabilities{SendMessage: true}
 	k, _, clk, st := newInvariantKernel(t, caps)
 	meta := model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()}
@@ -139,8 +144,8 @@ func TestQuotaFallbackUsesPinnedDispatchModel(t *testing.T) {
 	}
 	actor, _ := k.getActor("inv:s1")
 	actor.mu.Lock()
-	actor.state.Record.ActiveConfig.Model = &model.ModelSelection{ModelID: "gemini"}
-	pinned := &model.SessionConfig{Model: &model.ModelSelection{ModelID: "claude"}}
+	actor.state.Record.ActiveConfig.Model = &model.ModelSelection{ModelID: active}
+	pinned := &model.SessionConfig{Model: &model.ModelSelection{ModelID: modelID}}
 	actor.state.Queue.Items = []model.QueueItem{{ItemID: "q", State: model.QueueItemStateQueued, ConfigMode: model.QueueConfigModePinned, ConfigSnapshot: pinned}}
 	d, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: "q"}, clk.NowMs())
 	actor.mu.Unlock()
@@ -150,6 +155,12 @@ func TestQuotaFallbackUsesPinnedDispatchModel(t *testing.T) {
 	k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: d.TurnID, Outcome: "quota_exhausted"})
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+	if modelID == "" {
+		if actor.state.AccountSwitchSugg != nil {
+			t.Fatal("recommended partially exhausted account")
+		}
+		return
+	}
 	if got := actor.state.AccountSwitchSugg; got == nil || got.RemainingPercent != 42 {
 		t.Fatal(got)
 	}
@@ -229,4 +240,70 @@ func TestPendingSwitchFailureAndIdentity(t *testing.T) {
 	default:
 		t.Fatal("missing clearing patch")
 	}
+}
+
+func TestSwitchBlocksSubmitAndFlush(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		caps := model.Capabilities{SendMessage: true}
+		k, _, clk, _ := newInvariantKernel(t, caps)
+		meta := model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()}
+		k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s1", Capabilities: &caps})
+		a, _ := k.getActor(meta.SID)
+		a.mu.Lock()
+		a.state.SwitchInFlight = !pending
+		if pending {
+			a.state.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
+		}
+		a.state.Draft.Text = "keep"
+		a.mu.Unlock()
+		var de *model.DomainError
+		_, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: meta.SID, Mode: model.SubmitInputModeDispatchNow, Text: "keep", ClearDraft: true})
+		if !errors.As(err, &de) || de.Code != model.ErrorCodeConflict {
+			t.Fatal(err)
+		}
+		res, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: meta.SID, Mode: model.SubmitInputModeAuto, Text: "queued"})
+		if err != nil || res.Disposition != model.SubmitDispositionQueued || res.Draft.Text != "keep" {
+			t.Fatal(res, err)
+		}
+		_, _, _, _, err = k.FlushQueueItem(t.Context(), meta.SID, res.QueueItemID, model.SubmitInputModeAuto)
+		if !errors.As(err, &de) || de.Code != model.ErrorCodeConflict {
+			t.Fatal(err)
+		}
+		a.mu.Lock()
+		if a.state.Foreground.Kind != FGNone || len(a.state.Queue.Items) != 1 || a.state.Queue.Items[0].State != model.QueueItemStateQueued {
+			t.Error("dispatched while switching")
+		}
+		a.mu.Unlock()
+	}
+}
+
+func TestPendingSwitchWinsScopeFailure(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, AccountSwitchMode: model.AccountSwitchModeRebind}
+	k, _, clk, _ := newInvariantKernel(t, caps)
+	meta := model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()}
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s1", Capabilities: &caps})
+	a, _ := k.getActor(meta.SID)
+	a.mu.Lock()
+	a.state.PendingAccountSwitch = &model.PendingAccountSwitch{TargetAccountID: "inv/acc2"}
+	a.mu.Unlock()
+	k.downgradePortToRebind(a)
+	a.mu.Lock()
+	if a.state.PendingAccountSwitch == nil {
+		a.mu.Unlock()
+		t.Fatal("downgrade erased pending switch")
+	}
+	a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "turn"}
+	a.state.PortPendingCheck = true
+	a.mu.Unlock()
+	k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "turn", Outcome: "failed", ErrorClass: "scope"})
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		a.mu.Lock()
+		done := a.state.Record.AccountID == "inv/acc2" && a.state.PendingAccountSwitch == nil && !a.state.SwitchInFlight && !a.state.PortPendingCheck
+		a.mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("pending switch did not complete")
 }
