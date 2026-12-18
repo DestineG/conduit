@@ -15,13 +15,19 @@ func (k *Kernel) propagateChildBusy(childSID string) {
 	k.propagateChildBusyWithLookup(childSID, k.findParentActor)
 }
 func (k *Kernel) propagateChildBusyWithLookup(childSID string, lookup func(string, string, string) (*SessionActor, bool)) {
+	k.propagateBusyFrom(childSID, nil, lookup)
+}
+func (k *Kernel) propagateBusyFrom(childSID string, first *SessionActor, lookup func(string, string, string) (*SessionActor, bool)) {
 	now := k.clk.NowMs()
 	visited := map[string]bool{childSID: true}
 	curSID := childSID
 
 	for hop := 0; hop < 5; hop++ {
-		curActor, ok := k.getActor(curSID)
-		if !ok {
+		curActor := first
+		if hop != 0 || curActor == nil {
+			curActor, _ = k.getActor(curSID)
+		}
+		if curActor == nil {
 			return
 		}
 		curActor.mu.Lock()
@@ -98,13 +104,19 @@ func (k *Kernel) propagateChildTasks(childSID string) {
 	k.propagateChildTasksWithLookup(childSID, k.findParentActor)
 }
 func (k *Kernel) propagateChildTasksWithLookup(childSID string, lookup func(string, string, string) (*SessionActor, bool)) {
+	k.propagateTasksFrom(childSID, nil, lookup)
+}
+func (k *Kernel) propagateTasksFrom(childSID string, first *SessionActor, lookup func(string, string, string) (*SessionActor, bool)) {
 	now := k.clk.NowMs()
 	visited := map[string]bool{childSID: true}
 	curSID := childSID
 
 	for hop := 0; hop < 5; hop++ {
-		curActor, ok := k.getActor(curSID)
-		if !ok {
+		curActor := first
+		if hop != 0 || curActor == nil {
+			curActor, _ = k.getActor(curSID)
+		}
+		if curActor == nil {
 			return
 		}
 		curActor.mu.Lock()

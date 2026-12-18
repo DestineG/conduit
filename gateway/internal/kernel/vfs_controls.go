@@ -240,7 +240,9 @@ func (k *Kernel) DeleteSession(ctx context.Context, sessionID string, localOnly 
 		return false, 0, err
 	}
 	accID, nativeID := actor.state.Record.AccountID, actor.state.Record.NativeID
-	k.deleteSessionAndUnlock(sessionID, now, actor)
+	if !k.deleteSessionAndUnlock(sessionID, now, actor) {
+		return false, 0, model.NewError(model.ErrorCodeInternal, "failed to persist session deletion")
+	}
 
 	remoteDeleted := false
 	if !localOnly {

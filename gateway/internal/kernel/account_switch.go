@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
+	"os"
 	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
@@ -145,33 +146,54 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		return nil, err
 	}
 
+	sid := actor.SessionID()
+	var copied string
+	cleanup := func() {
+		if copied != "" {
+			_ = os.Remove(copied)
+			copied = ""
+		}
+	}
+	defer cleanup()
 	if targetAcc.SwitchMode == model.AccountSwitchModeHot {
 		resolvedMode = model.AccountSwitchModeHot
 	} else if targetAcc.SwitchMode == model.AccountSwitchModePort {
-		portRes, _ := drv.PortHistory(ctx, driver.PortHistoryReq{
-			FromAccount: fromEnv,
-			ToAccount:   toEnv,
-			NativeID:    oldNativeID,
-		})
-		portAttempted = portRes.Attempted
-		portResult = portRes.Result
-		if portRes.PortedNativeID != "" {
-			resolvedMode = model.AccountSwitchModePort
-			newNativeID = portRes.PortedNativeID
+		existing, err := k.st.FindSessionByNative(agentID, targetAcc.AccountID, oldNativeID)
+		if err != nil && err != store.ErrNotFound {
+			return nil, err
+		}
+		if existing != nil && existing.SessionID != sid {
+			portResult = "target_binding_exists"
 		} else {
-			resolvedMode = model.AccountSwitchModeRebind
+			portRes, _ := drv.PortHistory(ctx, driver.PortHistoryReq{
+				FromAccount: fromEnv,
+				ToAccount:   toEnv,
+				NativeID:    oldNativeID,
+			})
+			if portRes.Result == "copied" {
+				copied = portRes.PortedPath
+			}
+			portAttempted = portRes.Attempted
+			portResult = portRes.Result
+			if portRes.PortedNativeID != "" {
+				resolvedMode = model.AccountSwitchModePort
+				newNativeID = portRes.PortedNativeID
+			} else {
+				resolvedMode = model.AccountSwitchModeRebind
+			}
 		}
 	}
-
-	sid := actor.SessionID()
+	var switchStartMs int64
 	var conflictSID string
 	var stub *SessionActor
 	for {
 		if resolvedMode == model.AccountSwitchModeRebind {
+			cleanup()
 			rt, err := k.accounts.AcquireRuntime(ctx, targetAcc.AccountID)
 			if err != nil {
 				return nil, err
 			}
+			switchStartMs = k.clk.NowMs()
 			created, err := rt.CreateSession(ctx, driver.CreateSessionReq{
 				Title:         title,
 				WorkspaceRoot: wsRoot,
@@ -202,7 +224,7 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 		if stub != nil {
 			stub.mu.Lock()
 		}
-		if !isRetirableSwitchStub(conflict, resolvedMode, k) {
+		if !isRetirableSwitchStub(conflict, resolvedMode, switchStartMs, k) {
 			if stub != nil {
 				stub.mu.Unlock()
 			}
@@ -266,6 +288,9 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 
 	actor.state.Record.AccountID, actor.state.Record.NativeID, actor.state.Record.UpdatedAtMs = rec.AccountID, rec.NativeID, rec.UpdatedAtMs
 
+	copied = "" // PORT now owns the published file.
+	actor.state.ChildrenBusy = nil
+	actor.state.ChildrenTasks = nil
 	actor.state.AccountLabel = targetAcc.Label
 	actor.state.PendingAccountSwitch = nil
 	actor.state.AccountSwitchSugg = nil
@@ -428,8 +453,20 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 }
 
 // Caller holds bindingMu and, if loaded, the conflicting actor lock through commit.
-func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwitchMode, k *Kernel) bool {
-	if mode != model.AccountSwitchModeRebind || conflict.Origin == model.SessionOriginManaged || conflict.HeadSeq != 0 || conflict.DetachedAtMs != 0 {
+func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwitchMode, switchStartMs int64, k *Kernel) bool {
+	return mode == model.AccountSwitchModeRebind && conflict.CreatedAtMs >= switchStartMs && k.isEmptyDiscoveryStub(conflict)
+}
+
+func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord) bool {
+	if conflict.Origin == model.SessionOriginManaged || conflict.HeadSeq != 0 || conflict.DetachedAtMs != 0 {
+		return false
+	}
+	qs, err := k.st.LoadQueueState(conflict.SessionID)
+	if err != nil || len(qs.Items) != 0 {
+		return false
+	}
+	draft, err := k.st.GetDraft(conflict.SessionID)
+	if err != nil || draft.Text != "" || len(draft.Attachments) != 0 {
 		return false
 	}
 	if _, err := k.st.GetAnnotation(conflict.SessionID); err != store.ErrNotFound {
@@ -451,6 +488,6 @@ func isRetirableSwitchStub(conflict *model.SessionRecord, mode model.AccountSwit
 			len(s.LiveTasks) == 0 &&
 			len(s.ChildrenTasks) == 0
 	}
-	_, err := k.st.GetSessionSnapshot(conflict.SessionID)
+	_, err = k.st.GetSessionSnapshot(conflict.SessionID)
 	return err == store.ErrNotFound
 }

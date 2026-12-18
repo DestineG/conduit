@@ -7,6 +7,7 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
 type SubmitInputParams struct {
@@ -455,26 +456,10 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		CreatedAtMs:   now,
 		UpdatedAtMs:   now,
 	}
-	if err := k.st.UpsertSession(&rec); err != nil {
+	actor, err := k.registerManagedSession(rec, ws.DisplayName)
+	if err != nil {
 		return nil, false, err
 	}
-	_ = k.st.AddSessionBinding(&model.SessionBinding{
-		SessionID:   sid,
-		Ordinal:     0,
-		AccountID:   accID,
-		NativeID:    created.NativeID,
-		Active:      true,
-		CreatedAtMs: now,
-	})
-	actor := k.hydrateSession(rec, nil)
-	actor.mu.Lock()
-	actor.state.WorkspaceName = ws.DisplayName
-	// #388 #4: Brand-new managed sessions have zero older history!
-	actor.state.Hydrated = true
-	actor.state.History = model.HistoryWindow{HasOlder: false}
-	row := BuildSessionRow(actor.state)
-	actor.mu.Unlock()
-	k.proj.UpsertSessionRow(row, rec.Capabilities.SendMessage, true)
 	if call != nil {
 		call.sessionID = sid
 		if err := k.saveCreate(call, "created"); err != nil {
@@ -492,4 +477,78 @@ func truncateTitle(s string, maxRunes int) string {
 		return s
 	}
 	return string(r[:maxRunes]) + "…"
+}
+
+// Discovery can run synchronously inside CreateSession. Serialize only the
+// commit, leaving both the runtime RPC and the first turn outside bindingMu.
+func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*SessionActor, error) {
+	k.bindingMu.Lock()
+	defer k.bindingMu.Unlock()
+	sid := rec.SessionID
+	conflict := model.NewError(model.ErrorCodeConflict, "created session binding changed")
+	actor, ok := k.getActor(sid)
+	if ok {
+		actor.mu.Lock()
+		defer actor.mu.Unlock()
+		next := actor.state.Record
+		if next.AgentID != rec.AgentID || next.AccountID != rec.AccountID || next.NativeID != rec.NativeID || next.DeletedAtMs != 0 || next.DetachedAtMs != 0 {
+			return nil, conflict
+		}
+		next.Origin, next.Kind = rec.Origin, rec.Kind
+		next.WorkspaceID, next.WorkspaceRoot = rec.WorkspaceID, rec.WorkspaceRoot
+		next.Title, next.ActiveConfig = rec.Title, rec.ActiveConfig
+		next.Capabilities, next.ReadonlyHint, next.UpdatedAtMs = rec.Capabilities, rec.ReadonlyHint, rec.UpdatedAtMs
+		if err := k.st.UpsertSession(&next); err != nil {
+			return nil, err
+		}
+		actor.state.Record = next
+	} else {
+		if _, err := k.st.GetSession(sid); err == nil {
+			return nil, conflict
+		} else if err != store.ErrNotFound {
+			return nil, err
+		}
+		var stub *SessionActor
+		var stubID string
+		existing, err := k.st.FindSessionByNative(rec.AgentID, rec.AccountID, rec.NativeID)
+		if err != nil && err != store.ErrNotFound {
+			return nil, err
+		}
+		if existing != nil {
+			stubID = existing.SessionID
+			stub, _ = k.getActor(stubID)
+			if stub != nil {
+				stub.mu.Lock()
+			}
+			if !k.isEmptyDiscoveryStub(existing) {
+				if stub != nil {
+					stub.mu.Unlock()
+				}
+				return nil, conflict
+			}
+		}
+		if err := k.st.RegisterManagedSession(&rec, stubID); err != nil {
+			if stub != nil {
+				stub.mu.Unlock()
+			}
+			return nil, err
+		}
+		if stub != nil {
+			stub.state.Record.DeletedAtMs = rec.UpdatedAtMs
+			k.mu.Lock()
+			delete(k.actors, stubID)
+			k.mu.Unlock()
+			stub.mu.Unlock()
+			stub.Close()
+			k.proj.RemoveSessionRow(stubID)
+		}
+		actor = k.hydrateSession(rec, nil)
+		actor.mu.Lock()
+		defer actor.mu.Unlock()
+	}
+	actor.state.WorkspaceName = name
+	actor.state.Hydrated = true
+	actor.state.History = model.HistoryWindow{HasOlder: false}
+	k.proj.UpsertSessionRow(BuildSessionRow(actor.state), rec.Capabilities.SendMessage, true)
+	return actor, nil
 }

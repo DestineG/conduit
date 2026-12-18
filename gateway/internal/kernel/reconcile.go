@@ -128,10 +128,22 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 			continue
 		}
 		next := s.Record
+		nextLin := s.Lineage
 		switch res.Action {
 		case driver.ReconcileArchive:
 			next.RemoteArchived = true
 		case driver.ReconcileReclassify:
+			if res.ParentNativeID != "" {
+				nextLin.SessionID = sid
+				nextLin.Kind = res.NewKind
+				nextLin.ParentSessionID = res.ParentNativeID
+				if err := k.st.UpsertSessionLineage(&nextLin); err != nil {
+					applied = false
+					a.mu.Unlock()
+					k.logger.Printf("save reconciled lineage: %v", err)
+					continue
+				}
+			}
 			next.Kind = res.NewKind
 			next.Capabilities = next.Capabilities.ForSessionKind(res.NewKind)
 		}
@@ -143,10 +155,13 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 				continue
 			}
 			s.Record = next
+			s.Lineage = nextLin
 		}
 		switch res.Action {
 		case driver.ReconcileDelete:
-			k.deleteSessionAndUnlock(sid, now, a)
+			if !k.deleteSessionAndUnlock(sid, now, a) {
+				applied = false
+			}
 			continue
 		case driver.ReconcileDetach:
 			if !k.detachSessionAndUnlock(sid, now, a) {
@@ -159,15 +174,6 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 				continue
 			}
 		case driver.ReconcileReclassify:
-			if res.ParentNativeID != "" {
-				s.Lineage.SessionID = sid
-				s.Lineage.Kind = res.NewKind
-				s.Lineage.ParentSessionID = res.ParentNativeID
-				if err := k.st.UpsertSessionLineage(&s.Lineage); err != nil {
-					applied = false
-					k.logger.Printf("save reconciled lineage: %v", err)
-				}
-			}
 		default:
 			a.mu.Unlock()
 			continue

@@ -64,6 +64,9 @@ func TestPortHistorySkipsAccountScopedRollout(t *testing.T) {
 	if err != nil || !res2.Attempted || res2.PortedNativeID != "thr_port" || res2.Result != "copied" {
 		t.Fatalf("expected successful PORT copy, got %+v, %v", res2, err)
 	}
+	if data, err := os.ReadFile(res2.PortedPath); err != nil || string(data) != portableLine {
+		t.Fatal(res2.PortedPath, err)
+	}
 	req := driver.PortHistoryReq{FromAccount: driver.AccountEnv{AccountID: "named", HomeDir: fromHome}, ToAccount: driver.AccountEnv{HomeDir: toHome}, NativeID: "thr_port"}
 	for _, want := range []string{"target_rollout_exists", "missing_source_home"} {
 		if got, err := d.PortHistory(t.Context(), req); err != nil || got.Attempted || got.Result != want || got.PortedNativeID != "" {

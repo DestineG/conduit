@@ -216,6 +216,7 @@ func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (dr
 		PortedNativeID: req.NativeID,
 		Attempted:      true,
 		Result:         "copied",
+		PortedPath:     dstPath,
 	}, nil
 }
 

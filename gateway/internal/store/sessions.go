@@ -79,6 +79,12 @@ func (s *Store) ListWorkspaces(includeHidden bool) ([]model.Workspace, error) {
 func (s *Store) UpsertSession(rec *model.SessionRecord) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return upsertSession(s.writeDB, rec)
+}
+
+func upsertSession(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, rec *model.SessionRecord) error {
 	now := time.Now().UnixMilli()
 	if rec.CreatedAtMs == 0 {
 		rec.CreatedAtMs = now
@@ -99,7 +105,7 @@ func (s *Store) UpsertSession(rec *model.SessionRecord) error {
 		wsRoot = sql.NullString{String: rec.WorkspaceRoot, Valid: true}
 	}
 
-	_, err := s.writeDB.Exec(`
+	_, err := db.Exec(`
 		INSERT INTO sessions (
 			session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
 			authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
@@ -122,7 +128,7 @@ func (s *Store) UpsertSession(rec *model.SessionRecord) error {
 			tags_json = excluded.tags_json,
 			updated_at_ms = excluded.updated_at_ms,
 			remote_archived = excluded.remote_archived, detached_at_ms = excluded.detached_at_ms,
-			deleted_at_ms = excluded.deleted_at_ms`,
+			deleted_at_ms = MAX(sessions.deleted_at_ms, excluded.deleted_at_ms)`,
 		rec.SessionID, rec.AgentID, rec.AccountID, rec.NativeID, wsID, wsRoot,
 		string(authRoots), rec.Title, int32(rec.Origin), int32(rec.Kind), rec.HeadSeq,
 		string(cfgJSON), string(capsJSON), rec.ReadonlyHint, string(tagsJSON),
@@ -372,20 +378,7 @@ func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.Se
 		if b.SwitchMode != model.AccountSwitchModeRebind {
 			return ErrNotFound
 		}
-		retired, err := tx.Exec(`UPDATE sessions SET deleted_at_ms=?
-WHERE session_id=? AND agent_id=? AND account_id=? AND native_id=?
-AND deleted_at_ms=0 AND detached_at_ms=0 AND head_seq=0 AND origin<>?
-AND NOT EXISTS(SELECT 1 FROM session_annotations WHERE session_id=?)`,
-			time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.AccountID, rec.NativeID, model.SessionOriginManaged, conflictSessionID)
-		if err != nil {
-			return err
-		}
-		if n, err := retired.RowsAffected(); err != nil {
-			return err
-		} else if n != 1 {
-			return ErrNotFound
-		}
-		if _, err = tx.Exec("UPDATE session_bindings SET active=0 WHERE session_id=?", conflictSessionID); err != nil {
+		if err := retireStub(tx, rec, conflictSessionID); err != nil {
 			return err
 		}
 	}
@@ -632,4 +625,47 @@ func (s *Store) DeleteWorkspace(workspaceID string) error {
 	defer s.writeMu.Unlock()
 	_, err := s.writeDB.Exec("DELETE FROM workspaces WHERE workspace_id=?", workspaceID)
 	return err
+}
+
+func retireStub(tx *sql.Tx, rec *model.SessionRecord, conflictSessionID string) error {
+	retired, err := tx.Exec(`UPDATE sessions SET deleted_at_ms=?
+WHERE session_id=? AND agent_id=? AND account_id=? AND native_id=?
+AND deleted_at_ms=0 AND detached_at_ms=0 AND head_seq=0 AND origin<>?
+AND NOT EXISTS(SELECT 1 FROM session_annotations WHERE session_id=?)`,
+		time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.AccountID, rec.NativeID, model.SessionOriginManaged, conflictSessionID)
+	if err != nil {
+		return err
+	}
+	if n, err := retired.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrNotFound
+	}
+	if _, err = tx.Exec("UPDATE session_bindings SET active=0 WHERE session_id=?", conflictSessionID); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RegisterManagedSession replaces any temporary discovery binding atomically.
+func (s *Store) RegisterManagedSession(rec *model.SessionRecord, stubID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if stubID != "" {
+		if err := retireStub(tx, rec, stubID); err != nil {
+			return err
+		}
+	}
+	if err := upsertSession(tx, rec); err != nil {
+		return err
+	}
+	if err := insertBinding(tx, &model.SessionBinding{SessionID: rec.SessionID, AccountID: rec.AccountID, NativeID: rec.NativeID, Active: true, CreatedAtMs: rec.CreatedAtMs}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

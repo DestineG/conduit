@@ -153,7 +153,9 @@ func TestConfigConcurrentWithLookupWriterAndSwitch(t *testing.T) {
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		k.IngestFact(auditFact("stub", target.AccountID))
+		f := auditFact("stub", target.AccountID)
+		f.CreatedAtMs = k.clk.NowMs()
+		k.IngestFact(f)
 		close(start)
 		return driver.CreateSessionResult{NativeID: "stub"}
 	}
@@ -299,7 +301,9 @@ func TestConfigDuringStubRemoval(t *testing.T) {
 	}
 	ready := make(chan *SessionActor, 1)
 	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		k.IngestFact(auditFact("stub", target.AccountID))
+		f := auditFact("stub", target.AccountID)
+		f.CreatedAtMs = k.clk.NowMs()
+		k.IngestFact(f)
 		stub, _ := k.getActor("stub")
 		stub.commitMu.Lock()
 		ready <- stub

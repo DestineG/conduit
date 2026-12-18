@@ -494,24 +494,35 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 
 // deleteSessionAndUnlock consumes the lock held by the caller when a session
 // is loaded. Driver tombstones may also target an unloaded session.
-func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) {
-	_ = k.st.MarkSessionDeleted(sessionID, now)
-	k.unloadSessionAndUnlock(sessionID, now, loaded)
+func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) bool {
+	return k.unloadSessionAndUnlock(sessionID, now, loaded, true)
 }
-
-func (k *Kernel) detachSessionAndUnlock(sessionID string, now int64, actor *SessionActor) bool {
-	if err := k.st.SetSessionDetached(sessionID, now); err != nil {
-		actor.mu.Unlock()
+func (k *Kernel) detachSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) bool {
+	return k.unloadSessionAndUnlock(sessionID, now, loaded, false)
+}
+func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *SessionActor, deleting bool) bool {
+	persist := k.st.SetSessionDetached
+	if deleting {
+		persist = k.st.MarkSessionDeleted
+	}
+	if err := persist(sessionID, now); err != nil {
+		if actor != nil {
+			actor.mu.Unlock()
+		}
+		k.logger.Printf("persist session removal %s (delete=%t): %v", sessionID, deleting, err)
 		return false
 	}
-	k.unloadSessionAndUnlock(sessionID, now, actor)
-	return true
-}
-
-func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) {
-	// #484 P1-GW-2: Clear busy/task state and propagate up to parent BEFORE removing actor
-	// so deleted child sessions never leave orphaned ChildrenBusy or ChildrenTasks on parents.
-	if actor := loaded; actor != nil {
+	if actor != nil {
+		if deleting {
+			actor.state.Record.DeletedAtMs = now
+		} else {
+			actor.state.Record.DetachedAtMs = now
+		}
+		k.mu.Lock()
+		if k.actors[sessionID] == actor {
+			delete(k.actors, sessionID)
+		}
+		k.mu.Unlock()
 		prev := actor.state.PendingInputs
 		actor.state.PendingInputs = make(map[string]model.PendingInput)
 		if len(prev) > 0 {
@@ -530,23 +541,16 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, loaded *Ses
 		actor.state.LiveTasks = nil
 		actor.state.ChildrenTasks = nil
 		actor.mu.Unlock()
+		actor.Close()
 		if hadBusy {
-			k.propagateChildBusy(sessionID)
+			k.propagateBusyFrom(sessionID, actor, k.findParentActor)
 		}
 		if hadTasks {
-			k.propagateChildTasks(sessionID)
+			k.propagateTasksFrom(sessionID, actor, k.findParentActor)
 		}
 	}
-	k.mu.Lock()
-	actor, ok := k.actors[sessionID]
-	if ok {
-		delete(k.actors, sessionID)
-	}
-	k.mu.Unlock()
-	if ok && actor != nil {
-		actor.Close()
-	}
 	k.proj.RemoveSessionRow(sessionID)
+	return true
 }
 
 func factOwner(f model.Fact) (string, string, string, bool) {

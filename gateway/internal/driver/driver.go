@@ -151,6 +151,7 @@ type PortHistoryReq struct {
 
 type PortHistoryResult struct {
 	PortedNativeID string
+	PortedPath     string
 	Attempted      bool
 	Result         string
 }
