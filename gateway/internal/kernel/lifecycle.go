@@ -146,9 +146,14 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		// (e.g. ~/.codex/worktrees/*/new-chat -> real repo or Unscoped).
 		if rec.WorkspaceRoot != "" && !strings.HasPrefix(rec.WorkspaceRoot, "agy-project:") {
 			if ws := k.resolver.Resolve(rec.WorkspaceRoot); ws != nil {
-				if rec.WorkspaceID != ws.WorkspaceID || rec.WorkspaceRoot != ws.CanonicalPath {
+				// Managed sessions can execute in a subdirectory of their workspace.
+				root := ws.CanonicalPath
+				if rec.Origin == model.SessionOriginManaged && !k.resolver.IsDenied(rec.WorkspaceRoot) {
+					root = rec.WorkspaceRoot
+				}
+				if rec.WorkspaceID != ws.WorkspaceID || rec.WorkspaceRoot != root {
 					rec.WorkspaceID = ws.WorkspaceID
-					rec.WorkspaceRoot = ws.CanonicalPath
+					rec.WorkspaceRoot = root
 					_ = k.st.UpsertWorkspace(ws)
 					k.proj.SetWorkspace(*ws)
 					_ = k.st.UpsertSession(&rec)

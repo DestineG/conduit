@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -584,7 +585,7 @@ func (c *projectCache) FindByWorkspacePath(rootPath string) (string, bool) {
 	}
 	normalize := func(p string) string {
 		p = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(p, "\\", "/")))
-		if len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, "//") {
+		if runtime.GOOS == "windows" || len(p) > 1 && p[1] == ':' || strings.HasPrefix(p, "//") {
 			return strings.ToLower(p)
 		}
 		return p

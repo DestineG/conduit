@@ -220,7 +220,7 @@ func (c *SidecarClient) BrainDir() string  { return filepath.Join(c.dataDir, "br
 func (c *SidecarClient) HasLS() bool       { return c.lsAddr != "" && c.csrfToken != "" }
 func (c *SidecarClient) HasAgentAPI() bool { return c.agentAPIBin != "" }
 func (c *SidecarClient) HasAgy() bool      { return c.agyBin != "" }
-func (c *SidecarClient) CanSend() bool     { return c.HasAgentAPI() || c.HasLS() || c.HasAgy() }
+func (c *SidecarClient) CanSend() bool     { return c.HasAgentAPI() }
 
 func (c *SidecarClient) BrainDirExists() bool {
 	bd := c.BrainDir()

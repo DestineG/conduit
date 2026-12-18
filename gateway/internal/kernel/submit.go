@@ -44,8 +44,7 @@ type SubmitInputResult struct {
 	Downgraded    bool
 }
 
-func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
-	now := k.clk.NowMs()
+func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *createCall) (*SubmitInputResult, error) {
 	var actor *SessionActor
 	var dispatched bool
 	var err error
@@ -59,7 +58,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 				return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
 			}
 		}
-		actor, dispatched, err = k.createManagedSession(ctx, *p.NewSession, p.Text)
+		actor, dispatched, err = k.createManagedSession(ctx, *p.NewSession, p.Text, call)
 		if err != nil {
 			return nil, err
 		}
@@ -71,6 +70,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}
 	}
 
+	now := k.clk.NowMs()
 	if dispatched {
 		return k.recordInitialTurn(actor, p.Text)
 	}
@@ -351,7 +351,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	}, nil
 }
 
-func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string) (*SessionActor, bool, error) {
+func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string, call *createCall) (*SessionActor, bool, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "首条指令不能为空")
 	}
@@ -366,9 +366,12 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	if accID == "" {
 		accID = k.accounts.DefaultAccountID(p.AgentID)
 	}
-	acc, err := k.st.GetAccount(accID)
+	acc, err := k.accounts.GetAccount(accID)
 	if err != nil || acc.AgentID != p.AgentID {
 		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "所选账号与智能体不匹配")
+	}
+	if acc.State == model.AccountStateQuotaExhausted || k.accounts.Ledger().BuildAccountBrief(*acc).State == model.AccountStateQuotaExhausted {
+		return nil, false, model.NewError(model.ErrorCodeQuotaExhausted, "账号额度已用尽")
 	}
 	if acc.Disabled || acc.State == model.AccountStateDisabled || acc.State == model.AccountStateExpired || acc.State == model.AccountStateLoggedOut || acc.State == model.AccountStateLoggingIn {
 		return nil, false, model.NewError(model.ErrorCodeAccountAuthRequired, "账号已停用或需要重新登录")
@@ -384,22 +387,35 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	if err != nil {
 		return nil, false, err
 	}
-	if err := validateInitialConfig(ctx, rt, ws.CanonicalPath, p.InitialConfig); err != nil {
+	if err := validateInitialConfig(ctx, rt, ws.execRoot, p.InitialConfig); err != nil {
 		return nil, false, err
 	}
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
 		title = truncateTitle(prompt, 48)
 	}
+	if call != nil {
+		if err := k.claimCreate(call); err != nil {
+			return nil, false, err
+		}
+	}
 	created, err := rt.CreateSession(ctx, driver.CreateSessionReq{
 		Title:         title,
-		WorkspaceRoot: ws.CanonicalPath,
+		WorkspaceRoot: ws.execRoot,
 		WorkspaceID:   ws.driverID,
 		InitialPrompt: prompt,
 		InitialConfig: p.InitialConfig,
 	})
 	if err != nil {
+		if call != nil && created.NativeID == "" && created.SessionID == "" && definiteCreateFailure(err) {
+			if e := k.st.DeleteCreateClaim(call.key); e != nil {
+				return nil, false, e
+			}
+		}
 		return nil, false, err
+	}
+	if ws.execRoot == "" {
+		ws.execRoot = created.WorkspaceRoot
 	}
 	if ws.WorkspaceID == "" && created.WorkspaceRoot != "" {
 		if resolved := k.resolver.Resolve(created.WorkspaceRoot); resolved != nil {
@@ -417,8 +433,12 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	now := k.clk.NowMs()
 	sid := firstNonEmpty(created.SessionID, p.AgentID+":"+created.NativeID)
 	cfg := p.InitialConfig
-	if cfg.Model == nil && created.Model != nil {
-		cfg.Model = created.Model
+	if created.Model != nil && created.Model.ModelID != "" {
+		resolved := *created.Model
+		if resolved.ReasoningEffort == "" && cfg.Model != nil {
+			resolved.ReasoningEffort = cfg.Model.ReasoningEffort
+		}
+		cfg.Model = &resolved
 	}
 	rec := model.SessionRecord{
 		SessionID:     sid,
@@ -426,7 +446,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		AccountID:     accID,
 		NativeID:      created.NativeID,
 		WorkspaceID:   ws.WorkspaceID,
-		WorkspaceRoot: ws.CanonicalPath,
+		WorkspaceRoot: ws.execRoot,
 		Title:         firstNonEmpty(created.Title, title),
 		Origin:        model.SessionOriginManaged,
 		Kind:          model.SessionKindUser,
@@ -455,6 +475,13 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	row := BuildSessionRow(actor.state)
 	actor.mu.Unlock()
 	k.proj.UpsertSessionRow(row, rec.Capabilities.SendMessage, true)
+	if call != nil {
+		call.sessionID = sid
+		if err := k.saveCreate(call, "created"); err != nil {
+			call.keep = true
+			k.logger.Printf("could not persist created session %s: %v", sid, err)
+		}
+	}
 	return actor, created.InitialPromptDispatched, nil
 }
 

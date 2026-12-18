@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
 func TestCreateSessionLS(t *testing.T) {
@@ -22,10 +23,14 @@ func TestCreateSessionLS(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "projects", "physical.json"), project, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "projects", "nested.json"), []byte(strings.Replace(string(project), "Repo", "Repo/Sub", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, id, root, project, reply, wantErr string }{
 		{"standalone", "", "", "", `{"conversationId":"c"}`, ""},
 		{"virtual", "agy-project:live", "", "live", `{"conversation":{"id":"c"}}`, ""},
 		{"physical", "ws", `c:\WORK\repo\`, "physical", `{"conversationId":"c"}`, ""},
+		{"nested", "ws", "c:/WORK/repo/./sub/", "nested", `{"conversationId":"c"}`, ""},
 		{"error", "", "", "", "denied", "denied"},
 		{"missing ID", "", "", "", `{}`, "empty conversation ID"},
 	} {
@@ -56,7 +61,7 @@ func TestCreateSessionLS(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || out.NativeID != "c" || out.InitialPromptDispatched {
+			if !rt.driver.Capabilities().CreateSession || err != nil || out.NativeID != "c" || out.InitialPromptDispatched {
 				t.Fatal(out, err)
 			}
 		})
@@ -69,35 +74,28 @@ func TestCreateSessionLS(t *testing.T) {
 	}
 }
 
-// The test executable doubles as agentapi so this works without a shell on Windows.
-func TestMain(m *testing.M) {
-	if os.Getenv("CONDUIT_TEST_AGENTAPI") == "1" && len(os.Args) > 1 && os.Args[1] == "new-conversation" {
-		if len(os.Args) != 3 || os.Args[2] != "actual prompt" {
-			os.Exit(2)
+func TestCreateNeedsLSAndAgentAPI(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_LS_ADDR", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected LS call") }))
+	defer srv.Close()
+	for _, lsOnly := range []bool{true, false} {
+		cfg := Config{ConfigDir: t.TempDir(), DataDir: t.TempDir(), AgentAPIBinary: os.Args[0]}
+		if lsOnly {
+			cfg.LSAddress = srv.URL
+			cfg.CSRFToken = "test"
+			cfg.AgentAPIBinary = filepath.Join(t.TempDir(), "missing")
 		}
-		fmt.Fprintln(os.Stderr, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
-		fmt.Println(os.Getenv("CONDUIT_TEST_AGENTAPI_OUTPUT"))
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
-func TestCreateSessionAgentAPI(t *testing.T) {
-	t.Setenv("CONDUIT_TEST_AGENTAPI", "1")
-	const id = "11111111-2222-3333-4444-555555555555"
-	t.Setenv("CONDUIT_TEST_AGENTAPI_OUTPUT", "Created: "+id)
-	rt := &Runtime{driver: New(Config{ConfigDir: t.TempDir(), AgentAPIBinary: os.Args[0]}), client: &SidecarClient{agentAPIBin: os.Args[0]}}
-	req := driver.CreateSessionReq{InitialPrompt: "actual prompt"}
-	out, err := rt.CreateSession(t.Context(), req)
-	if err != nil || out.NativeID != id || !out.InitialPromptDispatched {
-		t.Fatal(out, err)
-	}
-	t.Setenv("CONDUIT_TEST_AGENTAPI_OUTPUT", "missing")
-	if _, err := rt.CreateSession(t.Context(), req); err == nil {
-		t.Fatal("invalid UUID accepted")
-	}
-	req.InitialPrompt = " "
-	if _, err := rt.CreateSession(t.Context(), req); err == nil {
-		t.Fatal("blank prompt accepted")
+		rt := &Runtime{driver: New(cfg), client: NewSidecarClientWithConfig(cfg)}
+		caps := rt.driver.Capabilities()
+		if caps.CreateSession || caps.SendMessage == lsOnly || rt.client.CanSend() == lsOnly {
+			t.Fatal(caps)
+		}
+		for _, id := range []string{"", "agy-project:live"} {
+			_, err := rt.CreateSession(t.Context(), driver.CreateSessionReq{WorkspaceID: id, InitialPrompt: "actual"})
+			if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeUnsupported {
+				t.Fatal(err)
+			}
+		}
 	}
 }

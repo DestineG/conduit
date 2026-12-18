@@ -78,7 +78,7 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 	if err != nil {
 		return nil, err
 	}
-	wsRoot = ws.CanonicalPath
+	wsRoot = ws.execRoot
 	requestedAccountID := accountID
 	var nativeID string
 	var cu *model.ContextUsage
