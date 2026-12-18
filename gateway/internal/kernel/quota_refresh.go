@@ -71,7 +71,7 @@ func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
 		a.mu.Lock()
 		s := a.state
 		quotaBlocked := s.AccountBlockKind == "quota" || (s.AccountBlockKind == "" && s.AttentionFlags&model.AttentionAuthRequired == 0)
-		if s.Record.AgentID != agentID || s.Record.AccountID != accountID || !s.AccountBlocked || !quotaBlocked {
+		if !k.currentActorLocked(a) || s.Record.AgentID != agentID || s.Record.AccountID != accountID || !s.AccountBlocked || !quotaBlocked {
 			a.mu.Unlock()
 			continue
 		}
@@ -99,7 +99,7 @@ func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
 		a.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Detail: &detail, Queue: &q}}})
 		a.ensureDequeueScheduledLocked(now)
 		row, canSend := BuildSessionRow(s), s.Record.Capabilities.SendMessage
-		a.mu.Unlock()
 		k.proj.UpsertSessionRow(row, canSend, true)
+		a.mu.Unlock()
 	}
 }

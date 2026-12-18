@@ -388,7 +388,7 @@ func TestExternalActivityDuringAcquire(t *testing.T) {
 }
 
 func TestDeletedDuringRebindFailure(t *testing.T) {
-	for _, name := range []string{"immediate", "pending"} {
+	for _, name := range []string{"immediate", "pending", "revived"} {
 		t.Run(name, func(t *testing.T) {
 			k, a, rt := switchFixture(t)
 			entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -413,7 +413,27 @@ func TestDeletedDuringRebindFailure(t *testing.T) {
 				close(resume)
 				t.Fatal(err)
 			}
-			if _, _, err := k.DeleteSession(t.Context(), "s", true); err != nil {
+			wantRows := 0
+			if name == "revived" {
+				a.mu.Lock()
+				if !k.detachSessionAndUnlock("s", k.clk.NowMs(), a) {
+					close(resume)
+					t.Fatal("detach")
+				}
+				f := auditFact("s", rt.accID)
+				f.AllowRevive = true
+				k.IngestFact(f)
+				fresh, ok := k.getActor("s")
+				if !ok || fresh == a {
+					close(resume)
+					t.Fatal("revival failed")
+				}
+				if _, _, err := k.SetQueuePaused("s", true, "revived"); err != nil {
+					close(resume)
+					t.Fatal(err)
+				}
+				wantRows = 1
+			} else if _, _, err := k.DeleteSession(t.Context(), "s", true); err != nil {
 				close(resume)
 				t.Fatal(err)
 			}
@@ -429,7 +449,7 @@ func TestDeletedDuringRebindFailure(t *testing.T) {
 			close(resume)
 			waitSwitchSignal(t, done)
 			after, err := k.st.LoadQueueState("s")
-			if err != nil || !reflect.DeepEqual(before, after) || k.proj.CurrentRev() != rev || len(k.proj.Snapshot(false).Sessions) != 0 {
+			if err != nil || !reflect.DeepEqual(before, after) || k.proj.CurrentRev() != rev || len(k.proj.Snapshot(false).Sessions) != wantRows {
 				t.Fatal("retired actor published stale state", after, err)
 			}
 			a.mu.Lock()
@@ -478,5 +498,136 @@ func TestSwitchPromotesOnlyUntouchedDeferredInput(t *testing.T) {
 	defer a.mu.Unlock()
 	if a.state.Record.AccountID != "inv/acc2" || len(a.switchDeferred) != 0 || a.state.Queue.Version != q.Version || a.state.Queue.Items[0].State != model.QueueItemStateQueued || rt.sendCalls.Load() != 0 {
 		t.Fatal("unexpected switch result")
+	}
+}
+
+func TestSwitchTargetReplacement(t *testing.T) {
+	for _, stage := range []string{"running", "idle gap"} {
+		t.Run(stage, func(t *testing.T) {
+			k, a, rt := switchFixture(t)
+			target, err := k.st.GetAccount("inv/acc2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.AccountID = "inv/acc3"
+			target.SwitchMode = model.AccountSwitchModeHot
+			if err := k.st.UpsertAccount(target); err != nil {
+				t.Fatal(err)
+			}
+			a.mu.Lock()
+			a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "current"}
+			a.mu.Unlock()
+			request := func(id string) {
+				t.Helper()
+				if _, err := k.SwitchSessionAccount(t.Context(), "s", id, model.SwitchAccountModeAfterCurrent, false, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			idle := func() { a.mu.Lock(); a.state.Foreground = ForegroundSlot{Kind: FGNone}; a.mu.Unlock() }
+			request("inv/acc2")
+			if stage == "idle gap" {
+				idle()
+			}
+			res, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Text: "for B", Mode: model.SubmitInputModeAuto})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request(target.AccountID)
+			if stage == "running" {
+				idle()
+				k.executePendingAccountSwitch(a)
+			}
+			k.tryDequeue("s")
+			q, err := k.st.LoadQueueState("s")
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if err != nil || len(q.Items) != 1 || q.Items[0].ItemID != res.QueueItemID || q.Items[0].State != model.QueueItemStateNeedsConfirm || len(a.switchDeferred) != 0 || a.state.Record.AccountID != target.AccountID || rt.sendCalls.Load() != 0 {
+				t.Fatal(q, err)
+			}
+		})
+	}
+}
+
+func TestSwitchDuringDispatchAcquire(t *testing.T) {
+	for _, stage := range []string{"direct", "queued", "timeout"} {
+		t.Run(stage, func(t *testing.T) {
+			k, a, rt := switchFixture(t)
+			target, err := k.st.GetAccount("inv/acc2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.SwitchMode = model.AccountSwitchModeHot
+			if err := k.st.UpsertAccount(target); err != nil {
+				t.Fatal(err)
+			}
+			d := &blockedOpenDriver{&invFakeDriver{id: "inv", rt: rt}, make(chan struct{}), make(chan struct{})}
+			k.accounts.Pool().RegisterDriver(d)
+			a.mu.Lock()
+			spec := dispatchSpec{Text: "keep"}
+			if stage == "queued" {
+				spec.QueueItemID = "existing"
+				a.state.Queue.Items = []model.QueueItem{{ItemID: "existing", SessionID: "s", Text: "keep", State: model.QueueItemStateQueued}}
+			}
+			dr, err := k.beginDispatchLocked(a, spec, k.clk.NowMs())
+			fg := a.state.Foreground
+			a.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); k.dispatchTurnEffect(a, dr) }()
+			waitSwitchSignal(t, d.entered)
+			want := rt.accID
+			if stage == "timeout" {
+				k.reapLeases(fg.DeadlineMs + 1)
+			} else {
+				want = target.AccountID
+				if _, err := k.SwitchSessionAccount(t.Context(), "s", want, model.SwitchAccountModeAfterCurrent, false, false); err != nil {
+					close(d.resume)
+					t.Fatal(err)
+				}
+			}
+			close(d.resume)
+			waitSwitchSignal(t, done)
+			q, err := k.st.LoadQueueState("s")
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if err != nil || len(q.Items) != 1 || q.Items[0].Text != "keep" || q.Items[0].State != model.QueueItemStateNeedsConfirm || "usr_"+q.Items[0].ItemID != fg.UserItemID || len(a.state.Queue.Items) != 1 || !SlotFree(a.state) || a.state.Record.AccountID != want || rt.sendCalls.Load() != 0 {
+				t.Fatal(q, err, a.state.Foreground, a.state.Record.AccountID)
+			}
+		})
+	}
+}
+
+func TestCapturedAccountStatusAfterRetirement(t *testing.T) {
+	for _, action := range []string{"delete", "detach"} {
+		t.Run(action, func(t *testing.T) {
+			k, a, rt := switchFixture(t)
+			captured := []*SessionActor{a}
+			a.mu.Lock()
+			a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "current"}
+			a.mu.Unlock()
+			if _, err := k.SwitchSessionAccount(t.Context(), "s", "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if action == "delete" {
+				if _, _, err := k.DeleteSession(t.Context(), "s", true); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				a.mu.Lock()
+				if !k.detachSessionAndUnlock("s", k.clk.NowMs(), a) {
+					t.Fatal("detach")
+				}
+			}
+			rev := k.proj.CurrentRev()
+			k.applyAccountStatus(captured, model.FactAccountStatusChanged{AccountID: rt.accID, State: model.AccountStateLoggedOut}, k.clk.NowMs(), true, "stale", true)
+			k.executePendingAccountSwitch(a)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.state.AccountBlocked || a.state.AccountLabel == "stale" || k.proj.CurrentRev() != rev || len(k.proj.Snapshot(false).Sessions) != 0 {
+				t.Fatal("retired session republished")
+			}
+		})
 	}
 }

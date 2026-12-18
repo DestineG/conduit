@@ -357,11 +357,15 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	}
 	actor.state.Queue = q
 	draftCopy := clearDraft()
-	if item.State == model.QueueItemStateNeedsConfirm {
+	target := actor.inFlightSwitchTarget
+	if pas := actor.state.PendingAccountSwitch; pas != nil {
+		target = pas.TargetAccountID
+	}
+	if item.State == model.QueueItemStateNeedsConfirm && target != "" && target != actor.state.Record.AccountID {
 		if actor.switchDeferred == nil {
-			actor.switchDeferred = make(map[string]bool)
+			actor.switchDeferred = make(map[string]string)
 		}
-		actor.switchDeferred[item.ItemID] = true
+		actor.switchDeferred[item.ItemID] = target
 	}
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)

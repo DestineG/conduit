@@ -89,7 +89,7 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 	candidates := make(map[string]string)
 	for sid, a := range actors {
 		a.mu.Lock()
-		if missingCandidate(a.state, f, top, now) {
+		if k.currentActorLocked(a) && missingCandidate(a.state, f, top, now) {
 			id := a.state.Record.NativeID
 			ids = append(ids, id)
 			candidates[id] = sid
@@ -122,7 +122,7 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 		k.reconcileMu.Lock()
 		stale := slot.seq != seq
 		k.reconcileMu.Unlock()
-		if stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
+		if !k.currentActorLocked(a) || stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
 			applied = false
 			a.mu.Unlock()
 			continue
@@ -180,8 +180,8 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 		}
 
 		row, send := BuildSessionRow(s), s.Record.Capabilities.SendMessage
-		a.mu.Unlock()
 		k.proj.UpsertSessionRow(row, send, true)
+		a.mu.Unlock()
 	}
 	if applied && resp.OnApplied != nil {
 		resp.OnApplied()

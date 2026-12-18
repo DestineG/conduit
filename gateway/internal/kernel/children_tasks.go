@@ -46,7 +46,7 @@ func (k *Kernel) propagateBusyFrom(childSID string, first *SessionActor, lookup 
 			return
 		}
 		parentActor.mu.Lock()
-		if !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
+		if !k.currentActorLocked(parentActor) || !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
 			parentActor.mu.Unlock()
 			return
 		}
@@ -86,11 +86,10 @@ func (k *Kernel) propagateBusyFrom(childSID string, first *SessionActor, lookup 
 		nowParentBusy := parentActor.state.IsExternallyBusy()
 		row := BuildSessionRow(parentActor.state)
 		canSend := parentActor.state.Record.Capabilities.SendMessage
-		parentActor.mu.Unlock()
-
 		if changed {
 			k.proj.UpsertSessionRow(row, canSend, true)
 		}
+		parentActor.mu.Unlock()
 		if wasParentBusy == nowParentBusy {
 			return
 		}
@@ -140,7 +139,7 @@ func (k *Kernel) propagateTasksFrom(childSID string, first *SessionActor, lookup
 			return
 		}
 		parentActor.mu.Lock()
-		if !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
+		if !k.currentActorLocked(parentActor) || !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
 			parentActor.mu.Unlock()
 			return
 		}
@@ -178,11 +177,10 @@ func (k *Kernel) propagateTasksFrom(childSID string, first *SessionActor, lookup
 		nowParentTasks := collectDisplayTasks(parentActor.state)
 		row := BuildSessionRow(parentActor.state)
 		canSend := parentActor.state.Record.Capabilities.SendMessage
-		parentActor.mu.Unlock()
-
 		if changed {
 			k.proj.UpsertSessionRow(row, canSend, true)
 		}
+		parentActor.mu.Unlock()
 		if liveTaskSliceEqual(wasParentTasks, nowParentTasks) {
 			return
 		}

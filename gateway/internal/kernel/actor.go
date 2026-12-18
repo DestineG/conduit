@@ -49,15 +49,16 @@ func (s *SessionSubscriber) TrySend(ev model.SessionEvent) {
 // SessionActor is the single-writer owner of one SessionState, its monotonic seq allocator,
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
-	mu                sync.Mutex
-	retired           bool
-	superseded        atomic.Bool // Set under the registry lock when hydration replaces this actor.
-	switchDeferred    map[string]bool
-	portReservation   *portReservation
-	state             *SessionState
-	deferredIdleFlush bool     // Idle observed while awaiting the startup input scan.
-	staleInputs       []string // Pre-restart notification IDs awaiting first authoritative scan.
-	st                *store.Store
+	mu                   sync.Mutex
+	retired              bool
+	superseded           atomic.Bool // Set under the registry lock when hydration replaces this actor.
+	inFlightSwitchTarget string
+	switchDeferred       map[string]string
+	portReservation      *portReservation
+	state                *SessionState
+	deferredIdleFlush    bool     // Idle observed while awaiting the startup input scan.
+	staleInputs          []string // Pre-restart notification IDs awaiting first authoritative scan.
+	st                   *store.Store
 
 	subs map[string]*SessionSubscriber
 

@@ -404,7 +404,33 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	if k.lockForSubmit(actor) != nil {
 		return
 	}
-	valid := matches(actor) && actor.state.Foreground.Kind == FGDispatching && !actor.state.SwitchInFlight && actor.state.PendingAccountSwitch == nil
+	s := actor.state
+	valid := matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
+	if valid && (s.SwitchInFlight || s.PendingAccountSwitch != nil) {
+		now := k.clk.NowMs()
+		wasBusy := s.IsExternallyBusy()
+		var res ReduceResult
+		if preserveDispatchForConfirmation(s, now) {
+			if saveErr := k.st.SaveQueueState(s.Queue); saveErr != nil {
+				k.logger.Printf("save interrupted dispatch: %v", saveErr)
+			}
+			res.Events = append(res.Events, confirmationPatch(s.Queue, now))
+		}
+		s.Foreground = ForegroundSlot{Kind: FGNone}
+		updatePhase(s, now, &res)
+		actor.appendEventsLocked(res.Events)
+		k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+		pending := !s.SwitchInFlight && s.PendingAccountSwitch != nil
+		changed := wasBusy != s.IsExternallyBusy()
+		actor.mu.Unlock()
+		if changed {
+			k.propagateChildBusy(req.SessionID)
+		}
+		if pending {
+			k.executePendingAccountSwitch(actor)
+		}
+		return
+	}
 	if valid && err == nil {
 		actor.state.Foreground.SendStarted = true
 		actor.state.Foreground.Unsent = nil

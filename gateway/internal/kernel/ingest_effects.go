@@ -48,48 +48,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 			actors = append(actors, a)
 		}
 		k.mu.RUnlock()
-		for _, a := range actors {
-			a.mu.Lock()
-			if a.state.Record.AccountID != f.AccountID {
-				a.mu.Unlock()
-				continue
-			}
-			prevBlocked := a.state.AccountBlocked
-			prevFlags := a.state.AttentionFlags
-			if f.State == model.AccountStateReady {
-				a.state.AttentionFlags &^= model.AttentionAuthRequired
-				if a.state.AccountBlockKind == "auth" && a.state.AttentionSummary == a.state.AccountBlockReason {
-					a.state.AttentionSummary = ""
-				}
-			}
-			if f.State != model.AccountStateReady || a.state.AccountBlockKind != "quota" {
-				a.state.AccountBlocked = blocked
-				a.state.AccountBlockKind = ""
-				if blocked {
-					a.state.AccountBlockKind = "auth"
-					if f.State == model.AccountStateQuotaExhausted {
-						a.state.AccountBlockKind = "quota"
-					}
-					a.state.AccountBlockReason = f.Reason
-				} else {
-					a.state.AccountBlockReason = ""
-				}
-			}
-			labelChanged := err == nil && a.state.AccountLabel != label
-			if labelChanged {
-				a.state.AccountLabel = label
-			}
-			changed := labelChanged || prevBlocked != a.state.AccountBlocked || prevFlags != a.state.AttentionFlags
-			var r ReduceResult
-			updatePhase(a.state, now, &r)
-			a.ensureDequeueScheduledLocked(now)
-			row := BuildSessionRow(a.state)
-			canSend := a.state.Record.Capabilities.SendMessage
-			a.mu.Unlock()
-			if changed || r.DirectoryDirty {
-				k.proj.UpsertSessionRow(row, canSend, true)
-			}
-		}
+		k.applyAccountStatus(actors, f, now, blocked, label, err == nil)
 		return
 	case model.FactSessionDiscovered:
 		k.handleSessionDiscovered(f, now)
@@ -204,6 +163,13 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 	shouldFlushOnIdle := res.TriggerFlushOnIdle
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
+	if res.DirectoryDirty {
+		k.proj.UpsertSessionRow(row, canSend, res.DirectoryImmediate)
+	}
+	if res.Notification != nil {
+		res.Notification.NotifID = ids.NewPrefixed("ntf")
+		k.proj.PublishNotification(*res.Notification)
+	}
 	actor.mu.Unlock()
 
 	for _, ev := range res.Events {
@@ -217,13 +183,6 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 	}
 	if !liveTaskSliceEqual(wasTasks, nowTasks) {
 		k.propagateChildTasks(sid)
-	}
-	if res.DirectoryDirty {
-		k.proj.UpsertSessionRow(row, canSend, res.DirectoryImmediate)
-	}
-	if res.Notification != nil {
-		res.Notification.NotifID = ids.NewPrefixed("ntf")
-		k.proj.PublishNotification(*res.Notification)
 	}
 	if shouldSwitch {
 		go k.executePendingAccountSwitch(actor)
@@ -373,6 +332,10 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		anns, _ := k.st.ListAnnotations()
 		actor = k.hydrateSession(rec, anns)
 		actor.mu.Lock()
+		if !k.currentActorLocked(actor) {
+			actor.mu.Unlock()
+			return
+		}
 		actor.state.WorkspaceName = wsName
 		actor.state.History = model.HistoryWindow{HasOlder: f.HasOlderHistory, OldestCursor: f.OldestCursor}
 		if f.AllowRevive {
@@ -384,12 +347,16 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		}
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
-		actor.mu.Unlock()
 		k.proj.UpsertSessionRow(row, canSend, false)
+		actor.mu.Unlock()
 		return
 	}
 
 	actor.mu.Lock()
+	if !k.currentActorLocked(actor) {
+		actor.mu.Unlock()
+		return
+	}
 	if f.AllowRevive {
 		actor.state.LastAuthoritativeSeenMs = now
 	}
@@ -497,13 +464,13 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		row = BuildSessionRow(actor.state)
 		canSend = actor.state.Record.Capabilities.SendMessage
 	}
-	actor.mu.Unlock()
 	if linToSave != nil {
 		_ = k.st.UpsertSessionLineage(linToSave)
 	}
 	if projDirty {
 		k.proj.UpsertSessionRow(row, canSend, revived)
 	}
+	actor.mu.Unlock()
 }
 
 func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
@@ -611,7 +578,7 @@ func (k *Kernel) lockOwnedActor(f model.Fact) (*SessionActor, bool) {
 		return nil, false
 	}
 	a.mu.Lock()
-	if !matchesOwner(a.state.Record, f) {
+	if !k.currentActorLocked(a) || !matchesOwner(a.state.Record, f) {
 		a.mu.Unlock()
 		return nil, false
 	}
@@ -623,4 +590,49 @@ func (k *Kernel) resolveOwnedActor(f model.Fact) (*SessionActor, bool) {
 		return k.findActorByNativeAccount(a, b, n)
 	}
 	return k.getActor(f.SessionID())
+}
+
+func (k *Kernel) applyAccountStatus(actors []*SessionActor, f model.FactAccountStatusChanged, now int64, blocked bool, label string, hasLabel bool) {
+	for _, a := range actors {
+		a.mu.Lock()
+		if !k.currentActorLocked(a) || a.state.Record.AccountID != f.AccountID {
+			a.mu.Unlock()
+			continue
+		}
+		prevBlocked := a.state.AccountBlocked
+		prevFlags := a.state.AttentionFlags
+		if f.State == model.AccountStateReady {
+			a.state.AttentionFlags &^= model.AttentionAuthRequired
+			if a.state.AccountBlockKind == "auth" && a.state.AttentionSummary == a.state.AccountBlockReason {
+				a.state.AttentionSummary = ""
+			}
+		}
+		if f.State != model.AccountStateReady || a.state.AccountBlockKind != "quota" {
+			a.state.AccountBlocked = blocked
+			a.state.AccountBlockKind = ""
+			if blocked {
+				a.state.AccountBlockKind = "auth"
+				if f.State == model.AccountStateQuotaExhausted {
+					a.state.AccountBlockKind = "quota"
+				}
+				a.state.AccountBlockReason = f.Reason
+			} else {
+				a.state.AccountBlockReason = ""
+			}
+		}
+		labelChanged := hasLabel && a.state.AccountLabel != label
+		if labelChanged {
+			a.state.AccountLabel = label
+		}
+		changed := labelChanged || prevBlocked != a.state.AccountBlocked || prevFlags != a.state.AttentionFlags
+		var r ReduceResult
+		updatePhase(a.state, now, &r)
+		a.ensureDequeueScheduledLocked(now)
+		row := BuildSessionRow(a.state)
+		canSend := a.state.Record.Capabilities.SendMessage
+		if changed || r.DirectoryDirty {
+			k.proj.UpsertSessionRow(row, canSend, true)
+		}
+		a.mu.Unlock()
+	}
 }

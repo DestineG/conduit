@@ -27,7 +27,7 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	if !ok {
 		return nil, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	if err := actor.lockForWrite(); err != nil {
+	if err := k.lockForSubmit(actor); err != nil {
 		return nil, err
 	}
 	if actor.state.SwitchInFlight {
@@ -56,6 +56,11 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	}
 	// #516/#520: CanSwitchAccountNow ONLY requires SlotFree(s) — allows switching away from
 	// AccountBlocked or DriverUnhealthy accounts immediately!
+	for id, target := range actor.switchDeferred {
+		if target != targetAccountID {
+			delete(actor.switchDeferred, id)
+		}
+	}
 	if !CanSwitchAccountNow(actor.state) {
 		pas := &model.PendingAccountSwitch{
 			TargetAccountID:            targetAcc.AccountID,
@@ -88,9 +93,8 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 			Kind:        model.EventDetailPatch,
 			DetailPatch: &model.SessionDetailPatch{PendingAccountSwitch: pas},
 		}})
-		actor.mu.Unlock()
-
 		rev := k.proj.UpsertSessionRow(row, canSend, true)
+		actor.mu.Unlock()
 		notice := fmt.Sprintf("已预约在本轮结束后切换至「%s」", toLabel)
 		if needCancel {
 			if cErr := k.cancelTurnSync(ctx, actor, cancelAccID, cancelNativeID, cancelTurnID, false, ""); cErr != nil {
@@ -107,6 +111,11 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 			AppliedRev:        rev,
 		}, nil
 	}
+	if actor.state.PendingAccountSwitch != nil {
+		actor.state.PendingAccountSwitch = nil
+		actor.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{PendingAccountSwitchCleared: true}}})
+	}
+	actor.inFlightSwitchTarget = targetAccountID
 	actor.state.SwitchInFlight = true
 	actor.mu.Unlock()
 	result, err := k.performAccountSwitchNow(ctx, actor, targetAcc, autoResumeQueue, true)
@@ -116,35 +125,8 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	return result, err
 }
 
-// The switch detail patch includes this queue. Publish the promoted copy only
-// after persistence succeeds so a failed write leaves confirmation required.
-func (k *Kernel) promoteDeferredLocked(a *SessionActor, now int64) {
-	if len(a.switchDeferred) == 0 {
-		return
-	}
-	q := a.state.Queue
-	q.Items = append([]model.QueueItem(nil), q.Items...)
-	changed := false
-	for i := range q.Items {
-		it := &q.Items[i]
-		if a.switchDeferred[it.ItemID] && it.State == model.QueueItemStateNeedsConfirm {
-			it.State = model.QueueItemStateQueued
-			it.UpdatedAtMs = now
-			changed = true
-		}
-	}
-	if !changed {
-		return
-	}
-	q.Version++
-	if err := k.st.SaveQueueState(q); err != nil {
-		k.logger.Printf("persist switch promotion: %v", err)
-		return
-	}
-	a.state.Queue = q
-}
-
 func (k *Kernel) finishFailedSwitchLocked(a *SessionActor) bool {
+	a.inFlightSwitchTarget = ""
 	a.state.SwitchInFlight = false
 	a.portReservation = nil
 	if !k.currentActorLocked(a) {
@@ -179,6 +161,7 @@ func (k *Kernel) executePendingAccountSwitch(actor *SessionActor) {
 		return
 	}
 	actor.state.SwitchInFlight = true
+	actor.inFlightSwitchTarget = pas.TargetAccountID
 	actor.mu.Unlock()
 	target, err := k.accounts.GetAccount(pas.TargetAccountID)
 	if err == nil {
@@ -418,9 +401,10 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 	if clearPending {
 		actor.state.PendingAccountSwitch = nil
 	}
-	k.promoteDeferredLocked(actor, k.clk.NowMs())
+	k.promoteDeferredLocked(actor, targetAcc.AccountID, k.clk.NowMs())
 	actor.switchDeferred = nil
 	actor.portReservation = nil
+	actor.inFlightSwitchTarget = ""
 	actor.state.SwitchInFlight = false
 	actor.state.AccountSwitchSugg = nil
 	actor.state.AccountBlocked = false
@@ -465,6 +449,7 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 	detail := actor.DetailLocked()
 	row := detail.Row
 	canSend := actor.state.Record.Capabilities.SendMessage
+	rev := k.proj.UpsertSessionRow(row, canSend, true)
 	actor.mu.Unlock()
 
 	if conflictSID != "" {
@@ -474,7 +459,6 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 		}
 		k.proj.RemoveSessionRow(conflictSID)
 	}
-	rev := k.proj.UpsertSessionRow(row, canSend, true)
 	if autoResumeQueue {
 		go k.tryDequeue(actor.SessionID())
 	}
@@ -497,7 +481,7 @@ func (r *portReservation) validLocked(a *SessionActor) bool {
 
 func (k *Kernel) downgradePortToRebind(actor *SessionActor, r *portReservation) {
 	actor.mu.Lock()
-	valid := r.validLocked(actor)
+	valid := k.currentActorLocked(actor) && r.validLocked(actor)
 	actor.mu.Unlock()
 	if valid {
 		acc, err := k.accounts.GetAccount(r.accountID)
@@ -552,7 +536,7 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 		a.mu.Lock()
 		match := (accountID != "" && a.state.Record.AccountID == accountID) ||
 			(accountID == "" && agentID != "" && a.state.Record.AgentID == agentID)
-		if !match {
+		if !k.currentActorLocked(a) || !match {
 			a.mu.Unlock()
 			continue
 		}
@@ -576,7 +560,6 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 		sid := a.state.Record.SessionID
 		row := BuildSessionRow(a.state)
 		canSend := a.state.Record.Capabilities.SendMessage
-		a.mu.Unlock()
 		if wasExtBusy != nowExtBusy {
 			changedBusy = append(changedBusy, sid)
 		}
@@ -587,6 +570,7 @@ func (k *Kernel) handleAccountScopedFact(accountID, agentID string, fact model.F
 			res.Notification.NotifID = ids.NewPrefixed("ntf")
 			k.proj.PublishNotification(*res.Notification)
 		}
+		a.mu.Unlock()
 	}
 	for _, sid := range changedBusy {
 		k.propagateChildBusy(sid)

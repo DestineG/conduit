@@ -397,17 +397,7 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 		return res
 	}
 	turnID := s.Foreground.TurnID
-	if s.Foreground.QueueItemID != "" {
-		for i := range s.Queue.Items {
-			if s.Queue.Items[i].ItemID == s.Foreground.QueueItemID {
-				s.Queue.Items[i].State = model.QueueItemStateNeedsConfirm
-				s.Queue.Items[i].UpdatedAtMs = nowMs
-				s.Queue.Version++
-				res.QueueDirty = true
-				break
-			}
-		}
-	}
+	res.QueueDirty = preserveDispatchForConfirmation(s, nowMs)
 	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = "启动超时，请确认状态后重试"
@@ -431,6 +421,9 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 			ErrorMessage: s.AttentionSummary,
 		},
 	})
+	if res.QueueDirty {
+		res.Events = append(res.Events, confirmationPatch(s.Queue, nowMs))
+	}
 	res.DirectoryDirty = true
 	res.DirectoryImmediate = true
 	updatePhase(s, nowMs, &res)
@@ -534,4 +527,34 @@ func blockedBody(s *SessionState, reason string) string {
 		return reason + "，队列为空"
 	}
 	return reason + "，队列未暂停"
+}
+
+func preserveDispatchForConfirmation(s *SessionState, nowMs int64) bool {
+	if fg := s.Foreground; !fg.SendStarted && fg.QueueItemID == "" && fg.Unsent != nil {
+		it := *fg.Unsent
+		it.State = model.QueueItemStateNeedsConfirm
+		it.UpdatedAtMs = nowMs
+		s.Queue.Items = append([]model.QueueItem{it}, s.Queue.Items...)
+		for i := range s.Queue.Items {
+			s.Queue.Items[i].Position = int64(i)
+		}
+		s.Queue.Version++
+		return true
+	}
+	if s.Foreground.QueueItemID != "" {
+		for i := range s.Queue.Items {
+			if s.Queue.Items[i].ItemID == s.Foreground.QueueItemID {
+				s.Queue.Items[i].State = model.QueueItemStateNeedsConfirm
+				s.Queue.Items[i].UpdatedAtMs = nowMs
+				s.Queue.Version++
+				return true
+			}
+		}
+	}
+
+	return false
+}
+func confirmationPatch(q model.QueueState, now int64) model.SessionEvent {
+	q.Items = append([]model.QueueItem(nil), q.Items...)
+	return model.SessionEvent{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}
 }

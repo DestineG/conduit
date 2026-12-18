@@ -94,6 +94,10 @@ func New(
 		k.mu.RUnlock()
 		for _, a := range actors {
 			a.mu.Lock()
+			if !k.currentActorLocked(a) {
+				a.mu.Unlock()
+				continue
+			}
 			match := a.state.Record.AccountID == accountID
 			busy := false
 			if match {
@@ -192,6 +196,10 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	}
 	for _, actor := range restored {
 		actor.mu.Lock()
+		if !k.currentActorLocked(actor) {
+			actor.mu.Unlock()
+			continue
+		}
 		// Crash recovery: any DISPATCHING queue item without client_turn_token -> NEEDS_CONFIRM.
 		changed := false
 		for i := range actor.state.Queue.Items {
@@ -211,8 +219,8 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
-		actor.mu.Unlock()
 		k.proj.UpsertSessionRow(row, canSend, false)
+		actor.mu.Unlock()
 		// #526 P1-GW-6: Only auto-flush immediately on Bootstrap for TurnLifecycleEvents drivers;
 		// snapshot drivers (Antigravity) wait for LS ActivityIdle observation via syncHotSessions!
 		if hasPendingFlush && isLifecycle {
@@ -335,68 +343,74 @@ func (k *Kernel) leaseReaperLoop() {
 		case <-k.stopCh:
 			return
 		case <-ticker.C:
-			now := k.clk.NowMs()
-			k.mu.RLock()
-			list := make([]*SessionActor, 0, len(k.actors))
-			for _, a := range k.actors {
-				list = append(list, a)
-			}
-			k.mu.RUnlock()
-			var changedBusy []string
-			var changedTasks []string
-			var toSwitch []*SessionActor
-			for _, a := range list {
-				a.mu.Lock()
-				wasExtBusy := a.state.IsExternallyBusy()
-				res1 := CheckStartingTimeout(a.state, now)
-				res2 := CheckCancellingTimeout(a.state, now)
-				res3 := CheckExternalTurnNoEvidenceTimeout(a.state, now)
-				res4 := CheckExpiredTasks(a.state, now)
-				for _, r := range []ReduceResult{res1, res2, res3} {
-					if len(r.Events) > 0 {
-						a.appendEventsLocked(r.Events)
-					}
-				}
-				if res1.QueueDirty || res2.QueueDirty || res3.QueueDirty {
-					_ = k.st.SaveQueueState(a.state.Queue)
-				}
-				a.ensureDequeueScheduledLocked(now)
-				nowExtBusy := a.state.IsExternallyBusy()
-				if a.state.PendingAccountSwitch != nil && CanSwitchAccountNow(a.state) {
-					toSwitch = append(toSwitch, a)
-				}
-				sid := a.state.Record.SessionID
-				row := BuildSessionRow(a.state)
-				canSend := a.state.Record.Capabilities.SendMessage
-				a.mu.Unlock()
-				if wasExtBusy != nowExtBusy {
-					changedBusy = append(changedBusy, sid)
-				}
-				if res4.DirectoryDirty {
-					changedTasks = append(changedTasks, sid)
-				}
-				if res1.DirectoryDirty || res2.DirectoryDirty || res3.DirectoryDirty || res4.DirectoryDirty {
-					k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate || res3.DirectoryImmediate || res4.DirectoryImmediate)
-				}
-				for _, r := range []ReduceResult{res1, res2, res3} {
-					if r.Notification != nil {
-						r.Notification.NotifID = ids.NewPrefixed("ntf")
-						k.proj.PublishNotification(*r.Notification)
-					}
-				}
-			}
-			for _, sid := range changedBusy {
-				k.propagateChildBusy(sid)
-			}
-			for _, sid := range changedTasks {
-				k.propagateChildTasks(sid)
-			}
-			for _, a := range toSwitch {
-				go k.executePendingAccountSwitch(a)
-			}
-			k.syncHotSessions()
+			k.reapLeases(k.clk.NowMs())
 		}
 	}
+}
+func (k *Kernel) reapLeases(now int64) {
+	k.mu.RLock()
+	list := make([]*SessionActor, 0, len(k.actors))
+	for _, a := range k.actors {
+		list = append(list, a)
+	}
+	k.mu.RUnlock()
+	var changedBusy []string
+	var changedTasks []string
+	var toSwitch []*SessionActor
+	for _, a := range list {
+		a.mu.Lock()
+		if !k.currentActorLocked(a) {
+			a.mu.Unlock()
+			continue
+		}
+		wasExtBusy := a.state.IsExternallyBusy()
+		res1 := CheckStartingTimeout(a.state, now)
+		res2 := CheckCancellingTimeout(a.state, now)
+		res3 := CheckExternalTurnNoEvidenceTimeout(a.state, now)
+		res4 := CheckExpiredTasks(a.state, now)
+		for _, r := range []ReduceResult{res1, res2, res3} {
+			if len(r.Events) > 0 {
+				a.appendEventsLocked(r.Events)
+			}
+		}
+		if res1.QueueDirty || res2.QueueDirty || res3.QueueDirty {
+			_ = k.st.SaveQueueState(a.state.Queue)
+		}
+		a.ensureDequeueScheduledLocked(now)
+		nowExtBusy := a.state.IsExternallyBusy()
+		if a.state.PendingAccountSwitch != nil && CanSwitchAccountNow(a.state) {
+			toSwitch = append(toSwitch, a)
+		}
+		sid := a.state.Record.SessionID
+		row := BuildSessionRow(a.state)
+		canSend := a.state.Record.Capabilities.SendMessage
+		if wasExtBusy != nowExtBusy {
+			changedBusy = append(changedBusy, sid)
+		}
+		if res4.DirectoryDirty {
+			changedTasks = append(changedTasks, sid)
+		}
+		if res1.DirectoryDirty || res2.DirectoryDirty || res3.DirectoryDirty || res4.DirectoryDirty {
+			k.proj.UpsertSessionRow(row, canSend, res1.DirectoryImmediate || res2.DirectoryImmediate || res3.DirectoryImmediate || res4.DirectoryImmediate)
+		}
+		for _, r := range []ReduceResult{res1, res2, res3} {
+			if r.Notification != nil {
+				r.Notification.NotifID = ids.NewPrefixed("ntf")
+				k.proj.PublishNotification(*r.Notification)
+			}
+		}
+		a.mu.Unlock()
+	}
+	for _, sid := range changedBusy {
+		k.propagateChildBusy(sid)
+	}
+	for _, sid := range changedTasks {
+		k.propagateChildTasks(sid)
+	}
+	for _, a := range toSwitch {
+		go k.executePendingAccountSwitch(a)
+	}
+	k.syncHotSessions()
 }
 
 // syncHotSessions pushes currently hot native session IDs (attached, non-None Foreground, or ChildrenBusy)
@@ -416,6 +430,10 @@ func (k *Kernel) syncHotSessions() {
 	byAccount := make(map[string][]string, len(activeRTs))
 	for _, a := range list {
 		a.mu.Lock()
+		if !k.currentActorLocked(a) {
+			a.mu.Unlock()
+			continue
+		}
 		_, hasPendingFlush := FindPendingFlushItem(a.state)
 		isHot := a.state.Foreground.Kind != FGNone ||
 			len(a.state.ChildrenBusy) > 0 ||
@@ -545,6 +563,10 @@ func (k *Kernel) restoreInputNotifications() error {
 	for sid, notifications := range unread {
 		if a, ok := k.getActor(sid); ok {
 			a.mu.Lock()
+			if !k.currentActorLocked(a) {
+				a.mu.Unlock()
+				continue
+			}
 			a.staleInputs = make([]string, 0, len(notifications))
 			for _, n := range notifications {
 				a.staleInputs = append(a.staleInputs, n.NotifID)
