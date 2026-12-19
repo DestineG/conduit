@@ -23,6 +23,8 @@ class _Connection extends Fake implements ConduitConnection {
   Completer<void>? block;
 
   @override
+  EndpointKind get activeEndpointKind=>EndpointKind.ENDPOINT_KIND_LAN;
+  @override
   bool get isConnected => true;
   @override
   Future<CommandResult> sendCommandOrThrow(

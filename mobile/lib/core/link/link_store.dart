@@ -146,6 +146,8 @@ class LinkStore extends ChangeNotifier {
     _lastHostRev = Int64.ZERO;
   }
 
+  Future<void> _cursorWrites = Future.value();
+
   /// Advances the durable `(host_epoch, rev)` cursor and persists it.
   void updateHostCursor(String epoch, Int64 rev) {
     if (epoch.isEmpty) return;
@@ -155,7 +157,11 @@ class LinkStore extends ChangeNotifier {
       _lastHostRev = rev;
       final hostId = _activeHost?.hostId;
       if (hostId != null && hostId.isNotEmpty) {
-        unawaited(store.saveHostCursor(hostId, epoch, rev));
+        _cursorWrites = _cursorWrites
+            .then((_) => store.saveHostCursor(hostId, epoch, rev))
+            .catchError((Object e) {
+              debugPrint('保存主机进度失败: $e');
+            });
       }
     }
   }
@@ -324,9 +330,7 @@ class LinkStore extends ChangeNotifier {
         endpoints: result.hostInfo.endpoints.isNotEmpty
             ? List<HostEndpoint>.of(result.hostInfo.endpoints)
             : List<HostEndpoint>.of(ticket.endpoints),
-        preferredUrl: overrideUrl != null && overrideUrl.trim().isNotEmpty
-            ? PairedHost.normalizeWsUrl(overrideUrl)
-            : result.connectedUrl,
+        preferredUrl: result.preferredUrl,
         os: result.hostInfo.os,
         arch: result.hostInfo.arch,
         gatewayVersion: result.hostInfo.gatewayVersion,
@@ -394,12 +398,11 @@ class LinkStore extends ChangeNotifier {
     var conn = ConduitConnection(connector: connector);
     try {
       HandshakeResult result;
-      String? effectiveOverride = overrideUrl;
       try {
         result = await conn.connectPaired(
           host: host,
           identity: _identity!,
-          overrideUrl: effectiveOverride,
+          overrideUrl: overrideUrl,
           hostEpoch: _hostEpoch,
           afterHostRev: _lastHostRev,
         );
@@ -426,7 +429,6 @@ class LinkStore extends ChangeNotifier {
         if (healedUrl == null) rethrow;
         await conn.dispose();
         conn = ConduitConnection(connector: connector);
-        effectiveOverride = healedUrl;
         result = await conn.connectPaired(
           host: host,
           identity: _identity!,
@@ -448,10 +450,8 @@ class LinkStore extends ChangeNotifier {
         endpoints: result.hostInfo.endpoints.isNotEmpty
             ? List<HostEndpoint>.of(result.hostInfo.endpoints)
             : host.endpoints,
-        preferredUrl:
-            effectiveOverride != null && effectiveOverride.trim().isNotEmpty
-            ? PairedHost.normalizeWsUrl(effectiveOverride)
-            : result.connectedUrl,
+        preferredUrl: result.preferredUrl,
+        clearPreferredUrl: result.preferredUrl == null,
         os: result.hostInfo.os,
         arch: result.hostInfo.arch,
         gatewayVersion: result.hostInfo.gatewayVersion,
@@ -545,6 +545,13 @@ class LinkStore extends ChangeNotifier {
   }
 
   void _finishConnection(ConduitConnection conn, HandshakeResult result) {
+    if (!conn.isConnected) {
+      throw const ConduitRpcException(
+        code: ErrorCode.ERROR_CODE_INTERNAL,
+        message: '连接已关闭，请重试',
+        retryable: true,
+      );
+    }
     _conn = conn;
     _activeHostInfo = result.hostInfo;
     _connectedUrl = result.connectedUrl;

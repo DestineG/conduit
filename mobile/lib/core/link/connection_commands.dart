@@ -7,6 +7,7 @@ import '../../gen/proto/conduit/v3/app.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
+import 'outbound_priority_queue.dart';
 import 'rpc_exception.dart';
 
 mixin ConnectionCommands {
@@ -14,6 +15,11 @@ mixin ConnectionCommands {
   Future<void> sendAppEnvelope(AppEnvelope appEnv);
   static const _uuid = Uuid();
   final Map<String, Completer<CommandResult>> pendingCommands = {};
+
+  // Keep each direction occupied until its RPC completes, including after
+  // a download consumer has cancelled its local wait.
+  final _lanes = <bool, Future<void>>{};
+  int _waitingChunks = 0;
 
   /// Sends a `HostResume` frame to start or resume the durable `(host_epoch, after_rev)`
   /// host projection delta stream.
@@ -53,25 +59,47 @@ mixin ConnectionCommands {
       command.sentAtMs = Int64(DateTime.now().millisecondsSinceEpoch);
     }
 
+    final id = command.cmdId;
+    if (pendingCommands.containsKey(id)) {
+      throw const ConduitRpcException(
+        code: ErrorCode.ERROR_CODE_CONFLICT,
+        message: '此指令仍在处理中',
+      );
+    }
+    final upload = command.hasUploadBlobChunk();
+    final chunk =
+        upload || command.hasFetchBlob() || command.hasReadFileChunk();
+    final previous = chunk ? _lanes[upload] : null;
+    if (previous != null && _waitingChunks >= 2) throw queueFull;
+    final slot = Completer<void>();
+    if (chunk) _lanes[upload] = slot.future;
     final completer = Completer<CommandResult>();
-    pendingCommands[command.cmdId] = completer;
-
+    // Disconnect may fail this while still queued or waiting on sink.add.
+    completer.future.ignore();
+    pendingCommands[id] = completer;
     try {
-      await sendAppEnvelope(AppEnvelope(command: command));
+      if (previous != null) {
+        _waitingChunks++;
+        await previous;
+        _waitingChunks--;
+      }
+      if (!completer.isCompleted) {
+        await sendAppEnvelope(AppEnvelope(command: command));
+      }
       return await completer.future.timeout(
         timeout,
-        onTimeout: () {
-          pendingCommands.remove(command.cmdId);
-          throw const ConduitRpcException(
-            code: ErrorCode.ERROR_CODE_TIMEOUT,
-            message: '指令响应超时',
-            retryable: true,
-          );
-        },
+        onTimeout: () => throw const ConduitRpcException(
+          code: ErrorCode.ERROR_CODE_TIMEOUT,
+          message: '指令响应超时',
+          retryable: true,
+        ),
       );
-    } catch (_) {
-      pendingCommands.remove(command.cmdId);
-      rethrow;
+    } finally {
+      if (identical(pendingCommands[id], completer)) pendingCommands.remove(id);
+      if (chunk) {
+        if (identical(_lanes[upload], slot.future)) _lanes.remove(upload);
+        slot.complete();
+      }
     }
   }
 

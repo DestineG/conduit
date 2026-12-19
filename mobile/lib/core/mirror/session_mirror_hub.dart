@@ -25,21 +25,40 @@ class SessionMirrorHub {
   bool _disposed = false;
   int _generation = 0;
   int get generation => _generation;
-  String _epoch = '';
+  String _connectedHostEpoch = '';
+  String _connectedHostId = '';
+  String _connectedBootId = '';
+  String get connectedHostId => _connectedHostId;
+  String get connectedHostEpoch => _connectedHostEpoch;
+  String get connectedBootId => _connectedBootId;
   final _requests = <String, Object>{};
 
-  void beginConnection(String epoch) {
+  void beginConnection(String epoch, {String hostId = '', String bootId = ''}) {
+    final sameHost = hostId.isNotEmpty && hostId == _connectedHostId;
+    final compatible =
+        sameHost &&
+        epoch.isNotEmpty &&
+        epoch == _connectedHostEpoch &&
+        bootId.isNotEmpty &&
+        bootId == _connectedBootId;
+    final switched = _connectedHostId.isNotEmpty && hostId != _connectedHostId;
+    _connectedHostId = hostId;
+    _connectedBootId = bootId;
     _generation++;
     _requests.clear();
     for (final timer in _ackTimers.values) {
       timer.cancel();
     }
     _ackTimers.clear();
-    final changed = epoch.isNotEmpty && _epoch.isNotEmpty && epoch != _epoch;
-    if (epoch.isNotEmpty) _epoch = epoch;
+    final changed =
+        epoch.isNotEmpty &&
+        _connectedHostEpoch.isNotEmpty &&
+        epoch != _connectedHostEpoch;
+    _connectedHostEpoch = epoch;
     for (final mirror in _mirrors.values) {
       mirror.revokeBaseline();
-      if (changed) {
+      if (!compatible) mirror.invalidateResume();
+      if (changed || switched) {
         mirror.resetEpoch();
       } else {
         mirror.setLoadingOlder(false);
@@ -48,12 +67,12 @@ class SessionMirrorHub {
   }
 
   bool observeEpoch(String epoch) {
-    if (epoch.isEmpty || epoch == _epoch) return false;
-    if (_epoch.isEmpty) {
-      _epoch = epoch;
+    if (epoch.isEmpty || epoch == _connectedHostEpoch) return false;
+    if (_connectedHostEpoch.isEmpty) {
+      _connectedHostEpoch = epoch;
       return false;
     }
-    beginConnection(epoch);
+    beginConnection(epoch, hostId: _connectedHostId, bootId: _connectedBootId);
     return true;
   }
 
@@ -115,7 +134,14 @@ class SessionMirrorHub {
         identical(conn, linkStore.activeConnection);
     // A persisted cursor alone is not a baseline. Rehydrate an empty mirror
     // from a snapshot before accepting any incrementals in the new epoch.
-    final afterSeq = mirror.outOfSync ? Int64.ZERO : mirror.lastAckedSeq;
+    final incremental =
+        !preferSnapshot &&
+        mirror.canResume &&
+        _connectedHostId.isNotEmpty &&
+        _connectedHostEpoch.isNotEmpty &&
+        _connectedBootId.isNotEmpty;
+    final afterSeq = incremental ? mirror.lastAckedSeq : Int64.ZERO;
+    if (!incremental) mirror.invalidateResume();
     mirror.setReplaying(true);
     try {
       final res = await conn.sendCommand(
@@ -123,8 +149,8 @@ class SessionMirrorHub {
           attachSession: AttachSessionRequest(
             sessionId: sessionId,
             afterSeq: afterSeq,
-            preferSnapshot:
-                preferSnapshot || mirror.outOfSync || afterSeq == Int64.ZERO,
+            preferSnapshot: !incremental,
+            maxReplayEvents: incremental ? 500 : null,
           ),
         ),
       );
@@ -175,7 +201,7 @@ class SessionMirrorHub {
     final ids = List<String>.of(_attachedIds);
     for (final sid in ids) {
       if (_disposed || generation != _generation) return;
-      await attachSession(sid, preferSnapshot: true);
+      await attachSession(sid, preferSnapshot: false);
     }
   }
 
@@ -280,7 +306,9 @@ class SessionMirrorHub {
   }
 
   void clearAll() {
-    _epoch = '';
+    _connectedHostEpoch = '';
+    _connectedHostId = '';
+    _connectedBootId = '';
     _generation++;
     _requests.clear();
     for (final t in _ackTimers.values) {

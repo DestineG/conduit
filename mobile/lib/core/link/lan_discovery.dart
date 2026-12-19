@@ -42,6 +42,7 @@ class DiscoveredHost {
     try {
       final decoded = jsonDecode(trimmed);
       if (decoded is! Map<String, dynamic>) return null;
+      if (decoded.containsKey('v') && decoded['v'] != 1) return null;
       final hostId = (decoded['host_id'] as String? ?? '').trim();
       if (hostId.isEmpty) return null;
       final srcIp = (sourceAddress ?? '').trim();

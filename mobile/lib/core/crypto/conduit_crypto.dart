@@ -420,9 +420,9 @@ class FrameCipher {
         'Unexpected key_epoch $frameKeyEpoch (expected $keyEpoch)',
       );
     }
-    if (counter <= _lastRecvCounter) {
+    if (counter != _lastRecvCounter + Int64.ONE) {
       throw StateError(
-        'Replay or out-of-order frame counter $counter <= $_lastRecvCounter',
+        'Replay or out-of-order frame counter $counter after $_lastRecvCounter',
       );
     }
     final plaintext = await ConduitCrypto.openFrame(

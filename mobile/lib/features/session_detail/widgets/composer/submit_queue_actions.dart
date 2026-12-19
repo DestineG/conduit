@@ -29,7 +29,7 @@ mixin SubmitQueueActions
   Future<void> submitWithMode(SubmitInputMode mode) async {
     if (submitting) return;
     final text = widget.promptController.text.trim();
-    final atts = widget.scope.composer.attachmentsFor(widget.sessionId);
+    final atts = List.of(widget.scope.composer.attachmentsFor(widget.sessionId));
     if (text.isEmpty && atts.isEmpty) return;
 
     final originalRawText = widget.promptController.text;
@@ -73,6 +73,7 @@ mixin SubmitQueueActions
       }
       await composer.prepareForSubmit(sid);
       if (!mounted ||
+          widget.sessionId != sid ||
           widget.promptController.text != originalRawText ||
           !listEquals(atts, composer.attachmentsFor(sid))) {
         return;
@@ -82,11 +83,11 @@ mixin SubmitQueueActions
       // Clear local composer immediately so user feels instant responsiveness;
       // IntentLedger renders the ghost bubble while RPC completes.
       clearSubmittedEditor();
-      widget.scope.composer.clearLocal(widget.sessionId);
+      widget.scope.composer.clearLocal(sid);
       postClearGen = composer.editGenFor(sid);
 
       final resp = await widget.scope.commands.submitToSession(
-        sessionId: widget.sessionId,
+        sessionId: sid,
         text: text,
         attachments: refs,
         localPreviewFiles: localPreviewFiles,

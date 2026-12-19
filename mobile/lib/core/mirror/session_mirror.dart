@@ -38,6 +38,19 @@ class SessionMirror extends ChangeNotifier {
   final Map<String, Approval> _approvalsById = {};
   Int64 _lastAckedSeq = Int64.ZERO;
   bool _isReplaying = false;
+  bool _hasSnapshot = false;
+  bool _completedReplay = false;
+  bool get canResume =>
+      _hasSnapshot &&
+      _completedReplay &&
+      !isReplaying &&
+      _baseline == null &&
+      _lastAckedSeq > Int64.ZERO;
+  void invalidateResume() {
+    _hasSnapshot = false;
+    _completedReplay = false;
+  }
+
   bool _disposed = false;
   bool _outOfSync = false;
   bool get outOfSync => _outOfSync;
@@ -66,6 +79,7 @@ class SessionMirror extends ChangeNotifier {
 
   // Preserve the notifier identity held by a mounted session page.
   void resetEpoch() {
+    invalidateResume();
     _historyEpoch++;
     revokeBaseline();
     _detail = null;
@@ -130,6 +144,7 @@ class SessionMirror extends ChangeNotifier {
   }
 
   void setReplaying(bool replaying) {
+    if (replaying) _completedReplay = false;
     if (_isReplaying == replaying) return;
     _isReplaying = replaying;
     _notify();
@@ -263,6 +278,8 @@ class SessionMirror extends ChangeNotifier {
       _approvalsById[a.approvalId] = a.deepCopy();
     }
 
+    _hasSnapshot = snap.hasDetail() && snap.detail.row.sessionId == sessionId;
+    _completedReplay = false;
     _lastAckedSeq = snap.snapshotSeq;
     _notify();
     return true;
@@ -299,6 +316,7 @@ class SessionMirror extends ChangeNotifier {
       return false;
     }
     _isReplaying = false;
+    _completedReplay = true;
     _notify();
     return true;
   }

@@ -196,12 +196,13 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   Future<void> _handleRetryIntent(PendingSubmitIntent intent) async {
     try {
       await widget.scope.commands.submitToSession(
-        sessionId: widget.sessionId,
+        sessionId: intent.sessionId,
         text: intent.text,
         attachments: intent.attachments,
         localPreviewFiles: intent.localPreviewFiles,
         mode: intent.mode,
-        clearDraft: false,
+        baseDraftRev: intent.baseDraftRev,
+        clearDraft: intent.clearDraft,
         cmdId: intent.cmdId,
       );
     } catch (e) {

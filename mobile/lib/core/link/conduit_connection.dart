@@ -10,8 +10,11 @@ import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
 import '../crypto/conduit_crypto.dart';
 import '../storage/device_store.dart';
+import 'outbound_priority_queue.dart';
 import 'rpc_exception.dart';
 import 'connection_commands.dart';
+
+part 'handshake_session.dart';
 
 /// Factory signature for creating a WebSocketChannel (injectable for tests).
 typedef WebSocketConnector = Future<WebSocketChannel> Function(Uri uri);
@@ -35,6 +38,8 @@ class HandshakeResult {
     this.serverNowMs = 0,
     this.hostEpoch = '',
     this.currentHostRev = 0,
+    this.bootId = '',
+    this.activeEndpointKind = EndpointKind.ENDPOINT_KIND_LAN,
   });
 
   final HostInfo hostInfo;
@@ -43,6 +48,23 @@ class HandshakeResult {
   final int serverNowMs;
   final String hostEpoch;
   final int currentHostRev;
+  final String bootId;
+  final EndpointKind activeEndpointKind;
+
+  // Never retain an untyped preferred relay URL if the authenticated
+  // endpoint list has removed it. Otherwise it could be retried as LAN.
+  String? get preferredUrl {
+    if (activeEndpointKind == EndpointKind.ENDPOINT_KIND_RELAY &&
+        hostInfo.endpoints.isNotEmpty &&
+        !hostInfo.endpoints.any(
+          (ep) =>
+              ep.kind == EndpointKind.ENDPOINT_KIND_RELAY &&
+              PairedHost.normalizeWsUrl(ep.url) == connectedUrl,
+        )) {
+      return null;
+    }
+    return connectedUrl;
+  }
 }
 
 /// Manages a single E2EE WebSocket connection to a Conduit v3 Gateway over
@@ -50,19 +72,30 @@ class HandshakeResult {
 /// `WireEnvelope.appPayload` (tag 30) wrapped in `EncryptedFrame`.
 class ConduitConnection with ConnectionCommands {
   ConduitConnection({
-    WebSocketConnector? connector,
+    this.connector,
+    this.offerConfirmation = true,
+    this.requireEncryptedConfirmation = false,
     this.clientVersion = 'conduit-mobile/3.0.0',
-  }) : _connector = connector ?? _defaultConnector;
+  });
 
-  static Future<WebSocketChannel> _defaultConnector(Uri uri) async {
-    final channel = WebSocketChannel.connect(uri);
+  static Future<WebSocketChannel> _defaultConnector(Uri uri, bool offer) async {
+    final channel = WebSocketChannel.connect(
+      uri,
+      protocols: offer ? const [_confirmProtocol] : null,
+    );
     await channel.ready;
     return channel;
   }
 
   static const _uuid = Uuid();
 
-  final WebSocketConnector _connector;
+  final WebSocketConnector? connector;
+  final bool offerConfirmation;
+  final bool requireEncryptedConfirmation;
+  bool _needsConfirmation = false;
+  EndpointKind _kind = EndpointKind.ENDPOINT_KIND_LAN;
+  EndpointKind get activeEndpointKind => _kind;
+  Completer<WireEnvelope>? _confirmCompleter;
   final String clientVersion;
 
   WebSocketChannel? _channel;
@@ -74,8 +107,7 @@ class ConduitConnection with ConnectionCommands {
   Completer<WireEnvelope>? _handshakeCompleter;
   final Map<Int64, Completer<void>> _pendingPongs = {};
 
-  Future<void> _sendQueue = Future.value();
-  Future<void> _recvQueue = Future.value();
+  late final _outbound = OutboundPriorityQueue(_writeEncrypted);
 
   Timer? _heartbeatTimer;
   int _heartbeatIntervalMs = 15000;
@@ -109,145 +141,22 @@ class ConduitConnection with ConnectionCommands {
   @override
   bool get isConnected => !_isClosed && _handshakeCompleted && _cipher != null;
 
-  /// Connects to the first reachable endpoint in [ticket] (or [overrideUrl])
-  /// and executes the `PairRequest` / `PairResponse` E2EE handshake.
   Future<HandshakeResult> connectAndPair({
     required PairingTicket ticket,
     required DeviceIdentity identity,
     String? overrideUrl,
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final urls = <String>[];
-    if (overrideUrl != null && overrideUrl.trim().isNotEmpty) {
-      urls.add(PairedHost.normalizeWsUrl(overrideUrl));
-    }
-    final sorted = List<HostEndpoint>.from(ticket.endpoints)
-      ..sort((a, b) => a.priority.compareTo(b.priority));
-    for (final ep in sorted) {
-      final url = PairedHost.normalizeWsUrl(ep.url);
-      if (url.isNotEmpty && !urls.contains(url)) {
-        urls.add(url);
-      }
-    }
-    if (urls.isEmpty) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
-        message: '配对票据中没有可连接的端点地址',
-      );
-    }
-
-    final connectedUrl = await _openFirstReachable(urls, timeout: timeout);
-
-    final clientX25519 = await ConduitCrypto.generateX25519KeyPair();
-    final clientX25519Pub = await ConduitCrypto.extractPublicKeyBytes(
-      clientX25519,
-    );
-
-    final pairClientTranscript = ConduitCrypto.buildPairClientTranscript(
-      hostId: ticket.hostId,
-      deviceId: identity.deviceId,
-      deviceEd25519Pub: identity.publicKeyBytes,
-      clientX25519Pub: clientX25519Pub,
-    );
-    final proofHmac = await ConduitCrypto.computePairingProofHmac(
-      pairingSecret: ticket.pairingSecret,
-      pairClientTranscript: pairClientTranscript,
-    );
-    final clientSig = await ConduitCrypto.ed25519Sign(
-      keyPair: identity.keyPair,
-      message: pairClientTranscript,
-    );
-
-    final reqEnv = WireEnvelope(
-      v: ConduitCrypto.protocolVersion,
-      traceId: _uuid.v4(),
-      pairRequest: PairRequest(
-        deviceId: identity.deviceId,
-        deviceName: identity.deviceName,
-        platform: identity.platform,
-        deviceEd25519Pub: identity.publicKeyBytes,
-        clientX25519EphemeralPub: clientX25519Pub,
-        pairingProofHmac: proofHmac,
-        clientSignature: clientSig,
+    return _runHandshake(
+      () => _connectAndPair(
+        ticket: ticket,
+        identity: identity,
+        overrideUrl: overrideUrl,
+        timeout: timeout,
       ),
-    );
-
-    _handshakeCompleter = Completer<WireEnvelope>();
-    _sendRawEnvelope(reqEnv);
-
-    final respEnv = await _handshakeCompleter!.future.timeout(
-      timeout,
-      onTimeout: () => throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_TIMEOUT,
-        message: '配对握手超时',
-        retryable: true,
-      ),
-    );
-
-    if (respEnv.whichMessage() == WireEnvelope_Message.protocolError) {
-      throw ConduitRpcException.fromProtocolError(
-        respEnv.protocolError,
-        fallbackMessage: '配对被拒绝',
-      );
-    }
-    if (respEnv.whichMessage() != WireEnvelope_Message.pairResponse) {
-      throw ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INTERNAL,
-        message: '期望 PairResponse，实际收到 ${respEnv.whichMessage()}',
-      );
-    }
-
-    final resp = respEnv.pairResponse;
-    if (!resp.accepted) {
-      throw ConduitRpcException.fromProtocolError(
-        resp.hasError() ? resp.error : null,
-        fallbackMessage: '配对未通过验证',
-      );
-    }
-
-    final pairServerTranscript = ConduitCrypto.buildPairServerTranscript(
-      pairClientTranscript: pairClientTranscript,
-      serverX25519Pub: resp.serverX25519EphemeralPub,
-    );
-    final validSig = await ConduitCrypto.ed25519Verify(
-      publicKeyBytes: ticket.hostEd25519Pub,
-      message: pairServerTranscript,
-      signatureBytes: resp.serverSignature,
-    );
-    if (!validSig) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_UNAUTHORIZED,
-        message: '主机 PairResponse 签名校验失败，已中止连接',
-      );
-    }
-
-    final keys = await ConduitCrypto.deriveSessionKeys(
-      myEphemeralKeyPair: clientX25519,
-      peerEphemeralPublicKey: resp.serverX25519EphemeralPub,
-      serverTranscript: pairServerTranscript,
-    );
-    _cipher = FrameCipher(
-      keys: keys,
-      hostId: ticket.hostId,
-      deviceId: identity.deviceId,
-    );
-    _handshakeCompleted = true;
-    _startHeartbeat();
-
-    final hostEpoch = resp.hostEpoch.isNotEmpty
-        ? resp.hostEpoch
-        : resp.hostInfo.hostEpoch;
-    return HandshakeResult(
-      hostInfo: resp.hostInfo,
-      connectedUrl: connectedUrl,
-      heartbeatIntervalMs: _heartbeatIntervalMs,
-      serverNowMs: resp.serverNowMs.toInt(),
-      hostEpoch: hostEpoch,
-      currentHostRev: resp.currentHostRev.toInt(),
     );
   }
 
-  /// Connects to an already-paired [host] using `ClientHello` / `ServerHello`.
   Future<HandshakeResult> connectPaired({
     required PairedHost host,
     required DeviceIdentity identity,
@@ -256,177 +165,27 @@ class ConduitConnection with ConnectionCommands {
     Int64? afterHostRev,
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final urls = <String>[];
-    if (overrideUrl != null && overrideUrl.trim().isNotEmpty) {
-      urls.add(PairedHost.normalizeWsUrl(overrideUrl));
-    }
-    for (final u in host.candidateUrls()) {
-      if (!urls.contains(u)) urls.add(u);
-    }
-    if (urls.isEmpty) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
-        message: '没有可用的主机连接地址',
-      );
-    }
-
-    final connectedUrl = await _openFirstReachable(urls, timeout: timeout);
-
-    final clientX25519 = await ConduitCrypto.generateX25519KeyPair();
-    final clientX25519Pub = await ConduitCrypto.extractPublicKeyBytes(
-      clientX25519,
-    );
-    final clientNonce = ConduitCrypto.randomBytes(24);
-    final tsMs = Int64(DateTime.now().millisecondsSinceEpoch);
-
-    final helloClientTranscript = ConduitCrypto.buildHelloClientTranscript(
-      hostId: host.hostId,
-      deviceId: identity.deviceId,
-      protocolVersion: ConduitCrypto.protocolVersion,
-      cipherSuite: CipherSuite.CIPHER_SUITE_X25519_CHACHA20_POLY1305.value,
-      clientX25519Pub: clientX25519Pub,
-      clientNonce: clientNonce,
-      tsMs: tsMs,
-    );
-    final clientSig = await ConduitCrypto.ed25519Sign(
-      keyPair: identity.keyPair,
-      message: helloClientTranscript,
-    );
-
-    final helloEnv = WireEnvelope(
-      v: ConduitCrypto.protocolVersion,
-      traceId: _uuid.v4(),
-      clientHello: ClientHello(
-        protocolVersion: ConduitCrypto.protocolVersion,
-        deviceId: identity.deviceId,
-        clientVersion: clientVersion,
-        preferredEncoding: WireEncoding.WIRE_ENCODING_PROTO_BINARY,
-        cipherSuite: CipherSuite.CIPHER_SUITE_X25519_CHACHA20_POLY1305,
-        clientX25519EphemeralPub: clientX25519Pub,
-        clientNonce: clientNonce,
-        tsMs: tsMs,
-        clientSignature: clientSig,
-        afterHostRev: afterHostRev ?? Int64.ZERO,
+    return _runHandshake(
+      () => _connectPaired(
+        host: host,
+        identity: identity,
+        overrideUrl: overrideUrl,
         hostEpoch: hostEpoch,
+        afterHostRev: afterHostRev,
+        timeout: timeout,
       ),
-    );
-
-    _handshakeCompleter = Completer<WireEnvelope>();
-    _sendRawEnvelope(helloEnv);
-
-    final respEnv = await _handshakeCompleter!.future.timeout(
-      timeout,
-      onTimeout: () => throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_TIMEOUT,
-        message: '主机认证握手超时',
-        retryable: true,
-      ),
-    );
-
-    if (respEnv.whichMessage() == WireEnvelope_Message.protocolError) {
-      throw ConduitRpcException.fromProtocolError(
-        respEnv.protocolError,
-        fallbackMessage: '认证被拒绝',
-      );
-    }
-    if (respEnv.whichMessage() != WireEnvelope_Message.serverHello) {
-      throw ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_INTERNAL,
-        message: '期望 ServerHello，实际收到 ${respEnv.whichMessage()}',
-      );
-    }
-
-    final resp = respEnv.serverHello;
-    if (!resp.accepted) {
-      throw ConduitRpcException.fromProtocolError(
-        resp.hasError() ? resp.error : null,
-        fallbackMessage: '主机拒绝认证',
-      );
-    }
-
-    final helloServerTranscript = ConduitCrypto.buildHelloServerTranscript(
-      helloClientTranscript: helloClientTranscript,
-      serverX25519Pub: resp.serverX25519EphemeralPub,
-      serverNonce: resp.serverNonce,
-    );
-    final validSig = await ConduitCrypto.ed25519Verify(
-      publicKeyBytes: host.hostEd25519Pub,
-      message: helloServerTranscript,
-      signatureBytes: resp.serverSignature,
-    );
-    if (!validSig) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_UNAUTHORIZED,
-        message: '主机 ServerHello 签名校验失败，已中止连接',
-      );
-    }
-
-    final keys = await ConduitCrypto.deriveSessionKeys(
-      myEphemeralKeyPair: clientX25519,
-      peerEphemeralPublicKey: resp.serverX25519EphemeralPub,
-      serverTranscript: helloServerTranscript,
-    );
-    _cipher = FrameCipher(
-      keys: keys,
-      hostId: host.hostId,
-      deviceId: identity.deviceId,
-    );
-    if (resp.heartbeatIntervalMs > 0) {
-      _heartbeatIntervalMs = resp.heartbeatIntervalMs;
-    }
-    _handshakeCompleted = true;
-    _startHeartbeat();
-
-    final resolvedEpoch = resp.hostEpoch.isNotEmpty
-        ? resp.hostEpoch
-        : resp.hostInfo.hostEpoch;
-    return HandshakeResult(
-      hostInfo: resp.hostInfo,
-      connectedUrl: connectedUrl,
-      heartbeatIntervalMs: _heartbeatIntervalMs,
-      serverNowMs: resp.serverNowMs.toInt(),
-      hostEpoch: resolvedEpoch,
-      currentHostRev: resp.currentHostRev.toInt(),
     );
   }
 
-  Future<String> _openFirstReachable(
-    List<String> urls, {
-    required Duration timeout,
-  }) async {
-    Object? lastError;
-    final perAttempt = Duration(
-      milliseconds: (timeout.inMilliseconds / urls.length)
-          .clamp(2500, 6000)
-          .toInt(),
-    );
-    for (final rawUrl in urls) {
-      try {
-        final uri = Uri.parse(rawUrl);
-        final channel = await _connector(uri).timeout(perAttempt);
-        _channel = channel;
-        _socketSub = channel.stream.listen(
-          (dynamic raw) {
-            _recvQueue = _recvQueue
-                .then((_) => _handleIncomingFrame(raw))
-                .catchError((Object err) {
-                  _handleDisconnect('帧处理失败: $err');
-                });
-          },
-          onError: (Object err) => _handleDisconnect('连接异常: $err'),
-          onDone: () => _handleDisconnect('连接已关闭'),
-          cancelOnError: false,
-        );
-        return rawUrl;
-      } catch (e) {
-        lastError = e;
-      }
+  Future<HandshakeResult> _runHandshake(
+    Future<HandshakeResult> Function() run,
+  ) async {
+    try {
+      return await run();
+    } catch (e) {
+      _handleDisconnect(e.toString());
+      rethrow;
     }
-    throw ConduitRpcException(
-      code: ErrorCode.ERROR_CODE_TIMEOUT,
-      message: '无法连接到主机: ${lastError ?? "所有端点均不可达"}',
-      retryable: true,
-    );
   }
 
   void _sendRawEnvelope(WireEnvelope env) {
@@ -442,16 +201,22 @@ class ConduitConnection with ConnectionCommands {
 
   @override
   Future<void> sendAppEnvelope(AppEnvelope appEnv) {
+    if (!isConnected) return Future.error(StateError('加密通道尚未就绪'));
     final inner = WireEnvelope(
       v: ConduitCrypto.protocolVersion,
       traceId: _uuid.v4(),
       appPayload: appEnv.writeToBuffer(),
     );
-    return _sendEncryptedWireEnvelope(inner);
+    return _sendEncryptedWireEnvelope(inner, priorityFor(appEnv));
   }
 
-  Future<void> _sendEncryptedWireEnvelope(WireEnvelope inner) {
-    final op = _sendQueue.then((_) async {
+  Future<void> _sendEncryptedWireEnvelope(
+    WireEnvelope inner, [
+    OutboundPriority priority = OutboundPriority.high,
+  ]) => _outbound.enqueue(inner, priority);
+
+  Future<void> _writeEncrypted(WireEnvelope inner) async {
+    try {
       if (_isClosed || _cipher == null || _channel == null) {
         throw const ConduitRpcException(
           code: ErrorCode.ERROR_CODE_INTERNAL,
@@ -471,9 +236,23 @@ class ConduitConnection with ConnectionCommands {
         ),
       );
       _sendRawEnvelope(outer);
-    });
-    _sendQueue = op.catchError((_) {});
-    return op;
+    } catch (e) {
+      _handleDisconnect('发送失败: $e');
+      rethrow;
+    }
+  }
+
+  // Pause at delivery, before any async work. The handshake owns resumption
+  // across key derivation and validation of the first encrypted frame.
+  Future<void> _receive(dynamic raw) async {
+    final established = _handshakeCompleted;
+    _socketSub!.pause();
+    try {
+      await _handleIncomingFrame(raw);
+      if (established && !_isClosed) _socketSub!.resume();
+    } catch (e) {
+      _handleDisconnect('帧处理失败: $e');
+    }
   }
 
   Future<void> _handleIncomingFrame(dynamic raw) async {
@@ -484,14 +263,16 @@ class ConduitConnection with ConnectionCommands {
     } else if (raw is List<int>) {
       bytes = Uint8List.fromList(raw);
     } else {
-      return;
+      throw const FormatException('Expected binary frame');
     }
 
     final outer = WireEnvelope.fromBuffer(bytes);
-    if (!_handshakeCompleted) {
+    if (!_handshakeCompleted && _cipher == null) {
       final hc = _handshakeCompleter;
       if (hc != null && !hc.isCompleted) {
         hc.complete(outer);
+      } else {
+        throw _upgrade;
       }
       return;
     }
@@ -513,6 +294,10 @@ class ConduitConnection with ConnectionCommands {
       inner = WireEnvelope.fromBuffer(plaintext);
     }
 
+    if (!_handshakeCompleted) {
+      _confirmCompleter!.complete(inner);
+      return;
+    }
     switch (inner.whichMessage()) {
       case WireEnvelope_Message.ping:
         await _sendEncryptedWireEnvelope(
@@ -589,6 +374,7 @@ class ConduitConnection with ConnectionCommands {
     _pingNonce += Int64.ONE;
     final nonce = _pingNonce;
     final completer = Completer<void>();
+    completer.future.ignore();
     _pendingPongs[nonce] = completer;
 
     try {
@@ -611,9 +397,29 @@ class ConduitConnection with ConnectionCommands {
     }
   }
 
+  Future<void>? _closing;
+  Future<void> _closeTransport() async {
+    final sub = _socketSub;
+    final channel = _channel;
+    _socketSub = null;
+    _channel = null;
+    try {
+      await sub?.cancel();
+    } catch (_) {}
+    try {
+      await channel?.sink.close();
+    } catch (_) {}
+  }
+
   void _handleDisconnect(String reason) {
     if (_isClosed) return;
     _isClosed = true;
+    _closing = _closeTransport();
+    _outbound.close();
+    final confirm = _confirmCompleter;
+    if (confirm != null && !confirm.isCompleted) {
+      confirm.completeError(_upgrade);
+    }
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
 
@@ -650,12 +456,7 @@ class ConduitConnection with ConnectionCommands {
 
   Future<void> dispose() async {
     _handleDisconnect('主动断开连接');
-    await _socketSub?.cancel();
-    _socketSub = null;
-    try {
-      await _channel?.sink.close();
-    } catch (_) {}
-    _channel = null;
+    await _closing;
 
     await _hostDeltaController.close();
     await _eventController.close();

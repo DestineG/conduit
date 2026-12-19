@@ -217,7 +217,11 @@ class ConduitAppScope {
       _clearAllMirrors();
       link.resetHostCursorInMemory();
     }
-    sessions.beginConnection(epoch);
+    sessions.beginConnection(
+      epoch,
+      hostId: link.activeHost?.hostId ?? result.hostInfo.hostId,
+      bootId: result.bootId,
+    );
     final generation = ++_connectionGeneration;
     void bind<T>(Stream<T> stream, void Function(T) apply) {
       _connSubs.add(
@@ -239,6 +243,7 @@ class ConduitAppScope {
     // Resume durable (host_epoch, after_rev) projection stream, forcing a full
     // baseline DirectorySnapshot whenever the in-memory mirror is empty.
     final resume = computeResumeCursor();
+    _awaitingSnapshot = resume.hostEpoch.isEmpty;
     unawaited(
       conn.sendHostResume(
         hostEpoch: resume.hostEpoch,
@@ -250,11 +255,23 @@ class ConduitAppScope {
     unawaited(composer.migrateLegacyDraftsOnce());
   }
 
+  bool _awaitingSnapshot = false;
+  int _projectionGeneration = 0;
+
+  void _commitRevision(String epoch, Int64 rev) {
+    if (epoch.isEmpty || rev <= Int64.ZERO) return;
+    link.updateHostCursor(epoch, rev);
+    intents.reconcileHostRev(rev);
+    _scheduleHostAck(epoch, rev);
+  }
+
   void _handleHostDelta(HostDelta delta) {
     // On ResyncRequired, NEVER persist the new (hostEpoch, rev) before the
     // following DirectorySnapshot arrives — otherwise a disconnect in between
     // would skip the snapshot on reconnect and leave the directory blank!
     if (delta.whichBody() == HostDelta_Body.resync) {
+      _projectionGeneration++;
+      _awaitingSnapshot = true;
       _hostAckTimer?.cancel();
       _clearAllMirrors();
       link.resetHostCursorInMemory();
@@ -265,17 +282,42 @@ class ConduitAppScope {
       return;
     }
 
-    if (delta.hostEpoch.isNotEmpty && delta.rev > Int64.ZERO) {
-      link.updateHostCursor(delta.hostEpoch, delta.rev);
-      intents.reconcileHostRev(delta.rev);
-      _scheduleHostAck(delta.hostEpoch, delta.rev);
+    if (!delta.hasDirectorySnapshot()) {
+      if (_awaitingSnapshot) return;
+      if (delta.rev > Int64.ZERO && delta.hostEpoch.isNotEmpty) {
+        if (delta.hostEpoch == link.hostEpoch &&
+            delta.rev <= link.lastHostRev) {
+          return;
+        }
+        if (delta.hostEpoch != link.hostEpoch ||
+            delta.rev != link.lastHostRev + Int64.ONE) {
+          _projectionGeneration++;
+          _awaitingSnapshot = true;
+          _hostAckTimer?.cancel();
+          unawaited(
+            link.activeConnection?.sendHostResume(
+              hostEpoch: '',
+              afterRev: Int64.ZERO,
+            ),
+          );
+          return;
+        }
+      }
     }
 
     switch (delta.whichBody()) {
       case HostDelta_Body.resync:
         break;
       case HostDelta_Body.directorySnapshot:
-        _applyDirectorySnapshot(delta.directorySnapshot);
+        final snap = delta.directorySnapshot;
+        if (directory.hasSnapshot &&
+            snap.hostEpoch == link.hostEpoch &&
+            snap.rev < link.lastHostRev) {
+          return;
+        }
+        _applyDirectorySnapshot(snap);
+        _awaitingSnapshot = false;
+        return;
       case HostDelta_Body.directory:
         if (_previewTimer?.isActive != true) {
           _previewTimer = Timer(const Duration(seconds: 2), _savePreview);
@@ -314,8 +356,9 @@ class ConduitAppScope {
           notifications.resolveApproval(a.sessionId, a.approvalId);
         }
       case HostDelta_Body.notSet:
-        break;
+        return;
     }
+    _commitRevision(delta.hostEpoch, delta.rev);
   }
 
   void _applyDirectorySnapshot(DirectorySnapshot snap) {
@@ -339,9 +382,10 @@ class ConduitAppScope {
     if (snap.hasSummary()) {
       summary.applySummary(snap.summary);
     }
-    if (snap.hostEpoch.isNotEmpty) {
-      link.updateHostCursor(snap.hostEpoch, snap.rev);
-      intents.reconcileHostRev(snap.rev);
+    if (snap.hostEpoch.isNotEmpty && snap.rev == Int64.ZERO) {
+      link.updateHostCursor(snap.hostEpoch, Int64.ZERO);
+    } else {
+      _commitRevision(snap.hostEpoch, snap.rev);
     }
   }
 
@@ -350,6 +394,7 @@ class ConduitAppScope {
     final conn = link.activeConnection;
     if (conn == null || !conn.isConnected) return;
     final generation = sessions.generation;
+    final projection = _projectionGeneration;
     final res = await conn.sendCommandOrThrow(
       Command(
         getDirectorySnapshot: GetDirectorySnapshotRequest(
@@ -361,7 +406,15 @@ class ConduitAppScope {
     if (!_disposed &&
         generation == sessions.generation &&
         identical(conn, link.activeConnection)) {
-      _applyDirectorySnapshot(res.getDirectorySnapshot.snapshot);
+      final snap = res.getDirectorySnapshot.snapshot;
+      if (_awaitingSnapshot ||
+          projection != _projectionGeneration ||
+          (link.hostEpoch.isNotEmpty &&
+              (snap.hostEpoch != link.hostEpoch ||
+                  snap.rev < link.lastHostRev))) {
+        return;
+      }
+      _applyDirectorySnapshot(snap);
     }
   }
 

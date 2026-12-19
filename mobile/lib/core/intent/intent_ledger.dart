@@ -6,11 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 
-enum PendingIntentState {
-  inFlight,
-  applied,
-  failed,
-}
+enum PendingIntentState { inFlight, applied, failed }
 
 /// Overlay record for an in-flight or failed user submission (`SubmitInput`),
 /// allowing instant ghost-bubble feedback without optimistically mutating L2 mirrors.
@@ -21,14 +17,34 @@ class PendingSubmitIntent {
     required this.text,
     required this.mode,
     required this.createdAtMs,
-    this.attachments = const [],
-    this.localPreviewFiles = const {},
+    List<AttachmentRef> attachments = const [],
+    Map<String, File> localPreviewFiles = const {},
+    this.baseDraftRev = Int64.ZERO,
+    this.clearDraft = true,
     this.state = PendingIntentState.inFlight,
     this.appliedRev = Int64.ZERO,
     this.turnId = '',
     this.disposition = SubmitDisposition.SUBMIT_DISPOSITION_UNSPECIFIED,
     this.errorMessage,
-  });
+  }) : attachments = List.unmodifiable(
+         attachments.map((a) => a.deepCopy()..freeze()),
+       ),
+       localPreviewFiles = Map.unmodifiable(localPreviewFiles);
+
+  final Int64 baseDraftRev;
+  final bool clearDraft;
+  Command toCommand() => Command(
+    cmdId: cmdId,
+    sentAtMs: Int64(createdAtMs),
+    submitInput: SubmitInputRequest(
+      sessionId: sessionId,
+      text: text,
+      mode: mode,
+      blobIds: attachments.map((a) => a.blobId).where((id) => id.isNotEmpty),
+      baseDraftRev: baseDraftRev,
+      clearDraft: clearDraft,
+    ),
+  );
 
   final String cmdId;
   final String sessionId;
@@ -55,16 +71,24 @@ class IntentLedger extends ChangeNotifier {
   bool _disposed = false;
 
   List<PendingSubmitIntent> pendingForSession(String sessionId) {
-    final list = _byCmdId.values
-        .where((i) => i.sessionId == sessionId)
-        .toList()
+    final list = _byCmdId.values.where((i) => i.sessionId == sessionId).toList()
       ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
     return list;
   }
 
-  void addInFlight(PendingSubmitIntent intent) {
-    _byCmdId[intent.cmdId] = intent;
+  PendingSubmitIntent addInFlight(PendingSubmitIntent intent) {
+    final original = _byCmdId[intent.cmdId];
+    if (original != null &&
+        (original.sessionId != intent.sessionId ||
+            original.state != PendingIntentState.failed)) {
+      throw StateError('此指令已提交');
+    }
+    final current = original ?? intent;
+    current.state = PendingIntentState.inFlight;
+    current.errorMessage = null;
+    _byCmdId[current.cmdId] = current;
     _notify();
+    return current;
   }
 
   void _recordSeenTurnId(String sessionId, String turnId) {
@@ -97,7 +121,8 @@ class IntentLedger extends ChangeNotifier {
     intent.disposition = disposition;
 
     final alreadySeenTurn = _hasSeenTurnId(intent.sessionId, turnId);
-    final revReached = currentHostRev != null &&
+    final revReached =
+        currentHostRev != null &&
         appliedRev > Int64.ZERO &&
         currentHostRev >= appliedRev;
     if (disposition == SubmitDisposition.SUBMIT_DISPOSITION_QUEUED ||
@@ -155,14 +180,15 @@ class IntentLedger extends ChangeNotifier {
   }) {
     _recordSeenTurnId(sessionId, turnId);
 
-    final candidates = _byCmdId.values
-        .where(
-          (i) =>
-              i.sessionId == sessionId &&
-              i.state != PendingIntentState.failed,
-        )
-        .toList()
-      ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
+    final candidates =
+        _byCmdId.values
+            .where(
+              (i) =>
+                  i.sessionId == sessionId &&
+                  i.state != PendingIntentState.failed,
+            )
+            .toList()
+          ..sort((a, b) => a.createdAtMs.compareTo(b.createdAtMs));
     if (candidates.isEmpty) return;
 
     if (turnId.isNotEmpty) {
@@ -178,10 +204,12 @@ class IntentLedger extends ChangeNotifier {
     final normText = text.trim();
     for (final c in candidates) {
       final cText = c.text.trim();
-      final textMatches = normText.isNotEmpty &&
+      final textMatches =
+          normText.isNotEmpty &&
           cText.isNotEmpty &&
           (cText == normText || normText.startsWith(cText));
-      final attachOnlyMatches = normText.isEmpty &&
+      final attachOnlyMatches =
+          normText.isEmpty &&
           cText.isEmpty &&
           attachmentCount > 0 &&
           c.attachments.length == attachmentCount;

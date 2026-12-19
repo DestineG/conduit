@@ -72,7 +72,7 @@ class CommandIntents {
     final conn = _requireConn();
     final effectiveCmdId =
         (cmdId != null && cmdId.isNotEmpty) ? cmdId : _uuid.v4();
-    intents.addInFlight(
+    final original = intents.addInFlight(
       PendingSubmitIntent(
         cmdId: effectiveCmdId,
         sessionId: sessionId,
@@ -80,22 +80,14 @@ class CommandIntents {
         mode: mode,
         createdAtMs: DateTime.now().millisecondsSinceEpoch,
         attachments: attachments,
+        baseDraftRev: baseDraftRev ?? Int64.ZERO,
+        clearDraft: clearDraft,
         localPreviewFiles: localPreviewFiles,
       ),
     );
     try {
       final res = await conn.sendCommandOrThrow(
-        Command(
-          cmdId: effectiveCmdId,
-          submitInput: SubmitInputRequest(
-            sessionId: sessionId,
-            text: text,
-            blobIds: attachments.map((a) => a.blobId).where((id) => id.isNotEmpty),
-            mode: mode,
-            baseDraftRev: baseDraftRev ?? Int64.ZERO,
-            clearDraft: clearDraft,
-          ),
-        ),
+        original.toCommand(),
         fallbackError: '发送失败',
       );
       final resp = res.submitInput;
@@ -105,7 +97,7 @@ class CommandIntents {
       if (resp.hasDraft()) {
         // A revision conflict may return the text we just sent.
         composer.reconcileSubmittedDraft(
-          sessionId, resp.draft, submittedText: text,
+          sessionId, resp.draft, submittedText: original.text,
         );
       }
       intents.markApplied(

@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
+import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../link/conduit_connection.dart';
 import '../platform/file_transfer_service.dart';
 import '../storage/download_cache.dart';
@@ -70,8 +71,10 @@ class VfsClient {
 
   static const _uuid = Uuid();
   static const int _maxThumbnailCacheEntries = 64;
-  static const int _uploadChunkBytes = 256 * 1024;
-  static const int _downloadChunkBytes = 256 * 1024;
+  static int _chunkBytes(ConduitConnection conn) =>
+      conn.activeEndpointKind == EndpointKind.ENDPOINT_KIND_RELAY
+      ? 64 * 1024
+      : 256 * 1024;
 
   final ConduitConnection? Function() _getConn;
   final FileTransferService fileTransferService;
@@ -107,7 +110,7 @@ class VfsClient {
     String sessionId,
     String filePath, {
     int offset = 0,
-    int maxBytes = 128 * 1024,
+    int maxBytes = 256 * 1024,
   }) async {
     final conn = _requireConn();
     final res = await conn.sendCommandOrThrow(
@@ -116,7 +119,7 @@ class VfsClient {
           sessionId: sessionId,
           path: filePath,
           offset: Int64(offset),
-          maxBytes: maxBytes,
+          maxBytes: maxBytes.clamp(1, _chunkBytes(conn)),
         ),
       ),
       fallbackError: '读取文件分片失败',
@@ -155,13 +158,7 @@ class VfsClient {
         _putThumbCache(key, bytes);
         return bytes;
       }
-      if (resp.fallbackBlobId.isNotEmpty) {
-        final full = await fetchBlob(sessionId, resp.fallbackBlobId);
-        if (full.isNotEmpty) {
-          _putThumbCache(key, full);
-          return full;
-        }
-      }
+
       return null;
     } catch (_) {
       return null;
@@ -179,7 +176,7 @@ class VfsClient {
             sessionId: sessionId,
             blobId: blobId,
             offset: Int64(offset),
-            maxBytes: _downloadChunkBytes,
+            maxBytes: _chunkBytes(conn),
           ),
         ),
         fallbackError: '下载数据块失败',
@@ -188,7 +185,10 @@ class VfsClient {
       if (chunk.data.isNotEmpty) {
         bb.add(chunk.data);
       }
-      if (chunk.eof || chunk.data.isEmpty) break;
+      if (chunk.eof) break;
+      if (chunk.data.isEmpty || chunk.nextOffset.toInt() != bb.length) {
+        throw StateError("下载偏移量异常");
+      }
       offset = chunk.nextOffset.toInt();
     }
     return bb.toBytes();
@@ -236,7 +236,7 @@ class VfsClient {
                 sessionId: sessionId,
                 blobId: blobId,
                 offset: Int64(offset),
-                maxBytes: _downloadChunkBytes,
+                maxBytes: _chunkBytes(conn),
               ),
             ),
             fallbackError: '流式下载失败',
@@ -292,10 +292,9 @@ class VfsClient {
     try {
       while (true) {
         final remaining = totalSize - offset;
-        final chunkLen = remaining > _uploadChunkBytes
-            ? _uploadChunkBytes
-            : remaining.clamp(0, _uploadChunkBytes);
+        final chunkLen = remaining.clamp(0, _chunkBytes(conn));
         final data = chunkLen > 0 ? await raf.read(chunkLen) : Uint8List(0);
+        if (chunkLen > 0 && data.isEmpty) throw StateError("附件读取中断");
         final isLast = offset + data.length >= totalSize;
 
         final res = await conn.sendCommandOrThrow(
