@@ -2,7 +2,6 @@ package account
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -16,8 +15,8 @@ func (s *Service) ResolveAccountEnv(accountID string) (driver.AccountEnv, error)
 	if err != nil {
 		return driver.AccountEnv{}, model.NewError(model.ErrorCodeNotFound, "account not found: "+accountID)
 	}
-	if acc.AgentID == "codex" {
-		if err := s.CheckCodexHome(acc.AccountID, acc.HomeDir); err != nil {
+	if acc.HomeDir != "" || s.homeProvider(acc.AgentID) != nil {
+		if err := s.checkHome(acc.AgentID, acc.AccountID, acc.HomeDir); err != nil {
 			return driver.AccountEnv{}, err
 		}
 	}
@@ -29,6 +28,7 @@ func (s *Service) ResolveAccountEnv(accountID string) (driver.AccountEnv, error)
 		}
 	}
 	return driver.AccountEnv{
+		CacheDir:  filepath.Join(s.dataDir, "cache"),
 		AccountID: acc.AccountID,
 		AgentID:   acc.AgentID,
 		Label:     acc.Label,
@@ -56,44 +56,51 @@ func canonicalHome(path string) string {
 	return filepath.Clean(path)
 }
 
-func (s *Service) CheckCodexHome(accountID, home string) error {
-	key := canonicalHome(effectiveCodexHome(home))
+func (s *Service) homeProvider(id string) driver.DefaultHomeProvider {
+	if s.pool == nil {
+		return nil
+	}
+	d, _ := s.pool.Driver(id)
+	p, _ := d.(driver.DefaultHomeProvider)
+	return p
+}
+func (s *Service) checkHome(agentID, accountID, home string) error {
+	if provider := s.homeProvider(agentID); provider != nil && home == "" {
+		var err error
+		home, err = provider.DefaultHomeDir()
+		if err != nil {
+			return err
+		}
+	}
+	key := canonicalHome(home)
 	if key == "" {
 		return nil
 	}
-	accounts, err := s.st.ListAccounts("codex")
+	accounts, err := s.st.ListAccounts(agentID)
 	if err != nil {
 		return err
 	}
 	for _, a := range accounts {
-		if a.AccountID != accountID && canonicalHome(effectiveCodexHome(a.HomeDir)) == key {
-			return model.NewError(model.ErrorCodeInvalidArgument, "CODEX_HOME already used by "+a.AccountID)
+		if p := s.homeProvider(agentID); p != nil && a.HomeDir == "" {
+			a.HomeDir, err = p.DefaultHomeDir()
+			if err != nil {
+				return err
+			}
+		}
+		if a.AccountID != accountID && canonicalHome(a.HomeDir) == key {
+			return model.NewError(model.ErrorCodeInvalidArgument, "account home already used by "+a.AccountID)
 		}
 	}
 	return nil
 }
 
 func (s *Service) saveAccount(a *model.Account) error {
-	if a.AgentID == "codex" {
+	if a.HomeDir != "" || s.homeProvider(a.AgentID) != nil {
 		s.homeMu.Lock()
 		defer s.homeMu.Unlock()
-		if err := s.CheckCodexHome(a.AccountID, a.HomeDir); err != nil {
+		if err := s.checkHome(a.AgentID, a.AccountID, a.HomeDir); err != nil {
 			return err
 		}
 	}
 	return s.st.UpsertAccount(a)
-}
-
-func effectiveCodexHome(home string) string {
-	if strings.TrimSpace(home) != "" {
-		return home
-	}
-	if env := os.Getenv("CODEX_HOME"); strings.TrimSpace(env) != "" {
-		return env
-	}
-	root, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(root, ".codex")
 }

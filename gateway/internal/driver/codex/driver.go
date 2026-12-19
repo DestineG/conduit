@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/buildinfo"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -270,12 +271,15 @@ func CanonicalSessionIDForAccount(accountID, threadID string) string {
 	return CanonicalSessionID(accountID + ":" + threadID)
 }
 
-// Runtime manages one live `codex app-server` instance bound to a single AccountEnv (CODEX_HOME).
+func (*Driver) DefaultHomeDir() (string, error) { return ResolveCodexHome(""), nil }
+
+// Runtime manages one live app-server instance per account.
 type Runtime struct {
-	driver  *Driver
-	env     driver.AccountEnv
-	homeDir string
-	binary  string
+	policies map[string][2]string
+	driver   *Driver
+	env      driver.AccountEnv
+	homeDir  string
+	binary   string
 
 	mu                  sync.Mutex
 	rtCtx               context.Context
@@ -408,7 +412,7 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 	if err := rpc.Call(initCtx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "conduit-gateway",
-			"version": "3.0.0",
+			"version": buildinfo.DisplayVersion(),
 		},
 	}, &initRes); err != nil {
 		_ = rpc.Close()

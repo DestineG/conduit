@@ -48,6 +48,9 @@ func NewService(st *store.Store, pool *RuntimePool, ledger *QuotaLedger, box *se
 	if dataDir == "" {
 		dataDir = fsx.DefaultConduitDir()
 	}
+	if ledger != nil {
+		ledger.pool = pool
+	}
 	return &Service{
 		st:         st,
 		pool:       pool,
@@ -94,6 +97,9 @@ func (s *Service) EnsureDefaultAccountsForDrivers() error {
 	now := time.Now().UnixMilli()
 	for _, drv := range s.pool.ListDrivers() {
 		info := drv.Info()
+		if info.DisplayName != "" {
+			displayNames.Store(info.AgentID, info.DisplayName)
+		}
 		existing, err := s.st.ListAccounts(info.AgentID)
 		if err != nil || len(existing) > 0 {
 			continue
@@ -107,12 +113,11 @@ func (s *Service) EnsureDefaultAccountsForDrivers() error {
 		homeDir := ""
 		if caps.OAuthHomeProfile {
 			kind = model.AccountKindOAuthHome
-			if info.AgentID == "codex" {
-				homeDir = strings.TrimSpace(os.Getenv("CODEX_HOME"))
-				if homeDir == "" {
-					if home, err := os.UserHomeDir(); err == nil && home != "" {
-						homeDir = filepath.Join(home, ".codex")
-					}
+			if provider, ok := drv.(driver.DefaultHomeProvider); ok {
+				var err error
+				homeDir, err = provider.DefaultHomeDir()
+				if err != nil {
+					return err
 				}
 			}
 		} else if caps.APIKeyProfile {

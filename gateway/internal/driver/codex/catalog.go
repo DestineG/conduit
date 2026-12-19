@@ -3,6 +3,8 @@ package codex
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +28,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 				Label:        "审批策略",
 				Category:     model.SettingCategoryPermission,
 				Scope:        model.ControlScopeNextTurn,
-				DefaultValue: "on-request",
+				DefaultValue: "",
 				Icon:         model.SettingIconShield,
 				Options: []model.SettingOption{
 					{Value: "on-request", Label: "按需审批", RiskLevel: model.RiskLevelLow},
@@ -39,7 +41,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 				Label:        "沙箱边界",
 				Category:     model.SettingCategorySandbox,
 				Scope:        model.ControlScopeNextTurn,
-				DefaultValue: "workspace-write",
+				DefaultValue: "",
 				Icon:         model.SettingIconLock,
 				Options: []model.SettingOption{
 					{Value: "read-only", Label: "只读", RiskLevel: model.RiskLevelLow},
@@ -55,11 +57,23 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		},
 	}
 
-	rpc, err := r.acquireRPC(ctx)
-	if err != nil {
-		return nil, err
+	cfg := ParseCodexConfigToml(r.homeDir)
+	r.mu.Lock()
+	actual := r.policies[nativeID]
+	r.mu.Unlock()
+	for i, val := range []string{cfg.ApprovalPolicy, cfg.SandboxMode} {
+		desc := "不覆盖桌面策略"
+		if val != "" {
+			desc += " (config.toml: " + val + ")"
+		}
+		if actual[i] != "" {
+			desc += "，当前会话 " + actual[i]
+		}
+		setting := &cat.Settings[i]
+		setting.Options = append([]model.SettingOption{{Label: "继承桌面默认", Description: desc}}, setting.Options...)
 	}
-	{
+	rpc, err := r.acquireRPC(ctx)
+	if err == nil {
 		var mResp struct {
 			Data []struct {
 				ID                       string `json:"id"`
@@ -101,28 +115,14 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		}
 		cancel()
 	}
+	cat.Models = r.cachedModels(cat.Models)
 	if len(cat.Models) == 0 {
-		cat.Models = []model.ModelDescriptor{
-			{
-				ModelID:                "gpt-5.4",
-				DisplayName:            "GPT-5.4",
-				IsDefault:              true,
-				Available:              true,
-				DefaultReasoningEffort: "medium",
-				ReasoningEfforts: []model.ReasoningEffortOption{
-					{ID: "low", Label: "Low"},
-					{ID: "medium", Label: "Medium"},
-					{ID: "high", Label: "High"},
-					{ID: "xhigh", Label: "Extra High"},
-				},
-			},
-		}
+		cat.ModelScope = model.ControlScopeReadOnly
+		cat.ModelReadOnlyReason = unavailableModels
 	}
-	wins, err := r.quotaWithRPC(ctx, rpc)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		cat.QuotaWindows, _ = r.quotaWithRPC(ctx, rpc)
 	}
-	cat.QuotaWindows = wins
 	return cat, nil
 }
 
@@ -194,13 +194,16 @@ func (r *Runtime) quotaWithRPC(ctx context.Context, rpc rpcSnapshot) ([]model.Qu
 			if rl == nil {
 				rl = resp.RateLimitsSnake
 			}
-			if rl == nil {
-				for _, v := range resp.RateLimitsByLimitID {
-					if v != nil {
-						rl = v
-						break
-					}
+			var all []model.QuotaWindow
+			for _, key := range slices.Sorted(maps.Keys(resp.RateLimitsByLimitID)) {
+				wins := convertRateLimitPayload(resp.RateLimitsByLimitID[key], now)
+				for i := range wins {
+					wins[i].GroupLabel = key
 				}
+				all = append(all, wins...)
+			}
+			if len(all) > 0 {
+				return all, nil
 			}
 			if wins := convertRateLimitPayload(rl, now); len(wins) > 0 {
 				return wins, nil

@@ -3,6 +3,9 @@ package account
 import (
 	"net/url"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -15,15 +18,18 @@ func IsPlaceholderAccountLabel(label string) bool {
 	return false
 }
 
+var displayNames sync.Map
+
 func AgentDisplayName(id string) string {
 	id = strings.TrimSpace(id)
-	switch id {
-	case "antigravity":
-		return "Antigravity"
-	case "codex":
-		return "Codex"
+	if v, ok := displayNames.Load(id); ok {
+		return v.(string)
 	}
-	return id
+	if id == "" {
+		return ""
+	}
+	r, n := utf8.DecodeRuneInString(id)
+	return string(unicode.ToUpper(r)) + id[n:]
 }
 
 func DisplayName(a model.Account) string {

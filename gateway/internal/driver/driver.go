@@ -27,6 +27,11 @@ type DefaultHomeProvider interface {
 	DefaultHomeDir() (string, error)
 }
 
+// SnapshotCleaner removes driver-specific artifacts from persisted session snapshots.
+type SnapshotCleaner interface {
+	CleanSnapshotItems([]model.Item) []model.Item
+}
+
 // SessionIDNormalizer converts a driver-specific session ID to its canonical form.
 type SessionIDNormalizer interface {
 	NormalizeSessionID(rawID string) string
@@ -109,6 +114,7 @@ type AccountEnv struct {
 }
 
 type CreateSessionReq struct {
+	WorkspaceKind model.WorkspaceKind
 	WorkspaceID   string
 	InitialPrompt string
 	Title         string

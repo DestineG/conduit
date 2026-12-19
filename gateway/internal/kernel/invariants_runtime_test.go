@@ -318,7 +318,7 @@ func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T)
 
 	fAttach := filepath.Join(desktopDir, "from-attach.yaml")
 	fPage := filepath.Join(desktopDir, "from-page.yaml")
-	fLazy := filepath.Join(desktopDir, "Phone-clash.yaml")
+	fLazy := filepath.Join(desktopDir, "sample-config.yaml")
 	fToolNoise := filepath.Join(desktopDir, "tool-noise.yaml")
 	fSibling := filepath.Join(desktopDir, "sibling-secret.yaml")
 	_ = os.WriteFile(fAttach, []byte("attach: ok\n"), 0o600)

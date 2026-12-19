@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +96,9 @@ func ParseCodexConfigToml(codexHome string) CodexConfigInfo {
 			info.CodexCLIPath = val
 		}
 	}
+	if scanner.Err() != nil {
+		return CodexConfigInfo{}
+	}
 	return info
 }
 
@@ -150,12 +156,39 @@ func DiscoverCodexBinary(explicit, codexHome string) string {
 			return filepath.Clean(cfg.CodexCLIPath)
 		}
 	}
-	matches, err := filepath.Glob(`C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe`)
-	if err == nil && len(matches) > 0 {
-		sort.Strings(matches)
-		return filepath.Clean(matches[len(matches)-1])
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	var matches []string
+	for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432")} {
+		if root == "" {
+			continue
+		}
+		found, _ := filepath.Glob(filepath.Join(root, "WindowsApps", "OpenAI.Codex_*", "app", "resources", "codex.exe"))
+		matches = append(matches, found...)
+	}
+	if os.Getenv("ProgramFiles") == "" && os.Getenv("ProgramW6432") == "" {
+		matches, _ = filepath.Glob(`C:\Program Files\WindowsApps\OpenAI.Codex_*\app\resources\codex.exe`)
+	}
+	sort.Slice(matches, func(i, j int) bool { return slices.Compare(packageVersion(matches[i]), packageVersion(matches[j])) > 0 })
+	if len(matches) > 0 && len(packageVersion(matches[0])) > 0 {
+		return matches[0]
 	}
 	return ""
+}
+
+func packageVersion(path string) []uint64 {
+	_, s, _ := strings.Cut(path, "OpenAI.Codex_")
+	version, _, _ := strings.Cut(s, "_")
+	var v []uint64
+	for _, part := range strings.Split(version, ".") {
+		n, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return nil
+		}
+		v = append(v, n)
+	}
+	return v
 }
 
 // RolloutMeta captures first-line session_meta fields from a Codex rollout-*.jsonl file.
@@ -218,8 +251,7 @@ func readRolloutMeta(path string, index map[string]string, titles bool) (*Rollou
 		mtimeMs = st.ModTime().UnixMilli()
 	}
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	sc := newJSONLines(f)
 	for i := 0; i < 5 && sc.Scan(); i++ {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -279,6 +311,10 @@ func ScanRolloutFiles(codexHome string, limit int) []RolloutMeta {
 
 // Activity and usage scans only need metadata, not the index or message bodies.
 func scanRolloutFiles(codexHome string, limit int, titles bool) []RolloutMeta {
+	return scanRecentRollouts(codexHome, limit, titles, 0, nil)
+}
+
+func scanRecentRollouts(codexHome string, limit int, titles bool, since int64, hot map[string]bool) []RolloutMeta {
 	if codexHome == "" {
 		return nil
 	}
@@ -293,7 +329,7 @@ func scanRolloutFiles(codexHome string, limit int, titles bool) []RolloutMeta {
 			return nil
 		}
 		if strings.HasSuffix(d.Name(), ".jsonl") {
-			if info, iErr := d.Info(); iErr == nil {
+			if info, iErr := d.Info(); iErr == nil && info.ModTime().UnixMilli() >= since {
 				files = append(files, fileEntry{path: path, mtime: info.ModTime().UnixMilli()})
 			}
 		}
@@ -301,7 +337,25 @@ func scanRolloutFiles(codexHome string, limit int, titles bool) []RolloutMeta {
 	})
 	sort.Slice(files, func(i, j int) bool { return files[i].mtime > files[j].mtime })
 	if limit > 0 && len(files) > limit {
-		files = files[:limit]
+		selected := files[:0]
+		idle := 0
+		for _, f := range files {
+			priority := false
+			for id := range hot {
+				if id != "" && strings.HasSuffix(f.path, id+".jsonl") {
+					priority = true
+					break
+				}
+			}
+			if !priority {
+				if idle >= limit {
+					continue
+				}
+				idle++
+			}
+			selected = append(selected, f)
+		}
+		files = selected
 	}
 	var index map[string]string
 	if titles {
@@ -318,7 +372,7 @@ func scanRolloutFiles(codexHome string, limit int, titles bool) []RolloutMeta {
 
 // ScanRolloutUsage scans Codex rollout JSONLs modified since sinceMs for token_count events (#388 #3).
 func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageLedgerEntry {
-	metas := scanRolloutFiles(codexHome, 200, false)
+	metas := scanRecentRollouts(codexHome, 200, false, sinceMs, nil)
 	defaultModel := readDefaultModelFromConfigTOML(codexHome)
 	var out []model.UsageLedgerEntry
 	for _, m := range metas {
@@ -329,8 +383,8 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 		if err != nil {
 			continue
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		sc := newJSONLines(f)
+		start := len(out)
 		lineNo := 0
 		currentModel := defaultModel
 		for sc.Scan() {
@@ -401,6 +455,9 @@ func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageL
 			})
 		}
 		_ = f.Close()
+		if sc.err != nil {
+			out = out[:start]
+		}
 	}
 	return out
 }
@@ -412,8 +469,7 @@ func readSessionIndex(path string) map[string]string {
 	}
 	defer f.Close()
 	index := map[string]string{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	sc := newJSONLines(f)
 	for sc.Scan() {
 		var row struct {
 			ID   string
@@ -423,10 +479,13 @@ func readSessionIndex(path string) map[string]string {
 			index[row.ID] = strings.TrimSpace(row.Name)
 		}
 	}
+	if sc.err != nil {
+		return nil
+	}
 	return index
 }
 
-func firstRolloutMessage(sc *bufio.Scanner) string {
+func firstRolloutMessage(sc *jsonLines) string {
 	for i := 0; i < 30 && sc.Scan(); i++ {
 		var row struct {
 			Type    string
@@ -458,4 +517,38 @@ func firstRolloutMessage(sc *bufio.Scanner) string {
 		}
 	}
 	return ""
+}
+
+// ReadSlice bounds memory even for arbitrarily large records. Return an empty
+// record for a skipped line to preserve the original usage ledger line numbers.
+type jsonLines struct {
+	reader *bufio.Reader
+	line   []byte
+	err    error
+}
+
+func newJSONLines(r io.Reader) *jsonLines { return &jsonLines{reader: bufio.NewReaderSize(r, 64<<10)} }
+func (s *jsonLines) Text() string         { return string(s.line) }
+func (s *jsonLines) Bytes() []byte        { return s.line }
+func (s *jsonLines) Scan() bool {
+	s.line = s.line[:0]
+	large := false
+	for {
+		part, err := s.reader.ReadSlice('\n')
+		if len(s.line)+len(part) > 4<<20 {
+			large = true
+			s.line = nil
+		}
+		if !large {
+			s.line = append(s.line, part...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err == io.EOF {
+			return large || len(s.line) > 0
+		}
+		s.err = err
+		return err == nil
+	}
 }

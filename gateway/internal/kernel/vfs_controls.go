@@ -11,6 +11,14 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/vfs"
 )
 
+func (k *Kernel) virtualWorkspace(id string) bool {
+	if id == "" {
+		return false
+	}
+	ws, err := k.st.GetWorkspace(id)
+	return err == nil && ws.Kind == model.WorkspaceKindVirtual
+}
+
 func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *model.ModelSelection, settings []model.SettingValue, expectedRev uint64) (model.SessionConfig, uint64, error) {
 	actor, ok := k.getActor(sessionID)
 	if !ok {
@@ -18,7 +26,8 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 	}
 	var accountID string
 	var capturedRev uint64
-	if mdl != nil {
+	checkingModel := mdl != nil
+	if checkingModel {
 		actor.mu.Lock()
 		rec := actor.state.Record
 		capturedRev = rec.ActiveConfig.ConfigRev
@@ -29,27 +38,32 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 			return model.SessionConfig{}, 0, err
 		}
 		root := rec.WorkspaceRoot
-		if strings.HasPrefix(root, "agy-project:") {
+		if k.virtualWorkspace(rec.WorkspaceID) {
 			root = ""
 		}
 		cat, err := rt.GetControlCatalog(ctx, rec.NativeID, root)
 		if err != nil {
 			return model.SessionConfig{}, 0, err
 		}
-		if err := model.ValidateModelSelection(cat.Models, mdl.ModelID, mdl.ReasoningEffort); err != nil {
-			return model.SessionConfig{}, 0, err
+		if cat == nil || len(cat.Models) == 0 {
+			mdl = nil
+		}
+		if mdl != nil {
+			if err := model.ValidateModelSelection(cat.Models, mdl.ModelID, mdl.ReasoningEffort); err != nil {
+				return model.SessionConfig{}, 0, err
+			}
 		}
 	}
 	now := k.clk.NowMs()
 	if err := k.lockForSubmit(actor); err != nil {
 		return model.SessionConfig{}, 0, err
 	}
-	if current, ok := k.getActor(sessionID); !ok || current != actor || actor.state.Record.SessionID != sessionID || (mdl != nil && actor.state.Record.AccountID != accountID) {
+	if current, ok := k.getActor(sessionID); !ok || current != actor || actor.state.Record.SessionID != sessionID || (checkingModel && actor.state.Record.AccountID != accountID) {
 		actor.mu.Unlock()
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "session binding changed")
 	}
 	curRev := actor.state.Record.ActiveConfig.ConfigRev
-	if (expectedRev != 0 && curRev != expectedRev) || (mdl != nil && curRev != capturedRev) {
+	if (expectedRev != 0 && curRev != expectedRev) || (checkingModel && curRev != capturedRev) {
 		actor.mu.Unlock()
 		return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeConflict, "config_rev mismatch")
 	}
@@ -57,7 +71,19 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		actor.state.Record.ActiveConfig.Model = mdl
 	}
 	if settings != nil {
-		actor.state.Record.ActiveConfig.Settings = settings
+		current := append([]model.SettingValue(nil), actor.state.Record.ActiveConfig.Settings...)
+		for _, sv := range settings {
+			for i, v := range current {
+				if v.Key == sv.Key {
+					current = append(current[:i], current[i+1:]...)
+					break
+				}
+			}
+			if sv.Value != "" {
+				current = append(current, sv)
+			}
+		}
+		actor.state.Record.ActiveConfig.Settings = current
 	}
 	actor.state.Record.ActiveConfig.ConfigRev++
 	cfg := actor.state.Record.ActiveConfig
@@ -91,7 +117,7 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 			nativeID = actor.state.Record.NativeID
 			if wsID == "" {
 				wsRoot = actor.state.Record.WorkspaceRoot
-				if strings.HasPrefix(wsRoot, "agy-project:") {
+				if k.virtualWorkspace(actor.state.Record.WorkspaceID) {
 					wsRoot = ""
 				}
 			}

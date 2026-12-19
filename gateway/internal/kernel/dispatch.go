@@ -7,6 +7,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 )
 
@@ -19,6 +20,8 @@ type dispatchSpec struct {
 }
 
 type dispatchResult struct {
+	DeadlineMs              int64
+	Generation              uint64
 	AgentID, OwnerAccountID string
 	TurnID                  string
 	AccountID               string
@@ -164,6 +167,8 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	actor.state.Record.UpdatedAtMs = now
 
 	return dispatchResult{
+		DeadlineMs:     actor.state.Foreground.DeadlineMs,
+		Generation:     actor.generation,
 		AgentID:        actor.state.Record.AgentID,
 		OwnerAccountID: actor.state.Record.AccountID,
 		TurnID:         turnID,
@@ -340,7 +345,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		if fg.Kind == FGCancelling && fg.Saved != nil {
 			fg = *fg.Saved
 		}
-		return a == actor && k.currentActorLocked(a) &&
+		return a == actor && a.generation == dr.Generation && k.currentActorLocked(a) &&
 			s.Record.AgentID == dr.AgentID && s.Record.AccountID == dr.OwnerAccountID &&
 			s.Record.NativeID == req.NativeID && fg.Kind != FGNone &&
 			fg.TurnID == req.TurnID && fg.ClientTurnToken == req.ClientTurnToken
@@ -396,7 +401,13 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		})
 	}
 
-	rt, err := k.accounts.AcquireRuntime(context.Background(), accID)
+	deadline := time.UnixMilli(dr.DeadlineMs)
+	if _, simulated := k.clk.(*clock.FakeClock); simulated {
+		deadline = time.Now().Add(deadline.Sub(k.clk.Now()))
+	}
+	ctx, cancel := context.WithDeadline(k.baseCtx, deadline)
+	defer cancel()
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
 	if err == nil {
 		k.accounts.Pool().Pin(accID)
 		defer k.accounts.Pool().Unpin(accID)
@@ -406,7 +417,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	s := actor.state
 	valid := matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
-	if valid && (s.SwitchInFlight || s.PendingAccountSwitch != nil) {
+	if valid && (ctx.Err() != nil || k.clk.NowMs() >= dr.DeadlineMs || s.SwitchInFlight || s.PendingAccountSwitch != nil) {
 		changed := k.releaseUnsentDispatchLocked(actor)
 		pending := !s.SwitchInFlight && s.PendingAccountSwitch != nil
 
@@ -421,7 +432,6 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	if valid && err == nil {
 		actor.state.Foreground.SendStarted = true
-		actor.state.Foreground.Unsent = nil
 	}
 	actor.mu.Unlock()
 	if !valid {
@@ -431,8 +441,24 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		failTurn(err, "failed", "fatal")
 		return
 	}
-	nativeTurnID, err := rt.SendTurn(context.Background(), req)
+	nativeTurnID, err := rt.SendTurn(ctx, req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			actor.mu.Lock()
+			if matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.HasEvidenceAfterDispatch {
+				now := k.clk.NowMs()
+				res := expireDispatch(s, now)
+				if res.QueueDirty {
+					_ = k.st.SaveQueueState(s.Queue)
+				}
+				actor.appendEventsLocked(res.Events)
+				k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+			}
+			actor.mu.Unlock()
+			k.propagateChildBusy(req.SessionID)
+			k.syncHotSessions()
+			return
+		}
 		outcome := "failed"
 		errClass := "fatal"
 		if de, ok := err.(*model.DomainError); ok {
@@ -451,6 +477,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		return
 	}
 	if matches(actor) {
+		actor.state.Foreground.Unsent = nil
 		actor.state.Foreground.NativeTurnID = nativeTurnID
 		actor.state.Foreground.Dispatched = true
 		if actor.state.Foreground.QueueItemID != "" {

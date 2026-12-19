@@ -82,9 +82,7 @@ type agyCatalog struct {
 }
 
 func (c *agyCatalog) snapshot() []model.ModelDescriptor {
-	if len(c.good) == 0 {
-		return antigravityModelDescriptors()
-	}
+
 	out := slices.Clone(c.good)
 	for i := range out {
 		out[i].ReasoningEfforts = slices.Clone(out[i].ReasoningEfforts)
@@ -96,6 +94,12 @@ func (r *Runtime) models(ctx context.Context) []model.ModelDescriptor {
 	c := &r.catalog
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.good == nil && c.loading == nil {
+		c.good = r.cachedModels(nil)
+		if len(c.good) > 0 {
+			publishModels(c.good)
+		}
+	}
 	if c.stopped || time.Now().Before(c.next) || ctx.Err() != nil {
 		return c.snapshot()
 	}
@@ -137,7 +141,7 @@ func (r *Runtime) refreshModels(ctx context.Context, cancel context.CancelFunc) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err == nil {
-		c.good = models
+		c.good = r.cachedModels(models)
 		publishModels(models)
 		c.next = time.Now().Add(15 * time.Minute)
 	} else if !errors.Is(ctx.Err(), context.Canceled) {

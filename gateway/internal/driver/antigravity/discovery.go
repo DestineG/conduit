@@ -249,10 +249,11 @@ const projectCacheTTL = 15 * time.Second
 
 // ProjectInfo summarizes one Antigravity project from ~/.gemini/config/projects/*.json (#388 1(c)).
 type ProjectInfo struct {
-	ID            string
-	Name          string
-	WorkspacePath string
-	IsBackground  bool
+	ID             string
+	Name           string
+	WorkspacePath  string
+	WorkspacePaths []string
+	IsBackground   bool
 }
 
 type projectCache struct {
@@ -356,8 +357,24 @@ func ParseProjectJSON(fallbackID string, raw []byte) (ProjectInfo, bool) {
 		return ProjectInfo{}, false
 	}
 	wsPath := ""
-	if len(doc.ProjectResources.Resources) > 0 {
-		wsPath = DecodeFileURI(doc.ProjectResources.Resources[0].FolderURI)
+	var paths []string
+	for _, resource := range doc.ProjectResources.Resources {
+		raw := strings.TrimSpace(resource.FolderURI)
+		if strings.Contains(raw, "://") {
+			u, err := url.Parse(raw)
+			if err != nil || u.Scheme != "file" || u.Path == "" {
+				continue
+			}
+		}
+		p := DecodeFileURI(raw)
+		slash := filepath.ToSlash(p)
+		if p == "" || (!filepath.IsAbs(p) && !strings.HasPrefix(slash, "/") && !(len(slash) > 2 && slash[1:3] == ":/")) {
+			continue
+		}
+		if wsPath == "" {
+			wsPath = p
+		}
+		paths = append(paths, p)
 	}
 	name := strings.TrimSpace(doc.Name)
 	if name == "" && wsPath != "" {
@@ -368,10 +385,11 @@ func ParseProjectJSON(fallbackID string, raw []byte) (ProjectInfo, bool) {
 	}
 	isBg := doc.Sidecar != nil && strings.TrimSpace(doc.Sidecar.SidecarID) != ""
 	return ProjectInfo{
-		ID:            id,
-		Name:          name,
-		WorkspacePath: wsPath,
-		IsBackground:  isBg,
+		ID:             id,
+		Name:           name,
+		WorkspacePath:  wsPath,
+		WorkspacePaths: paths,
+		IsBackground:   isBg,
 	}, true
 }
 
@@ -608,7 +626,14 @@ func (c *projectCache) FindByWorkspacePath(rootPath string) (string, bool) {
 	defer c.mu.Unlock()
 	var match string
 	for id, p := range c.projectsByID {
-		if p.WorkspacePath == "" || normalize(p.WorkspacePath) != root {
+		found := p.WorkspacePath != "" && normalize(p.WorkspacePath) == root
+		for _, path := range p.WorkspacePaths {
+			if normalize(path) == root {
+				found = true
+				break
+			}
+		}
+		if !found {
 			continue
 		}
 		if match != "" {

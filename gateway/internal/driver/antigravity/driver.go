@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/access"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
@@ -156,6 +158,8 @@ func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (dr
 	return driver.PortHistoryResult{Attempted: false, Result: "host_managed_unsupported"}, nil
 }
 
+func (*Driver) NormalizeSessionID(id string) string { return CanonicalSessionID(id) }
+
 // CanonicalSessionID returns the canonical v2/v4 Antigravity session ID ("agy:<uuid>"),
 // stripping any legacy "agy:" or "antigravity:" prefix first (#419 Root Cause A).
 func CanonicalSessionID(convID string) string {
@@ -264,7 +268,11 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024))
+		body, err := io.ReadAll(io.LimitReader(r.Body, access.MaxHookPayloadBytes+1))
+		if len(body) > access.MaxHookPayloadBytes {
+			http.Error(w, "hook too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		if err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
@@ -330,19 +338,28 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			d.hookMu.Lock()
 			d.pendingHookWaits[apID] = ch
 			d.hookMu.Unlock()
-			defer func() {
+			cleanup := func() {
 				d.hookMu.Lock()
 				delete(d.pendingHookWaits, apID)
 				d.hookMu.Unlock()
-			}()
-
+			}
+			budget := d.cfg.ApprovalTimeout
+			if ms, err := strconv.ParseInt(r.Header.Get(driver.HookDeadlineHeader), 10, 64); err == nil {
+				budget = min(budget, time.Until(time.UnixMilli(ms).Add(-time.Second)))
+			}
+			if deadline, ok := r.Context().Deadline(); ok {
+				budget = min(budget, time.Until(deadline))
+			}
+			budget = max(budget, 100*time.Millisecond)
+			timer := time.NewTimer(budget)
+			defer timer.Stop()
 			kind := model.ApprovalKindGenericTool
 			if cmdLine != "" {
 				kind = model.ApprovalKindShellExec
 			} else if filePath != "" {
 				kind = model.ApprovalKindFileWrite
 			}
-			sink(model.FactApprovalRequested{
+			requested := model.FactApprovalRequested{
 				FactMeta: model.FactMeta{SID: sid, TsMs: now},
 				Approval: model.Approval{
 					ApprovalID:  apID,
@@ -359,7 +376,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 					State:       model.ApprovalStatePending,
 					Version:     1,
 					CreatedAtMs: now,
-					ExpiresAtMs: now + d.cfg.ApprovalTimeout.Milliseconds(),
+					ExpiresAtMs: now + budget.Milliseconds(),
 					AllowedActions: []model.ApprovalAction{
 						model.ApprovalActionApproveOnce,
 						model.ApprovalActionApproveSession,
@@ -367,11 +384,12 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 						model.ApprovalActionDeferToDesktop,
 					},
 				},
-			})
-
+			}
+			sink(requested)
 			w.Header().Set("Content-Type", "application/json")
 			select {
 			case dec := <-ch:
+				cleanup()
 				decisionStr := "deny"
 				if dec.Action == model.ApprovalActionApproveOnce || dec.Action == model.ApprovalActionApproveSession || dec.Action == model.ApprovalActionEditAndApprove {
 					decisionStr = "allow"
@@ -379,10 +397,16 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 					decisionStr = "ask"
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": decisionStr, "reason": dec.Reason})
-			case <-time.After(d.cfg.ApprovalTimeout):
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": "ask", "reason": "approval timed out; deferred to desktop"})
+				return
+			case <-timer.C:
 			case <-r.Context().Done():
 			}
+			cleanup()
+			ap := requested.Approval
+			ap.State = model.ApprovalStateExpired
+			ap.Version++
+			sink(model.FactApprovalResolved{FactMeta: model.FactMeta{SID: sid, TsMs: time.Now().UnixMilli()}, Approval: ap})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": "ask", "reason": "approval expired; deferred to desktop"})
 			return
 		}
 
@@ -559,6 +583,11 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 	if nativeID != "" {
 		ctxUsage, _ = ComputeSessionContextUsage(TranscriptPath(r.client.BrainDir(), nativeID))
 	}
+	models := r.models(ctx)
+	if len(models) == 0 {
+		modelScope = model.ControlScopeReadOnly
+		readOnlyReason = unavailableModels
+	}
 	return &model.ControlCatalog{
 		AgentID:             AgentID,
 		SessionID:           nativeID,
@@ -566,7 +595,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		Revision:            fmt.Sprintf("%d", time.Now().Unix()),
 		ModelScope:          modelScope,
 		ModelReadOnlyReason: readOnlyReason,
-		Models:              r.models(ctx),
+		Models:              models,
 		SlashCommandScope:   model.ControlScopeNextTurn,
 		SlashCommands:       DiscoverSlashCommands(workspaceRoot, r.client.ConfigDir(), r.client.DataDir()),
 		Settings:            antigravityReadOnlySettings(),

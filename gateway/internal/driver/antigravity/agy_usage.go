@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,7 +63,11 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 				}
 			}
 		case map[string]any:
-			if label := strField(v, "group_label", "group_name", "group", "display_name", "name", "label"); label != "" && group == "" {
+			label := strField(v, "group_label", "group_name", "group")
+			if label == "" && group == "" {
+				label = strField(v, "display_name", "name", "label")
+			}
+			if label != "" {
 				group = label
 			}
 			for _, key := range containers {
@@ -70,8 +76,13 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 				}
 			}
 			found := false
-			for _, key := range []string{"Gemini Models", "Claude and GPT models"} {
-				if child, ok := v[key]; ok {
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				if child := v[key]; child != nil && v["window_id"] == nil && v["id"] == nil {
+					switch child.(type) {
+					case []any, map[string]any:
+					default:
+						continue
+					}
 					found = true
 					if err := walk(child, key); err != nil {
 						return err
@@ -86,17 +97,12 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 				return errUsage
 			}
 			low := strings.ToLower(id)
-			switch {
-			case strings.HasPrefix(low, "gemini-"), strings.EqualFold(group, "Gemini Models"):
-				group = "Gemini 模型"
-			case strings.HasPrefix(low, "3p-"), strings.EqualFold(group, "Claude and GPT models"):
-				group = "第三方模型（Claude）"
-			}
+
 			w := model.QuotaWindow{WindowID: id, Label: id, GroupLabel: group, Source: model.QuotaSourceOfficialQuota, HasOfficialQuota: true, AsOfMs: now}
 			switch {
-			case strings.Contains(low, "5h"):
+			case low == "5h" || strings.HasSuffix(low, "-5h"):
 				w.Label = "5 小时"
-			case strings.Contains(low, "weekly"), strings.Contains(low, "7d"):
+			case strings.HasSuffix(low, "weekly"), low == "7d", strings.HasSuffix(low, "-7d"):
 				w.Label = "7 天"
 			}
 			if d, ok := v["disabled"]; ok {

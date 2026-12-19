@@ -87,7 +87,7 @@ func TestUnloadWaitsForRowPublication(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if op == "dispatch" {
-					k.dispatchTurnEffect(a, dispatchResult{AgentID: "inv", OwnerAccountID: rt.accID, AccountID: rt.accID, SendReq: driver.SendTurnReq{SessionID: "s", NativeID: "s", TurnID: "turn"}})
+					k.dispatchTurnEffect(a, dispatchResult{Generation: a.generation, DeadlineMs: clk.NowMs() + 15000, AgentID: "inv", OwnerAccountID: rt.accID, AccountID: rt.accID, SendReq: driver.SendTurnReq{SessionID: "s", NativeID: "s", TurnID: "turn"}})
 					done <- nil
 					return
 				}

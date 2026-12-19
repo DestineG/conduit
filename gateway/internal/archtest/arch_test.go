@@ -14,12 +14,13 @@ import (
 const modulePrefix = "github.com/conduit-dev/conduit/gateway/"
 
 // TestArchitectureDAGAndGuards enforces all Conduit v3 package dependency boundaries:
-// 1. ONLY internal/platform/procx may import os/exec.
-// 2. internal/model has ZERO proto and ZERO IO imports (os, net, database/sql, os/exec).
-// 3. internal/driver/** NEVER imports store, kernel, account, projection, vfs, access, api, or gen/proto.
-// 4. internal/access NEVER imports conduit/v3 or business packages (kernel, driver, account, projection, vfs, api).
-// 5. internal/api is the ONLY package importing gen/proto/conduit/v3.
-// 6. ZERO legacy conduit/v2 or internal/core / internal/adapter imports anywhere.
+//  1. ONLY internal/platform/procx may import os/exec.
+//  2. internal/model has ZERO proto and ZERO IO imports (os, net, database/sql, os/exec).
+//  3. internal/driver/** NEVER imports store, kernel, account, projection, vfs, api, or gen/proto.
+//     The Antigravity HTTP hook may reference only access.MaxHookPayloadBytes.
+//  4. internal/access NEVER imports conduit/v3 or business packages (kernel, driver, account, projection, vfs, api).
+//  5. internal/api is the ONLY package importing gen/proto/conduit/v3.
+//  6. ZERO legacy conduit/v2 or internal/core / internal/adapter imports anywhere.
 func TestArchitectureDAGAndGuards(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -101,7 +102,21 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 				}
 			}
 
-			// Rule 3: internal/driver/** isolation
+			// Rule 3: limit the HTTP hook adapter to the shared payload constant.
+			if relSlash == "internal/driver/antigravity/driver.go" && impPath == modulePrefix+"internal/access" {
+				if imp.Name != nil {
+					t.Errorf("hook must import access without alias")
+				}
+				ast.Inspect(file, func(n ast.Node) bool {
+					if s, ok := n.(*ast.SelectorExpr); ok {
+						if id, ok := s.X.(*ast.Ident); ok && id.Name == "access" && s.Sel.Name != "MaxHookPayloadBytes" {
+							t.Errorf("forbidden access reference %s", s.Sel.Name)
+						}
+					}
+					return true
+				})
+				continue
+			}
 			if pkgDir == "internal/driver" || strings.HasPrefix(pkgDir, "internal/driver/") {
 				forbidden := []string{
 					modulePrefix + "internal/store",

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
@@ -72,6 +73,9 @@ func TestQuotaReportRootRollupTitleFallbackAndModelLabels(t *testing.T) {
 	})
 
 	ledger := NewQuotaLedger(st)
+	ledger.pool = NewRuntimePool(1, time.Minute, nil)
+	defer ledger.pool.Close()
+	ledger.pool.RegisterDriver(antigravity.New(antigravity.Config{}))
 	rep, err := ledger.BuildReport("7d", "", "")
 	if err != nil {
 		t.Fatalf("BuildReport: %v", err)

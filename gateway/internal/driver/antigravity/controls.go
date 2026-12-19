@@ -40,6 +40,7 @@ func standardEfforts(includeXHigh bool) []model.ReasoningEffortOption {
 	return opts
 }
 
+// Legacy display metadata for decoding historical transcripts only.
 func antigravityModelDescriptors() []model.ModelDescriptor {
 	return []model.ModelDescriptor{
 		{
@@ -47,8 +48,6 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			DisplayName:            "Gemini 4 Neon",
 			Description:            "主力全能模型，均衡速度与深度推理",
 			ReasoningEfforts:       standardEfforts(true),
-			IsDefault:              true,
-			Available:              true,
 			DefaultReasoningEffort: "medium",
 		},
 		{
@@ -56,7 +55,6 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			DisplayName:            "Gemini 4 Carbon",
 			Description:            "旗舰级深度推理模型",
 			ReasoningEfforts:       standardEfforts(false),
-			Available:              true,
 			DefaultReasoningEffort: "medium",
 		},
 		{
@@ -64,7 +62,6 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			DisplayName:            "Gemini 4 Hydrogen",
 			Description:            "轻量极速模型，低延迟响应",
 			ReasoningEfforts:       standardEfforts(true),
-			Available:              true,
 			DefaultReasoningEffort: "medium",
 		},
 		{
@@ -72,7 +69,6 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			DisplayName:            "Claude Opus 5.5",
 			Description:            "复杂重构与架构审阅",
 			ReasoningEfforts:       standardEfforts(false),
-			Available:              true,
 			DefaultReasoningEffort: "medium",
 		},
 		{
@@ -80,11 +76,10 @@ func antigravityModelDescriptors() []model.ModelDescriptor {
 			DisplayName:            "Claude Sonnet 5.5",
 			Description:            "高效日常编码模型",
 			ReasoningEfforts:       standardEfforts(false),
-			Available:              true,
 			DefaultReasoningEffort: "medium",
 		},
-		{ModelID: "gemini-pro-orchestrator-neon", DisplayName: "Orchestrator (Neon)", Available: true},
-		{ModelID: "gemini-pro-orchestrator", DisplayName: "Orchestrator (Carbon)", Available: true},
+		{ModelID: "gemini-pro-orchestrator-neon", DisplayName: "Orchestrator (Neon)"},
+		{ModelID: "gemini-pro-orchestrator", DisplayName: "Orchestrator (Carbon)"},
 	}
 }
 

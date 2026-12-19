@@ -25,10 +25,10 @@ func TestAgyUsage(t *testing.T) {
 	if err != nil || len(w) != 4 {
 		t.Fatal(w, err)
 	}
-	if w[0].RemainingPercent != 93 || w[0].UsedPercent != 7 || w[0].GroupLabel != "Gemini 模型" || w[0].ResetAtMs != 1767225600000 || w[1].ResetAtMs != w[0].ResetAtMs {
+	if w[0].RemainingPercent != 93 || w[0].UsedPercent != 7 || w[0].GroupLabel != "Gemini Models" || w[0].ResetAtMs != 1767225600000 || w[1].ResetAtMs != w[0].ResetAtMs {
 		t.Fatal(w)
 	}
-	if !w[2].Disabled || w[2].Note != "暂不适用" || w[2].GroupLabel != "第三方模型（Claude）" || w[2].RemainingPercent != 0 || w[2].UsedPercent != 0 || w[3].UsedPercent != 100 || w[3].ResetAtMs != 0 {
+	if !w[2].Disabled || w[2].Note != "暂不适用" || w[2].GroupLabel != "Claude and GPT models" || w[2].RemainingPercent != 0 || w[2].UsedPercent != 0 || w[3].UsedPercent != 100 || w[3].ResetAtMs != 0 {
 		t.Fatal(w)
 	}
 	for _, v := range w {
@@ -80,9 +80,10 @@ func TestAgyModels(t *testing.T) {
 	}
 	r := &Runtime{client: &SidecarClient{}}
 	ctx := context.Background()
-	if len(r.models(ctx)) != 7 {
+	if len(r.models(ctx)) != 0 {
 		t.Fatal("cold fallback")
 	}
+	r.catalog.good = models
 	if r.validateSelection(ctx, &model.ModelSelection{ModelID: ids[1], ReasoningEffort: "xhigh"}) == nil {
 		t.Fatal("carbon xhigh accepted")
 	}
@@ -172,7 +173,7 @@ func TestRealUsageEnvelope(t *testing.T) {
 	}
 	for i, id := range []string{"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"} {
 		w := wins[i]
-		if w.WindowID != id || w.GroupLabel != []string{"Gemini 模型", "第三方模型（Claude）"}[i/2] || w.Disabled != (i == 2) || w.RemainingPercent != []float64{96.5, 92.9, 0, 0}[i] {
+		if w.WindowID != id || w.GroupLabel != []string{"Gemini Models", "Claude and GPT models"}[i/2] || w.Disabled != (i == 2) || w.RemainingPercent != []float64{96.5, 92.9, 0, 0}[i] {
 			t.Fatal(w)
 		}
 	}
@@ -194,4 +195,11 @@ func TestWarmModelsDuringRefresh(t *testing.T) {
 		}
 	}
 	close(done)
+}
+
+func TestUsageMapLabels(t *testing.T) {
+	w, err := parseAgyUsage([]byte(`{"groups":{"Z":[{"id":"z","remaining_fraction":0.4}],"Claude and GPT models":[{"id":"c","remaining_fraction":0.6}]}}`), 1)
+	if err != nil || len(w) != 2 || w[0].GroupLabel != "Claude and GPT models" || w[1].GroupLabel != "Z" {
+		t.Fatal(w, err)
+	}
 }

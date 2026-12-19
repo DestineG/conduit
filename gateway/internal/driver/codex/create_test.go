@@ -1,12 +1,15 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -23,7 +26,7 @@ func TestCreateSessionAndTurnPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := (&Runtime{stopped: true}).CreateSession(t.Context(), driver.CreateSessionReq{WorkspaceID: "agy-project:x"}); err == nil || !strings.Contains(err.Error(), "Antigravity") {
+	if _, err := (&Runtime{stopped: true}).CreateSession(t.Context(), driver.CreateSessionReq{WorkspaceID: "virtual:x", WorkspaceKind: model.WorkspaceKindVirtual}); err == nil || !strings.Contains(err.Error(), "虚拟项目") {
 		t.Fatal(err)
 	}
 	requests, stdin := io.Pipe()
@@ -58,6 +61,8 @@ func TestCreateSessionAndTurnPolicy(t *testing.T) {
 					thread["cwd"] = dir
 				}
 				result["thread"] = thread
+				result["approvalPolicy"] = "on-request"
+				result["sandbox"] = map[string]any{"type": "workspaceWrite"}
 				result["cwd"] = "default"
 			}
 			if enc.Encode(map[string]any{"id": req.ID, "result": result}) != nil {
@@ -89,7 +94,64 @@ func TestCreateSessionAndTurnPolicy(t *testing.T) {
 	if err != nil || out.WorkspaceRoot != "default" {
 		t.Fatal(out, err)
 	}
-	if p := <-calls; p["cwd"] != nil {
+	if p := <-calls; p["cwd"] != nil || p["approvalPolicy"] != nil || p["sandbox"] != nil {
 		t.Fatal(p)
+	}
+
+	if rt.policies["thread"] != [2]string{"on-request", "workspaceWrite"} {
+		t.Fatal(rt.policies)
+	}
+	cfg.Settings[0].Value = ""
+	cfg.Settings[1].Value = ""
+	if _, err := rt.SendTurn(t.Context(), driver.SendTurnReq{NativeID: "thread", Text: "test", Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	if p := <-calls; p["sandboxPolicy"] != nil || p["approvalPolicy"] != nil {
+		t.Fatal(p)
+	}
+}
+
+func TestExpiredResumeDoesNotStart(t *testing.T) {
+	requests, stdin := io.Pipe()
+	stdout, replies := io.Pipe()
+	rpc := NewRPCClientFromStreams(stdin, stdout, nil, nil)
+	defer rpc.Close()
+	defer requests.Close()
+	defer replies.Close()
+	rt := &Runtime{driver: New(Config{}), rpc: rpc, threadModels: map[string]string{}, threadToSession: map[string]string{}, activeRPCTurns: map[string]bool{}}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := rt.SendTurn(ctx, driver.SendTurnReq{NativeID: "id", Text: "test"}); done <- err }()
+	var req rpcEnvelope
+	if err := json.NewDecoder(requests).Decode(&req); err != nil || req.Method != "thread/resume" {
+		t.Fatal(err, req.Method)
+	}
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded || rpc.nextID.Load() != 1 || rt.activeRPCTurns["id"] {
+			t.Fatal(err, rpc.nextID.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn/start blocked on unexpected write")
+	}
+}
+
+func TestDynamicWindowsAndPackageVersions(t *testing.T) {
+	if slices.Compare(packageVersion("OpenAI.Codex_1.10.0_x"), packageVersion("OpenAI.Codex_1.9.0_x")) <= 0 {
+		t.Fatal("numeric order")
+	}
+	for mins, id := range map[int64]string{45: "45m", 300: "5h", 1440: "1d", 10080: "7d"} {
+		w := convertRateLimitPayload(&rateLimitPayload{Primary: &rateLimitWindowRaw{WindowMinutes: mins}}, 1)
+		if len(w) != 1 || w[0].WindowID != id || w[0].Label != id {
+			t.Fatal(w)
+		}
+	}
+}
+
+func TestLargeJSONLContinuation(t *testing.T) {
+	s := newJSONLines(strings.NewReader(strings.Repeat("x", 4<<20+1) + "\nlast"))
+	if !s.Scan() || s.Text() != "" || !s.Scan() || s.Text() != "last" || s.Scan() || s.err != nil {
+		t.Fatal("lost continuation")
 	}
 }

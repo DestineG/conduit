@@ -3,7 +3,6 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
 )
 
 type syncCall struct{ method, params, result string }
@@ -351,6 +351,7 @@ func TestSyncLoopCoalescesTriggers(t *testing.T) {
 		}
 	}
 }
+
 func TestNullAccountAndGenerationGuards(t *testing.T) {
 	null := syncCall{"account/read", "{}", `{"account":null}`}
 	r, f := scriptedRuntime(t, null, null)
@@ -443,6 +444,7 @@ func TestRetryArchivedUntilSuccessfulLookup(t *testing.T) {
 		}
 	}
 }
+
 func TestOverlappingLookupCannotAdvanceMiss(t *testing.T) {
 	r, _ := scriptedRuntime(t)
 	r.notFoundStreaks = map[string]int{"x": 1}
@@ -466,6 +468,33 @@ func TestEventsInvalidateReturnedDelete(t *testing.T) {
 		r.handleNotification(event, json.RawMessage(`{"thread":{"id":"dirty"},"threadId":"dirty","success":true}`))
 		if r.IsReconcileFresh(req, resp.Token) {
 			t.Fatal(event)
+		}
+	}
+}
+
+func TestPartialSyncRetainsDiscoveries(t *testing.T) {
+	r, f := scriptedRuntime(t, chat, syncCall{"thread/list", active, `{"data":[{"id":"keep"}],"nextCursor":" opaque "}`}, syncCall{"thread/list", next, `{"data":[],"nextCursor":" opaque "}`})
+	r.syncOnce(t.Context())
+	if len(*f) != 2 || (*f)[1].(model.FactSessionDiscovered).NativeID != "keep" {
+		t.Fatal(*f)
+	}
+}
+
+func TestCatalogInheritAndAllGroups(t *testing.T) {
+	r, _ := scriptedRuntime(t, syncCall{"model/list", "{}", "!unavailable"}, syncCall{"account/rateLimits/read", "{}", `{"rateLimitsByLimitId":{"z":{"primary":{"windowDurationMins":45}},"a":{"secondary":{"windowDurationMins":1440}}}}`})
+	r.homeDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(r.homeDir, "config.toml"), []byte("approval_policy='never'\nsandbox_mode='read-only'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := r.GetControlCatalog(t.Context(), "thread", "")
+	if err != nil || len(cat.Models) != 0 || cat.ModelReadOnlyReason == "" || len(cat.QuotaWindows) != 2 || cat.QuotaWindows[0].GroupLabel != "a" || cat.QuotaWindows[1].WindowID != "45m" {
+		t.Fatal(cat, err)
+	}
+	for i, val := range []string{"never", "read-only"} {
+		s := cat.Settings[i]
+		o := s.Options[0]
+		if s.DefaultValue != "" || o.Value != "" || o.Label != "继承桌面默认" || !strings.Contains(o.Description, val) {
+			t.Fatal(s)
 		}
 	}
 }

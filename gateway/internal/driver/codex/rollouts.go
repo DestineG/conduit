@@ -33,6 +33,9 @@ func (r *Runtime) rolloutPollOnce() {
 	r.mu.Lock()
 	sink := r.sink
 	hot := make(map[string]bool, len(r.hotSessions))
+	for id := range r.activeRPCTurns {
+		hot[id] = true
+	}
 	for id := range r.hotSessions {
 		hot[id] = true
 	}
@@ -41,7 +44,7 @@ func (r *Runtime) rolloutPollOnce() {
 		return
 	}
 	cutoffMs := time.Now().Add(-15 * time.Minute).UnixMilli()
-	metas := scanRolloutFiles(r.homeDir, 30, false)
+	metas := scanRecentRollouts(r.homeDir, 30, false, 0, hot)
 	for _, m := range metas {
 		if m.ThreadID == "" || m.Path == "" {
 			continue
@@ -252,13 +255,15 @@ func convertRateLimitPayload(p *rateLimitPayload, asOfMs int64) []model.QuotaWin
 		id := defaultID
 		label := defaultLabel
 		if mins := w.mins(); mins > 0 {
-			if mins <= 360 {
-				id = "5h"
-				label = "5 小时限额"
-			} else {
-				id = "7d"
-				label = "7 天限额"
+			switch {
+			case mins%1440 == 0:
+				id = fmt.Sprintf("%dd", mins/1440)
+			case mins%60 == 0:
+				id = fmt.Sprintf("%dh", mins/60)
+			default:
+				id = fmt.Sprintf("%dm", mins)
 			}
+			label = id
 		}
 		out = append(out, model.QuotaWindow{
 			WindowID:         id,
@@ -271,8 +276,8 @@ func convertRateLimitPayload(p *rateLimitPayload, asOfMs int64) []model.QuotaWin
 			AsOfMs:           asOfMs,
 		})
 	}
-	addWin("5h", "5 小时限额", p.Primary)
-	addWin("7d", "7 天限额", p.Secondary)
+	addWin("primary", "Primary", p.Primary)
+	addWin("secondary", "Secondary", p.Secondary)
 	return out
 }
 

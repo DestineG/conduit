@@ -137,6 +137,13 @@ func (e *Engine) SubscribeResume(id, epoch string, after uint64, archived bool) 
 	return e.subscribeLocked(id), e.resumeLocked(epoch, after, archived)
 }
 
+// SubscribeSnapshot replaces an oversized incremental catchup and its tail atomically.
+func (e *Engine) SubscribeSnapshot(id string, archived bool) (*HostSubscriber, []model.HostDelta) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.subscribeLocked(id), e.resyncLocked(archived)
+}
+
 func (e *Engine) subscribeLocked(id string) *HostSubscriber {
 	if old := e.subs[id]; old != nil {
 		old.Close()
@@ -472,6 +479,10 @@ func (e *Engine) resumeLocked(epoch string, after uint64, archived bool) []model
 			return ds
 		}
 	}
+	return e.resyncLocked(archived)
+}
+
+func (e *Engine) resyncLocked(archived bool) []model.HostDelta {
 	snap := e.snapshotLocked(archived)
 	now := time.Now().UnixMilli()
 	snapshot := model.HostDelta{HostEpoch: e.hostEpoch, Rev: e.rev, TsMs: now, Kind: model.HostDeltaDirectorySnapshot, DirectorySnapshot: &snap}

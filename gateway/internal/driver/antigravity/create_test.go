@@ -99,3 +99,46 @@ func TestCreateNeedsLSAndAgentAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationPageCycles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p struct{ PageToken string }
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			t.Error(err)
+		}
+		id := "one"
+		if p.PageToken == "next" {
+			id = "two"
+		}
+		fmt.Fprintf(w, `{"conversations":[{"id":%q}],"nextPageToken":"next"}`, id)
+	}))
+	defer srv.Close()
+	c := NewSidecarClientWithConfig(Config{LSAddress: srv.URL, CSRFToken: "test"})
+	all, complete, fromLS, err := c.ListConversationsWithStatus(t.Context())
+	if err != nil || !fromLS || complete || len(all) != 2 || all[1].ID != "two" {
+		t.Fatal(all, complete, fromLS, err)
+	}
+	children, err := c.ListChildConversations(t.Context(), "parent")
+	if err != nil || len(children) != 2 || children[1].ID != "two" {
+		t.Fatal(children, err)
+	}
+}
+
+func TestAgyDiscoveryOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ANTIGRAVITY_AGY_EXE", os.Args[0])
+	t.Setenv("ANTIGRAVITY_AGENTAPI_EXE", "")
+	if got := resolveAgyBinary(""); got != filepath.Clean(os.Args[0]) {
+		t.Fatal(got)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "bin"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bin", "agentapi")
+	if err := os.WriteFile(path, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := resolveAgentAPIBinary("", dir); got != path {
+		t.Fatal(got)
+	}
+}

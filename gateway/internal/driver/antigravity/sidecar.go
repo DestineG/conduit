@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -126,7 +127,7 @@ func resolveConfigDir(explicit string) string {
 	return ""
 }
 
-func resolveAgentAPIBinary(explicit string) (string, bool) {
+func resolveAgentAPIBinary(explicit, dataDir string) (string, bool) {
 	if s := strings.TrimSpace(explicit); s != "" {
 		if _, err := os.Stat(s); err == nil {
 			return filepath.Clean(s), false
@@ -139,6 +140,14 @@ func resolveAgentAPIBinary(explicit string) (string, bool) {
 	if exe := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")); exe != "" {
 		if _, err := os.Stat(exe); err == nil {
 			return filepath.Clean(exe), true
+		}
+	}
+	if dataDir != "" {
+		for _, name := range []string{"agentapi", "agentapi.exe", "agentapi.bat"} {
+			p := filepath.Join(dataDir, "bin", name)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				return p, false
+			}
 		}
 	}
 	for _, name := range []string{"agentapi", "agentapi.bat", "agentapi.exe"} {
@@ -170,12 +179,27 @@ func resolveAgyBinary(explicit string) string {
 		}
 		return ""
 	}
+	if path := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGY_EXE")); path != "" {
+		if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+			return filepath.Clean(path)
+		}
+	}
 	for _, name := range []string{"agy", "agy.exe"} {
 		if p, err := procx.LookPath(name); err == nil {
 			return p
 		}
 	}
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+	if runtime.GOOS != "windows" {
+		paths := []string{"/usr/local/bin/agy", "/opt/homebrew/bin/agy"}
+		if home, err := os.UserHomeDir(); err == nil {
+			paths = append([]string{filepath.Join(home, ".local", "bin", "agy")}, paths...)
+		}
+		for _, path := range paths {
+			if fi, err := os.Stat(path); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+				return path
+			}
+		}
+	} else if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
 		cand := filepath.Join(localAppData, "agy", "bin", "agy.exe")
 		if _, err := os.Stat(cand); err == nil {
 			return cand
@@ -201,7 +225,7 @@ func NewSidecarClientWithConfig(cfg Config) *SidecarClient {
 	if csrf == "" {
 		csrf = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
 	}
-	agentBin, direct := resolveAgentAPIBinary(cfg.AgentAPIBinary)
+	agentBin, direct := resolveAgentAPIBinary(cfg.AgentAPIBinary, ResolveDataDir(cfg.DataDir))
 	return &SidecarClient{
 		lsAddr:            lsAddr,
 		csrfToken:         csrf,
@@ -334,7 +358,7 @@ func (c *SidecarClient) ListConversationsPage(ctx context.Context, pageSize int,
 	return out.Conversations, out.NextPageToken, nil
 }
 
-// ListConversations paginates up to 100 pages (10000 conversations, includeArchived=true),
+// ListConversations paginates up to 200 pages (20000 conversations, includeArchived=true),
 // falling back to strict UUID brain scan only when LS is offline.
 func (c *SidecarClient) ListConversations(ctx context.Context) ([]Conversation, error) {
 	convs, _, _, err := c.ListConversationsWithStatus(ctx)
@@ -352,8 +376,10 @@ func (c *SidecarClient) ListConversationsWithStatus(ctx context.Context) ([]Conv
 	pageToken := ""
 	complete := false
 	seenPageTokens := map[string]bool{}
-	for page := 0; page < 100; page++ {
-		convs, nextToken, err := c.ListConversationsPage(ctx, 100, pageToken, true)
+	for page := 0; page < 200; page++ {
+		pageCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		convs, nextToken, err := c.ListConversationsPage(pageCtx, 100, pageToken, true)
+		cancel()
 		if err != nil {
 			if len(all) > 0 {
 				return all, false, true, nil
@@ -380,15 +406,35 @@ func (c *SidecarClient) ListConversationsWithStatus(ctx context.Context) ([]Conv
 }
 
 func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID string) ([]Conversation, error) {
-	var out struct {
-		Conversations []Conversation `json:"conversations"`
+	var all []Conversation
+	seen := map[string]bool{}
+	token := ""
+	for page := 0; page < 20; page++ {
+		var out struct {
+			Conversations []Conversation
+			NextPageToken string
+		}
+		params := map[string]any{"pageSize": 100, "includeArchived": true, "parentConversationId": parentConvID}
+		if token != "" {
+			params["pageToken"] = token
+		}
+		pageCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		err := c.callConversationService(pageCtx, "ListConversations", params, &out)
+		cancel()
+		if err != nil {
+			if len(all) > 0 {
+				break
+			}
+			return nil, err
+		}
+		all = append(all, out.Conversations...)
+		token = out.NextPageToken
+		if token == "" || seen[token] {
+			break
+		}
+		seen[token] = true
 	}
-	err := c.callConversationService(ctx, "ListConversations", map[string]any{
-		"pageSize":             100,
-		"includeArchived":      true,
-		"parentConversationId": parentConvID,
-	}, &out)
-	return out.Conversations, err
+	return all, nil
 }
 
 func (c *SidecarClient) GetConversation(ctx context.Context, convID string) (*Conversation, error) {

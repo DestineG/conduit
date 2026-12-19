@@ -1,6 +1,7 @@
 package api
 
 import (
+	"google.golang.org/protobuf/proto"
 	"strconv"
 	"strings"
 	"testing"
@@ -8,17 +9,16 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/access"
 	v3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
-	"google.golang.org/protobuf/proto"
 )
 
 func TestSnapshotBudget(t *testing.T) {
 	s := &v3.SessionSnapshot{Detail: &v3.SessionDetail{History: &v3.HistoryWindow{}}, Items: []*v3.Item{{Text: strings.Repeat("x", 3<<20)}, {Text: strings.Repeat("y", 2<<20)}, {Text: "last"}}}
-	if env := fitSnapshot(s, 16<<20-256); env == nil || s.Detail.History.HasOlder {
+	if env := fitSnapshot(s, access.LANFrameLimit-access.WireOverheadReserve); env == nil || s.Detail.History.HasOlder {
 		t.Fatal("LAN trimmed")
 	}
-	env := fitSnapshot(s, 4<<20-256)
+	env := fitSnapshot(s, access.RelayFrameLimit-access.WireOverheadReserve)
 	raw, err := proto.Marshal(env)
-	if err != nil || env == nil || len(raw) > 4<<20-256 || len(s.Items) != 2 || s.Items[1].Text != "last" || !s.Detail.History.HasOlder {
+	if err != nil || env == nil || len(raw) > access.RelayFrameLimit-access.WireOverheadReserve || len(s.Items) != 2 || s.Items[1].Text != "last" || !s.Detail.History.HasOlder {
 		t.Fatal("relay suffix", err)
 	}
 	if fitSnapshot(s, 1) != nil {

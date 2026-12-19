@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"google.golang.org/protobuf/proto"
 	"sort"
 	"strconv"
 
@@ -10,7 +11,6 @@ import (
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
-	"google.golang.org/protobuf/proto"
 )
 
 func (b *commandAttempt) sessionCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
@@ -18,12 +18,7 @@ func (b *commandAttempt) sessionCommand(ctx context.Context, conn *access.Conn, 
 	// --- 10..23 Directory, Session, Run & Control Intents ---
 	case *conduitv3.Command_GetDirectorySnapshot:
 		snap := b.kernel.Projection().Snapshot(req.GetDirectorySnapshot.IncludeArchived)
-		ps := toProtoDirectorySnapshot(snap)
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: snap.Rev,
-			Body:       &conduitv3.CommandResult_GetDirectorySnapshot{GetDirectorySnapshot: &conduitv3.GetDirectorySnapshotResponse{Snapshot: ps}},
-		}
+		return directoryResult(cmd.CmdId, toProtoDirectorySnapshot(snap), conn.AppPayloadLimit())
 
 	case *conduitv3.Command_ListWorkspaces:
 		ws := b.kernel.Projection().ListWorkspaces(req.ListWorkspaces.IncludeHidden)

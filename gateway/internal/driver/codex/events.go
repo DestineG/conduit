@@ -251,6 +251,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 				FactMeta: r.sessionMeta(p.ThreadID, now),
 				Usage: model.ContextUsage{
 					ContextWindowTokens:         win,
+					IsWindowEstimated:           p.TokenUsage.ModelContextWindow <= 0,
 					UsedTokens:                  used,
 					RemainingTokens:             max(int64(0), win-used),
 					UsedPercent:                 pct,

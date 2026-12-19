@@ -116,7 +116,7 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 	if !ok {
 		return
 	}
-	facts, err := r.listActive(ctx, rpc, gen, only)
+	facts, complete, err := r.listActive(ctx, rpc, gen, only)
 	if err != nil {
 		return
 	}
@@ -144,6 +144,9 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 		delete(r.notFoundStreaks, f.NativeID)
 	}
 	r.mu.Unlock()
+	if !complete {
+		return
+	}
 	r.emitFact(model.FactTopLevelSnapshot{
 		FactMeta: model.FactMeta{TsMs: started}, AuthGen: gen, RuntimeGen: rpc.gen,
 		AgentID: AgentID, AccountID: r.env.AccountID,
@@ -171,7 +174,7 @@ type threadPage struct {
 	NextCursor string
 }
 
-func (r *Runtime) listActive(ctx context.Context, rpc rpcSnapshot, gen uint64, only bool) ([]model.FactSessionDiscovered, error) {
+func (r *Runtime) listActive(ctx context.Context, rpc rpcSnapshot, gen uint64, only bool) ([]model.FactSessionDiscovered, bool, error) {
 	params := map[string]any{
 		"archived": false, "currentAccountOnly": only,
 		"modelProviders": []string{}, "sortKey": "updated_at", "limit": 100,
@@ -179,19 +182,25 @@ func (r *Runtime) listActive(ctx context.Context, rpc rpcSnapshot, gen uint64, o
 	seen := map[string]bool{}
 	var facts []model.FactSessionDiscovered
 	now := time.Now().UnixMilli()
-	for page := 0; page < 100; page++ {
+	for page := 0; page < 1000; page++ {
 		if r.currentAuthGen() != gen {
-			return nil, errors.New("codex account changed")
+			return nil, false, errors.New("codex account changed")
 		}
 		var resp threadPage
 		callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err := rpc.Call(callCtx, "thread/list", params, &resp)
 		cancel()
-		if err != nil {
-			return nil, err
+		if r.currentAuthGen() != gen {
+			return nil, false, errors.New("stale codex page")
 		}
-		if resp.Data == nil || r.currentAuthGen() != gen {
-			return nil, errors.New("invalid or stale codex thread page")
+		if err != nil || resp.Data == nil {
+			if page > 0 {
+				return facts, false, nil
+			}
+			if err == nil {
+				err = errors.New("invalid codex thread page")
+			}
+			return nil, false, err
 		}
 		for _, th := range resp.Data {
 			if th.ID != "" && !th.Ephemeral {
@@ -199,15 +208,15 @@ func (r *Runtime) listActive(ctx context.Context, rpc rpcSnapshot, gen uint64, o
 			}
 		}
 		if resp.NextCursor == "" {
-			return facts, nil
+			return facts, true, nil
 		}
 		if seen[resp.NextCursor] {
-			return nil, errors.New("cyclic codex cursor")
+			return facts, false, nil
 		}
 		seen[resp.NextCursor] = true
 		params["cursor"] = resp.NextCursor
 	}
-	return nil, errors.New("codex page limit reached")
+	return facts, false, nil
 }
 
 func classifyCodexSource(raw json.RawMessage, parent string) (model.SessionKind, string) {

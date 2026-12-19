@@ -2,19 +2,20 @@ package api
 
 import (
 	"context"
+	"google.golang.org/protobuf/proto"
 	"runtime"
 	"sync"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
+	"github.com/conduit-dev/conduit/gateway/internal/buildinfo"
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
-	"google.golang.org/protobuf/proto"
 )
 
-const GatewayVersion = "3.6.0"
+var GatewayVersion = buildinfo.DisplayVersion()
 
 type connSubscriptions struct {
 	mu       sync.Mutex
@@ -152,7 +153,18 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 	}
 	b.mu.Unlock()
 
-	for _, d := range catchup {
+	limit := conn.AppPayloadLimit()
+	frames, ok := catchupFrames(catchup, limit)
+	if !ok {
+		// Capture a new live tail at the replacement snapshot revision.
+		sub, catchup = b.kernel.Projection().SubscribeSnapshot(conn.ID(), req.IncludeArchived)
+		frames, ok = catchupFrames(catchup, limit)
+	}
+	if !ok || frames == nil && len(catchup) > 0 {
+		sendDirectoryFailure(conn)
+		return
+	}
+	for _, env := range frames {
 		select {
 		case <-sub.Done():
 			if sub.NeedsResync() {
@@ -161,12 +173,11 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 			return
 		default:
 		}
-		pd := toProtoHostDelta(d)
 		p := access.PriorityHigh
-		if pd.GetDirectorySnapshot() != nil {
+		if d := env.GetHostDelta(); d.GetDirectorySnapshot() != nil || d.Rev == 0 && d.GetDirectory() != nil {
 			p = access.PriorityBulk
 		}
-		if err := sendOrdered(conn, p, &conduitv3.AppEnvelope{Body: &conduitv3.AppEnvelope_HostDelta{HostDelta: pd}}); err != nil {
+		if err := sendOrdered(conn, p, env); err != nil {
 			_ = conn.Close()
 			return
 		}
@@ -192,9 +203,12 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 				if d.Rev <= sub.Rev {
 					continue
 				}
-				if err := b.sendApp(conn, &conduitv3.AppEnvelope{
-					Body: &conduitv3.AppEnvelope_HostDelta{HostDelta: toProtoHostDelta(d)},
-				}); err != nil {
+				env := hostFrame(toProtoHostDelta(d))
+				if proto.Size(env) > limit {
+					sendDirectoryFailure(conn)
+					return
+				}
+				if err := b.sendApp(conn, env); err != nil {
 					return
 				}
 			}

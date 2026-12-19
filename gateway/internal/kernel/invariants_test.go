@@ -46,6 +46,7 @@ type invFakeRuntime struct {
 	reconcile        func([]string) map[string]driver.ReconcileResult
 	createRPC        func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error)
 	onSend           func(driver.SendTurnReq)
+	sendErr          error
 	onCreate         func(driver.CreateSessionReq) driver.CreateSessionResult
 	catalogRoot      func(string)
 	catalog          model.ControlCatalog
@@ -53,7 +54,6 @@ type invFakeRuntime struct {
 	onQuota          func()
 	onCatalog        func()
 	accID            string
-	sink             driver.FactSink
 	sendCalls        atomic.Int32
 	steerCalls       atomic.Int32
 	cancelCalls      atomic.Int32
@@ -71,7 +71,6 @@ type invFakeRuntime struct {
 
 func (r *invFakeRuntime) AccountID() string { return r.accID }
 func (r *invFakeRuntime) Start(ctx context.Context, sink driver.FactSink) error {
-	r.sink = sink
 	return nil
 }
 func (r *invFakeRuntime) Stop() error { return nil }
@@ -95,7 +94,7 @@ func (r *invFakeRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (
 	if r.onSend != nil {
 		r.onSend(req)
 	}
-	return "nt_" + req.TurnID, nil
+	return "nt_" + req.TurnID, r.sendErr
 }
 func (r *invFakeRuntime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error {
 	r.steerCalls.Add(1)
@@ -653,5 +652,43 @@ func TestV313AuditP1Regressions(t *testing.T) {
 	}, 5000)
 	if !resSnap.TriggerFlushOnIdle {
 		t.Fatalf("P1-GW-6 VIOLATION: expected ActivityIdle on FGNone snapshot driver to set TriggerFlushOnIdle=true")
+	}
+}
+
+func TestDispatchDeadlineConfirmation(t *testing.T) {
+	for _, expired := range []bool{true, false} {
+		k, rt, clk, _ := newInvariantKernel(t, model.Capabilities{SendMessage: true})
+		k.IngestFact(auditFact("s", rt.accID))
+		a, _ := k.getActor("s")
+		a.mu.Lock()
+		dr, err := k.beginDispatchLocked(a, dispatchSpec{Text: "keep"}, clk.NowMs())
+		a.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.sendErr = context.DeadlineExceeded
+		if expired {
+			clk.Advance(time.Minute)
+		}
+		k.dispatchTurnEffect(a, dr)
+		a.mu.Lock()
+		q := a.state.Queue
+		a.mu.Unlock()
+		if (rt.sendCalls.Load() == 0) != expired || len(q.Items) != 1 || q.Items[0].Text != "keep" || q.Items[0].State != model.QueueItemStateNeedsConfirm || (!expired && !q.Paused) {
+			t.Fatal(expired, rt.sendCalls.Load(), q)
+		}
+	}
+}
+
+func TestClearInheritedSettingUnverifiedModels(t *testing.T) {
+	k, rt, _, _ := newInvariantKernel(t, model.Capabilities{SendMessage: true})
+	k.IngestFact(auditFact("s", rt.accID))
+	a, _ := k.getActor("s")
+	a.mu.Lock()
+	a.state.Record.ActiveConfig = model.SessionConfig{Model: &model.ModelSelection{ModelID: "existing"}, ConfigRev: 7, Settings: []model.SettingValue{{Key: "approval_policy", Value: "never"}, {Key: "sandbox_mode", Value: "read-only"}}}
+	a.mu.Unlock()
+	cfg, _, err := k.SetSessionConfig(t.Context(), "s", &model.ModelSelection{ModelID: "unknown"}, []model.SettingValue{{Key: "approval_policy"}}, 7)
+	if err != nil || cfg.ConfigRev != 8 || cfg.Model.ModelID != "existing" || len(cfg.Settings) != 1 || cfg.Settings[0].Key != "sandbox_mode" {
+		t.Fatal(cfg, err)
 	}
 }

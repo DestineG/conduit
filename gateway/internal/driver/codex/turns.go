@@ -53,7 +53,7 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 	if !confirmed {
 		return nil, nil
 	}
-	facts, err := r.listActive(ctx, rpc, gen, only)
+	facts, _, err := r.listActive(ctx, rpc, gen, only)
 	if r.currentAuthGen() != gen {
 		return nil, nil
 	}
@@ -72,8 +72,8 @@ func (r *Runtime) discoverFromDisk(ctx context.Context) ([]model.FactSessionDisc
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
-	if strings.HasPrefix(req.WorkspaceID, "agy-project:") || strings.HasPrefix(req.WorkspaceRoot, "agy-project:") {
-		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "Codex 不支持 Antigravity 虚拟项目")
+	if req.WorkspaceKind == model.WorkspaceKindVirtual {
+		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInvalidArgument, "Codex 不支持虚拟项目")
 	}
 	if req.WorkspaceRoot != "" {
 		if info, err := os.Stat(req.WorkspaceRoot); err != nil || !info.IsDir() {
@@ -92,6 +92,9 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		params["model"] = req.InitialConfig.Model.ModelID
 	}
 	for _, sv := range req.InitialConfig.Settings {
+		if sv.Value == "" {
+			continue
+		}
 		switch sv.Key {
 		case "approval_policy":
 			params["approvalPolicy"] = sv.Value
@@ -100,6 +103,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 		}
 	}
 	var resp struct {
+		sessionPolicy
 		Cwd    string
 		Model  string
 		Thread struct {
@@ -116,6 +120,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 	if tid == "" {
 		tid = resp.ThreadID
 	}
+	r.recordPolicy(tid, rpc.gen, resp.sessionPolicy)
 	if tid == "" {
 		return driver.CreateSessionResult{}, model.NewError(model.ErrorCodeInternal, "codex thread/start returned empty threadId")
 	}
@@ -173,7 +178,18 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	r.mu.Unlock()
 
 	// Ensure thread is loaded in this app-server instance (e.g. after restart or PORT).
-	_ = rpc.Call(ctx, "thread/resume", map[string]any{"threadId": req.NativeID}, nil)
+	var resumed sessionPolicy
+	if rpc.Call(ctx, "thread/resume", map[string]any{"threadId": req.NativeID}, &resumed) == nil {
+		r.recordPolicy(req.NativeID, rpc.gen, resumed)
+	}
+	if err := ctx.Err(); err != nil {
+		r.mu.Lock()
+		if r.rpcGen == rpc.gen {
+			delete(r.activeRPCTurns, req.NativeID)
+		}
+		r.mu.Unlock()
+		return "", err
+	}
 
 	params := map[string]any{
 		"threadId": req.NativeID,
@@ -188,6 +204,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		}
 	}
 	for _, sv := range req.Config.Settings {
+		if sv.Value == "" {
+			continue
+		}
 		switch sv.Key {
 		case "approval_policy":
 			params["approvalPolicy"] = sv.Value
@@ -217,6 +236,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 			delete(r.activeRPCTurns, req.NativeID)
 		}
 		r.mu.Unlock()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", classifyCodexError(err)
 	}
 	nativeTurnID := firstNonEmpty(resp.Turn.ID, resp.TurnID)
@@ -509,4 +531,37 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+type sessionPolicy struct {
+	ApprovalPolicy any
+	Sandbox        any
+	SandboxPolicy  any
+}
+
+func (r *Runtime) recordPolicy(id string, gen uint64, p sessionPolicy) {
+	if id == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rpcGen != gen {
+		return
+	}
+	if r.policies == nil {
+		r.policies = make(map[string][2]string)
+	}
+	v := r.policies[id]
+	if s, ok := p.ApprovalPolicy.(string); ok {
+		v[0] = s
+	}
+	for _, raw := range []any{p.Sandbox, p.SandboxPolicy} {
+		if m, ok := raw.(map[string]any); ok {
+			raw = m["type"]
+		}
+		if s, ok := raw.(string); ok {
+			v[1] = s
+		}
+	}
+	r.policies[id] = v
 }

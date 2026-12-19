@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
@@ -14,7 +15,8 @@ import (
 // QuotaLedger records token usage into SQLite usage_ledger/usage_daily and computes
 // honest 5h/7d local-telemetry windows, AccountBriefs, and cross-account UsageStatsReports.
 type QuotaLedger struct {
-	st *store.Store
+	pool *RuntimePool
+	st   *store.Store
 }
 
 func NewQuotaLedger(st *store.Store) *QuotaLedger {
@@ -154,7 +156,7 @@ func quotaForModel(windows []model.QuotaWindow, agentID, modelID string) (float6
 	if group == "" {
 		return availableQuota(windows)
 	}
-	if agentID == "codex" && !multiple && quotaFamily(group) == "" {
+	if !multiple && quotaFamily(group) == "" {
 		for _, w := range windows {
 			if w.GroupLabel == group {
 				matched = append(matched, w)
@@ -222,7 +224,7 @@ func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 			groups[w.GroupLabel] = groups[w.GroupLabel] || w.RemainingPercent <= 0
 		}
 		lowID := strings.ToLower(w.WindowID)
-		if strings.Contains(lowID, "5h") || lowID == "primary" {
+		if lowID == "5h" || lowID == "300m" || strings.HasSuffix(lowID, "-5h") {
 			if w.HasOfficialQuota {
 				if b.HasH5Official && w.RemainingPercent >= b.H5RemainingPercent {
 					continue
@@ -233,7 +235,7 @@ func (q *QuotaLedger) BuildAccountBrief(acc model.Account) model.AccountBrief {
 			} else {
 				b.H5LocalTokens = w.InputTokens + w.CacheReadTokens + w.OutputTokens
 			}
-		} else if strings.Contains(lowID, "7d") || strings.Contains(lowID, "weekly") || lowID == "secondary" {
+		} else if lowID == "7d" || lowID == "10080m" || lowID == "168h" || strings.HasSuffix(lowID, "-7d") {
 			if w.HasOfficialQuota {
 				if b.HasD7Official && w.RemainingPercent >= b.D7RemainingPercent {
 					continue
@@ -325,13 +327,14 @@ func (q *QuotaLedger) buildReportAt(rangeStr, agentFilter, accountFilter string,
 		if s == "" {
 			return ""
 		}
-		if strings.HasPrefix(s, "antigravity:") {
-			return "agy:" + strings.TrimPrefix(s, "antigravity:")
+		if q.pool != nil {
+			d, _ := q.pool.Driver(agentID)
+			if n, ok := d.(driver.SessionIDNormalizer); ok {
+				return n.NormalizeSessionID(s)
+			}
 		}
 		if !strings.Contains(s, ":") && agentID != "" {
-			if agentID == "antigravity" {
-				return "agy:" + s
-			}
+
 			return agentID + ":" + s
 		}
 		return s

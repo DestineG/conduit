@@ -79,17 +79,17 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		return
 	}
 
-	listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
 	var convs []Conversation
 	var complete, fromLS bool
 	var err error
 	if needFull {
-		convs, complete, fromLS, err = r.client.ListConversationsWithStatus(listCtx)
+		convs, complete, fromLS, err = r.client.ListConversationsWithStatus(ctx)
 	} else {
+		listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
 		convs, _, err = r.client.ListConversationsPage(listCtx, 100, "", false)
+		listCancel()
 		fromLS = err == nil
 	}
-	listCancel()
 
 	if err != nil || !fromLS {
 		offlineScan()
@@ -364,9 +364,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		go func(pid string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			cCtx, cCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			children, cErr := r.client.ListChildConversations(cCtx, pid)
-			cCancel()
+			children, cErr := r.client.ListChildConversations(ctx, pid)
 			if cErr != nil {
 				return
 			}

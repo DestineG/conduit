@@ -286,9 +286,9 @@ func readLimit(conn *access.Conn, requested uint32) uint32 {
 }
 
 func chunkLimit(source access.ConnSource, requested uint32) uint32 {
-	var limit uint32 = 256 << 10
+	var limit uint32 = access.LANChunkLimit
 	if source == access.SourceRelay {
-		limit = 64 << 10
+		limit = access.RelayChunkLimit
 	}
 	if requested == 0 || requested > limit {
 		return limit

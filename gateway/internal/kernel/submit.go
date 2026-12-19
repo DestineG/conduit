@@ -448,6 +448,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		Title:         title,
 		WorkspaceRoot: ws.execRoot,
 		WorkspaceID:   ws.driverID,
+		WorkspaceKind: ws.Kind,
 		InitialPrompt: prompt,
 		InitialConfig: p.InitialConfig,
 	})

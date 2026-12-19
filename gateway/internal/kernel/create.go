@@ -49,19 +49,17 @@ func (k *Kernel) resolveSelection(id, root string) (workspaceSelection, error) {
 		}
 		driverID := id
 		// ResolveVirtual hashes the stable workspace ID and stores the native ID in canonical_path.
-		if strings.HasPrefix(ws.CanonicalPath, "agy-project:") {
+		if ws.Kind == model.WorkspaceKindVirtual && ws.CanonicalPath != "" {
 			driverID = ws.CanonicalPath
 		}
-		if ws.Kind == model.WorkspaceKindVirtual || strings.HasPrefix(driverID, "agy-project:") {
+		if ws.Kind == model.WorkspaceKindVirtual {
 			ws.CanonicalPath = ""
 		} else if ws.CanonicalPath == "" {
 			return workspaceSelection{}, invalid
 		}
 		return workspaceSelection{*ws, driverID, ws.CanonicalPath}, nil
 	}
-	if strings.HasPrefix(strings.TrimSpace(root), "agy-project:") {
-		return workspaceSelection{}, invalid
-	}
+
 	if root != "" {
 		root = strings.TrimSpace(root)
 		cleanRoot := filepath.Clean(root)

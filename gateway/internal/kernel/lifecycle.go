@@ -22,6 +22,7 @@ import (
 // Kernel is the central Conduit v3 orchestrator owning SessionActors, Fact ingestion,
 // asynchronous Effect Runner, cross-account switching, and all business commands.
 type Kernel struct {
+	baseCtx        context.Context
 	bindingMu      sync.Mutex // Serializes discovery, ownership changes and reconcile application.
 	reconcileMu    sync.Mutex
 	reconcileSlots map[[2]string]*reconcileSlot
@@ -71,6 +72,7 @@ func New(
 		stopCh:   make(chan struct{}),
 	}
 	k.quota.ctx, k.quota.cancel = context.WithCancel(context.Background())
+	k.baseCtx = k.quota.ctx
 	k.quota.last = make(map[string]time.Time)
 	accSvc.SetQuotaRecoveryHook(k.OnAccountQuotaRecovered)
 	accSvc.SetCallbacks(
@@ -126,7 +128,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	// 1. Load workspaces (filtering out any newly denied workspaces such as Documents/Codex/**; #419)
 	if wsList, err := k.st.ListWorkspaces(true); err == nil {
 		for _, w := range wsList {
-			if w.Kind != model.WorkspaceKindVirtual && !strings.HasPrefix(w.CanonicalPath, "agy-project:") && k.resolver.IsDenied(w.CanonicalPath) {
+			if w.Kind != model.WorkspaceKindVirtual && k.resolver.IsDenied(w.CanonicalPath) {
 				continue
 			}
 			k.proj.SetWorkspace(w)
@@ -153,7 +155,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	for _, rec := range sessions {
 		// #388 1(b): Re-clean persisted workspace_root on boot to fold or eliminate denied worktrees
 		// (e.g. ~/.codex/worktrees/*/new-chat -> real repo or Unscoped).
-		if rec.WorkspaceRoot != "" && !strings.HasPrefix(rec.WorkspaceRoot, "agy-project:") {
+		if rec.WorkspaceRoot != "" && !k.virtualWorkspace(rec.WorkspaceID) {
 			var id, root string
 			if ws := k.resolver.Resolve(rec.WorkspaceRoot); ws != nil {
 				id, root = ws.WorkspaceID, ws.CanonicalPath
@@ -452,7 +454,14 @@ func (k *Kernel) syncHotSessions() {
 			continue
 		}
 		_, hasPendingFlush := FindPendingFlushItem(a.state)
-		isHot := a.state.Foreground.Kind != FGNone ||
+		needsConfirmation := false
+		for _, item := range a.state.Queue.Items {
+			if item.State == model.QueueItemStateNeedsConfirm {
+				needsConfirmation = true
+				break
+			}
+		}
+		isHot := needsConfirmation || a.state.Foreground.Kind != FGNone ||
 			len(a.state.ChildrenBusy) > 0 ||
 			len(a.staleInputs) > 0 || len(a.state.PendingInputs) > 0 ||
 			len(a.state.LiveTasks) > 0 ||
@@ -532,7 +541,12 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 		}
 	}
 	if snap, err := k.st.GetSessionSnapshot(rec.SessionID); err == nil && snap != nil {
-		st.Items = scrubLeakedCompactionItems(rec.AgentID, snap.Items)
+		st.Items = snap.Items
+		if d, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
+			if cleaner, ok := d.(driver.SnapshotCleaner); ok {
+				st.Items = cleaner.CleanSnapshotItems(st.Items)
+			}
+		}
 		if len(st.Items) != len(snap.Items) {
 			st.Record.HeadSeq++
 			snap.Items = st.Items
@@ -588,7 +602,7 @@ func (k *Kernel) restoreInputNotifications() error {
 			for _, n := range notifications {
 				a.staleInputs = append(a.staleInputs, n.NotifID)
 			}
-			if a.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC || a.state.Record.AgentID == "codex" {
+			if a.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC {
 				k.reconcileInputNotificationsLocked(a, nil)
 			} else {
 				a.state.AwaitingInputScan = len(notifications) > 0

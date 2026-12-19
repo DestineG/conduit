@@ -4,11 +4,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
 func TestScrubSnapshotOnHydration(t *testing.T) {
 	k, _, _, st := newInvariantKernel(t, model.Capabilities{})
+	d := antigravity.New(antigravity.Config{})
+	k.accounts.Pool().RegisterDriver(d)
 	rec := model.SessionRecord{SessionID: "agy:test", AgentID: "antigravity", NativeID: "test", HeadSeq: 8}
 	if err := st.UpsertSession(&rec); err != nil {
 		t.Fatal(err)
@@ -40,7 +43,7 @@ func TestScrubSnapshotOnHydration(t *testing.T) {
 	if err != nil || persisted.HeadSeq != 9 {
 		t.Fatal(persisted, err)
 	}
-	if len(scrubLeakedCompactionItems(rec.AgentID, saved.Items)) != 3 {
+	if len(d.CleanSnapshotItems(saved.Items)) != 3 {
 		t.Fatal("not idempotent")
 	}
 }

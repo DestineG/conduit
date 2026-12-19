@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-
 	"fmt"
 	"io"
 	"sync"
@@ -184,6 +183,9 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, resultO
 	}
 	if params != nil {
 		req["params"] = params
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := c.writeJSON(req); err != nil {
 		return err

@@ -58,7 +58,7 @@ func TestQuotaStaleAndGroupAvailability(t *testing.T) {
 	}
 	a.QuotaWindows[0].RemainingPercent = 93
 	b := ledger.BuildAccountBrief(a)
-	if b.H5RemainingPercent != 93 || b.H5ResetAtMs != 1 || !b.HasD7Official || b.D7RemainingPercent != 0 || b.D7ResetAtMs != 4 {
+	if b.H5RemainingPercent != 93 || b.H5ResetAtMs != 1 || b.HasD7Official {
 		t.Fatal(b)
 	}
 	if err := st.UpsertAccount(&a); err != nil {
@@ -218,5 +218,20 @@ func TestDisabledDuringQuotaRefresh(t *testing.T) {
 	got, err = st.GetAccount("a")
 	if err != nil || got.State != model.AccountStateDisabled || got.AsOfMs != stamp {
 		t.Fatal(got, err)
+	}
+}
+
+func TestBriefOnlyExactDurations(t *testing.T) {
+	a := model.Account{QuotaWindows: []model.QuotaWindow{}}
+	for _, id := range []string{"45m", "15h", "1d", "17d", "primary", "secondary", "weekly"} {
+		a.QuotaWindows = append(a.QuotaWindows, model.QuotaWindow{WindowID: id, HasOfficialQuota: true})
+	}
+	q := NewQuotaLedger(nil)
+	if b := q.BuildAccountBrief(a); b.HasH5Official || b.HasD7Official {
+		t.Fatal(b)
+	}
+	a.QuotaWindows = append(a.QuotaWindows, model.QuotaWindow{WindowID: "300m", HasOfficialQuota: true}, model.QuotaWindow{WindowID: "10080m", HasOfficialQuota: true})
+	if b := q.BuildAccountBrief(a); !b.HasH5Official || !b.HasD7Official {
+		t.Fatal(b)
 	}
 }

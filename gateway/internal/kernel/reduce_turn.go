@@ -396,6 +396,10 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 		nowMs < s.Foreground.DeadlineMs {
 		return res
 	}
+	return expireDispatch(s, nowMs)
+}
+func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
+	var res ReduceResult
 	turnID := s.Foreground.TurnID
 	res.QueueDirty = preserveDispatchForConfirmation(s, nowMs)
 	s.Foreground = ForegroundSlot{Kind: FGNone}
@@ -530,7 +534,7 @@ func blockedBody(s *SessionState, reason string) string {
 }
 
 func preserveDispatchForConfirmation(s *SessionState, nowMs int64) bool {
-	if fg := s.Foreground; !fg.SendStarted && fg.QueueItemID == "" && fg.Unsent != nil {
+	if fg := s.Foreground; fg.QueueItemID == "" && fg.Unsent != nil {
 		it := *fg.Unsent
 		it.State = model.QueueItemStateNeedsConfirm
 		it.UpdatedAtMs = nowMs

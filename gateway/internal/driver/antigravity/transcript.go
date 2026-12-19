@@ -139,14 +139,10 @@ func FormatPromptWithAttachments(text string, atts []model.AttachmentRef) string
 // ExtractUserAttachments strips "Attached local files:" (and "[用户上传的本地附件]") blocks
 // from user prompt text and restores structured model.AttachmentRef entries (#400 #3).
 func ExtractUserAttachments(text string) (cleanText string, atts []model.AttachmentRef) {
-	markers := []string{"\n\nAttached local files:\n", "\nAttached local files:\n", "Attached local files:\n", "\n\n[用户上传的本地附件]\n", "\n[用户上传的本地附件]\n"}
-	idx := -1
-	markerLen := 0
-	for _, m := range markers {
-		if i := strings.Index(text, m); i >= 0 {
-			idx = i
-			markerLen = len(m)
-			break
+	idx, markerLen := -1, 0
+	for _, marker := range []string{"Attached local files:\n", "[用户上传的本地附件]\n"} {
+		if i := strings.LastIndex(text, marker); i > idx && (i == 0 || text[i-1] == '\n') {
+			idx, markerLen = i, len(marker)
 		}
 	}
 	if idx < 0 {
@@ -163,11 +159,19 @@ func ExtractUserAttachments(text string) (cleanText string, atts []model.Attachm
 			name := strings.TrimSpace(m[1])
 			mt := strings.TrimSpace(m[2])
 			fp := strings.TrimSpace(m[3])
+			if name == "" || mt == "" || fp == "" {
+				return text, nil
+			}
 			atts = append(atts, makeAttachmentRef(name, mt, fp))
 		} else if m := uploadedPathLineRe.FindStringSubmatch(l); len(m) == 2 {
 			fp := strings.TrimSpace(m[1])
 			atts = append(atts, makeAttachmentRef(filepath.Base(fp), "", fp))
+		} else {
+			return text, nil
 		}
+	}
+	if len(atts) == 0 {
+		return text, nil
 	}
 	return before, atts
 }
@@ -593,12 +597,10 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 			callID = baseID
 		}
 		preview := extractTextFromEntry(raw, "result", "output", "text")
-		if len(preview) > 2048 {
-			preview = preview[:2048]
-		}
+		preview, truncated := model.TruncateUTF8(preview, 2048)
 		out.Items = append(out.Items, model.Item{
 			ItemID: callID, Kind: model.ItemKindToolCall, Status: model.ItemStatusCompleted,
-			ToolCall:    &model.ToolCallData{ToolCallID: callID, ToolName: strField(raw, "toolName", "name"), ResultPreview: preview},
+			ToolCall:    &model.ToolCallData{ToolCallID: callID, ToolName: strField(raw, "toolName", "name"), ResultPreview: preview, Truncated: truncated},
 			StartedAtMs: tsMs, UpdatedAtMs: tsMs,
 		})
 
@@ -647,4 +649,17 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		}
 	}
 	return out
+}
+
+func (*Driver) CleanSnapshotItems(items []model.Item) []model.Item {
+	clean := items[:0]
+	for _, it := range items {
+		text := strings.TrimSpace(it.Text)
+		if it.Kind == model.ItemKindMarkdown && (strings.HasPrefix(text, "# Resuming from a compaction") || strings.HasPrefix(text, "<CONTEXT_SUMMARY>") || (strings.Contains(text, "[ARTIFACT:") && strings.Contains(text, "Path: file:///") && strings.Contains(text, "NOTE: The output was truncated"))) {
+			continue
+		}
+		clean = append(clean, it)
+	}
+	clear(items[len(clean):])
+	return clean
 }

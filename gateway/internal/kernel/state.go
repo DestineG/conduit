@@ -70,7 +70,7 @@ type ForegroundSlot struct {
 	QueueItemID              string
 	UserItemID               string
 	SendStarted              bool             // Runtime acquired and SendTurn committed under the actor lock.
-	Unsent                   *model.QueueItem // Direct input to requeue if external activity wins acquisition.
+	Unsent                   *model.QueueItem // Direct input retained until send confirmation or preemption.
 	Dispatched               bool
 	HasEvidenceAfterDispatch bool
 	IdleConfirmCount         int
@@ -365,22 +365,6 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 		actor.mu.Unlock()
 	}
 	return page, err
-}
-
-func scrubLeakedCompactionItems(agentID string, items []model.Item) []model.Item {
-	if agentID != "antigravity" {
-		return items
-	}
-	clean := items[:0]
-	for _, it := range items {
-		text := strings.TrimSpace(it.Text)
-		if it.Kind == model.ItemKindMarkdown && (strings.HasPrefix(text, "# Resuming from a compaction") || strings.HasPrefix(text, "<CONTEXT_SUMMARY>") || (strings.Contains(text, "[ARTIFACT:") && strings.Contains(text, "Path: file:///") && strings.Contains(text, "NOTE: The output was truncated"))) {
-			continue
-		}
-		clean = append(clean, it)
-	}
-	clear(items[len(clean):])
-	return clean
 }
 
 // MergeDraftCAS implements lockless non-destructive CAS draft merging.

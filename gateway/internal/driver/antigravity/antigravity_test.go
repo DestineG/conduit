@@ -143,7 +143,7 @@ func TestControlsModelFoldUnfoldAnd500KWindow(t *testing.T) {
 
 func TestTranscriptMediaAttachmentsAndGenericStepLifecycle(t *testing.T) {
 	// 1. Desktop pure-image USER_INPUT.media (empty text!) MUST NOT be dropped
-	imgLine := `{"type":"USER_INPUT","content":"","media":[{"mime_type":"image/jpeg","uri":"C:/Users/six/pic.jpg"}]}`
+	imgLine := `{"type":"USER_INPUT","content":"","media":[{"mime_type":"image/jpeg","uri":"C:/Users/tester/pic.jpg"}]}`
 	p1 := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 1, imgLine)
 	if len(p1.Items) != 1 || len(p1.Items[0].Attachments) != 1 || !p1.Items[0].Attachments[0].IsImage || p1.Items[0].Attachments[0].BlobID != "" {
 		t.Fatalf("expected pure-image USER_INPUT with 1 image attachment and empty BlobID, got %+v", p1.Items)
@@ -533,10 +533,10 @@ func TestV316ScanTranscriptReferencedFilesWithFullHydrationAndMtimeCache(t *test
 
 	compactLines := strings.Join([]string{
 		`{"type":"PLANNER_RESPONSE","step_index":0,"truncated_fields":["response"],"response":"truncated <truncated 100 bytes>"}`,
-		`{"type":"TOOL_RESULT","step_index":1,"toolCallId":"t1","output":"file:///C:/Users/six/Desktop/tool_noise.yaml"}`,
-		`{"type":"USER_INPUT","step_index":2,"content":"check file:///C:/Users/six/Desktop/user_ref.yaml"}`,
+		`{"type":"TOOL_RESULT","step_index":1,"toolCallId":"t1","output":"file:///C:/Users/tester/Desktop/tool_noise.yaml"}`,
+		`{"type":"USER_INPUT","step_index":2,"content":"check file:///C:/Users/tester/Desktop/user_ref.yaml"}`,
 	}, "\n") + "\n"
-	fullLines := `{"type":"PLANNER_RESPONSE","step_index":0,"response":"Done! See [Phone-clash.yaml](file:///C:/Users/six/Desktop/Phone-clash.yaml#L1-L10)"}` + "\n"
+	fullLines := `{"type":"PLANNER_RESPONSE","step_index":0,"response":"Done! See [sample-config.yaml](file:///C:/Users/tester/Desktop/sample-config.yaml#L1-L10)"}` + "\n"
 
 	if err := os.WriteFile(compactPath, []byte(compactLines), 0o644); err != nil {
 		t.Fatalf("write compact: %v", err)
@@ -550,8 +550,8 @@ func TestV316ScanTranscriptReferencedFilesWithFullHydrationAndMtimeCache(t *test
 		t.Fatalf("expected scanned=true and non-zero mtime, got scanned=%v mtime=%d", scanned, mtime1)
 	}
 	joined := strings.Join(paths, "|")
-	if !strings.Contains(joined, "Phone-clash.yaml") || !strings.Contains(joined, "user_ref.yaml") {
-		t.Fatalf("expected hydrated Phone-clash.yaml and user_ref.yaml, got %+v", paths)
+	if !strings.Contains(joined, "sample-config.yaml") || !strings.Contains(joined, "user_ref.yaml") {
+		t.Fatalf("expected hydrated sample-config.yaml and user_ref.yaml, got %+v", paths)
 	}
 	if strings.Contains(joined, "tool_noise.yaml") {
 		t.Fatalf("TOOL_RESULT file:// URI must NOT be extracted, got %+v", paths)

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver/codex"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
@@ -19,6 +20,7 @@ func TestCodexHome(t *testing.T) {
 	defer st.Close()
 	pool := NewRuntimePool(2, time.Minute, nil)
 	defer pool.Close()
+	pool.RegisterDriver(codex.New(codex.Config{}))
 	box, err := secrets.NewEphemeralBox()
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +44,7 @@ func TestCodexHome(t *testing.T) {
 	if err := s.saveAccount(&model.Account{AgentID: "codex", AccountID: "default"}); err != nil {
 		t.Fatal(err)
 	}
-	if s.CheckCodexHome("explicit", filepath.Join(root, ".codex")) == nil {
+	if s.checkHome("codex", "explicit", filepath.Join(root, ".codex")) == nil {
 		t.Fatal("implicit default collision")
 	}
 	if err := st.UpsertAccount(&a); err != nil {
