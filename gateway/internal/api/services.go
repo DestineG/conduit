@@ -9,7 +9,7 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
-func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
+func (b *commandAttempt) serviceCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
 	switch req := cmd.Body.(type) {
 	// --- 24..31 Account Pool & Switching Intents ---
 	case *conduitv3.Command_AddAccount:
@@ -24,7 +24,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 			BadgeColor:   r.BadgeColor,
 		})
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		rev := b.CurrentHostRev()
 		return &conduitv3.CommandResult{
@@ -44,7 +44,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 			BadgeColor: r.BadgeColor,
 		})
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		rev := b.CurrentHostRev()
 		return &conduitv3.CommandResult{
@@ -56,7 +56,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 	case *conduitv3.Command_RemoveAccount:
 		r := req.RemoveAccount
 		if err := b.kernel.Accounts().RemoveAccount(ctx, r.AccountId, r.PurgeHomeDir); err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		rev := b.CurrentHostRev()
 		return &conduitv3.CommandResult{
@@ -69,7 +69,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.StartAccountLogin
 		ch, err := b.kernel.Accounts().StartLogin(ctx, r.AccountId, model.AccountLoginMethod(r.Method), r.ApiKey)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -88,7 +88,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.SetAgentDefaultAccount
 		ag, err := b.kernel.Accounts().SetDefaultAccount(r.AgentId, r.AccountId, r.AutoFailover)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		rev := b.kernel.Projection().SetAgent(*ag)
 		return &conduitv3.CommandResult{
@@ -101,7 +101,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.SwitchSessionAccount
 		sw, err := b.kernel.SwitchSessionAccount(ctx, r.SessionId, r.TargetAccountId, model.SwitchAccountMode(r.Mode), r.AutoResumeQueue, r.AutoContinueAfterInterrupt)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -120,7 +120,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 	case *conduitv3.Command_RefreshAccountQuota:
 		acc, err := b.kernel.Accounts().RefreshQuota(ctx, req.RefreshAccountQuota.AccountId)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		rev := b.CurrentHostRev()
 		return &conduitv3.CommandResult{
@@ -134,7 +134,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.GetUsageStats
 		rep, err := b.kernel.Accounts().Ledger().BuildReport(r.Range, r.AgentIdFilter, r.AccountIdFilter)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -144,7 +144,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 	case *conduitv3.Command_ListAutomations:
 		jobs, err := b.kernel.ListAutomations(ctx, req.ListAutomations.AgentIdFilter)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		out := make([]*conduitv3.AutomationJob, 0, len(jobs))
 		for _, j := range jobs {
@@ -159,7 +159,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.TriggerAutomation
 		sid, err := b.kernel.TriggerAutomation(ctx, r.AgentId, r.AutomationId)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -170,7 +170,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.GetSubagentGraph
 		g, err := b.kernel.GetSubagentGraph(ctx, r.SessionId, int(r.BoardLimit))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -181,7 +181,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.PrepareFileAccess
 		pf, err := b.kernel.PrepareFileAccess(ctx, r.SessionId, r.Path)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok: true,
@@ -198,7 +198,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.ReadFileChunk
 		ch, err := b.kernel.ReadFileChunk(ctx, r.SessionId, r.Path, r.Offset, readLimit(conn, r.MaxBytes))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok: true,
@@ -214,7 +214,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.GetImageThumbnail
 		mt, data, w, h, fb, err := b.kernel.GetImageThumbnail(ctx, r.SessionId, r.Path, int(r.MaxDim))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok: true,
@@ -229,7 +229,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.FetchBlob
 		mt, data, tot, next, eof, err := b.kernel.VFS().FetchBlob(r.SessionId, r.BlobId, r.Offset, readLimit(conn, r.MaxBytes))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok: true,
@@ -248,7 +248,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 		}
 		res, err := b.kernel.UploadForDevice(device, r.UploadId, r.SessionId, r.Filename, r.MimeType, r.TotalSizeBytes, r.Offset, r.Data, r.IsLast)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		var att *conduitv3.AttachmentRef
 		if res.Attachment != nil {

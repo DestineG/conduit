@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -51,9 +52,44 @@ func canonicalDBPath(path string) (string, error) {
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if os.IsNotExist(err) {
+		// Resolve directory aliases even before SQLite creates the database.
+		if _, statErr := os.Lstat(abs); !os.IsNotExist(statErr) {
+			return "", fmt.Errorf("cannot resolve database path %q: %w", abs, err)
+		}
+		dir, dirErr := filepath.EvalSymlinks(filepath.Dir(abs))
+		if dirErr == nil {
+			return filepath.Join(dir, filepath.Base(abs)), nil
+		}
+		if !os.IsNotExist(dirErr) {
+			return "", dirErr
+		}
 		return abs, nil
 	}
 	return resolved, err
+}
+
+// lockDB returns the exact path to open and publish. Keep the lock file in
+// place after closing it so competing opens always refer to the same inode.
+func lockDB(path string) (string, func(), error) {
+	if path == ":memory:" {
+		return path, func() {}, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return "", nil, err
+	}
+	canonical, err := canonicalDBPath(path)
+	if err != nil {
+		return "", nil, err
+	}
+	f, err := os.OpenFile(canonical+".serve.lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := tryLock(f); err != nil {
+		f.Close()
+		return "", nil, fmt.Errorf("cannot lock database %q (another gateway may be running): %w", canonical, err)
+	}
+	return canonical, func() { unlock(f); f.Close() }, nil
 }
 
 func adminRuntime(fs *flag.FlagSet, args []string) (runtimeConfig, error) {
@@ -155,7 +191,14 @@ func readRuntime(legacy, db string) (runtimeConfig, error) {
 		if processAbsent(cfg.PID) {
 			conn, dialErr := net.DialTimeout("tcp", cfg.Addr, adminClient.Timeout)
 			if errors.Is(dialErr, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(dialErr, syscall.Errno(10061))) {
-				if err := removeRuntime(path, cfg); err != nil {
+				// Serialize stale locator removal with publication.
+				_, release, err := lockDB(canonical)
+				if err != nil {
+					return cfg, err
+				}
+				err = removeRuntime(path, cfg)
+				release()
+				if err != nil {
 					return cfg, errors.New("could not safely clear stale runtime metadata")
 				}
 				continue

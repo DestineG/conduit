@@ -104,7 +104,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
 		if mode == model.SubmitInputModeDispatchNow {
 			actor.mu.Unlock()
-			return nil, model.NewError(model.ErrorCodeConflict, "正在切换账号，请稍后重试")
+			return nil, &model.DomainError{Code: model.ErrorCodeConflict, Message: "正在切换账号，请稍后重试", PreEffect: p.NewSession == nil}
 		}
 		if mode == model.SubmitInputModeAuto {
 			switchDeferred = true
@@ -114,7 +114,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	if mode == model.SubmitInputModeDispatchNow && !CanAcceptForegroundTurn(actor.state) {
 		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法立即发送")
 		actor.mu.Unlock()
-		return nil, model.NewError(model.ErrorCodeConflict, reason)
+		return nil, &model.DomainError{Code: model.ErrorCodeConflict, Message: reason, PreEffect: p.NewSession == nil}
 	}
 
 	sid := actor.state.Record.SessionID
@@ -421,7 +421,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	}
 	drv, ok := k.accounts.Pool().Driver(p.AgentID)
 	if !ok {
-		return nil, false, model.NewError(model.ErrorCodeAgentUnavailable, "智能体不可用")
+		return nil, false, &model.DomainError{Code: model.ErrorCodeAgentUnavailable, Message: "智能体不可用", PreEffect: true}
 	}
 	if caps := drv.Capabilities(); !caps.CreateSession || !caps.SendMessage {
 		return nil, false, model.NewError(model.ErrorCodeUnsupported, "该智能体不支持创建并发送消息")

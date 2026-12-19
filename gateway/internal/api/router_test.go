@@ -50,7 +50,7 @@ func TestUploadBlobChunkRejectsChildBeforeWriting(t *testing.T) {
 	defer k.Close()
 	bridge := NewBridge(k, nil, nil, "")
 	upload := func(sid string) *conduitv3.CommandResult {
-		return bridge.serviceCommand(context.Background(), nil, &conduitv3.Command{
+		return (&commandAttempt{Bridge: bridge}).serviceCommand(context.Background(), nil, &conduitv3.Command{
 			Body: &conduitv3.Command_UploadBlobChunk{UploadBlobChunk: &conduitv3.UploadBlobChunkRequest{
 				SessionId: sid, Filename: "note.txt", TotalSizeBytes: 2, Data: []byte("ok"), IsLast: true,
 			}},

@@ -13,7 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
+func (b *commandAttempt) sessionCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
 	switch req := cmd.Body.(type) {
 	// --- 10..23 Directory, Session, Run & Control Intents ---
 	case *conduitv3.Command_GetDirectorySnapshot:
@@ -40,7 +40,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.AttachSession
 		ar, response, snapshot, err := b.prepareAttach(conn.ID(), cmd, conn.AppPayloadLimit())
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		b.mu.Lock()
 		if cs := b.conns[conn.ID()]; cs != nil {
@@ -134,7 +134,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.FetchHistoryPage
 		res, err := b.kernel.FetchHistoryPage(ctx, r.SessionId, r.BeforeCursor, int(r.Limit))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		items := make([]*conduitv3.Item, 0, len(res.Items))
 		for _, it := range res.Items {
@@ -146,7 +146,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.CancelTurn
 		acc, msg, err := b.kernel.CancelTurn(ctx, r.SessionId, r.TurnId)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -168,7 +168,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 			PermissionOverrides: d.PermissionOverrides,
 		}, conn.DeviceID())
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -182,7 +182,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.AckAttention
 		rem, rev, err := b.kernel.AckAttention(r.SessionId, r.FlagsMask)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -194,7 +194,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.AckNotification
 		rev, err := b.kernel.AckNotification(r.NotifId, r.SessionId, conn.DeviceID(), r.AckAllForSession)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -216,7 +216,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		}
 		cfg, rev, err := b.kernel.SetSessionConfig(ctx, r.SessionId, mdl, settings, r.ExpectedConfigRev)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -228,7 +228,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.GetControlCatalog
 		cat, err := b.kernel.GetControlCatalog(ctx, r.AgentId, r.SessionId, r.AccountId, r.WorkspaceId, r.WorkspaceRoot)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -239,7 +239,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.ExecuteSlashCommand
 		msg, err := b.kernel.ExecuteSlashCommand(ctx, r.SessionId, r.CommandName, r.Arguments)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:   true,
@@ -250,7 +250,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.AnnotateSession
 		row, rev, err := b.kernel.AnnotateSession(r.SessionId, r.Title, r.Pinned, r.Starred, r.Archived)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -262,7 +262,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		r := req.DeleteSession
 		remDel, rev, err := b.kernel.DeleteSession(ctx, r.SessionId, r.LocalOnly)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,

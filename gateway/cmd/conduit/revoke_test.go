@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +78,15 @@ func TestLiveRevoke(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+	_, release, err := lockDB(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	for _, token := range []string{"bad", "admin"} {
 		cfg := runtimeConfig{DBPath: canonical, HostID: h.HostID, Addr: addr, AdminToken: token, PID: os.Getpid()}
 		cleanup, err := publishRuntime(dataDir, cfg)
@@ -123,6 +133,8 @@ func TestLiveRevoke(t *testing.T) {
 	if _, offline, err := revokeLive(path, db, id); err == nil || offline {
 		t.Fatal("refused connection with live PID allowed offline revoke")
 	}
+	release()
+	release = nil
 	cleanup, err := publishRuntime(dataDir, runtimeConfig{DBPath: canonical, HostID: h.HostID, Addr: addr, AdminToken: "stale"})
 	if err != nil {
 		t.Fatal(err)
@@ -164,4 +176,71 @@ func TestRuntimeCleanup(t *testing.T) {
 			t.Fatal("locator remains", path)
 		}
 	}
+}
+
+func TestDatabaseOwnershipDuringStartup(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "profile", "gateway.db")
+	id := "test-device"
+	args := []string{"-data-dir", dir, "-db", db, "-revoke", id}
+	t.Run("before publication", func(t *testing.T) {
+		canonical, release, err := lockDB(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, err := os.Stat(canonical + ".serve.lock"); err != nil {
+			t.Fatal(err)
+		}
+		if err := runServe([]string{"-db", canonical, "-data-dir", t.TempDir(), "-addr", "invalid"}); err == nil || !strings.Contains(err.Error(), "cannot lock database") {
+			t.Fatalf("second serve: %v", err)
+		}
+		if _, err := os.Stat(db); !os.IsNotExist(err) {
+			t.Fatal("second serve opened database", err)
+		}
+		st, err := store.Open(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if err := st.UpsertDevice(&store.Device{DeviceID: id, Ed25519Pub: make([]byte, ed25519.PublicKeySize)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := runDevices(args); err == nil || !strings.Contains(err.Error(), "cannot lock database") {
+			t.Fatalf("revoke while starting: %v", err)
+		}
+		if devices, err := store.ReadDevices(canonical); err != nil || len(devices) != 1 || devices[0].RevokedAtMs != 0 {
+			t.Fatal(devices, err)
+		}
+	})
+	canonical, err := canonicalDBPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(dir, "runtime.json")
+	for _, locator := range runtimePaths(legacy, canonical) {
+		if err := os.WriteFile(locator, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := revokeOffline(legacy, db, id); err == nil {
+			t.Fatalf("ignored new locator %s", locator)
+		}
+		if err := os.Remove(locator); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if devices, err := store.ReadDevices(canonical); err != nil || len(devices) != 1 || devices[0].RevokedAtMs != 0 {
+		t.Fatal(devices, err)
+	}
+	if err := runDevices(args); err != nil {
+		t.Fatal(err)
+	}
+	if devices, err := store.ReadDevices(canonical); err != nil || len(devices) != 1 || devices[0].RevokedAtMs == 0 {
+		t.Fatal(devices, err)
+	}
+	_, release, err := lockDB(db)
+	if err != nil {
+		t.Fatal("offline revoke retained ownership", err)
+	}
+	release()
 }

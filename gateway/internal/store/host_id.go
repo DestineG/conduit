@@ -3,18 +3,39 @@ package store
 import (
 	"database/sql"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 )
 
-// ReadHostID verifies a profile without creating or migrating its database.
-func ReadHostID(path string) (string, error) {
+func openReadOnly(path string) (*sql.DB, error) {
 	path = filepath.ToSlash(path)
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
-	db, err := sql.Open("sqlite", uri.String())
+	return sql.Open("sqlite", uri.String())
+}
+
+// ReadDevices lists a profile without creating or migrating its database.
+func ReadDevices(path string) ([]*Device, error) {
+	if path == ":memory:" {
+		return nil, nil
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil, nil
+	}
+	db, err := openReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return (&Store{readDB: db}).ListDevices()
+}
+
+// ReadHostID verifies a profile without creating or migrating its database.
+func ReadHostID(path string) (string, error) {
+	db, err := openReadOnly(path)
 	if err != nil {
 		return "", err
 	}

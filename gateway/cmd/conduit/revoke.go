@@ -74,3 +74,33 @@ func revokeLive(path, db, id string) (revoked, offline bool, err error) {
 	err = json.NewDecoder(resp.Body).Decode(&out)
 	return out.Revoked, false, err
 }
+
+// A missing locator can mean the daemon is still starting. Only open SQLite
+// for writes after taking ownership and checking both locators again.
+func revokeDevice(path, db, id string) (bool, error) {
+	if revoked, offline, err := revokeLive(path, db, id); err != nil || !offline {
+		return revoked, err
+	}
+	return revokeOffline(path, db, id)
+}
+
+func revokeOffline(path, db, id string) (bool, error) {
+	canonical, release, err := lockDB(db)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	for _, locator := range runtimePaths(path, canonical) {
+		if _, err := os.Lstat(locator); err == nil {
+			return false, fmt.Errorf("gateway runtime appeared at %q, retry revoke", locator)
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	st, err := store.Open(canonical)
+	if err != nil {
+		return false, err
+	}
+	defer st.Close()
+	return st.RevokeDevice(id, time.Now().UnixMilli())
+}

@@ -212,12 +212,12 @@ func (b *Bridge) handleCommand(ctx context.Context, conn *access.Conn, cmd *cond
 		return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "chunk exceeds source limit"))
 	}
 	if !isIdempotentWrite(cmd) {
-		return b.execute(ctx, conn, cmd)
+		return (&commandAttempt{Bridge: b}).execute(ctx, conn, cmd)
 	}
-	return b.once(ctx, conn.DeviceID(), cmd, func() *conduitv3.CommandResult { return b.execute(ctx, conn, cmd) })
+	return b.once(ctx, conn.DeviceID(), cmd, func(a *commandAttempt) *conduitv3.CommandResult { return a.execute(ctx, conn, cmd) })
 }
 
-func (b *Bridge) execute(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
+func (b *commandAttempt) execute(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
 	res := b.dispatchCommand(ctx, conn, cmd)
 	if res != nil {
 		res.CmdId = cmd.CmdId
@@ -233,7 +233,7 @@ func errResult(cmdID string, err error) *conduitv3.CommandResult {
 	}
 }
 
-func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
+func (b *commandAttempt) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
 	switch req := cmd.Body.(type) {
 	// --- 1..9 Input & Queue Intents ---
 	case *conduitv3.Command_SubmitInput:
@@ -243,7 +243,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.PutDraft
 		dr, merged, err := b.kernel.PutDraft(r.SessionId, conn.DeviceID(), r.Text, r.AttachmentBlobIds, r.BaseRev)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok: true,
@@ -261,7 +261,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		}
 		qs, rev, err := b.kernel.EditQueueItem(r.SessionId, r.ItemId, r.ExpectedQueueVersion, r.Text, r.AttachmentBlobIds, model.QueueConfigMode(r.ConfigMode), snap, r.PinnedAccountId)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -273,7 +273,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.MoveQueueItem
 		qs, rev, err := b.kernel.MoveQueueItem(r.SessionId, r.ItemId, r.TargetIndex, r.ExpectedQueueVersion)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -285,7 +285,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.RemoveQueueItem
 		qs, rev, err := b.kernel.RemoveQueueItem(r.SessionId, r.ItemId, r.ExpectedQueueVersion)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -297,7 +297,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.PullQueueItemToDraft
 		qs, dr, rev, err := b.kernel.PullQueueItemToDraft(r.SessionId, r.ItemId, conn.DeviceID(), r.BaseDraftRev)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -313,7 +313,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.FlushQueueItem
 		tid, disp, qs, rev, err := b.kernel.FlushQueueItem(ctx, r.SessionId, r.ItemId, model.SubmitInputMode(r.Mode))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -332,7 +332,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.RespondInput
 		resolvedReqID, rev, err := b.kernel.RespondInput(ctx, r.SessionId, r.RequestId, r.Text)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -351,7 +351,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.SetQueuePaused
 		qs, rev, err := b.kernel.SetQueuePaused(r.SessionId, r.Paused, r.Reason)
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -363,7 +363,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 		r := req.ResolveDispatchConfirmation
 		qs, rev, err := b.kernel.ResolveDispatchConfirmation(r.SessionId, r.ItemId, model.DispatchConfirmAction(r.Action))
 		if err != nil {
-			return errResult(cmd.CmdId, err)
+			return b.errResult(cmd.CmdId, err)
 		}
 		return &conduitv3.CommandResult{
 			Ok:         true,
@@ -376,7 +376,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 	}
 }
 
-func (b *Bridge) submitCommand(ctx context.Context, device string, cmd *conduitv3.Command, recoveryOnly bool) *conduitv3.CommandResult {
+func (b *commandAttempt) submitCommand(ctx context.Context, device string, cmd *conduitv3.Command, recoveryOnly bool) *conduitv3.CommandResult {
 	r := cmd.GetSubmitInput()
 	p := kernel.SubmitInputParams{
 		CmdID:        cmd.CmdId,
@@ -405,7 +405,7 @@ func (b *Bridge) submitCommand(ctx context.Context, device string, cmd *conduitv
 	}
 	out, err := submit(ctx, p)
 	if err != nil {
-		return errResult(cmd.CmdId, err)
+		return b.errResult(cmd.CmdId, err)
 	}
 	return &conduitv3.CommandResult{
 		CmdId:      cmd.CmdId,

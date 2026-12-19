@@ -49,6 +49,21 @@ func isIdempotentWrite(cmd *v3.Command) bool {
 	return false
 }
 
+// A commandAttempt keeps proof of rejection local to this execution. Only
+// the exact error returned by the handler can release the reservation.
+type commandAttempt struct {
+	*Bridge
+	preEffect *w.ProtocolError
+}
+
+func (a *commandAttempt) errResult(id string, err error) *v3.CommandResult {
+	res := errResult(id, err)
+	if de, ok := err.(*model.DomainError); ok && de.PreEffect {
+		a.preEffect = res.Error
+	}
+	return res
+}
+
 type commandFlight struct {
 	digest [32]byte
 	done   chan struct{}
@@ -83,7 +98,7 @@ func replay(res *v3.CommandResult) *v3.CommandResult {
 	return copy
 }
 
-func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execute func() *v3.CommandResult) *v3.CommandResult {
+func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execute func(*commandAttempt) *v3.CommandResult) *v3.CommandResult {
 	fail := func(code model.ErrorCode, msg string) *v3.CommandResult {
 		return errResult(cmd.CmdId, model.NewError(code, msg))
 	}
@@ -153,15 +168,16 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 			return flight.result
 		}
 	}
+	attempt := &commandAttempt{Bridge: b}
 	var res *v3.CommandResult
 	if claimed {
-		res = execute()
+		res = execute(attempt)
 	} else {
-		res = b.submitCommand(ctx, device, cmd, true)
+		res = attempt.submitCommand(ctx, device, cmd, true)
 	}
 	if !res.Ok {
 		// A failed recovery says nothing about the original mutation.
-		if claimed && ctx.Err() == nil && noEffect(res.Error) {
+		if claimed && ctx.Err() == nil && attempt.noEffect(res.Error) {
 			if err := st.FinishCommand(key, digest[:], nil, time.Now().UnixMilli()); err != nil {
 				return flight.result
 			}
@@ -189,14 +205,16 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 	return res
 }
 
-func noEffect(e *w.ProtocolError) bool {
+func (a *commandAttempt) noEffect(e *w.ProtocolError) bool {
 	switch e.GetCode() {
 	case w.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, w.ErrorCode_ERROR_CODE_UNAUTHORIZED,
 		w.ErrorCode_ERROR_CODE_FORBIDDEN, w.ErrorCode_ERROR_CODE_NOT_FOUND,
-		w.ErrorCode_ERROR_CODE_CONFLICT, w.ErrorCode_ERROR_CODE_UNSUPPORTED_CAPABILITY,
-		w.ErrorCode_ERROR_CODE_RATE_LIMITED, w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE,
+		w.ErrorCode_ERROR_CODE_UNSUPPORTED_CAPABILITY,
+		w.ErrorCode_ERROR_CODE_RATE_LIMITED,
 		w.ErrorCode_ERROR_CODE_QUOTA_EXHAUSTED, w.ErrorCode_ERROR_CODE_ACCOUNT_AUTH_REQUIRED:
 		return true
+	case w.ErrorCode_ERROR_CODE_CONFLICT, w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE:
+		return a.preEffect == e
 	}
 	return false
 }

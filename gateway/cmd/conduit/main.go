@@ -142,9 +142,14 @@ func runServe(args []string) error {
 	}
 	// #375 P1-2: Anchor master.key, accounts/, inbox/, runtime.json to dataDir so -db <tmp> never pollutes ~/.conduit!
 	dataDir, resolvedDB := profilePaths(*dataDirFlag, *dbPath)
+	canonical, release, err := lockDB(resolvedDB)
+	if err != nil {
+		return err
+	}
+	defer release()
 	logger := log.Default()
 	res := workspace.NewResolver()
-	st, err := store.OpenWithResolver(resolvedDB, res)
+	st, err := store.OpenWithResolver(canonical, res)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -250,10 +255,6 @@ func runServe(args []string) error {
 	registerAdminHTTP(srv, st, hostID, localEndpoints, shortCodes, adminToken, agyDrv, *pairTTL)
 
 	loopbackAddr := normalizeLoopbackAddr(actualAddr)
-	canonical, err := canonicalDBPath(resolvedDB)
-	if err != nil {
-		return err
-	}
 	rtCfg := runtimeConfig{
 		DBPath:     canonical,
 		HostID:     hostID.HostID,
@@ -411,29 +412,18 @@ func runDevices(args []string) error {
 	}
 	dataDir, dbPath := profilePaths(*dir, *db)
 	if *revokeID != "" {
-		ok, offline, err := revokeLive(filepath.Join(dataDir, "runtime.json"), dbPath, *revokeID)
-		if err != nil {
-			return err
-		}
-		if !offline {
-			fmt.Printf("revoked=%v device_id=%s\n", ok, *revokeID)
-			return nil
-		}
-	}
-	st, err := store.Open(dbPath)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	if *revokeID != "" {
-		ok, err := st.RevokeDevice(*revokeID, time.Now().UnixMilli())
+		ok, err := revokeDevice(filepath.Join(dataDir, "runtime.json"), dbPath, *revokeID)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("revoked=%v device_id=%s\n", ok, *revokeID)
 		return nil
 	}
-	devs, err := st.ListDevices()
+	canonical, err := canonicalDBPath(dbPath)
+	if err != nil {
+		return err
+	}
+	devs, err := store.ReadDevices(canonical)
 	if err != nil {
 		return err
 	}

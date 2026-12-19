@@ -32,7 +32,7 @@ func (k *Kernel) SwitchSessionAccount(ctx context.Context, sessionID, targetAcco
 	}
 	if actor.state.SwitchInFlight {
 		actor.mu.Unlock()
-		return nil, model.NewError(model.ErrorCodeConflict, "account switch in progress")
+		return nil, &model.DomainError{Code: model.ErrorCodeConflict, Message: "account switch in progress", PreEffect: true}
 	}
 	// Pool eviction locks actors under the pool lock. Read only the store here.
 	targetAcc, err := k.st.GetAccount(targetAccountID)

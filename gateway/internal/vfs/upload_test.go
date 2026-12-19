@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -111,5 +112,28 @@ func TestUploadResumeAndReclaim(t *testing.T) {
 	}
 	if svc.reserved != 3 || svc.incomplete["device"] != 1 {
 		t.Fatal("incorrect staging accounting")
+	}
+}
+
+func TestUploadStagingLost(t *testing.T) {
+	svc, _ := fileService(t)
+	chunk := func(offset int64) error {
+		_, err := svc.UploadForDevice("device", "gen", "upload", "session", "a.txt", "", 3, offset, []byte("a"), offset == 2, nil)
+		return err
+	}
+	check := func(err error, message string) {
+		t.Helper()
+		var de *model.DomainError
+		if !errors.As(err, &de) || de.Code != model.ErrorCodeConflict || !de.PreEffect || de.Message != message || de.DetailJSON != `{"reason":"upload_staging_lost"}` {
+			t.Fatalf("expected staging loss, got %#v", err)
+		}
+	}
+	check(chunk(1), "upload not started")
+	if err := chunk(0); err != nil {
+		t.Fatal(err)
+	}
+	check(chunk(2), "inconsistent upload binding or offset")
+	if err := chunk(1); err != nil {
+		t.Fatal(err)
 	}
 }

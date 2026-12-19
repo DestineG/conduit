@@ -24,6 +24,8 @@ const (
 
 // DomainError is a structured error returned across gateway packages and mapped to ProtocolError in api.
 type DomainError struct {
+	// PreEffect certifies that the command was rejected before any mutation.
+	PreEffect  bool `json:"-"`
 	Code       ErrorCode
 	Message    string
 	Retryable  bool

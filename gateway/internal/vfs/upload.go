@@ -29,6 +29,13 @@ const reclaimIdle = 2 * time.Minute
 const uploadIdle = 30 * time.Minute
 const stagingLimit = 1 << 30
 
+func stagingLost(message string) *model.DomainError {
+	return &model.DomainError{
+		Code: model.ErrorCodeConflict, Message: message, PreEffect: true,
+		DetailJSON: `{"reason":"upload_staging_lost"}`,
+	}
+}
+
 // Reserve declared bytes under a short registry lock. Never wait for a
 // chunk's disk operations while holding the registry lock.
 func (s *Service) acquire(key uploadKey, generation string, offset, total int64) (*uploadState, error) {
@@ -44,7 +51,7 @@ func (s *Service) acquire(key uploadKey, generation string, offset, total int64)
 			}
 		}()
 		if offset != 0 {
-			return nil, model.NewError(model.ErrorCodeConflict, "upload not started")
+			return nil, stagingLost("upload not started")
 		}
 		if s.incomplete[key.device] >= 2 {
 			if oldKey, old := s.oldestIdleLocked(key.device, time.Now()); old != nil {
@@ -73,7 +80,7 @@ func (s *Service) acquire(key uploadKey, generation string, offset, total int64)
 	s.uploadMu.Unlock()
 	if !current {
 		st.mu.Unlock()
-		return nil, model.NewError(model.ErrorCodeConflict, "upload expired")
+		return nil, stagingLost("upload expired")
 	}
 	return st, nil
 }
@@ -218,7 +225,7 @@ func (s *Service) UploadForDevice(device, generation, uploadID, sessionID, filen
 	}
 	defer st.mu.Unlock()
 	if offset > st.received || (offset < st.received && offset+nbytes > st.received) || totalSize != st.totalBytes || st.generation != generation {
-		return nil, model.NewError(model.ErrorCodeConflict, "inconsistent upload binding or offset")
+		return nil, stagingLost("inconsistent upload binding or offset")
 	}
 	// Validation errors above leave the previous position intact. I/O or
 	// authorization failures below abort the entire staging reservation.
