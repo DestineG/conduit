@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/mirror/session_mirror.dart';
+import 'package:conduit_mobile/core/platform/notification_service.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
@@ -15,6 +16,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Connection extends ConduitConnection {
   AttachSessionResponse? response;
+  ProtocolError? rejection;
+  final completions = StreamController<ReplayComplete>.broadcast(sync: true);
+  final snapshots = StreamController<SessionSnapshot>.broadcast(sync: true);
+  @override
+  Stream<ReplayComplete> get replayCompletes => completions.stream;
+  @override
+  Stream<SessionSnapshot> get sessionSnapshots => snapshots.stream;
   final requests = <AttachSessionRequest>[];
   final resumes = <Int64>[];
   final deltas = StreamController<HostDelta>.broadcast(sync: true);
@@ -40,6 +48,7 @@ class _Connection extends ConduitConnection {
     if (command.hasGetDirectorySnapshot()) return refresh.future;
     if (command.hasAttachSession()) {
       requests.add(command.attachSession);
+      if (rejection != null) return CommandResult(ok: false, error: rejection);
       return CommandResult(
         ok: true,
         attachSession:
@@ -55,8 +64,31 @@ class _Connection extends ConduitConnection {
   @override
   Future<void> dispose() async {
     await deltas.close();
+    await completions.close();
+    await snapshots.close();
     await super.dispose();
   }
+}
+
+class _Notifications extends NotificationService {
+  final cancelled = <String>{};
+  @override
+  Future<void> cancelNotification(String tag) async {
+    cancelled.add(tag);
+  }
+
+  @override
+  Future<void> showNotification({
+    required String hostId,
+    required String notificationId,
+    required String sessionId,
+    required String title,
+    required String body,
+    required bool highPriority,
+    String? channelId,
+    bool sound = true,
+    bool vibrate = true,
+  }) async {}
 }
 
 class _Store extends InMemoryDeviceStore {
@@ -80,10 +112,12 @@ void main() {
   late ConduitAppScope scope;
   late _Connection conn;
   late SessionMirrorHub hub;
+  late _Notifications system;
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     store = _Store();
-    scope = ConduitAppScope(store: store);
+    system = _Notifications();
+    scope = ConduitAppScope(store: store, notificationService: system);
     conn = _Connection();
     hub = scope.sessions;
     scope.link.debugSetConnectionState(
@@ -101,6 +135,165 @@ void main() {
   tearDown(() {
     scope.dispose();
   });
+
+  SessionDetail detailAt(int seq, {String? cursor}) => SessionDetail(
+    row: SessionRow(sessionId: 's'),
+    headSeq: Int64(seq),
+    history: cursor == null
+        ? null
+        : HistoryWindow(hasOlder: true, oldestCursor: cursor),
+  );
+
+  test(
+    'trimmed snapshot and incremental history accept an empty tail cursor',
+    () {
+      final m = hub.mirrorFor('s');
+      void snapshot(int seq, String? cursor) {
+        expect(
+          m.applySnapshot(
+            SessionSnapshot(
+              snapshotSeq: Int64(seq),
+              detail: detailAt(seq, cursor: cursor),
+            ),
+          ),
+          isTrue,
+        );
+      }
+
+      snapshot(1, 'old');
+      snapshot(2, null);
+      expect(m.oldestCursor, 'old');
+      snapshot(3, '');
+      expect(m.hasOlderHistory, isTrue);
+      expect(m.oldestCursor, isEmpty);
+      expect(m.applyDetail(detailAt(3)), isTrue);
+      expect(m.oldestCursor, isEmpty);
+      expect(m.hasOlderHistory, isTrue);
+      m.applyDetail(detailAt(3, cursor: 'updated'));
+      expect(m.oldestCursor, 'updated');
+      expect(
+        m.markReplayComplete(Int64(3), authoritative: detailAt(3, cursor: '')),
+        isTrue,
+      );
+      expect(m.oldestCursor, isEmpty);
+      expect(m.hasOlderHistory, isTrue);
+    },
+  );
+
+  test(
+    'rejected attach reports an unsynced mirror until explicit snapshot retry',
+    () async {
+      hub.beginConnection('epoch', hostId: 'h', bootId: 'aa');
+      final m = hub.mirrorFor('s');
+      m.applySnapshot(
+        SessionSnapshot(snapshotSeq: Int64(1), detail: detailAt(1)),
+      );
+      m.markReplayComplete(Int64(1));
+      final seen = <String?>[];
+      m.addListener(() => seen.add(m.attachError));
+      conn.rejection = ProtocolError(
+        code: ErrorCode.ERROR_CODE_FORBIDDEN,
+        message: 'Access denied',
+      );
+      await hub.attachSession('s', preferSnapshot: false);
+      expect(m.outOfSync, isTrue);
+      expect(m.canResume, isFalse);
+      expect(m.attachError, 'Access denied');
+      expect(seen.last, 'Access denied');
+      expect(hub.completeReplay('s', Int64(1)), isFalse);
+      conn.rejection = null;
+      conn.response = AttachSessionResponse(
+        willSendSnapshot: true,
+        headSeq: Int64(2),
+      );
+      await hub.attachSession('s');
+      expect(conn.requests.last.preferSnapshot, isTrue);
+      expect(m.attachError, isNull);
+      expect(m.outOfSync, isTrue);
+      m.applySnapshot(
+        SessionSnapshot(snapshotSeq: Int64(2), detail: detailAt(2)),
+      );
+      expect(hub.completeReplay('s', Int64(2)), isTrue);
+      expect(m.outOfSync, isFalse);
+      expect(m.canResume, isTrue);
+    },
+  );
+
+  for (final snapshot in [false, true]) {
+    test(
+      'live alerts survive older replay boundary, snapshot=$snapshot',
+      () async {
+        scope.link.onConnectedCallback!(
+          conn,
+          HandshakeResult(
+            hostInfo: HostInfo(hostId: 'h'),
+            hostEpoch: 'epoch',
+            bootId: 'aa',
+            connectedUrl: 'ws://localhost',
+            heartbeatIntervalMs: 5000,
+            currentHostRev: 1,
+          ),
+        );
+        store.first.complete();
+        conn.deltas.add(
+          HostDelta(
+            directorySnapshot: DirectorySnapshot(
+              hostEpoch: 'epoch',
+              rev: Int64.ONE,
+              sessions: [SessionRow(sessionId: 's')],
+            ),
+          ),
+        );
+        void alert(int rev, String id, {bool approval = false}) {
+          conn.deltas.add(
+            HostDelta(
+              hostEpoch: 'epoch',
+              rev: Int64(rev),
+              notification: HostNotification(
+                sessionId: 's',
+                notifId: id,
+                collapseKey: approval ? 'approval:$id' : 'input:$id',
+                kind: approval
+                    ? NotificationKind.NOTIFICATION_KIND_NEEDS_APPROVAL
+                    : NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT,
+              ),
+            ),
+          );
+        }
+
+        final m = hub.mirrorFor('s');
+        final frame = SessionSnapshot(
+          snapshotSeq: Int64(8),
+          detail: detailAt(8),
+        );
+        m.applySnapshot(frame);
+        m.markReplayComplete(Int64(8));
+        alert(2, 'old');
+        conn.response = AttachSessionResponse(
+          willSendSnapshot: snapshot,
+          headSeq: Int64(8),
+          replayToSeq: Int64(8),
+          detail: detailAt(8),
+        );
+        final pending = hub.attachSession('s', preferSnapshot: snapshot);
+        alert(3, 'live');
+        await pending;
+        expect(conn.requests.single.preferSnapshot, snapshot);
+        alert(4, 'approval', approval: true);
+        if (snapshot) conn.snapshots.add(frame);
+        conn.completions.add(
+          ReplayComplete(sessionId: 's', replayToSeq: Int64(8)),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(m.canResume, isTrue);
+        expect(system.cancelled, {'h|old'});
+        expect(
+          scope.notifications.unreadNotifications.map((n) => n.notifId),
+          unorderedEquals(['live', 'approval']),
+        );
+      },
+    );
+  }
 
   for (final superseded in [false, true]) {
     test(

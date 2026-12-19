@@ -50,6 +50,11 @@ class NotificationInbox extends ChangeNotifier {
   // Store routing metadata only. Neither question nor banner text is persisted.
   final _inFlight = <String, HostNotification>{};
   final _active = <String, HostNotification>{};
+  // Posted objects keep their sequence across the asynchronous OS call.
+  // Restored alerts predate every attach in this process (sequence zero).
+  final _arrival = Expando<int>();
+  int _watermark = 0;
+  int get alertWatermark => _watermark;
   static const _activeKey = 'conduit.activeNotifications.v1.';
 
   void _restoreActive() {
@@ -99,6 +104,14 @@ class NotificationInbox extends ChangeNotifier {
     }
   }
 
+  List<HostNotification> _postedFor(String sid, int? throughArrival) => _posted
+      .where(
+        (n) =>
+            n.sessionId == sid &&
+            (throughArrival == null || (_arrival[n] ?? 0) <= throughArrival),
+      )
+      .toList();
+
   /// Only an authoritative count, complete request set or explicit ACK can
   /// resolve an alert. The unread window is bounded and may omit active IDs.
   void reconcileSession(
@@ -107,10 +120,11 @@ class NotificationInbox extends ChangeNotifier {
     int? approvalCount,
     Set<String>? inputIds,
     Set<String>? approvalIds,
+    int? throughArrival,
     bool removed = false,
   }) {
     var changed = false;
-    for (final n in _posted.where((n) => n.sessionId == sessionId).toList()) {
+    for (final n in _postedFor(sessionId, throughArrival)) {
       final input = n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT;
       final count = input ? inputCount : approvalCount;
       final ids = input ? inputIds : approvalIds;
@@ -134,11 +148,10 @@ class NotificationInbox extends ChangeNotifier {
     if (changed) _notify();
   }
 
-  void resolveApproval(String sid, String id) {
+  void resolveApproval(String sid, String id, {int? throughArrival}) {
     if (id.isEmpty) return;
-    for (final n in _posted.toList()) {
-      if (n.sessionId == sid &&
-          n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_APPROVAL &&
+    for (final n in _postedFor(sid, throughArrival)) {
+      if (n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_APPROVAL &&
           n.collapseKey == 'approval:$id') {
         _cancel(n.notifId);
         _notifications.remove(n.notifId);
@@ -295,6 +308,7 @@ class NotificationInbox extends ChangeNotifier {
         _inFlight.containsKey(tag)) {
       return;
     }
+    _arrival[n] = ++_watermark;
     _inFlight[tag] = n;
     unawaited(_post(n, _host, tag));
   }

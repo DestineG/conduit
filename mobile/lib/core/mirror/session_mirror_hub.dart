@@ -13,6 +13,8 @@ import 'session_mirror.dart';
 // The wire completion carries only session ID and sequence. The current
 // request object owns its response until that sequence is reached.
 class _AttachRequest {
+  _AttachRequest(this.alertWatermark);
+  final int? alertWatermark;
   Int64? replayTo;
   SessionDetail? detail;
 }
@@ -20,7 +22,11 @@ class _AttachRequest {
 /// Manages up to 24 LRU [SessionMirror] instances, `AttachSession`/`DetachSession`
 /// subscriptions, upward history pagination, and debounced `EventAck`.
 class SessionMirrorHub {
-  SessionMirrorHub({required this.linkStore});
+  SessionMirrorHub({required this.linkStore, this.alertWatermark});
+
+  final int Function()? alertWatermark;
+  int? attachWatermark(String sessionId) =>
+      _requests[sessionId]?.alertWatermark;
 
   static const int maxCachedMirrors = 24;
 
@@ -140,7 +146,7 @@ class SessionMirrorHub {
 
     mirror.revokeBaseline();
     final generation = _generation;
-    final token = _AttachRequest();
+    final token = _AttachRequest(alertWatermark?.call());
     _requests[sessionId] = token;
     bool current() =>
         !_disposed &&
@@ -159,7 +165,7 @@ class SessionMirrorHub {
     if (!incremental) mirror.invalidateResume();
     mirror.setReplaying(true);
     try {
-      final res = await conn.sendCommand(
+      final res = await conn.sendCommandOrThrow(
         Command(
           attachSession: AttachSessionRequest(
             sessionId: sessionId,
@@ -168,12 +174,9 @@ class SessionMirrorHub {
             maxReplayEvents: incremental ? 500 : null,
           ),
         ),
+        fallbackError: '无法同步会话',
       );
       if (!current()) return;
-      if (!res.ok) {
-        mirror.setReplaying(false);
-        return;
-      }
       final resp = res.attachSession;
       if (resp.willSendSnapshot) {
         final head = resp.hasHeadSeq()
@@ -185,12 +188,16 @@ class SessionMirrorHub {
             ? resp.replayToSeq
             : head ?? Int64.ZERO;
         mirror.authorizeBaseline(generation, head);
-        return;
+      } else {
+        token.replayTo = resp.hasReplayToSeq() ? resp.replayToSeq : afterSeq;
+        if (resp.hasDetail()) token.detail = resp.detail.deepCopy();
       }
-      token.replayTo = resp.hasReplayToSeq() ? resp.replayToSeq : afterSeq;
-      if (resp.hasDetail()) token.detail = resp.detail.deepCopy();
-    } catch (_) {
-      if (current()) mirror.setReplaying(false);
+      mirror.attachAccepted();
+    } catch (e) {
+      if (!current()) return;
+      _requests.remove(sessionId);
+      _ackTimers.remove(sessionId)?.cancel();
+      mirror.attachFailed(e is ConduitRpcException ? e.message : '无法同步会话，请重试');
     }
   }
 

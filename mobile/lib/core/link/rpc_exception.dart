@@ -33,12 +33,12 @@ class ConduitRpcException implements Exception {
   final bool retryable;
   final String detailJson;
 
-  bool get isUpgradeRequired =>
-      code == ErrorCode.ERROR_CODE_UPGRADE_REQUIRED;
+  bool get isUpgradeRequired => code == ErrorCode.ERROR_CODE_UPGRADE_REQUIRED;
   bool get isUnauthorized => code == ErrorCode.ERROR_CODE_UNAUTHORIZED;
   bool get isForbidden => code == ErrorCode.ERROR_CODE_FORBIDDEN;
   bool get isNotFound => code == ErrorCode.ERROR_CODE_NOT_FOUND;
   bool get isConflict => code == ErrorCode.ERROR_CODE_CONFLICT;
+  bool get isInvalidArgument => code == ErrorCode.ERROR_CODE_INVALID_ARGUMENT;
   bool get isQuotaExhausted => code == ErrorCode.ERROR_CODE_QUOTA_EXHAUSTED;
   bool get isAccountAuthRequired =>
       code == ErrorCode.ERROR_CODE_ACCOUNT_AUTH_REQUIRED;

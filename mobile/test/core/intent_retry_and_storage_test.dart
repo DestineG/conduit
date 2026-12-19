@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/intent/upload_and_vfs.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
+import 'package:conduit_mobile/core/link/rpc_exception.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
@@ -15,7 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Connection extends ConduitConnection {
-  bool interrupt = false;
+  final uploadFailures = <int, Object>{};
   final commands = <Command>[];
   @override
   bool get isConnected => true;
@@ -29,7 +30,14 @@ class _Connection extends ConduitConnection {
     commands.add(command);
     if (command.hasUploadBlobChunk()) {
       final chunk = command.uploadBlobChunk;
-      if (interrupt && commands.length == 2) throw StateError('lost response');
+      final failure = uploadFailures[commands.length];
+      if (failure is ErrorCode) {
+        return CommandResult(
+          ok: false,
+          error: ProtocolError(code: failure, message: 'upload expired'),
+        );
+      }
+      if (failure != null) throw failure;
       return CommandResult(
         ok: true,
         uploadBlobChunk: UploadBlobChunkResponse(
@@ -238,7 +246,8 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('resume');
     addTearDown(() => dir.delete(recursive: true));
     final file = await File('${dir.path}/file').writeAsBytes(Uint8List(131073));
-    final conn = _Connection()..interrupt = true;
+    final conn = _Connection()
+      ..uploadFailures[2] = ErrorCode.ERROR_CODE_TIMEOUT;
     addTearDown(conn.dispose);
     final vfs = VfsClient(connectionGetter: () => conn);
     Future<AttachmentRef> upload() => vfs.uploadFileChunked(
@@ -247,7 +256,7 @@ void main() {
       filename: 'file',
       mimeType: 'text/plain',
     );
-    await expectLater(upload(), throwsStateError);
+    await expectLater(upload(), throwsA(isA<ConduitRpcException>()));
     expect((await upload()).blobId, 'blob');
     final sent = conn.commands;
     expect(sent.map((c) => c.uploadBlobChunk.offset.toInt()), [
@@ -266,6 +275,99 @@ void main() {
       sent.last.uploadBlobChunk.uploadId,
       isNot(sent.first.uploadBlobChunk.uploadId),
     );
+  });
+  group('upload recovery', () {
+    late _Connection conn;
+    late File file;
+    late VfsClient vfs;
+    const chunk = 64 * 1024;
+    setUp(() async {
+      final dir = await Directory.systemTemp.createTemp('recover');
+      addTearDown(() => dir.delete(recursive: true));
+      file = await File('${dir.path}/file').writeAsBytes(Uint8List(8 * chunk));
+      conn = _Connection();
+      addTearDown(conn.dispose);
+      vfs = VfsClient(connectionGetter: () => conn);
+    });
+    Future<AttachmentRef> upload() => vfs.uploadFileChunked(
+      sessionId: 's',
+      file: file,
+      filename: 'file',
+      mimeType: 'text/plain',
+    );
+    void checkRestart() {
+      final sent = conn.commands;
+      final fresh = sent.skip(2);
+      expect(
+        fresh.map((c) => c.uploadBlobChunk.offset.toInt()),
+        List.generate(8, (i) => i * chunk),
+      );
+      expect(
+        fresh.map((c) => c.uploadBlobChunk.data.length),
+        everyElement(chunk),
+      );
+      expect(
+        fresh.map((c) => c.uploadBlobChunk.uploadId).toSet(),
+        hasLength(1),
+      );
+      expect(
+        sent.last.uploadBlobChunk.uploadId,
+        isNot(sent.first.uploadBlobChunk.uploadId),
+      );
+      expect(sent.map((c) => c.cmdId).toSet(), hasLength(sent.length));
+    }
+
+    test(
+      'conflict after progress retries once from zero with fresh IDs',
+      () async {
+        conn.uploadFailures[2] = ErrorCode.ERROR_CODE_CONFLICT;
+        expect((await upload()).blobId, 'blob');
+        expect(conn.commands[1].uploadBlobChunk.offset, Int64(chunk));
+        checkRestart();
+      },
+    );
+    test('unconfirmed LAN chunk restarts on relay at 64 KiB', () async {
+      conn.activeEndpointKind = EndpointKind.ENDPOINT_KIND_LAN;
+      conn.uploadFailures[2] = ErrorCode.ERROR_CODE_TIMEOUT;
+      await expectLater(upload(), throwsA(isA<ConduitRpcException>()));
+      expect(conn.commands.last.uploadBlobChunk.data, hasLength(4 * chunk));
+      conn.activeEndpointKind = EndpointKind.ENDPOINT_KIND_RELAY;
+      expect((await upload()).blobId, 'blob');
+      checkRestart();
+    });
+    test(
+      'second staging loss stops and clears the fresh reservation',
+      () async {
+        conn.uploadFailures[2] = ErrorCode.ERROR_CODE_NOT_FOUND;
+        conn.uploadFailures[4] = ErrorCode.ERROR_CODE_CONFLICT;
+        await expectLater(upload(), throwsA(isA<ConduitRpcException>()));
+        expect(conn.commands, hasLength(4));
+        await upload();
+        expect(conn.commands[4].uploadBlobChunk.offset, Int64.ZERO);
+        expect(
+          conn.commands.map((c) => c.uploadBlobChunk.uploadId).toSet(),
+          hasLength(3),
+        );
+      },
+    );
+    test('terminal state error clears the reservation', () async {
+      conn.uploadFailures[2] = StateError('invalid progress');
+      await expectLater(upload(), throwsStateError);
+      await upload();
+      checkRestart();
+    });
+    for (final code in [
+      ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+      ErrorCode.ERROR_CODE_FORBIDDEN,
+    ]) {
+      test('$code clears the reservation without automatic retry', () async {
+        conn.uploadFailures[2] = code;
+        await expectLater(upload(), throwsA(isA<ConduitRpcException>()));
+        expect(conn.commands, hasLength(2));
+        await upload();
+        checkRestart();
+      });
+    }
   });
   test(
     'VFS partitions uploads and bounds both download commands per transport',

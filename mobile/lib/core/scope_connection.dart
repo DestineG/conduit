@@ -71,6 +71,7 @@ extension _ScopeConnection on ConduitAppScope {
     if (!mirror.applySnapshot(snap)) return;
     notifications.reconcileSession(
       sid,
+      throughArrival: sessions.attachWatermark(sid),
       inputIds: snap.detail.pendingInputs.map((q) => q.requestId).toSet(),
       approvalIds: snap.pendingApprovals.map((a) => a.approvalId).toSet(),
     );
@@ -111,6 +112,7 @@ extension _ScopeConnection on ConduitAppScope {
       notifications.resolveApproval(
         sid,
         event.approvalResolved.approval.approvalId,
+        throughArrival: sessions.attachWatermark(sid),
       );
     }
 
@@ -132,11 +134,13 @@ extension _ScopeConnection on ConduitAppScope {
   }
 
   void _handleReplayComplete(ReplayComplete done) {
+    final watermark = sessions.attachWatermark(done.sessionId);
     if (sessions.completeReplay(done.sessionId, done.replayToSeq)) {
       final detail = sessions.existingFor(done.sessionId)?.detail;
       if (detail != null) {
         notifications.reconcileSession(
           done.sessionId,
+          throughArrival: watermark,
           inputIds: detail.pendingInputs.map((q) => q.requestId).toSet(),
         );
       }

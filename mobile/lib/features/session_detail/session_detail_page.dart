@@ -386,6 +386,20 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           body: LayoutBuilder(
             builder: (context, bounds) => Column(
               children: [
+                if (_mirror.attachError case final message?)
+                  MaterialBanner(
+                    content: Text(
+                      '会话未同步：$message',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: _attachAndLoadCatalog,
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, area) => Stack(

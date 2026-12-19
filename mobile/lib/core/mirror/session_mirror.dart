@@ -54,6 +54,24 @@ class SessionMirror extends ChangeNotifier {
   bool _disposed = false;
   bool _outOfSync = false;
   bool get outOfSync => _outOfSync;
+  String? _attachError;
+  String? get attachError => _attachError;
+
+  void attachFailed(String message) {
+    invalidateResume();
+    revokeBaseline();
+    _outOfSync = true;
+    _isReplaying = false;
+    _attachError = message;
+    _notify();
+  }
+
+  void attachAccepted() {
+    if (_attachError == null) return;
+    _attachError = null;
+    _notify();
+  }
+
   VoidCallback? onSequenceGap;
 
   // A crash can lose the last uncommitted events without changing host epoch.
@@ -100,6 +118,7 @@ class SessionMirror extends ChangeNotifier {
     _isLoadingOlder = false;
     _olderLoadError = null;
     _lastAckedSeq = Int64.ZERO;
+    _attachError = null;
     _outOfSync = true;
     _isReplaying = true;
     _notify();
@@ -192,9 +211,11 @@ class SessionMirror extends ChangeNotifier {
 
   void _replaceDetail(SessionDetail detail) {
     _detail = detail.deepCopy();
-    if (_detail!.hasHistory()) {
-      _hasOlderHistory = _detail!.history.hasOlder;
-      _oldestCursor = _detail!.history.oldestCursor;
+    // A trimmed window explicitly restarts pagination at the tail ('').
+    // Only omission of the history window leaves pagination unchanged.
+    if (detail.hasHistory()) {
+      _hasOlderHistory = detail.history.hasOlder;
+      _oldestCursor = detail.history.oldestCursor;
     }
   }
 
@@ -212,7 +233,7 @@ class SessionMirror extends ChangeNotifier {
   void notifyApprovalSubmittingChanged() => _notify();
 
   bool applySnapshot(SessionSnapshot snap) {
-    if (_disposed) return false;
+    if (_disposed || _attachError != null) return false;
     final baseline = _baseline;
     if (baseline?.head != null && snap.snapshotSeq != baseline!.head) {
       return false;
@@ -231,10 +252,14 @@ class SessionMirror extends ChangeNotifier {
       _subagentGraph = null;
     }
     _historyEpoch++;
+    // A page cursor belongs to the older items being discarded. Only a
+    // retained live window can carry its cursor across an omitted history.
+    if (rollback || _olderItems.isNotEmpty) {
+      _oldestCursor = '';
+      _hasOlderHistory = false;
+    }
     _olderItems.clear();
     _olderIds.clear();
-    _oldestCursor = '';
-    _hasOlderHistory = false;
     _olderLoadError = null;
     _isLoadingOlder = false;
 

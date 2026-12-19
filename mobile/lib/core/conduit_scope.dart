@@ -75,7 +75,10 @@ class ConduitAppScope {
       notificationsEnabledGetter: () => prefs.notificationsEnabled,
       notificationService: notificationService,
     );
-    sessions = SessionMirrorHub(linkStore: link);
+    sessions = SessionMirrorHub(
+      linkStore: link,
+      alertWatermark: () => notifications.alertWatermark,
+    );
     controls = ControlCache(connectionGetter: () => link.activeConnection);
     intents = IntentLedger();
     composer = ComposerLocal(

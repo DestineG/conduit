@@ -10,6 +10,7 @@ import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../link/conduit_connection.dart';
+import '../link/rpc_exception.dart';
 import '../platform/file_transfer_service.dart';
 import '../storage/download_cache.dart';
 import 'download_coordinator.dart';
@@ -334,19 +335,23 @@ class VfsClient {
       modified: stat.modified,
     );
     final now = DateTime.now();
-    // Match the Gateway's idle reservation lifetime.
+    // Bound local retry state. The gateway may reclaim staging sooner.
     _uploads.removeWhere(
       (_, upload) =>
           !upload.active &&
           now.difference(upload.updated) >= const Duration(minutes: 30),
     );
-    final upload = _uploads.putIfAbsent(key, _PendingUpload.new);
+    var upload = _uploads.putIfAbsent(key, _PendingUpload.new);
     if (upload.active) throw StateError('附件正在上传');
-    upload.active = true;
-    RandomAccessFile? raf;
-    UploadBlobChunkResponse? lastResp;
-    try {
-      raf = await file.open();
+    final chunkBytes = _chunkBytes(conn);
+    // A smaller transport cannot resend the exact unconfirmed payload.
+    var restarted = (upload.unconfirmedLength ?? 0) > chunkBytes;
+    if (restarted) {
+      _uploads.remove(key);
+      upload = _uploads[key] = _PendingUpload();
+    }
+
+    Future<UploadBlobChunkResponse> sendChunks(RandomAccessFile raf) async {
       while (true) {
         final offset = upload.offset;
         await raf.setPosition(offset);
@@ -354,11 +359,8 @@ class VfsClient {
         // The gateway compares the entire payload on duplicate cmdId.
         final chunkLen = upload.unconfirmedLength ??= remaining.clamp(
           0,
-          _chunkBytes(conn),
+          chunkBytes,
         );
-        if (chunkLen > _chunkBytes(conn)) {
-          throw StateError('请连接局域网后重试此附件');
-        }
         final data = chunkLen > 0 ? await raf.read(chunkLen) : Uint8List(0);
         if (data.length != chunkLen) throw StateError("附件读取中断");
         final isLast = offset + data.length >= totalSize;
@@ -379,7 +381,7 @@ class VfsClient {
           ),
           fallbackError: '附件上传失败',
         );
-        lastResp = res.uploadBlobChunk;
+        final lastResp = res.uploadBlobChunk;
         final received = lastResp.receivedBytes.toInt();
         if ((lastResp.uploadId.isNotEmpty && lastResp.uploadId != upload.id) ||
             received < 0 ||
@@ -393,8 +395,39 @@ class VfsClient {
         upload.updated = DateTime.now();
         if (lastResp.completed) _uploads.remove(key);
         onProgress?.call(totalSize == 0 ? 1.0 : received / totalSize);
-        if (lastResp.completed) break;
+        if (lastResp.completed) return lastResp;
       }
+    }
+
+    upload.active = true;
+    RandomAccessFile? raf;
+    late final UploadBlobChunkResponse lastResp;
+    try {
+      raf = await file.open();
+      try {
+        lastResp = await sendChunks(raf);
+      } on ConduitRpcException catch (e) {
+        if (restarted ||
+            upload.offset == 0 ||
+            !(e.isConflict || e.isNotFound)) {
+          rethrow;
+        }
+        restarted = true;
+        _uploads.remove(key);
+        upload = _uploads[key] = _PendingUpload()..active = true;
+        lastResp = await sendChunks(raf);
+      }
+    } catch (e) {
+      if (restarted ||
+          e is StateError ||
+          (e is ConduitRpcException &&
+              (e.isConflict ||
+                  e.isNotFound ||
+                  e.isInvalidArgument ||
+                  e.isForbidden))) {
+        _uploads.remove(key);
+      }
+      rethrow;
     } finally {
       upload.active = false;
       await raf?.close();
