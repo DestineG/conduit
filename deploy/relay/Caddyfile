@@ -1,0 +1,27 @@
+{
+	# Allow in-flight WebSocket streams up to 30s to drain on graceful reloads.
+	grace_period 30s
+}
+
+{$CONDUIT_RELAY_DOMAIN} {
+	tls {
+		protocols tls1.3 tls1.3
+	}
+
+	@relay_ws {
+		method GET
+		path /relay/host /relay/client /relay/data
+	}
+
+	handle @relay_ws {
+		reverse_proxy 172.30.0.10:18430 {
+			flush_interval -1
+			stream_close_delay 30s
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

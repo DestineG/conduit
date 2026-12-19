@@ -1,0 +1,49 @@
+services:
+  conduit-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      CONDUIT_RELAY_ADDR: 0.0.0.0:18430
+      CONDUIT_RELAY_DOMAIN: ${CONDUIT_RELAY_DOMAIN:?Set CONDUIT_RELAY_DOMAIN in .env}
+      CONDUIT_RELAY_HOSTS: ${CONDUIT_RELAY_HOSTS:?Set CONDUIT_RELAY_HOSTS in .env}
+    command:
+      - -trust-proxy=172.30.0.0/24
+    networks:
+      relay_internal:
+        ipv4_address: 172.30.0.10
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - conduit-relay
+    environment:
+      CONDUIT_RELAY_DOMAIN: ${CONDUIT_RELAY_DOMAIN:?Set CONDUIT_RELAY_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      relay_internal:
+        ipv4_address: 172.30.0.2
+
+networks:
+  relay_internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:
