@@ -79,8 +79,17 @@ class RelayControl {
   String encode() => jsonEncode(fields);
 
   factory RelayControl.decode(String frame) {
-    final obj = jsonDecode(frame);
-    if (obj is! Map<String, dynamic>) {
+    // A normal map decode silently overwrites duplicate keys. All v1
+    // controls are flat, so count each member before the map is built.
+    var members = 0;
+    final obj = jsonDecode(
+      frame,
+      reviver: (key, value) {
+        if (key != null) members++;
+        return value;
+      },
+    );
+    if (obj is! Map<String, dynamic> || obj.length != members) {
       throw const FormatException('Expected relay object');
     }
     return RelayControl.fromJson(obj);
@@ -97,7 +106,7 @@ class RelayControl {
 
     int timestamp(String key) {
       final value = obj[key];
-      if (value is! int || value <= 0) invalid(key);
+      if (value is! int || value <= 0 || value >= 1 << 53) invalid(key);
       return value;
     }
 
@@ -124,26 +133,47 @@ class RelayControl {
     final allowed = {'v', 'type'};
     switch (type) {
       case RelayType.challenge:
-      case RelayType.clientAuth:
-        allowed.addAll(['nonce', 'ts_ms', 'exp_ms']);
+        allowed.addAll(['nonce', 'ts_ms', 'exp_ms', 'domain', 'path']);
         binary('nonce', 32);
         if (timestamp('exp_ms') <= timestamp('ts_ms')) invalid('expiry');
-        if (type == RelayType.clientAuth) {
-          allowed.addAll(['host_id', 'route_id', 'device_id', 'signature']);
-          hex('host_id', 32);
-          hex('route_id', 64);
-          hex('device_id', 32);
-          binary('signature', 64);
-        }
+        if (!validRelayDomain(string('domain'))) invalid('domain');
+        if (string('path') != '/relay/client') invalid('path');
+      case RelayType.clientAuth:
+        allowed.addAll(['route_id', 'device_id', 'signature']);
+        hex('route_id', 64);
+        hex('device_id', 32);
+        binary('signature', 64);
       case RelayType.ready:
-        allowed.add('route_id');
-        if (obj.containsKey('route_id')) hex('route_id', 64);
+        allowed.add('conn_id');
+        binary('conn_id', 16);
       case RelayType.error:
-        allowed.addAll(['code', 'message']);
-        string('code');
-        if (obj.containsKey('message')) string('message');
+        allowed.add('code');
+        if (!const {
+          'denied',
+          'busy',
+          'timeout',
+          'protocol',
+        }.contains(string('code'))) {
+          invalid('code');
+        }
     }
     if (!allowed.containsAll(obj.keys)) invalid('field');
-    return RelayControl._(type, Map.unmodifiable(obj));
+    return RelayControl._(
+      type,
+      Map.unmodifiable({for (final key in allowed) key: obj[key]}),
+    );
   }
 }
+
+bool validRelayDomain(String domain) =>
+    domain.length <= 253 &&
+    domain
+        .split('.')
+        .every(
+          (label) =>
+              label.isNotEmpty &&
+              label.length <= 63 &&
+              !label.startsWith('-') &&
+              !label.endsWith('-') &&
+              !label.contains(RegExp('[^a-z0-9-]')),
+        );

@@ -6,6 +6,7 @@ import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_snackbar.dart';
 import '../accounts/accounts_page.dart';
+import '../pairing/access_mode_control.dart';
 import '../automations/automations_page.dart';
 
 /// Restrained v3 Settings screen housing Compute Accounts Center, Automations,
@@ -51,6 +52,7 @@ class SettingsPage extends StatelessWidget {
                 onChanged: prefs.setThemeMode,
               ),
               const SizedBox(height: 16),
+              AccessModeControl(scope.link),
               const _SettingsSectionLabel('算力与自动化'),
               Card(
                 child: Column(

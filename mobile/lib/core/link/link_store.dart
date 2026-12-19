@@ -10,6 +10,8 @@ import '../crypto/short_code.dart';
 import '../storage/device_store.dart';
 import 'conduit_connection.dart';
 import 'lan_discovery.dart';
+import 'endpoint_racer.dart';
+import 'relay_connector.dart';
 import 'rpc_exception.dart';
 import 'pin_pairing.dart';
 
@@ -26,6 +28,10 @@ export 'rpc_exception.dart' show ConduitRpcException;
 
 export 'pin_pairing.dart' show PinTicketFetcher;
 
+export '../storage/device_store.dart' show AccessMode;
+part 'link_pairing.dart';
+part 'link_transport.dart';
+
 /// L1 Link store owning device identity, paired hosts, single-flight
 /// `connectEpoch` WebSocket lifecycle, LAN discovery, 3-tier DHCP `/24`
 /// self-healing, `server_now_ms` clock skew tracking, persisted
@@ -34,6 +40,9 @@ class LinkStore extends ChangeNotifier {
   LinkStore({
     required this.store,
     this.connector,
+    this.hasWifi,
+    this.connectionFactory,
+    this.probeInterval = const Duration(seconds: 45),
     LanDiscoverer? lanDiscoverer,
     HostProber? hostProber,
     Subnet24Discoverer? subnet24Discoverer,
@@ -46,6 +55,29 @@ class LinkStore extends ChangeNotifier {
 
   final DeviceStore store;
   final WebSocketConnector? connector;
+  final ConnectionFactory? connectionFactory;
+  final bool? Function()? hasWifi;
+  final Duration probeInterval;
+  bool Function()? isAppIdle;
+  Timer? _probeTimer;
+  EndpointRacer? _race, _probe;
+  AccessMode _mode = AccessMode.auto;
+  AccessMode get accessMode => _mode;
+  EndpointKind get activeEndpointKind =>
+      _conn?.activeEndpointKind ?? EndpointKind.ENDPOINT_KIND_UNSPECIFIED;
+
+  Future<void> setAccessMode(AccessMode mode) async {
+    if (_mode == mode) return;
+    _mode = mode;
+    final host = _activeHost;
+    final save = store.saveAccessMode(mode);
+    if (host != null) {
+      unawaited(connectToHost(host));
+    }
+    _notify();
+    await save;
+  }
+
   final LanDiscoverer _lanDiscoverer;
   final HostProber _hostProber;
   final Subnet24Discoverer _subnet24Discoverer;
@@ -167,6 +199,7 @@ class LinkStore extends ChangeNotifier {
   }
 
   Future<void> loadStoredState() async {
+    _mode = await store.loadAccessMode();
     _identity = await store.loadOrCreateIdentity();
     _pairedHosts = await store.loadPairedHosts();
     final activeId = await store.loadActiveHostId();
@@ -186,184 +219,6 @@ class LinkStore extends ChangeNotifier {
     _notify();
   }
 
-  Future<List<DiscoveredHost>> discoverLanHosts({
-    Duration timeout = const Duration(milliseconds: 1200),
-  }) => scanLanHosts(timeout: timeout);
-
-  Future<void> updateHostPreferredUrl(String hostId, String newUrl) async {
-    final idx = _pairedHosts.indexWhere((h) => h.hostId == hostId);
-    if (idx < 0) return;
-    final updated = _pairedHosts[idx].copyWith(
-      preferredUrl: PairedHost.normalizeWsUrl(newUrl),
-    );
-    await store.savePairedHost(updated);
-    _pairedHosts = await store.loadPairedHosts();
-    if (_activeHost?.hostId == hostId) {
-      _activeHost = updated;
-    }
-    _notify();
-  }
-
-  Future<List<DiscoveredHost>> scanLanHosts({
-    Duration timeout = const Duration(milliseconds: 1200),
-  }) async {
-    _scanningLan = true;
-    _notify();
-    try {
-      final hosts = await _lanDiscoverer(timeout: timeout);
-      _discoveredHosts = hosts;
-      return hosts;
-    } catch (_) {
-      return _discoveredHosts;
-    } finally {
-      _scanningLan = false;
-      _notify();
-    }
-  }
-
-  Future<PairedHost> pairWithUri(String rawUri, {String? overrideUrl}) async {
-    final ticket = await PairingUriCodec.parse(rawUri);
-    return _pairWithTicket(ticket, overrideUrl: overrideUrl);
-  }
-
-  Future<PairedHost> pairWithPin({
-    required DiscoveredHost target,
-    required String pin,
-  }) async {
-    final ticket = await resolvePinTicket(target, pin, _pinTicketFetcher);
-    return _pairWithTicket(ticket, overrideUrl: target.wsUrl);
-  }
-
-  Future<PairedHost> pairWithUniversalInput(String rawInput) async {
-    final parsed = UniversalPairInput.parse(rawInput);
-    switch (parsed.kind) {
-      case UniversalPairKind.pairingUri:
-        return pairWithUri(parsed.uri!);
-      case UniversalPairKind.shortCode:
-      case UniversalPairKind.ipAndPin:
-        return pairWithManualIpAndPin(
-          ip: parsed.ip!,
-          port: parsed.port,
-          pin: parsed.pin!,
-        );
-      case UniversalPairKind.pinOnly:
-        var hosts = _discoveredHosts;
-        if (hosts.isEmpty) {
-          hosts = await scanLanHosts(
-            timeout: const Duration(milliseconds: 1000),
-          );
-        }
-        if (hosts.isEmpty) {
-          throw const ConduitRpcException(
-            code: ErrorCode.ERROR_CODE_NOT_FOUND,
-            message: '未在局域网发现电脑端，请输入电脑显示的 10 位短码（如 X7K9-M2P4-Q8）或扫码配对',
-          );
-        }
-        final active = hosts.where((h) => h.pairingActive).toList();
-        final target = active.length == 1
-            ? active.first
-            : (hosts.length == 1
-                  ? hosts.first
-                  : throw const ConduitRpcException(
-                      code: ErrorCode.ERROR_CODE_CONFLICT,
-                      message: '发现多台电脑，请先在下方点选目标电脑后再输入配对码',
-                    ));
-        return pairWithPin(target: target, pin: parsed.pin!);
-    }
-  }
-
-  Future<PairedHost> pairWithManualIpAndPin({
-    required String ip,
-    required String pin,
-    int port = 18420,
-  }) async => pairWithPin(
-    target: await probePairingTarget(ip, port, _hostProber),
-    pin: pin,
-  );
-  Future<PairedHost> _pairWithTicket(
-    PairingTicket ticket, {
-    String? overrideUrl,
-  }) async {
-    final epoch = ++_connectEpoch;
-    _identity ??= await store.loadOrCreateIdentity();
-    if (epoch != _connectEpoch || _disposed) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_CONFLICT,
-        message: '连接已被新请求取代',
-      );
-    }
-    _cancelReconnect();
-    await _disposeConnection();
-    if (epoch != _connectEpoch || _disposed) {
-      throw const ConduitRpcException(
-        code: ErrorCode.ERROR_CODE_CONFLICT,
-        message: '连接已被新请求取代',
-      );
-    }
-
-    _manualDisconnect = false;
-    _status = ConnectionStatus.handshaking;
-    _error = null;
-    _errorCode = null;
-    _notify();
-
-    final conn = ConduitConnection(connector: connector);
-    try {
-      final result = await conn.connectAndPair(
-        ticket: ticket,
-        identity: _identity!,
-        overrideUrl: overrideUrl,
-      );
-      if (epoch != _connectEpoch || _disposed) {
-        await conn.dispose();
-        throw const ConduitRpcException(
-          code: ErrorCode.ERROR_CODE_CONFLICT,
-          message: '连接已被新请求取代',
-        );
-      }
-      final host = PairedHost(
-        hostId: ticket.hostId,
-        displayName: result.hostInfo.displayName.isNotEmpty
-            ? result.hostInfo.displayName
-            : ticket.hostDisplayName,
-        hostEd25519Pub: Uint8List.fromList(ticket.hostEd25519Pub),
-        endpoints: result.hostInfo.endpoints.isNotEmpty
-            ? List<HostEndpoint>.of(result.hostInfo.endpoints)
-            : List<HostEndpoint>.of(ticket.endpoints),
-        preferredUrl: result.preferredUrl,
-        os: result.hostInfo.os,
-        arch: result.hostInfo.arch,
-        gatewayVersion: result.hostInfo.gatewayVersion,
-        pairedAtMs: DateTime.now().millisecondsSinceEpoch,
-      );
-      await store.savePairedHost(host);
-      await store.saveActiveHostId(host.hostId);
-      final hosts = await store.loadPairedHosts();
-      if (epoch != _connectEpoch || _disposed) {
-        await conn.dispose();
-        throw const ConduitRpcException(
-          code: ErrorCode.ERROR_CODE_CONFLICT,
-          message: '连接已被新请求取代',
-        );
-      }
-      _pairedHosts = hosts;
-      if (_activeHost?.hostId != host.hostId) onHostClearedCallback?.call();
-      _activeHost = host;
-      _hostEpoch = '';
-      _lastHostRev = Int64.ZERO;
-      _finishConnection(conn, result);
-      return host;
-    } catch (e) {
-      await conn.dispose();
-      if (epoch == _connectEpoch && !_disposed) {
-        _status = ConnectionStatus.error;
-        _setError(e);
-        _notify();
-      }
-      rethrow;
-    }
-  }
-
   /// Single-flight `connectEpoch` reconnect with 3-tier DHCP `/24` self-healing.
   Future<void> connectToHost(
     PairedHost host, {
@@ -371,11 +226,11 @@ class LinkStore extends ChangeNotifier {
     bool allowImmediateTier3 = true,
   }) async {
     final epoch = ++_connectEpoch;
+    _cancelRaces();
     _identity ??= await store.loadOrCreateIdentity();
     if (epoch != _connectEpoch || _disposed) return;
     _cancelReconnect();
-    await _disposeConnection();
-    if (epoch != _connectEpoch || _disposed) return;
+    unawaited(_disposeConnection());
 
     _manualDisconnect = false;
     final switchedHost = _activeHost?.hostId != host.hostId;
@@ -394,152 +249,57 @@ class LinkStore extends ChangeNotifier {
     _error = null;
     _errorCode = null;
     _notify();
+    if (epoch != _connectEpoch || _disposed) return;
 
-    var conn = ConduitConnection(connector: connector);
+    EndpointWinner? winner;
     try {
-      HandshakeResult result;
       try {
-        result = await conn.connectPaired(
-          host: host,
-          identity: _identity!,
-          overrideUrl: overrideUrl,
-          hostEpoch: _hostEpoch,
-          afterHostRev: _lastHostRev,
-        );
+        winner = await _runRace(host, overrideUrl);
       } catch (directErr) {
-        if (epoch != _connectEpoch || _disposed) {
-          await conn.dispose();
-          return;
-        }
-        // Never trigger LAN scan on deterministic auth/version rejection.
-        if (directErr is ConduitRpcException &&
-            (directErr.isUnauthorized ||
-                directErr.isForbidden ||
-                directErr.isUpgradeRequired)) {
-          rethrow;
-        }
+        if (epoch != _connectEpoch || _disposed) return;
+        if (_mode == AccessMode.relayOnly || _deterministic(directErr)) rethrow;
         final healedUrl = await _attemptLanSelfHeal(
           host,
           allowTier3: allowImmediateTier3,
         );
-        if (epoch != _connectEpoch || _disposed) {
-          await conn.dispose();
-          return;
-        }
+        if (epoch != _connectEpoch || _disposed) return;
         if (healedUrl == null) rethrow;
-        await conn.dispose();
-        conn = ConduitConnection(connector: connector);
-        result = await conn.connectPaired(
-          host: host,
-          identity: _identity!,
-          overrideUrl: healedUrl,
-          hostEpoch: _hostEpoch,
-          afterHostRev: _lastHostRev,
+        winner = await _runRace(
+          host.copyWith(
+            endpoints: [],
+            clearPreferredUrl: true,
+            clearRelayOverride: true,
+          ),
+          healedUrl,
         );
       }
-
       if (epoch != _connectEpoch || _disposed) {
-        await conn.dispose();
+        unawaited(winner.connection.dispose());
         return;
       }
-
-      final updated = host.copyWith(
-        displayName: result.hostInfo.displayName.isNotEmpty
-            ? result.hostInfo.displayName
-            : host.displayName,
-        endpoints: result.hostInfo.endpoints.isNotEmpty
-            ? List<HostEndpoint>.of(result.hostInfo.endpoints)
-            : host.endpoints,
-        preferredUrl: result.preferredUrl,
-        clearPreferredUrl: result.preferredUrl == null,
-        os: result.hostInfo.os,
-        arch: result.hostInfo.arch,
-        gatewayVersion: result.hostInfo.gatewayVersion,
-      );
-      await store.savePairedHost(updated);
-      final hosts = await store.loadPairedHosts();
-      if (epoch != _connectEpoch || _disposed) {
-        await conn.dispose();
-        return;
-      }
-      _pairedHosts = hosts;
-      _activeHost = updated;
-      _finishConnection(conn, result);
+      await _installWinner(host, winner);
     } catch (e) {
-      await conn.dispose();
+      if (winner != null) unawaited(winner.connection.dispose());
       if (epoch == _connectEpoch && !_disposed) {
         _status = ConnectionStatus.error;
         _setError(e);
         _notify();
         // Do not auto-retry on deterministic upgrade/auth rejection.
-        final nonRetryable =
-            e is ConduitRpcException &&
-            (e.isUpgradeRequired || e.isUnauthorized || e.isForbidden);
-        if (!_manualDisconnect && !nonRetryable) {
-          _scheduleReconnect();
+        if (!_manualDisconnect &&
+            !_deterministic(e) &&
+            !(e is ConduitRpcException &&
+                e.isNotFound &&
+                _mode == AccessMode.relayOnly)) {
+          _scheduleReconnect(epoch);
         }
       }
     }
   }
 
-  Future<String?> _attemptLanSelfHeal(
-    PairedHost host, {
-    required bool allowTier3,
-  }) async {
-    // Tier 2: UDP 18421 LAN broadcast discovery
-    try {
-      final found = await _lanDiscoverer(
-        timeout: const Duration(milliseconds: 900),
-      );
-      for (final d in found) {
-        if (d.hostId == host.hostId) return d.wsUrl;
-      }
-    } catch (_) {}
-
-    // Tier 3: Bounded /24 subnet probe with 30s cooldown
-    if (!allowTier3) return null;
-    final now = DateTime.now();
-    if (_lastTier3ScanAt != null &&
-        now.difference(_lastTier3ScanAt!) < const Duration(seconds: 30)) {
-      return null;
-    }
-    final lastIp = _extractLastKnownLanIp(host);
-    if (lastIp == null) return null;
-    _lastTier3ScanAt = now;
-    try {
-      final fp = ConduitCrypto.bytesToHex(host.hostEd25519Pub);
-      final found = await _subnet24Discoverer(
-        lastKnownIp: lastIp.ip,
-        targetHostId: host.hostId,
-        expectedFingerprint: fp.length >= 16 ? fp.substring(0, 16) : fp,
-        port: lastIp.port,
-      );
-      return found?.wsUrl;
-    } catch (_) {
-      return null;
-    }
-  }
-
   static String? extractLastPrivateIp(PairedHost host) {
-    for (final raw in host.candidateUrls()) {
-      final uri = Uri.tryParse(raw);
-      if (uri == null) continue;
-      final h = uri.host;
-      if (h.isEmpty || h == '127.0.0.1' || h == 'localhost') continue;
-      if (isPrivateOrCgnatIpv4(h)) return h;
-    }
-    return null;
-  }
-
-  ({String ip, int port})? _extractLastKnownLanIp(PairedHost host) {
-    for (final raw in host.candidateUrls()) {
-      final uri = Uri.tryParse(raw);
-      if (uri == null) continue;
-      final h = uri.host;
-      if (h.isEmpty || h == '127.0.0.1' || h == 'localhost') continue;
-      if (isPrivateOrCgnatIpv4(h)) {
-        return (ip: h, port: uri.hasPort ? uri.port : 18420);
-      }
+    for (final ep in candidatesFor(host, AccessMode.lanOnly)) {
+      final h = Uri.tryParse(ep.url)?.host;
+      if (h != null && isPrivateOrCgnatIpv4(h)) return h;
     }
     return null;
   }
@@ -564,15 +324,27 @@ class LinkStore extends ChangeNotifier {
       updateServerClock(result.serverNowMs);
     }
 
-    _serverTimeSub = conn.serverTimeUpdates.listen(updateServerClock);
+    final epoch = _connectEpoch;
+    bool current() => epoch == _connectEpoch && _conn == conn && !_disposed;
+    if (_mode == AccessMode.auto &&
+        result.activeEndpointKind == EndpointKind.ENDPOINT_KIND_RELAY) {
+      _probeTimer = Timer.periodic(
+        probeInterval,
+        (_) => unawaited(_probeLan()),
+      );
+    }
+    _serverTimeSub = conn.serverTimeUpdates.listen((ms) {
+      if (current()) updateServerClock(ms);
+    });
     _protoErrSub = conn.protocolErrors.listen((err) {
+      if (!current()) return;
       _errorCode = err.code;
       _error = err.message;
       _notify();
     });
     _disconnectSub = conn.disconnections.listen((reason) {
-      if (_conn != conn || _disposed) return;
-      _conn = null;
+      if (!current()) return;
+      unawaited(_disposeConnection());
       if (_manualDisconnect) {
         _status = ConnectionStatus.disconnected;
         _notify();
@@ -580,22 +352,30 @@ class LinkStore extends ChangeNotifier {
         _status = ConnectionStatus.reconnecting;
         _error = reason;
         _notify();
-        _scheduleReconnect();
+        _scheduleReconnect(epoch);
       }
     });
 
-    _notify();
     onConnectedCallback?.call(conn, result);
+    _notify();
   }
 
-  void _scheduleReconnect() {
-    if (_manualDisconnect || _activeHost == null || _disposed) return;
+  void _scheduleReconnect(int epoch) {
+    if (epoch != _connectEpoch ||
+        _manualDisconnect ||
+        _activeHost == null ||
+        _disposed) {
+      return;
+    }
     _cancelReconnect();
     final delaySec = (1 << _reconnectAttempt).clamp(1, 30);
     _reconnectAttempt = (_reconnectAttempt + 1).clamp(0, 6);
     _reconnectTimer = Timer(Duration(seconds: delaySec), () {
       final host = _activeHost;
-      if (host != null && !_manualDisconnect && !_disposed) {
+      if (epoch == _connectEpoch &&
+          host != null &&
+          !_manualDisconnect &&
+          !_disposed) {
         unawaited(connectToHost(host, allowImmediateTier3: true));
       }
     });
@@ -608,9 +388,10 @@ class LinkStore extends ChangeNotifier {
 
   Future<void> disconnect() async {
     _manualDisconnect = true;
-    _connectEpoch++;
+    final epoch = ++_connectEpoch;
     _cancelReconnect();
     await _disposeConnection();
+    if (epoch != _connectEpoch || _disposed) return;
     _status = ConnectionStatus.disconnected;
     _error = null;
     _errorCode = null;
@@ -642,18 +423,18 @@ class LinkStore extends ChangeNotifier {
     }
   }
 
-  Future<void> _disposeConnection() async {
-    await _disconnectSub?.cancel();
+  Future<void> _disposeConnection() {
+    _cancelRaces();
+    unawaited(_disconnectSub?.cancel());
+    unawaited(_serverTimeSub?.cancel());
+    unawaited(_protoErrSub?.cancel());
     _disconnectSub = null;
-    await _serverTimeSub?.cancel();
     _serverTimeSub = null;
-    await _protoErrSub?.cancel();
     _protoErrSub = null;
     final old = _conn;
     _conn = null;
-    if (old != null) {
-      await old.dispose();
-    }
+    _connectedUrl = null;
+    return old?.dispose() ?? Future.value();
   }
 
   void _setError(Object e) {

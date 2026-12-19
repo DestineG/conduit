@@ -3,6 +3,7 @@ import '../accounts/account_presentation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
+import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
@@ -193,14 +194,21 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                             ),
                           ),
                           const SizedBox(width: 8),
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: statusMeta.color,
-                              shape: BoxShape.circle,
+                          if (link.isConnected)
+                            _TransportPill(
+                              relay:
+                                  link.activeEndpointKind ==
+                                  EndpointKind.ENDPOINT_KIND_RELAY,
+                            )
+                          else
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: statusMeta.color,
+                                shape: BoxShape.circle,
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
@@ -450,5 +458,41 @@ class ArchivedBanner extends StatelessWidget {
         return (label: '异常', color: context.palette.rose);
       }
       return (label: '空闲', color: context.palette.emerald);
+  }
+}
+
+class _TransportPill extends StatelessWidget {
+  const _TransportPill({required this.relay});
+  final bool relay;
+
+  @override
+  Widget build(BuildContext context) {
+    final tint = relay ? context.palette.cyan : context.palette.emerald;
+    return Container(
+      decoration: BoxDecoration(
+        color: tint.withValues(alpha: .11),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            relay ? Icons.cloud_outlined : Icons.lan_outlined,
+            size: 14,
+            color: tint,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            relay ? '云端中继' : '局域网直连',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: tint,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

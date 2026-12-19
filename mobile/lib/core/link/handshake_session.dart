@@ -7,49 +7,112 @@ const _upgrade = ConduitRpcException(
 );
 
 extension _HandshakeSession on ConduitConnection {
+  Future<WebSocketChannel> _dial(Uri uri, bool offer) async {
+    if (_isClosed) throw StateError('连接已取消');
+    final pending = _dialing = Completer<WebSocketChannel>();
+    Future<void> open() async {
+      WebSocketChannel? socket;
+      try {
+        if (connector != null) {
+          socket = await connector!(uri);
+        } else {
+          socket = WebSocketChannel.connect(
+            uri,
+            protocols: offer ? const [_confirmProtocol] : null,
+          );
+          await socket.ready;
+        }
+        if (!pending.isCompleted && !_isClosed) {
+          pending.complete(socket);
+          return;
+        }
+      } catch (e) {
+        if (!pending.isCompleted) pending.completeError(e);
+      }
+      // A timed-out or cancelled connector may still produce a live socket.
+      try {
+        await socket?.sink.close();
+      } catch (_) {}
+    }
+
+    final timer = Timer(const Duration(seconds: 6), () {
+      if (!pending.isCompleted) {
+        pending.completeError(TimeoutException('连接主机超时'));
+      }
+    });
+    unawaited(open());
+    try {
+      return await pending.future;
+    } finally {
+      timer.cancel();
+      _dialing = null;
+    }
+  }
+
   Future<String> _openFirstReachable(
     List<String> urls,
     List<HostEndpoint> endpoints, {
-    required Duration timeout,
+    PairedHost? host,
+    required DeviceIdentity identity,
   }) async {
     Object? lastError;
-    final perAttempt = Duration(
-      milliseconds: (timeout.inMilliseconds / urls.length)
-          .clamp(2500, 6000)
-          .toInt(),
-    );
     for (final rawUrl in urls) {
       final matches = endpoints.where(
         (ep) => PairedHost.normalizeWsUrl(ep.url) == rawUrl,
       );
-      _kind = matches.any((ep) => ep.kind == EndpointKind.ENDPOINT_KIND_RELAY)
-          ? EndpointKind.ENDPOINT_KIND_RELAY
-          : matches.firstOrNull?.kind ?? EndpointKind.ENDPOINT_KIND_LAN;
-      final mandatory =
-          requireEncryptedConfirmation ||
-          _kind == EndpointKind.ENDPOINT_KIND_RELAY;
+      final relay = matches
+          .where((ep) => ep.kind == EndpointKind.ENDPOINT_KIND_RELAY)
+          .firstOrNull;
+      _kind =
+          relay?.kind ??
+          matches.firstOrNull?.kind ??
+          EndpointKind.ENDPOINT_KIND_LAN;
+      // Pairing requires a direct link.
+      if (relay != null && host == null) continue;
+      final uri = relay == null
+          ? Uri.parse(rawUrl)
+          : RelayConnector.validateUrl(
+              relay.url,
+              allowLocalDebug: allowLocalRelay,
+            );
+      if (relay == null && uri.path == '/relay/client') continue;
+      final WebSocketChannel channel;
       try {
-        final uri = Uri.parse(rawUrl);
-        final channel =
-            await (connector?.call(uri) ??
-                    ConduitConnection._defaultConnector(
-                      uri,
-                      mandatory || offerConfirmation,
-                    ))
-                .timeout(perAttempt);
-        _channel = channel;
-        _needsConfirmation = channel.protocol == _confirmProtocol;
-        if (mandatory && !_needsConfirmation) throw _upgrade;
-        _socketSub = channel.stream.listen(
-          _receive,
-          onError: (Object err) => _handleDisconnect('连接异常: $err'),
-          onDone: () => _handleDisconnect('连接已关闭'),
+        channel = await _dial(
+          uri,
+          relay == null && (requireEncryptedConfirmation || offerConfirmation),
         );
-        return rawUrl;
       } catch (e) {
-        if (mandatory) throw _upgrade;
+        if (_isClosed) rethrow;
         lastError = e;
+        continue;
       }
+      if (_isClosed) {
+        unawaited(channel.sink.close());
+        throw StateError('连接已取消');
+      }
+      _channel = channel;
+      _needsConfirmation =
+          relay != null || channel.protocol == _confirmProtocol;
+      if (requireEncryptedConfirmation && !_needsConfirmation) throw _upgrade;
+      _socketSub = channel.stream.listen(
+        _receive,
+        onError: (Object err) => _handleDisconnect('连接异常: $err'),
+        onDone: () => _handleDisconnect('连接已关闭'),
+      );
+      if (relay != null) {
+        _socketSub!.pause();
+        _relay = RelayConnector();
+        await _relay!.authenticate(
+          domain: uri.host,
+          hostId: host!.hostId,
+          identity: identity,
+          send: channel.sink.add,
+          resume: _socketSub!.resume,
+        );
+        _relay = null;
+      }
+      return rawUrl;
     }
     throw ConduitRpcException(
       code: ErrorCode.ERROR_CODE_TIMEOUT,
@@ -88,7 +151,7 @@ extension _HandshakeSession on ConduitConnection {
     final connectedUrl = await _openFirstReachable(
       urls,
       ticket.endpoints,
-      timeout: timeout,
+      identity: identity,
     );
 
     final clientX25519 = await ConduitCrypto.generateX25519KeyPair();
@@ -221,7 +284,8 @@ extension _HandshakeSession on ConduitConnection {
     final connectedUrl = await _openFirstReachable(
       urls,
       host.endpoints,
-      timeout: timeout,
+      identity: identity,
+      host: host,
     );
 
     final clientX25519 = await ConduitCrypto.generateX25519KeyPair();
@@ -258,14 +322,17 @@ extension _HandshakeSession on ConduitConnection {
         clientNonce: clientNonce,
         tsMs: tsMs,
         clientSignature: clientSig,
-        afterHostRev: afterHostRev ?? Int64.ZERO,
-        hostEpoch: hostEpoch,
+        afterHostRev: _kind == EndpointKind.ENDPOINT_KIND_RELAY
+            ? null
+            : afterHostRev ?? Int64.ZERO,
+        hostEpoch: _kind == EndpointKind.ENDPOINT_KIND_RELAY ? null : hostEpoch,
       ),
     );
 
     _handshakeCompleter = Completer<WireEnvelope>();
     _handshakeCompleter!.future.ignore();
     _sendRawEnvelope(helloEnv);
+    if (_kind == EndpointKind.ENDPOINT_KIND_RELAY) _socketSub!.resume();
 
     final respEnv = await _handshakeCompleter!.future.timeout(
       timeout,

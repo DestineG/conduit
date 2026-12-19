@@ -24,6 +24,11 @@ class SessionMirrorHub {
   final Set<String> _submittingApprovalIds = {};
   bool _disposed = false;
   int _generation = 0;
+  bool get isReplaying =>
+      _attachedIds.any((id) => _mirrors[id]?.isReplaying ?? false);
+  bool get hasPendingApprovals =>
+      _submittingApprovalIds.isNotEmpty ||
+      _mirrors.values.any((m) => m.pendingApprovals.isNotEmpty);
   int get generation => _generation;
   String _connectedHostEpoch = '';
   String _connectedHostId = '';

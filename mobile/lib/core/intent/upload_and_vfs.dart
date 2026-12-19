@@ -42,6 +42,18 @@ class VfsClient {
   }
 
   late final DownloadCoordinator downloads;
+  int _transfers = 0;
+  bool get hasActiveVfsTransfer =>
+      _transfers > 0 || downloads.hasActiveDownloads;
+
+  Future<T> _transfer<T>(Future<T> Function() action) async {
+    _transfers++;
+    try {
+      return await action();
+    } finally {
+      _transfers--;
+    }
+  }
 
   Future<DownloadLease> seedCachedBytes({
     required String sessionId,
@@ -165,34 +177,35 @@ class VfsClient {
     }
   }
 
-  Future<Uint8List> fetchBlob(String sessionId, String blobId) async {
-    final conn = _requireConn();
-    final bb = BytesBuilder(copy: false);
-    var offset = 0;
-    while (true) {
-      final res = await conn.sendCommandOrThrow(
-        Command(
-          fetchBlob: FetchBlobRequest(
-            sessionId: sessionId,
-            blobId: blobId,
-            offset: Int64(offset),
-            maxBytes: _chunkBytes(conn),
-          ),
-        ),
-        fallbackError: '下载数据块失败',
-      );
-      final chunk = res.fetchBlob;
-      if (chunk.data.isNotEmpty) {
-        bb.add(chunk.data);
-      }
-      if (chunk.eof) break;
-      if (chunk.data.isEmpty || chunk.nextOffset.toInt() != bb.length) {
-        throw StateError("下载偏移量异常");
-      }
-      offset = chunk.nextOffset.toInt();
-    }
-    return bb.toBytes();
-  }
+  Future<Uint8List> fetchBlob(String sessionId, String blobId) =>
+      _transfer(() async {
+        final conn = _requireConn();
+        final bb = BytesBuilder(copy: false);
+        var offset = 0;
+        while (true) {
+          final res = await conn.sendCommandOrThrow(
+            Command(
+              fetchBlob: FetchBlobRequest(
+                sessionId: sessionId,
+                blobId: blobId,
+                offset: Int64(offset),
+                maxBytes: _chunkBytes(conn),
+              ),
+            ),
+            fallbackError: '下载数据块失败',
+          );
+          final chunk = res.fetchBlob;
+          if (chunk.data.isNotEmpty) {
+            bb.add(chunk.data);
+          }
+          if (chunk.eof) break;
+          if (chunk.data.isEmpty || chunk.nextOffset.toInt() != bb.length) {
+            throw StateError("下载偏移量异常");
+          }
+          offset = chunk.nextOffset.toInt();
+        }
+        return bb.toBytes();
+      });
 
   Future<String> fetchBlobText(String sessionId, String blobId) async {
     final bytes = await fetchBlob(sessionId, blobId);
@@ -213,7 +226,7 @@ class VfsClient {
     bool Function()? isCancelled,
     int? expectedTotalBytes,
     void Function(int receivedBytes)? onProgress,
-  }) async {
+  }) => _transfer(() async {
     final conn = _requireConn();
     final file = File(targetPath);
     final sink = file.openWrite();
@@ -272,7 +285,7 @@ class VfsClient {
       _chunks.remove(targetPath);
       await sink.close();
     }
-  }
+  });
 
   /// Streams a local file to the gateway via `UploadBlobChunk` and returns
   /// the authoritative `AttachmentRef`.
@@ -282,7 +295,7 @@ class VfsClient {
     required String filename,
     required String mimeType,
     void Function(double progress)? onProgress,
-  }) async {
+  }) => _transfer(() async {
     final conn = _requireConn();
     final totalSize = await file.length();
     final uploadId = _uuid.v4();
@@ -338,7 +351,7 @@ class VfsClient {
       sha256Hex: lastResp.sha256Hex,
       isImage: mimeType.toLowerCase().startsWith('image/'),
     );
-  }
+  });
 
   void _putThumbCache(String key, Uint8List bytes) {
     _thumbnailCache.remove(key);

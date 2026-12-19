@@ -12,6 +12,7 @@ import '../crypto/conduit_crypto.dart';
 import '../storage/device_store.dart';
 import 'outbound_priority_queue.dart';
 import 'rpc_exception.dart';
+import 'relay_connector.dart';
 import 'connection_commands.dart';
 
 part 'handshake_session.dart';
@@ -73,20 +74,15 @@ class HandshakeResult {
 class ConduitConnection with ConnectionCommands {
   ConduitConnection({
     this.connector,
+    this.allowLocalRelay = false,
     this.offerConfirmation = true,
     this.requireEncryptedConfirmation = false,
     this.clientVersion = 'conduit-mobile/3.0.0',
   });
 
-  static Future<WebSocketChannel> _defaultConnector(Uri uri, bool offer) async {
-    final channel = WebSocketChannel.connect(
-      uri,
-      protocols: offer ? const [_confirmProtocol] : null,
-    );
-    await channel.ready;
-    return channel;
-  }
-
+  final bool allowLocalRelay;
+  RelayConnector? _relay;
+  Completer<WebSocketChannel>? _dialing;
   static const _uuid = Uuid();
 
   final WebSocketConnector? connector;
@@ -163,17 +159,22 @@ class ConduitConnection with ConnectionCommands {
     String? overrideUrl,
     String hostEpoch = '',
     Int64? afterHostRev,
-    Duration timeout = const Duration(seconds: 12),
+    Duration timeout = const Duration(seconds: 32),
   }) async {
     return _runHandshake(
-      () => _connectPaired(
-        host: host,
-        identity: identity,
-        overrideUrl: overrideUrl,
-        hostEpoch: hostEpoch,
-        afterHostRev: afterHostRev,
-        timeout: timeout,
-      ),
+      () =>
+          _connectPaired(
+            host: host,
+            identity: identity,
+            overrideUrl: overrideUrl,
+            hostEpoch: hostEpoch,
+            afterHostRev: afterHostRev,
+            timeout: timeout,
+          ).timeout(
+            timeout > const Duration(seconds: 32)
+                ? const Duration(seconds: 32)
+                : timeout,
+          ),
     );
   }
 
@@ -245,9 +246,14 @@ class ConduitConnection with ConnectionCommands {
   // Pause at delivery, before any async work. The handshake owns resumption
   // across key derivation and validation of the first encrypted frame.
   Future<void> _receive(dynamic raw) async {
+    if (_isClosed) return;
     final established = _handshakeCompleted;
     _socketSub!.pause();
     try {
+      if (_relay != null) {
+        _relay!.receive(raw);
+        return;
+      }
       await _handleIncomingFrame(raw);
       if (established && !_isClosed) _socketSub!.resume();
     } catch (e) {
@@ -403,17 +409,21 @@ class ConduitConnection with ConnectionCommands {
     final channel = _channel;
     _socketSub = null;
     _channel = null;
-    try {
-      await sub?.cancel();
-    } catch (_) {}
+    final cancel = sub?.cancel().catchError((Object _) {});
     try {
       await channel?.sink.close();
     } catch (_) {}
+    await cancel;
   }
 
   void _handleDisconnect(String reason) {
     if (_isClosed) return;
     _isClosed = true;
+    _relay?.close();
+    final dial = _dialing;
+    if (dial != null && !dial.isCompleted) {
+      dial.completeError(StateError(reason));
+    }
     _closing = _closeTransport();
     _outbound.close();
     final confirm = _confirmCompleter;

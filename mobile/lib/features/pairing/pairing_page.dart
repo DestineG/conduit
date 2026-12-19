@@ -8,6 +8,7 @@ import '../../core/link/link_store.dart';
 import '../../core/storage/device_store.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
+import 'access_mode_control.dart';
 import 'qr_scanner_page.dart';
 import 'pairing_dialogs.dart';
 
@@ -117,6 +118,15 @@ class _PairingPageState extends State<PairingPage> {
                 onTap: () => Navigator.of(sheetCtx).pop('edit'),
               ),
               ListTile(
+                key: Key('host_action_relay_${host.hostId}'),
+                leading: Icon(
+                  Icons.cloud_outlined,
+                  color: sheetCtx.palette.cyan,
+                ),
+                title: const Text('公网中继地址'),
+                onTap: () => Navigator.of(sheetCtx).pop('relay'),
+              ),
+              ListTile(
                 key: Key('host_action_remove_${host.hostId}'),
                 leading: Icon(
                   Icons.delete_outline_rounded,
@@ -136,6 +146,9 @@ class _PairingPageState extends State<PairingPage> {
     );
 
     if (!mounted || action == null) return;
+    if (action == 'relay') {
+      return editRelayUrl(context, widget.scope.link, host);
+    }
     if (action == 'remove') {
       await widget.scope.link.removeHost(host.hostId);
       if (mounted) {
@@ -281,6 +294,7 @@ class _PairingPageState extends State<PairingPage> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
+                AccessModeControl(ctrl),
                 if (pairedHosts.isNotEmpty) ...[
                   Padding(
                     padding: EdgeInsets.only(left: 2, bottom: 8),
@@ -387,6 +401,8 @@ class _PairingPageState extends State<PairingPage> {
                     ),
                   ),
                 ] else if (ctrl.error != null &&
+                    !(ctrl.accessMode == AccessMode.relayOnly &&
+                        ctrl.activeHost?.relayUrl == null) &&
                     pairedHosts.isNotEmpty &&
                     !ctrl.isConnected) ...[
                   const SizedBox(height: 8),

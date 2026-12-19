@@ -1,0 +1,136 @@
+part of 'conduit_scope.dart';
+
+/// Binds only the winning transport and ignores frames from old generations.
+extension _ScopeConnection on ConduitAppScope {
+  void _handleConnected(ConduitConnection conn, HandshakeResult result) {
+    for (final s in _connSubs) {
+      unawaited(s.cancel());
+    }
+    _connSubs.clear();
+
+    _hostAckTimer?.cancel();
+    final epoch = result.hostEpoch;
+    if (epoch.isNotEmpty &&
+        directory.hostEpoch.isNotEmpty &&
+        directory.hostEpoch != epoch) {
+      _clearAllMirrors();
+      link.resetHostCursorInMemory();
+    }
+    sessions.beginConnection(
+      epoch,
+      hostId: link.activeHost?.hostId ?? result.hostInfo.hostId,
+      bootId: result.bootId,
+    );
+    final generation = ++_connectionGeneration;
+    void bind<T>(Stream<T> stream, void Function(T) apply) {
+      _connSubs.add(
+        stream.listen((frame) {
+          if (!_disposed &&
+              generation == _connectionGeneration &&
+              identical(conn, link.activeConnection)) {
+            apply(frame);
+          }
+        }),
+      );
+    }
+
+    bind(conn.hostDeltas, _handleHostDelta);
+    bind(conn.sessionSnapshots, _handleSessionSnapshot);
+    bind(conn.sessionEvents, _handleSessionEvent);
+    bind(conn.replayCompletes, _handleReplayComplete);
+
+    // Resume durable (host_epoch, after_rev) projection stream, forcing a full
+    // baseline DirectorySnapshot whenever the in-memory mirror is empty.
+    final resume = computeResumeCursor();
+    _awaitingSnapshot = resume.hostEpoch.isEmpty;
+    _resumeThrough = Int64(result.currentHostRev);
+    unawaited(
+      conn
+          .sendHostResume(
+            hostEpoch: resume.hostEpoch,
+            afterRev: resume.afterRev,
+            includeArchived: true,
+          )
+          .catchError((Object e) {
+            // Disposal fails writes queued on the previous transport.
+            if (generation == _connectionGeneration &&
+                identical(conn, link.activeConnection)) {
+              debugPrint('恢复主机进度失败: $e');
+            }
+          }),
+    );
+    unawaited(sessions.reattachAll());
+    unawaited(composer.migrateLegacyDraftsOnce());
+  }
+
+  void _handleSessionSnapshot(SessionSnapshot snap) {
+    final sid = snap.detail.row.sessionId;
+    if (sid.isEmpty) return;
+    final mirror = sessions.mirrorFor(sid);
+    mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    if (!mirror.applySnapshot(snap)) return;
+    notifications.reconcileSession(
+      sid,
+      inputIds: snap.detail.pendingInputs.map((q) => q.requestId).toSet(),
+      approvalIds: snap.pendingApprovals.map((a) => a.approvalId).toSet(),
+    );
+    for (final item in snap.items) {
+      if (item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
+        intents.reconcileUserMessageEvent(
+          sessionId: sid,
+          turnId: item.turnId,
+          text: item.text,
+          attachmentCount: item.attachments.length,
+        );
+      }
+    }
+    if (snap.detail.hasRow() && mirror.row != null) {
+      directory.upsertSessionRow(mirror.row!);
+    }
+    sessions.scheduleAckAndPersist(sid, mirror.lastAckedSeq);
+  }
+
+  void _handleSessionEvent(SessionEvent event) {
+    final sid = event.sessionId;
+    if (sid.isEmpty) return;
+    final mirror = sessions.mirrorFor(sid);
+    mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    final res = mirror.applyEvent(event);
+    if (!res.changed) return;
+    if (event.hasDetailPatch() && event.detailPatch.hasDetail()) {
+      final detail = event.detailPatch.detail;
+      notifications.reconcileSession(
+        sid,
+        inputIds: detail.pendingInputs.map((q) => q.requestId).toSet(),
+      );
+    }
+    if (event.hasApprovalResolved()) {
+      notifications.resolveApproval(
+        sid,
+        event.approvalResolved.approval.approvalId,
+      );
+    }
+
+    if (event.whichPayload() == SessionEvent_Payload.itemUpsert &&
+        event.itemUpsert.item.kind == ItemKind.ITEM_KIND_USER_MESSAGE) {
+      final item = event.itemUpsert.item;
+      intents.reconcileUserMessageEvent(
+        sessionId: sid,
+        turnId: item.turnId.isNotEmpty ? item.turnId : event.turnId,
+        text: item.text,
+        attachmentCount: item.attachments.length,
+      );
+    }
+    if (event.whichPayload() == SessionEvent_Payload.detailPatch &&
+        event.detailPatch.hasQueue()) {
+      intents.reconcileSessionEvent(sid);
+    }
+    sessions.scheduleAckAndPersist(sid, mirror.lastAckedSeq);
+  }
+
+  void _handleReplayComplete(ReplayComplete done) {
+    final mirror = sessions.mirrorFor(done.sessionId);
+    if (!mirror.markReplayComplete(done.replayToSeq)) return;
+    sessions.scheduleAckAndPersist(done.sessionId, mirror.lastAckedSeq);
+  }
+}

@@ -53,6 +53,12 @@ void main() {
     );
   });
 
+  test('duplicate keys are rejected before map normalization', () {
+    expect(
+      () => RelayControl.decode('{"v":1,"v":1,"type":"error","code":"busy"}'),
+      throwsFormatException,
+    );
+  });
   test('control messages reject noncanonical binary, versions, fields and timestamps', () {
     final challenge = <String, Object?>{
       'v': 1,
@@ -60,30 +66,71 @@ void main() {
       'nonce': i['nonce_b64url'],
       'ts_ms': i['ts_ms'],
       'exp_ms': i['exp_ms'],
+      'domain': i['domain'],
+      'path': i['client_path'],
     };
     final auth = {
-      ...challenge,
+      'v': 1,
       'type': 'client_auth',
-      'host_id': i['host_id'],
-      'device_id': i['device_id'],
       'route_id': expected['route_id'],
+      'device_id': i['device_id'],
       'signature': expected['client_auth_signature_b64url'],
     };
     for (final m in [
       challenge,
       auth,
-      {'v': 1, 'type': 'ready'},
-      {'v': 1, 'type': 'error', 'code': 'busy'},
+      {'v': 1, 'type': 'ready', 'conn_id': 'AAAAAAAAAAAAAAAAAAAAAA'},
+      for (final code in ['denied', 'busy', 'timeout', 'protocol'])
+        {'v': 1, 'type': 'error', 'code': code},
     ]) {
-      expect(RelayControl.decode(RelayControl.fromJson(m).encode()).fields, m);
+      expect(RelayControl.decode(jsonEncode(m)).fields, m);
+      expect(
+        RelayControl.fromJson(Map.fromEntries(m.entries.toList().reversed))
+            .encode(),
+        jsonEncode(m),
+      );
+      for (final key in m.keys) {
+        expect(
+          () => RelayControl.fromJson({...m}..remove(key)),
+          throwsFormatException,
+        );
+      }
+      for (final key in [
+        'extra',
+        'message',
+        'host_id',
+        'nonce',
+        'ts_ms',
+        'exp_ms',
+        'route_id',
+      ]) {
+        if (!m.containsKey(key)) {
+          expect(
+            () => RelayControl.decode(jsonEncode({...m, key: 'unexpected'})),
+            throwsFormatException,
+          );
+        }
+      }
+    }
+    for (final bad in [
+      {...challenge, 'domain': 'Relay.Example'},
+      {...challenge, 'path': '/relay/host'},
+      {...challenge, 'nonce': 'abc'},
+      {...challenge, 'nonce': "${i['nonce_b64url']}="},
+      {...challenge, 'exp_ms': 1 << 53},
+      {...challenge, 'ts_ms': '1'},
+      {...challenge, 'exp_ms': i['ts_ms']},
+      {...auth, 'route_id': expected['route_id'].toString().toUpperCase()},
+      {...auth, 'device_id': 'abc'},
+      {'v': 1, 'type': 'ready', 'conn_id': 'abc'},
+      {'v': 1, 'type': 'error', 'code': 'other'},
+    ]) {
+      expect(() => RelayControl.fromJson(bad), throwsFormatException);
     }
     for (final change in [
       {'v': 2},
       {'type': 'unknown'},
       {'extra': true},
-      {'nonce': "${i['nonce_b64url']}="},
-      {'ts_ms': '1'},
-      {'exp_ms': 1},
       {'signature': 'abc'},
       {'route_id': 'x'},
     ]) {

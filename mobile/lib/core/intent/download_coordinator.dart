@@ -41,6 +41,7 @@ class DownloadCoordinator {
   final DownloadCache cache;
   final String Function() hostId;
   final _flights = <String, _Flight>{};
+  bool get hasActiveDownloads => _flights.isNotEmpty;
   int _generation = 0;
 
   void abort() {

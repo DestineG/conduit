@@ -13,6 +13,7 @@ class PairedHost {
     required this.endpoints,
     required this.pairedAtMs,
     this.preferredUrl,
+    this.relayOverride,
     this.os = '',
     this.arch = '',
     this.gatewayVersion = '',
@@ -24,6 +25,13 @@ class PairedHost {
   final List<HostEndpoint> endpoints;
   final int pairedAtMs;
   final String? preferredUrl;
+  final String? relayOverride;
+  String? get relayUrl =>
+      relayOverride ??
+      endpoints
+          .where((e) => e.kind == EndpointKind.ENDPOINT_KIND_RELAY)
+          .firstOrNull
+          ?.url;
   final String os;
   final String arch;
   final String gatewayVersion;
@@ -32,6 +40,8 @@ class PairedHost {
     String? displayName,
     List<HostEndpoint>? endpoints,
     String? preferredUrl,
+    String? relayOverride,
+    bool clearRelayOverride = false,
     bool clearPreferredUrl = false,
     String? os,
     String? arch,
@@ -43,6 +53,9 @@ class PairedHost {
       hostEd25519Pub: hostEd25519Pub,
       endpoints: endpoints ?? this.endpoints,
       pairedAtMs: pairedAtMs,
+      relayOverride: clearRelayOverride
+          ? null
+          : relayOverride ?? this.relayOverride,
       preferredUrl: clearPreferredUrl
           ? null
           : (preferredUrl ?? this.preferredUrl),
@@ -106,6 +119,7 @@ class PairedHost {
     'hostEd25519PubB64': base64Encode(hostEd25519Pub),
     'pairedAtMs': pairedAtMs,
     'preferredUrl': preferredUrl,
+    if (relayOverride != null) 'relayOverride': relayOverride,
     'os': os,
     'arch': arch,
     'gatewayVersion': gatewayVersion,
@@ -145,6 +159,7 @@ class PairedHost {
       ),
       endpoints: endpoints,
       pairedAtMs: json['pairedAtMs'] as int? ?? 0,
+      relayOverride: json['relayOverride'] as String?,
       preferredUrl: json['preferredUrl'] as String?,
       os: json['os'] as String? ?? '',
       arch: json['arch'] as String? ?? '',

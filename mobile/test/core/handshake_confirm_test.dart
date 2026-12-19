@@ -6,169 +6,20 @@ import 'dart:typed_data';
 import 'package:conduit_mobile/core/crypto/conduit_crypto.dart';
 import 'package:conduit_mobile/core/crypto/pairing_uri.dart';
 import 'package:conduit_mobile/core/link/link_store.dart';
+import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
-enum _Scenario {
-  success,
-  relay,
-  pair,
-  tampered,
-  missing,
-  wrongHost,
-  wrongEpoch,
-  gap,
-  declined,
-  legacy,
-}
-
-class _Sink extends Fake implements WebSocketSink {
-  _Sink(this.send);
-  final void Function(dynamic) send;
-  @override
-  void add(dynamic data) => send(data);
-  @override
-  Future<void> close([int? closeCode, String? closeReason]) async {}
-}
-
-class _Gateway extends Fake implements WebSocketChannel {
-  _Gateway(this.host, this.scenario);
-  final DeviceIdentity host;
-  final _Scenario scenario;
-  final frames = StreamController<dynamic>();
-  @override
-  String? get protocol =>
-      scenario == _Scenario.declined || scenario == _Scenario.legacy
-      ? null
-      : 'conduit.confirm.v1';
-  @override
-  Stream<dynamic> get stream => frames.stream;
-  @override
-  late final WebSocketSink sink = _Sink(_reply);
-
-  Future<void> _reply(dynamic raw) async {
-    final request = WireEnvelope.fromBuffer(raw as List<int>);
-    final pair = request.pairRequest;
-    final hello = request.clientHello;
-    final pairing = request.hasPairRequest();
-    final deviceId = pairing ? pair.deviceId : hello.deviceId;
-    final clientPub = pairing
-        ? pair.clientX25519EphemeralPub
-        : hello.clientX25519EphemeralPub;
-    final server = await ConduitCrypto.x25519KeyPairFromSeed(
-      Uint8List(32)..[0] = 13,
-    );
-    final pub = await ConduitCrypto.extractPublicKeyBytes(server);
-    final nonce = Uint8List(24);
-    final transcript = pairing
-        ? ConduitCrypto.buildPairServerTranscript(
-            pairClientTranscript: ConduitCrypto.buildPairClientTranscript(
-              hostId: host.deviceId,
-              deviceId: deviceId,
-              deviceEd25519Pub: pair.deviceEd25519Pub,
-              clientX25519Pub: clientPub,
-            ),
-            serverX25519Pub: pub,
-          )
-        : ConduitCrypto.buildHelloServerTranscript(
-            helloClientTranscript: ConduitCrypto.buildHelloClientTranscript(
-              hostId: host.deviceId,
-              deviceId: deviceId,
-              protocolVersion: hello.protocolVersion,
-              cipherSuite: hello.cipherSuite.value,
-              clientX25519Pub: clientPub,
-              clientNonce: hello.clientNonce,
-              tsMs: hello.tsMs,
-            ),
-            serverX25519Pub: pub,
-            serverNonce: nonce,
-          );
-    final sig = await ConduitCrypto.ed25519Sign(
-      keyPair: host.keyPair,
-      message: transcript,
-    );
-    final keys = await ConduitCrypto.deriveSessionKeys(
-      myEphemeralKeyPair: server,
-      peerEphemeralPublicKey: clientPub,
-      serverTranscript: transcript,
-    );
-    final untrusted = HostInfo(
-      hostId: host.deviceId,
-      endpoints: [HostEndpoint(url: 'ws://untrusted')],
-    );
-    final clear = WireEnvelope(
-      v: 3,
-      pairResponse: pairing
-          ? PairResponse(
-              accepted: true,
-              serverX25519EphemeralPub: pub,
-              serverSignature: sig,
-              hostInfo: untrusted,
-            )
-          : null,
-      serverHello: pairing
-          ? null
-          : ServerHello(
-              accepted: true,
-              serverX25519EphemeralPub: pub,
-              serverNonce: nonce,
-              serverSignature: sig,
-              hostInfo: untrusted,
-            ),
-    );
-    final confirm = WireEnvelope(
-      v: 3,
-      traceId: 'boot.a1b2',
-      serverHello: ServerHello(
-        accepted: true,
-        protocolVersion: 3,
-        selectedEncoding: WireEncoding.WIRE_ENCODING_PROTO_BINARY,
-        selectedCipherSuite: CipherSuite.CIPHER_SUITE_X25519_CHACHA20_POLY1305,
-        hostEpoch: 'epoch',
-        currentHostRev: Int64(99),
-        hostInfo: HostInfo(
-          hostId: scenario == _Scenario.wrongHost ? 'other' : host.deviceId,
-          hostEpoch: scenario == _Scenario.wrongEpoch ? 'other' : 'epoch',
-          endpoints: [HostEndpoint(url: 'wss://trusted/ws')],
-        ),
-      ),
-    );
-    final counter = scenario == _Scenario.gap ? Int64(2) : Int64.ONE;
-    final ciphertext = await ConduitCrypto.sealFrame(
-      key: keys.s2cKey,
-      hostId: host.deviceId,
-      deviceId: deviceId,
-      keyEpoch: 1,
-      counter: counter,
-      plaintext: confirm.writeToBuffer(),
-    );
-    if (scenario == _Scenario.tampered) ciphertext[0] ^= 1;
-    final encrypted = WireEnvelope(
-      v: 3,
-      encryptedFrame: EncryptedFrame(
-        keyEpoch: 1,
-        counter: counter,
-        ciphertext: ciphertext,
-      ),
-    );
-    frames.add(clear.writeToBuffer());
-    if (scenario == _Scenario.missing) {
-      await frames.close();
-    } else if (scenario != _Scenario.legacy) {
-      frames.add(encrypted.writeToBuffer());
-    }
-  }
-}
+import 'handshake_gateway.dart';
 
 void main() {
   test('LAN v1 beacon, PIN POST and default WebSocket subprotocol negotiate end to end', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final host = await InMemoryDeviceStore(initialSeed: Uint8List(32)..[0] = 7)
         .loadOrCreateIdentity();
-    final gateway = _Gateway(host, _Scenario.pair);
+    final gateway = TestGateway(host, Scenario.pair);
     final link = LinkStore(store: InMemoryDeviceStore());
     addTearDown(() async {
       await link.disconnect();
@@ -235,18 +86,20 @@ void main() {
     expect(paired.endpoints.single.url, 'wss://trusted/ws');
   });
 
-  for (final scenario in _Scenario.values) {
+  for (final scenario in Scenario.values) {
     test('back-to-back handshake: ${scenario.name}', () async {
       final store = InMemoryDeviceStore(initialSeed: Uint8List(32));
       final identity = await store.loadOrCreateIdentity();
       final host = await InMemoryDeviceStore(
         initialSeed: Uint8List(32)..[0] = 42,
       ).loadOrCreateIdentity();
-      final gateway = _Gateway(host, scenario);
+      final gateway = TestGateway(host, scenario);
       final endpoints = [
         HostEndpoint(
-          url: 'wss://example.org/ws',
-          kind: scenario == _Scenario.declined || scenario == _Scenario.relay
+          url: scenario == Scenario.relay
+              ? 'wss://example.org/relay/client'
+              : 'wss://example.org/ws',
+          kind: scenario == Scenario.relay
               ? EndpointKind.ENDPOINT_KIND_RELAY
               : EndpointKind.ENDPOINT_KIND_LAN,
         ),
@@ -265,9 +118,34 @@ void main() {
         unawaited(gateway.frames.close());
       });
       await link.loadStoredState();
+      if (scenario == Scenario.relay) {
+        gateway.frames.add(
+          jsonEncode({
+            'v': 1,
+            'type': 'challenge',
+            'domain': 'example.org',
+            'path': '/relay/client',
+            'nonce': base64Url.encode(Uint8List(32)).replaceAll('=', ''),
+            'ts_ms': 1,
+            'exp_ms': 2,
+          }),
+        );
+      }
+      if (scenario == Scenario.legacy) {
+        // Standalone legacy support cannot win a confirmed endpoint race.
+        final standalone = ConduitConnection(connector: (_) async => gateway);
+        addTearDown(standalone.dispose);
+        final legacy = await standalone.connectPaired(
+          host: paired,
+          identity: identity,
+        );
+        expect(legacy.bootId, isEmpty);
+        expect(legacy.hostInfo.endpoints, isEmpty);
+        return;
+      }
       HandshakeResult? result;
       link.onConnectedCallback = (_, r) => result = r;
-      if (scenario == _Scenario.pair) {
+      if (scenario == Scenario.pair) {
         await link.pairWithUri(
           PairingUriCodec.encode(
             PairingTicket(
@@ -285,19 +163,16 @@ void main() {
       expect(saved.hostId, host.deviceId);
       expect((await store.loadOrCreateIdentity()).deviceId, identity.deviceId);
       expect(link.lastHostRev, Int64.ZERO);
-      if (scenario == _Scenario.success ||
-          scenario == _Scenario.pair ||
-          scenario == _Scenario.relay) {
+      if (scenario == Scenario.success ||
+          scenario == Scenario.pair ||
+          scenario == Scenario.relay) {
         expect(result?.activeEndpointKind, endpoints.single.kind);
-        if (scenario == _Scenario.relay) expect(saved.preferredUrl, isNull);
+        if (scenario == Scenario.relay) expect(saved.preferredUrl, isNull);
         expect(result?.bootId, 'a1b2');
         expect(result?.hostEpoch, 'epoch');
         expect(result?.currentHostRev, 99);
         expect(saved.endpoints.single.url, 'wss://trusted/ws');
         expect(link.activeConnection?.isConnected, true);
-      } else if (scenario == _Scenario.legacy) {
-        expect(result?.bootId, '');
-        expect(saved.endpoints.single.url, endpoints.single.url);
       } else {
         expect(result, isNull);
         expect(link.errorCode, ErrorCode.ERROR_CODE_UPGRADE_REQUIRED);
