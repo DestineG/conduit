@@ -120,3 +120,14 @@ func TestSingleFrameRetainsRevision(t *testing.T) {
 		t.Fatal(frames)
 	}
 }
+
+func TestOversizedZeroRevisionCannotCommit(t *testing.T) {
+	s := &v.DirectorySnapshot{Sessions: []*v.SessionRow{{Title: strings.Repeat("a", 70)}, {Title: strings.Repeat("b", 70)}}}
+	if got := fitAndSplitDirectorySnapshot(s, 110); got != nil {
+		t.Fatal(got)
+	}
+	s.Rev = 1
+	if got := fitAndSplitDirectorySnapshot(s, 110); len(got) < 2 {
+		t.Fatal(got)
+	}
+}

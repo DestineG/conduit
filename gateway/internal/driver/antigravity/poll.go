@@ -28,7 +28,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	r.mu.Lock()
 	sink := r.sink
 	replay := r.lastFullList.IsZero()
-	needFull := r.scan.token != "" || replay || time.Since(r.lastFullList) >= FullListInterval
+	needFull := r.scan.restart || r.scan.token != "" || replay || time.Since(r.lastFullList) >= FullListInterval
 	r.mu.Unlock()
 	if sink == nil || ctx.Err() != nil {
 		return
@@ -81,7 +81,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 
 	listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
-	defer listCancel()
+
 	var convs []Conversation
 	var complete, fromLS bool
 	var err error
@@ -92,6 +92,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		fromLS = err == nil
 	}
 
+	listCancel()
 	if err != nil || !fromLS {
 		r.pollHot(ctx)
 		offlineScan()
@@ -177,9 +178,13 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 
 	var observedMu sync.Mutex
-	var idleAfterScan []model.FactActivityObserved
+	type deferredIdle struct {
+		captured time.Time
+		fact     model.FactActivityObserved
+	}
+	var idleAfterScan []deferredIdle
 	observedIDs := make(map[string]bool, len(convs))
-	emitLSActivity := func(convID, rs string) {
+	emitLSActivity := func(convID, rs string, captured time.Time) {
 		observedMu.Lock()
 		observedIDs[convID] = true
 		observedMu.Unlock()
@@ -194,7 +199,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 			return
 		}
 		activity := model.FactActivityObserved{
-			FactMeta:      model.FactMeta{SID: CanonicalSessionID(convID), TsMs: now},
+			FactMeta:      model.FactMeta{SID: CanonicalSessionID(convID)},
 			AgentID:       AgentID,
 			AccountID:     r.env.AccountID,
 			SourceQuality: model.ActivityQualitySnapshot,
@@ -205,11 +210,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		// first so an idle LS snapshot cannot bypass a pending desktop choice.
 		if st == model.ActivityIdle {
 			observedMu.Lock()
-			idleAfterScan = append(idleAfterScan, activity)
+			idleAfterScan = append(idleAfterScan, deferredIdle{captured, activity})
 			observedMu.Unlock()
 			return
 		}
-		sink(activity)
+		r.publishActivity(sink, captured, activity)
 	}
 
 	hotChildQuerySet := make(map[string]bool)
@@ -244,8 +249,8 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		rs := convStateMap[c.ID]
 		isRunning := rs == "RUNNING" || rs == "RUN_STATE_RUNNING"
 
-		// Pure stateless T1 level-triggered activity observation for every conversation in list!
-		emitLSActivity(c.ID, rs)
+		// Each row carries the capture time of its own page.
+		emitLSActivity(c.ID, rs, c.captured)
 
 		pNat := strings.TrimSpace(c.Metadata.ParentConversationID)
 		isTopLevel := pNat == "" || strings.EqualFold(pNat, "swarm")
@@ -339,9 +344,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 						UpdatedAtMs:    0,
 					})
 					addTaskTarget(workerConvID, wTitle)
-					if wRS, inMap := convStateMap[workerConvID]; inMap {
-						emitLSActivity(workerConvID, wRS)
-					} else {
+					if _, inMap := convStateMap[workerConvID]; !inMap {
 						missingWorkerIDs[workerConvID] = true
 					}
 				}
@@ -355,7 +358,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for _, parentID := range hotChildQueryIDs {
-		if listCtx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 		wg.Add(1)
@@ -363,7 +366,9 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		go func(pid string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			children, complete, cErr := r.client.ListChildConversations(listCtx, pid)
+			childCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			children, complete, cErr := r.client.ListChildConversations(childCtx, pid)
 			// Partial pages provide positive evidence only. Unseen hot children
 			// still get direct coverage below.
 			if !complete && cErr != nil && len(children) == 0 {
@@ -393,7 +398,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 					UpdatedAtMs:    childUpdated,
 				})
 				addTaskTarget(child.ID, childTitle)
-				emitLSActivity(child.ID, strings.ToUpper(strings.TrimSpace(child.State.RunState)))
+				emitLSActivity(child.ID, strings.ToUpper(strings.TrimSpace(child.State.RunState)), child.captured)
 			}
 		}(parentID)
 	}
@@ -407,15 +412,16 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			wCtx, wCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			captured := time.Now()
 			conv, wErr := r.client.GetConversation(wCtx, wid)
 			wCancel()
 			if wErr != nil || conv == nil {
 				if errors.Is(wErr, ErrConversationNotFound) {
-					emitLSActivity(wid, "RUN_STATE_IDLE")
+					emitLSActivity(wid, "RUN_STATE_IDLE", captured)
 				}
 				return
 			}
-			emitLSActivity(wid, strings.ToUpper(strings.TrimSpace(conv.State.RunState)))
+			emitLSActivity(wid, strings.ToUpper(strings.TrimSpace(conv.State.RunState)), captured)
 		}(wID)
 	}
 	wg.Wait()
@@ -443,18 +449,19 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 				defer wg2.Done()
 				defer func() { <-sem }()
 				qCtx, qCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+				captured := time.Now()
 				conv, qErr := r.client.GetConversation(qCtx, id)
 				qCancel()
 				if qErr != nil || conv == nil {
 					if errors.Is(qErr, ErrConversationNotFound) {
-						emitLSActivity(id, "RUN_STATE_IDLE")
+						emitLSActivity(id, "RUN_STATE_IDLE", captured)
 						r.mu.Lock()
 						r.lastFullList = time.Time{}
 						r.mu.Unlock()
 					}
 					return
 				}
-				emitLSActivity(id, strings.ToUpper(strings.TrimSpace(conv.State.RunState)))
+				emitLSActivity(id, strings.ToUpper(strings.TrimSpace(conv.State.RunState)), captured)
 			}(uid)
 		}
 		wg2.Wait()
@@ -478,7 +485,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		r.scanAndEmitTasks(sink, brainDir, cid, ownerTitle, lsStartMs, now, replay)
 	}
 	for _, idle := range idleAfterScan {
-		sink(idle)
+		r.publishActivity(sink, idle.captured, idle.fact)
 	}
 }
 

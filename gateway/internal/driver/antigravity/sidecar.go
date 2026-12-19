@@ -63,7 +63,8 @@ type EnvProbe struct {
 }
 
 type Conversation struct {
-	ID       string `json:"id"`
+	captured time.Time // local monotonic start of the LS request
+	ID       string    `json:"id"`
 	Metadata struct {
 		CreateTime           string   `json:"createTime"`
 		ProjectID            string   `json:"projectId"`
@@ -354,8 +355,12 @@ func (c *SidecarClient) ListConversationsPage(ctx context.Context, pageSize int,
 		Conversations []Conversation `json:"conversations"`
 		NextPageToken string         `json:"nextPageToken"`
 	}
+	captured := time.Now()
 	if err := c.callConversationService(ctx, "ListConversations", reqBody, &out); err != nil {
 		return nil, "", err
+	}
+	for i := range out.Conversations {
+		out.Conversations[i].captured = captured
 	}
 	return out.Conversations, out.NextPageToken, nil
 }
@@ -403,10 +408,17 @@ func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID
 			params["pageToken"] = token
 		}
 		pageCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		captured := time.Now()
 		err := c.callConversationService(pageCtx, "ListConversations", params, &out)
 		cancel()
 		if err != nil {
+			if page == 0 || ctx.Err() == nil {
+				token = ""
+			}
 			return all, false, err
+		}
+		for i := range out.Conversations {
+			out.Conversations[i].captured = captured
 		}
 		all = append(all, out.Conversations...)
 		token = out.NextPageToken

@@ -218,3 +218,76 @@ func TestCallDeadlineBehindStalledWrite(t *testing.T) {
 		t.Fatal(string(extra), err)
 	}
 }
+
+func TestApprovalRetryAndGenerationRetirement(t *testing.T) {
+	w := &testOutput{fail: true}
+	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+	var facts []model.Fact
+	r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 2, sink: func(f model.Fact) { facts = append(facts, f) }}
+	request := func() string {
+		r.handleServerRequest(2, []byte("17"), "item/commandExecution/requestApproval", []byte(`{"threadId":"thread","itemId":"i"}`))
+		return facts[len(facts)-1].(model.FactApprovalRequested).Approval.ApprovalID
+	}
+	id := request()
+	decide := func() error {
+		return r.DecideApproval(t.Context(), id, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce})
+	}
+	if decide() == nil || len(r.pendingApprovals) != 1 {
+		t.Fatal("failed reply lost approval")
+	}
+	w.fail = false
+	if err := decide(); err != nil || len(r.pendingApprovals) != 0 || !strings.Contains(w.String(), `"decision":"accept"`) {
+		t.Fatal(err, w)
+	}
+	id = request()
+	r.disconnect(rpc, true)
+	r.disconnect(rpc, true)
+	if len(facts) != 4 || len(r.pendingApprovals) != 0 || decide() == nil {
+		t.Fatal(facts)
+	}
+	expired := facts[3].(model.FactApprovalResolved)
+	if expired.Approval.ApprovalID != id || expired.Approval.State != model.ApprovalStateExpired || expired.Approval.Version != 2 || expired.OwnerNativeID != "thread" {
+		t.Fatal(expired)
+	}
+}
+
+func TestRespondDeadlineRetiresBlockedPipe(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: writer, done: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- rpc.Respond(ctx, []byte("1"), "decision", nil) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("write stalled past deadline")
+	}
+	select {
+	case <-rpc.Done():
+	default:
+		t.Fatal("pipe still active")
+	}
+	if data, err := io.ReadAll(reader); err != nil || len(data) != 0 {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestRespondDeadlineWaitingForWriter(t *testing.T) {
+	w := &testOutput{}
+	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+	rpc.writeSem <- struct{}{}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if err := rpc.Respond(ctx, []byte("1"), "late", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	<-rpc.writeSem
+	if err := rpc.Respond(t.Context(), []byte("2"), "fresh", nil); err != nil || strings.Contains(w.String(), "late") {
+		t.Fatal(err, w)
+	}
+}

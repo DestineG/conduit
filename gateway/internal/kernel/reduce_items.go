@@ -105,6 +105,44 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 	return -1
 }
 
+// A display match may include a formatted attachment trailer. Only an
+// unseen, fresh echo of the actual dispatch can release its queue entry.
+func confirmsUserDispatch(s *SessionState, item model.Item, observed int64) bool {
+	fg := &s.Foreground
+	if fg.Kind != FGDispatching || !fg.SendStarted || item.Kind != model.ItemKindUserMessage || item.ItemID == "" || strings.HasPrefix(item.ItemID, "usr_") {
+		return false
+	}
+	if _, seen := s.ItemIndex[item.ItemID]; seen {
+		return false
+	}
+	start := max(fg.StartedAtMs, fg.SendStartedAtMs)
+	if item.StartedAtMs < start || item.UpdatedAtMs < start || observed > 0 && observed < start {
+		return false
+	}
+	if item.TurnID != "" && item.TurnID != fg.TurnID && item.TurnID != fg.NativeTurnID {
+		return false
+	}
+	input := fg.Unsent
+	if fg.QueueItemID != "" {
+		for i := range s.Queue.Items {
+			if s.Queue.Items[i].ItemID == fg.QueueItemID {
+				input = &s.Queue.Items[i]
+				break
+			}
+		}
+	}
+	if input == nil || strings.TrimSpace(input.Text) != strings.TrimSpace(item.Text) || len(input.Attachments) != len(item.Attachments) {
+		return false
+	}
+	for i, a := range input.Attachments {
+		b := item.Attachments[i]
+		if a.SHA256Hex != b.SHA256Hex || a.Filename != b.Filename {
+			return false
+		}
+	}
+	return true
+}
+
 func recordReferencedFile(s *SessionState, raw string) bool {
 	if s == nil {
 		return false
@@ -173,6 +211,16 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 		if item.StartedAtMs == 0 {
 			item.StartedAtMs = nowMs
 		}
+		if confirmsUserDispatch(s, item, f.TsMs) {
+			fg := &s.Foreground
+			fg.Kind = FGActive
+			fg.Dispatched = true
+			fg.HasEvidenceAfterDispatch = true
+			fg.LastEvidenceMs = nowMs
+			fg.IdleConfirmCount = 0
+			fg.Reason = ""
+			res.DirectoryDirty = true
+		}
 		if idx, ok := s.ItemIndex[item.ItemID]; ok {
 			prev := s.Items[idx]
 			if prev.RetryInfo != nil && prev.RetryInfo.IsRetrying && item.RetryInfo == nil {
@@ -192,15 +240,6 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				s.AbsorbedUserItems = make(map[string]bool)
 			}
 			s.AbsorbedUserItems[prev.ItemID] = true
-			if fg := &s.Foreground; fg.Kind == FGDispatching && fg.SendStarted && fg.UserItemID == prev.ItemID {
-				fg.Kind = FGActive
-				fg.Dispatched = true
-				fg.HasEvidenceAfterDispatch = true
-				fg.LastEvidenceMs = nowMs
-				fg.IdleConfirmCount = 0
-				fg.Reason = ""
-				res.DirectoryDirty = true
-			}
 			s.ItemIndex[item.ItemID] = absorbedIdx
 			if len(prev.Attachments) == 0 && len(item.Attachments) > 0 {
 				prev.Attachments = item.Attachments

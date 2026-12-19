@@ -14,6 +14,11 @@ import (
 )
 
 type inputKey struct{ thread, item string }
+type pendingApproval struct {
+	id       json.RawMessage
+	fact     model.FactApprovalRequested
+	inFlight bool
+}
 type pendingInput struct {
 	id       json.RawMessage
 	input    model.PendingInput
@@ -52,9 +57,13 @@ func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer 
 	r.mu.Unlock()
 
 	qid := p.input.Questions[0].ID
-	err := rpc.Respond(p.id, map[string]any{"answers": map[string]any{qid: map[string][]string{"answers": {answer}}}}, nil)
+	err := rpc.Respond(ctx, p.id, map[string]any{"answers": map[string]any{qid: map[string][]string{"answers": {answer}}}}, nil)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err != nil && ctx.Err() != nil {
+		p.inFlight = false
+		return ctx.Err()
+	}
 	if r.pendingInputs[key] != p || r.rpc != rpc || p.gen != r.rpcGen {
 		return model.NewError(model.ErrorCodeConflict, "请求已失效")
 	}
@@ -78,14 +87,9 @@ func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method str
 			Reason   string `json:"reason"`
 		}
 		_ = json.Unmarshal(params, &p)
+		r.inputMu.Lock()
+		defer r.inputMu.Unlock()
 		apID := ids.NewPrefixed("ap")
-		r.mu.Lock()
-		if gen != r.rpcGen || r.rpc == nil || r.stopped {
-			r.mu.Unlock()
-			return
-		}
-		r.pendingApprovals[apID] = id
-		r.mu.Unlock()
 		kind := model.ApprovalKindShellExec
 		title := "命令执行审批"
 		if method == "item/fileChange/requestApproval" {
@@ -95,7 +99,7 @@ func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method str
 			kind = model.ApprovalKindGenericTool
 			title = "权限申请审批"
 		}
-		r.emitFact(model.FactApprovalRequested{
+		fact := model.FactApprovalRequested{
 			FactMeta: r.sessionMeta(p.ThreadID, now),
 			Approval: model.Approval{
 				ApprovalID:  apID,
@@ -117,7 +121,18 @@ func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method str
 					model.ApprovalActionReject,
 				},
 			},
-		})
+		}
+		r.mu.Lock()
+		if gen != r.rpcGen || r.rpc == nil || r.stopped {
+			r.mu.Unlock()
+			return
+		}
+		if r.pendingApprovals == nil {
+			r.pendingApprovals = make(map[string]*pendingApproval)
+		}
+		r.pendingApprovals[apID] = &pendingApproval{id: id, fact: fact}
+		r.mu.Unlock()
+		r.emitFact(fact)
 	case "item/tool/requestUserInput":
 		r.requestInput(gen, id, params, now)
 	}
@@ -142,7 +157,9 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 	reject := func(code int, reason string) {
 		// This stdio connection has no desktop handler to take over. A terminal
 		// error lets the planner recover without fabricating an answer.
-		if err := rpc.Respond(id, nil, &RPCError{Code: code, Message: reason}); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := rpc.Respond(ctx, id, nil, &RPCError{Code: code, Message: reason}); err != nil {
 			r.disconnect(rpc.RPCClient, true)
 			_ = rpc.Close()
 		}

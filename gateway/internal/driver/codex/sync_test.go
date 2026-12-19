@@ -564,3 +564,22 @@ func TestUsageIncludesRollout201(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRestartRejectedCodexContinuation(t *testing.T) {
+	r, facts := scriptedRuntime(t, chat, syncCall{"thread/list", next, "!invalid cursor"}, chat, syncCall{"thread/list", active, `{"data":[{"id":"fresh"}]}`})
+	r.activeScan = activeScan{only: true, cursor: " opaque ", ids: []string{"old"}, seen: map[string]bool{" opaque ": true}}
+	r.syncOnce(t.Context())
+	if r.activeScan.cursor != "" || len(r.activeScan.ids) > 0 || len(r.activeScan.seen) > 0 {
+		t.Fatal(r.activeScan, *facts)
+	}
+	for _, f := range *facts {
+		if _, ok := f.(model.FactTopLevelSnapshot); ok {
+			t.Fatal("reconciled partial scan")
+		}
+	}
+	r.syncOnce(t.Context())
+	snap := (*facts)[len(*facts)-1].(model.FactTopLevelSnapshot)
+	if !reflect.DeepEqual(snap.TopLevelNativeIDs, []string{"fresh"}) {
+		t.Fatal(snap)
+	}
+}

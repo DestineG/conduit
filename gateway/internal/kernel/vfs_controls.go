@@ -48,7 +48,7 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		if cat == nil || cat.AccountID != "" && cat.AccountID != accountID {
 			return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeAgentUnavailable, "model catalog unavailable")
 		}
-		if cat.ModelReadOnlyReason == "" {
+		if cat.ModelReadOnlyReason == "" && len(cat.Models) > 0 {
 			if err := model.ValidateModelSelection(cat.Models, mdl.ModelID, mdl.ReasoningEffort); err != nil {
 				return model.SessionConfig{}, 0, err
 			}

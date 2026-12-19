@@ -283,6 +283,15 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		return
 	}
 
+	// A delayed snapshot cannot establish delivery or restore a newer send.
+	fg := &s.Foreground
+	if fg.Kind == FGUnknown && fg.Saved != nil {
+		fg = fg.Saved
+	}
+	if fg.Kind == FGDispatching && f.TsMs > 0 && (f.TsMs < fg.StartedAtMs || f.TsMs <= fg.SendStartedAtMs) {
+		return
+	}
+
 	// Driver is healthy again (received Busy or Idle).
 	if s.DriverUnhealthy {
 		s.DriverUnhealthy = false

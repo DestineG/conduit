@@ -132,7 +132,7 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 			return
 		}
 		r.emitFact(f)
-		if f.Kind == model.SessionKindUser {
+		if f.Kind == model.SessionKindUser && (complete || scan.cursor != "") {
 			scan.ids = append(scan.ids, f.NativeID)
 		}
 	}
@@ -218,6 +218,9 @@ func (r *Runtime) listActiveRound(ctx context.Context, rpc rpcSnapshot, gen uint
 			return nil, false, errors.New("stale codex page")
 		}
 		if err != nil || resp.Data == nil {
+			if scan.cursor != "" && (page == 0 || ctx.Err() == nil) {
+				*scan = activeScan{}
+			}
 			if page > 0 {
 				return facts, false, nil
 			}
@@ -236,7 +239,7 @@ func (r *Runtime) listActiveRound(ctx context.Context, rpc rpcSnapshot, gen uint
 			return facts, true, nil
 		}
 		if scan.seen[resp.NextCursor] {
-			scan.cursor = ""
+			*scan = activeScan{}
 			return facts, false, nil
 		}
 		scan.seen[resp.NextCursor] = true

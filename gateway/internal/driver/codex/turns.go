@@ -290,8 +290,11 @@ func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string)
 
 func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {
 	r.mu.Lock()
-	reqID, ok := r.pendingApprovals[approvalID]
-	delete(r.pendingApprovals, approvalID)
+	p := r.pendingApprovals[approvalID]
+	ok := p != nil && !p.inFlight && r.rpc != nil
+	if ok {
+		p.inFlight = true
+	}
 	rpc := r.rpc
 	r.mu.Unlock()
 	if rpc == nil {
@@ -309,7 +312,17 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 	case model.ApprovalActionReject:
 		decStr = "decline"
 	}
-	return rpc.Respond(reqID, map[string]any{"decision": decStr}, nil)
+	err := rpc.Respond(ctx, p.id, map[string]any{"decision": decStr}, nil)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pendingApprovals[approvalID] == p {
+		if err == nil {
+			delete(r.pendingApprovals, approvalID)
+		} else {
+			p.inFlight = false
+		}
+	}
+	return err
 }
 
 func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {

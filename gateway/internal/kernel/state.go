@@ -69,6 +69,7 @@ type ForegroundSlot struct {
 	DispatchedModelKnown     bool
 	QueueItemID              string
 	UserItemID               string
+	SendStartedAtMs          int64
 	SendStarted              bool             // Runtime acquired and SendTurn committed under the actor lock.
 	Unsent                   *model.QueueItem // Direct input retained until send confirmation or preemption.
 	Dispatched               bool

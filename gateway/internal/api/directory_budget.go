@@ -65,6 +65,9 @@ func fitAndSplitDirectorySnapshot(s *v.DirectorySnapshot, limit int) []*v.AppEnv
 	if proto.Size(main) <= limit {
 		return frames
 	}
+	if s.Rev == 0 {
+		return nil
+	}
 	// Stage the prefix. Only the last patch commits the snapshot revision.
 	rev := s.Rev
 	s.Rev = 0

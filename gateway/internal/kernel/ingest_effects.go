@@ -102,6 +102,11 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 		f.Approval.SessionID = sid
 		fact = f
 	case model.FactApprovalResolved:
+		pending, ok := actor.state.PendingApprovals[f.Approval.ApprovalID]
+		if !ok || pending.Version+1 != f.Approval.Version {
+			actor.mu.Unlock()
+			return
+		}
 		f.Approval.SessionID = sid
 		fact = f
 	}

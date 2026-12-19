@@ -210,10 +210,11 @@ func (p *Process) Kill() {
 	if p == nil {
 		return
 	}
-	if p.stdin != nil {
-		_ = p.stdin.Close()
-	}
+	// Terminate the reader first. Closing stdin can wait for a blocked Write.
 	if p.cleanup != nil {
 		p.cleanup()
+	}
+	if p.stdin != nil {
+		_ = p.stdin.Close()
 	}
 }

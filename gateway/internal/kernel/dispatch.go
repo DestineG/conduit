@@ -432,6 +432,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	if valid && err == nil {
 		actor.state.Foreground.SendStarted = true
+		actor.state.Foreground.SendStartedAtMs = k.clk.NowMs()
 	}
 	actor.mu.Unlock()
 	if !valid {

@@ -104,8 +104,16 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 
 	case model.FactTurnStarted:
-		// Discard stale TurnStarted that doesn't match current active foreground turn.
-		if s.Foreground.Kind == FGActive && !matchesForegroundTurn(s.Foreground, f.TurnID, f.NativeTurnID) {
+		// Pre-send activity still preempts a reservation. Once sending, do
+		// not bind a delayed start to a different, already known native turn.
+		fg := &s.Foreground
+		if fg.Kind == FGUnknown && fg.Saved != nil {
+			fg = fg.Saved
+		}
+		if fg.Kind == FGDispatching && fg.SendStarted && f.TsMs > 0 && f.TsMs < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+			return res
+		}
+		if (fg.Kind == FGActive || fg.Kind == FGDispatching && fg.SendStarted) && !matchesForegroundTurn(*fg, f.TurnID, f.NativeTurnID) {
 			return res
 		}
 		if s.Foreground.Kind == FGUnknown && s.Foreground.Saved != nil {

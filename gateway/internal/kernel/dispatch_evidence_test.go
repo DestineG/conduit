@@ -68,3 +68,56 @@ func TestNilCatalogRejectsWithoutRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDispatchRequiresFreshExactEcho(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		s := NewSessionState(model.SessionRecord{})
+		payload := model.QueueItem{ItemID: "q", Text: "go", Attachments: []model.AttachmentRef{{Filename: "a", SHA256Hex: "digest"}}}
+		s.Foreground = ForegroundSlot{Kind: FGDispatching, SendStarted: true, StartedAtMs: 10, SendStartedAtMs: 20, NativeTurnID: "native", TurnID: "new", UserItemID: "usr_q"}
+		if queued {
+			s.Queue.Items = []model.QueueItem{payload}
+			s.Foreground.QueueItemID = "q"
+		} else {
+			s.Foreground.Unsent = &payload
+		}
+		s.Items = []model.Item{{ItemID: "usr_q", Kind: model.ItemKindUserMessage, Text: "go", Attachments: payload.Attachments}}
+		s.ItemIndex["usr_q"] = 0
+		Reduce(s, model.FactActivityObserved{FactMeta: model.FactMeta{TsMs: 15}, State: model.ActivityBusy, SourceQuality: model.ActivityQualitySnapshot}, 30)
+		Reduce(s, model.FactTurnStarted{FactMeta: model.FactMeta{TsMs: 25}, TurnID: "old", NativeTurnID: "old"}, 30)
+		for _, item := range []model.Item{
+			{ItemID: "prefix", Text: "go later", Attachments: payload.Attachments},
+			{ItemID: "count", Text: "go"},
+			{ItemID: "digest", Text: "go", Attachments: []model.AttachmentRef{{Filename: "a", SHA256Hex: "other"}}},
+			{ItemID: "name", Text: "go", Attachments: []model.AttachmentRef{{Filename: "b", SHA256Hex: "digest"}}},
+			{ItemID: "late", Text: "go", StartedAtMs: 15, Attachments: payload.Attachments},
+			{ItemID: "other", Text: "go", TurnID: "old", Attachments: payload.Attachments},
+		} {
+			item.Kind = model.ItemKindUserMessage
+			Reduce(s, model.FactItemUpsert{Item: item}, 30)
+			if s.Foreground.Kind != FGDispatching || queued && len(s.Queue.Items) != 1 || !queued && s.Foreground.Unsent == nil {
+				t.Fatal(item, s.Foreground)
+			}
+		}
+		Reduce(s, model.FactItemUpsert{Item: model.Item{ItemID: "echo", Kind: model.ItemKindUserMessage, Text: " go ", Attachments: payload.Attachments}}, 31)
+		if s.Foreground.Kind != FGActive || len(s.Queue.Items) != 0 || s.Foreground.Unsent != nil {
+			t.Fatal(s.Foreground)
+		}
+	}
+}
+
+func TestExpiredApprovalUnblocksQueue(t *testing.T) {
+	s := NewSessionState(model.SessionRecord{Kind: model.SessionKindUser, Capabilities: model.Capabilities{SendMessage: true}})
+	s.Queue.Items = []model.QueueItem{{ItemID: "q", State: model.QueueItemStateQueued}}
+	ap := model.Approval{ApprovalID: "a", State: model.ApprovalStatePending, Version: 1}
+	Reduce(s, model.FactApprovalRequested{Approval: ap}, 1)
+	Reduce(s, model.FactRuntimeLost{}, 2)
+	if ShouldScheduleDequeue(s) {
+		t.Fatal("dequeued before expiry")
+	}
+	ap.State = model.ApprovalStateExpired
+	ap.Version++
+	Reduce(s, model.FactApprovalResolved{Approval: ap}, 3)
+	if !ShouldScheduleDequeue(s) {
+		t.Fatal("queue blocked after expiry")
+	}
+}

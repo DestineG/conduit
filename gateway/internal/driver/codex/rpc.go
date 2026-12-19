@@ -137,6 +137,9 @@ func (c *RPCClient) closeInternal() error {
 
 func (c *RPCClient) writeJSON(v any) error { return c.writeContext(context.Background(), v) }
 func (c *RPCClient) writeContext(ctx context.Context, v any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -158,7 +161,22 @@ func (c *RPCClient) writeContext(ctx context.Context, v any) error {
 		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
 	default:
 	}
+	// Only the owner can retire a stalled pipe. A cancelled waiter must
+	// never interrupt another caller's write.
+	stop := context.AfterFunc(ctx, func() {
+		_ = c.closeInternal()
+		if !c.closedByCaller.Load() {
+			c.notifyUnexpectedExit(ctx.Err())
+		}
+	})
+	if err := ctx.Err(); err != nil {
+		stop()
+		return err
+	}
 	_, err = c.stdin.Write(raw)
+	if !stop() {
+		return ctx.Err()
+	}
 	if err != nil {
 		select {
 		case <-c.done:
@@ -231,7 +249,7 @@ func (c *RPCClient) Notify(method string, params any) error {
 	return c.writeJSON(req)
 }
 
-func (c *RPCClient) Respond(id json.RawMessage, result any, rpcErr *RPCError) error {
+func (c *RPCClient) Respond(ctx context.Context, id json.RawMessage, result any, rpcErr *RPCError) error {
 	resp := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
@@ -241,7 +259,7 @@ func (c *RPCClient) Respond(id json.RawMessage, result any, rpcErr *RPCError) er
 	} else {
 		resp["result"] = result
 	}
-	return c.writeJSON(resp)
+	return c.writeContext(ctx, resp)
 }
 
 func (c *RPCClient) notifyUnexpectedExit(err error) {

@@ -229,3 +229,116 @@ func TestPagedRoundsKeepContinuation(t *testing.T) {
 		t.Fatal(children, complete, err)
 	}
 }
+
+func TestRejectedContinuationRestartsWithoutUnknown(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ PageToken string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+		}
+		if in.PageToken != "" {
+			http.Error(w, "invalid page token", 400)
+			return
+		}
+		fmt.Fprint(w, `{"conversations":[{"id":"fresh"}]}`)
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runtime.(*Runtime)
+	r.lsStartTimeFn = func(string) int64 { return 1 }
+	r.lastFullList = time.Now()
+	r.lsFailStreak = 1
+	r.scan = conversationScan{token: "bad", ids: map[string]bool{"old": true}, top: []string{"old"}}
+	var ids []string
+	r.sink = func(f model.Fact) {
+		switch v := f.(type) {
+		case model.FactTopLevelSnapshot:
+			ids = v.TopLevelNativeIDs
+		case model.FactActivityObserved:
+			if v.State == model.ActivityUnknown {
+				t.Error("false outage")
+			}
+		}
+	}
+	r.pollOnce(t.Context())
+	if len(ids) != 0 || r.scan.token != "" || len(r.scan.ids) > 0 {
+		t.Fatal(ids, r.scan)
+	}
+	r.pollOnce(t.Context())
+	if len(ids) != 1 || ids[0] != "fresh" {
+		t.Fatal(ids)
+	}
+	r.client.childTokens.Store("p", "bad")
+	if _, complete, err := r.client.ListChildConversations(t.Context(), "p"); err == nil || complete {
+		t.Fatal(complete, err)
+	}
+	if rows, complete, err := r.client.ListChildConversations(t.Context(), "p"); err != nil || !complete || len(rows) != 1 {
+		t.Fatal(rows, complete, err)
+	}
+}
+
+func TestOldListBusyAfterHotIdleAndDispatch(t *testing.T) {
+	var children atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "GetConversation") {
+			fmt.Fprint(w, `{"conversation":{"id":"hot","state":{"runState":"RUN_STATE_IDLE"}}}`)
+			return
+		}
+		var in struct{ ParentConversationID string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+		}
+		if in.ParentConversationID != "" {
+			children.Add(1)
+			fmt.Fprint(w, "{}")
+			return
+		}
+		close(entered)
+		<-release
+		fmt.Fprint(w, `{"conversations":[{"id":"hot","state":{"runState":"RUN_STATE_RUNNING"}},{"id":"other","state":{"runState":"RUN_STATE_RUNNING"}}]}`)
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runtime.(*Runtime)
+	r.lsStartTimeFn = func(string) int64 { return 1 }
+	r.SetHotSessions([]string{"hot"})
+	var busy, idle atomic.Int32
+	r.sink = func(f model.Fact) {
+		if v, ok := f.(model.FactActivityObserved); ok {
+			switch v.State {
+			case model.ActivityBusy:
+				busy.Add(1)
+			case model.ActivityIdle:
+				idle.Add(1)
+			}
+		}
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); r.pollOnce(t.Context()) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("no list")
+	}
+	r.pollOnce(t.Context())
+	r.markDispatch("hot")
+	r.markDispatch("other")
+	close(release)
+	<-done
+	if children.Load() != 2 {
+		t.Fatal("child listing did not outlive the page-one context", children.Load())
+	}
+	if busy.Load() != 0 || idle.Load() != 1 {
+		t.Fatal(busy.Load(), idle.Load())
+	}
+}

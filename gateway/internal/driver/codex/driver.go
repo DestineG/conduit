@@ -126,7 +126,7 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 		env:              env,
 		homeDir:          home,
 		binary:           bin,
-		pendingApprovals: make(map[string]json.RawMessage),
+		pendingApprovals: make(map[string]*pendingApproval),
 		pendingInputs:    make(map[inputKey]*pendingInput),
 		loginSessions:    make(map[string]*codexLoginSession),
 		threadToSession:  make(map[string]string),
@@ -285,7 +285,7 @@ type Runtime struct {
 	rtCtx               context.Context
 	rpc                 *RPCClient
 	sink                driver.FactSink
-	pendingApprovals    map[string]json.RawMessage
+	pendingApprovals    map[string]*pendingApproval
 	pendingInputs       map[inputKey]*pendingInput
 	rpcGen              uint64
 	connectMu           sync.Mutex
@@ -464,12 +464,22 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0
 	clear(r.policies)
-	clear(r.pendingApprovals)
+	approvals := r.pendingApprovals
+	r.pendingApprovals = make(map[string]*pendingApproval)
 	clear(r.pendingInputs)
 	clear(r.activeRPCTurns)
 	r.mu.Unlock()
-	if unexpected || pending {
+	if unexpected || pending || len(approvals) > 0 {
 		r.emitFact(model.FactRuntimeLost{FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli()}, AgentID: AgentID, AccountID: r.env.AccountID, Reason: "Codex 进程已断开"})
+	}
+	for _, p := range approvals {
+		ap := p.fact.Approval
+		ap.Version++
+		ap.State = model.ApprovalStateExpired
+		ap.ResolvedAtMs = time.Now().UnixMilli()
+		meta := p.fact.FactMeta
+		meta.TsMs = ap.ResolvedAtMs
+		r.emitFact(model.FactApprovalResolved{FactMeta: meta, Approval: ap})
 	}
 }
 

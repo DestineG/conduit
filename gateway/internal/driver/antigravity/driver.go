@@ -176,6 +176,7 @@ type Runtime struct {
 
 	listMu            sync.Mutex // serializes background discovery only
 	hotMu             sync.Mutex
+	observations      sync.Map // canonical SID -> *activityOrder
 	tailMu            sync.Mutex
 	scan              conversationScan // protected by listMu
 	mu                sync.Mutex
@@ -463,6 +464,7 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 
 // SendTurn sends a follow-up user message via verified `agentapi send-message --as-user [--model=<folded>]` (#400 #1).
 func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
+	r.markDispatch(req.NativeID)
 	effectivePrompt := FormatPromptWithAttachments(req.Text, req.Attachments)
 	foldedModel := FoldModelSelection(req.Config.Model)
 	if err := r.validateSelection(ctx, req.Config.Model); err != nil {

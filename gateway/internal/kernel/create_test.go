@@ -454,3 +454,20 @@ func TestCreatePanicLeavesDurableClaim(t *testing.T) {
 		t.Fatal(err, calls)
 	}
 }
+
+func TestCreateDefersUnverifiedModel(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, CreateSession: true}
+	k, rt, _, _ := newInvariantKernel(t, caps)
+	rt.catalog.Models = []model.ModelDescriptor{{ModelID: "old"}}
+	rt.catalog.ModelReadOnlyReason = "cached"
+	rt.onCreate = func(req driver.CreateSessionReq) driver.CreateSessionResult {
+		if req.InitialConfig.Model == nil || req.InitialConfig.Model.ModelID != "brand-new" {
+			t.Fatal(req)
+		}
+		return driver.CreateSessionResult{NativeID: "new", Capabilities: caps, InitialPromptDispatched: true}
+	}
+	_, err := k.SubmitInput(t.Context(), SubmitInputParams{Text: "hello", NewSession: &NewSessionParams{AgentID: "inv", InitialConfig: model.SessionConfig{Model: &model.ModelSelection{ModelID: "brand-new"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

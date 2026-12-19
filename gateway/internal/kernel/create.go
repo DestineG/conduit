@@ -85,7 +85,7 @@ func validateInitialConfig(ctx context.Context, rt driver.Runtime, root string, 
 	if cat == nil {
 		return model.NewError(model.ErrorCodeAgentUnavailable, "无法获取智能体配置")
 	}
-	if m := cfg.Model; m != nil {
+	if m := cfg.Model; m != nil && cat.ModelReadOnlyReason == "" && len(cat.Models) > 0 {
 		if err := model.ValidateModelSelection(cat.Models, m.ModelID, m.ReasoningEffort); err != nil {
 			return err
 		}

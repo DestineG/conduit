@@ -13,6 +13,7 @@ import (
 // newer hot observation. Reconcile absence only after reaching the end.
 type conversationScan struct {
 	token       string
+	restart     bool
 	tokens, ids map[string]bool
 	top         []string
 	started     int64
@@ -28,7 +29,12 @@ func (c *SidecarClient) listRound(ctx context.Context, scan *conversationScan, p
 		convs, next, err := c.ListConversationsPage(pageCtx, 100, scan.token, true)
 		stop()
 		if err != nil {
-			if page > 0 {
+			if scan.token != "" {
+				// Retain progress on round budget exhaustion only. A failed
+				// continuation with a fresh budget must restart discovery.
+				if page == 0 || ctx.Err() == nil {
+					*scan = conversationScan{restart: true}
+				}
 				return rows, false, true, nil
 			}
 			return nil, false, false, err
@@ -48,7 +54,7 @@ func (c *SidecarClient) listRound(ctx context.Context, scan *conversationScan, p
 			return rows, true, true, nil
 		}
 		if scan.tokens[next] {
-			scan.token = ""
+			*scan = conversationScan{restart: true}
 			return rows, false, true, nil
 		}
 		scan.tokens[next] = true
@@ -86,6 +92,7 @@ func (r *Runtime) pollHot(ctx context.Context) {
 			defer func() { <-sem }()
 			child, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			defer cancel()
+			captured := time.Now()
 			conv, err := r.client.GetConversation(child, id)
 			now := time.Now().UnixMilli()
 			sid := CanonicalSessionID(id)
@@ -102,8 +109,39 @@ func (r *Runtime) pollHot(ctx context.Context) {
 			default:
 				return
 			}
-			sink(model.FactActivityObserved{FactMeta: model.FactMeta{SID: sid, TsMs: now}, AgentID: AgentID, AccountID: r.env.AccountID, SourceQuality: model.ActivityQualitySnapshot, State: state})
+			r.publishActivity(sink, captured, model.FactActivityObserved{FactMeta: model.FactMeta{SID: sid}, AgentID: AgentID, AccountID: r.env.AccountID, SourceQuality: model.ActivityQualitySnapshot, State: state})
 		}()
 	}
 	wg.Wait()
+}
+
+// time.Now includes a monotonic clock reading. Hold the per-session lock
+// through publication so a newer hot result cannot overtake a checked fact.
+type activityOrder struct {
+	mu     sync.Mutex
+	latest time.Time
+}
+
+func (r *Runtime) activityOrder(sid string) *activityOrder {
+	entry, _ := r.observations.LoadOrStore(sid, &activityOrder{})
+	return entry.(*activityOrder)
+}
+
+func (r *Runtime) markDispatch(id string) {
+	order := r.activityOrder(CanonicalSessionID(id))
+	order.mu.Lock()
+	order.latest = time.Now()
+	order.mu.Unlock()
+}
+
+func (r *Runtime) publishActivity(sink func(model.Fact), captured time.Time, f model.FactActivityObserved) {
+	order := r.activityOrder(f.SID)
+	order.mu.Lock()
+	defer order.mu.Unlock()
+	if !captured.After(order.latest) {
+		return
+	}
+	order.latest = captured
+	f.TsMs = captured.UnixMilli()
+	sink(f)
 }
