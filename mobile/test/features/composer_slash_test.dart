@@ -329,14 +329,29 @@ void main() {
     test('3-level cachedCatalogWithFallback and validSlashCommandsFor', () {
       final cache = ControlCache(connectionGetter: () => null);
       final catAgent = ControlCatalog(
+        accountId: 'acc1',
         revision: 'agent_rev',
-        slashCommands: [SlashCommand(name: 'goal', available: true)],
+        slashCommands: [
+          SlashCommand(
+            name: 'goal',
+            available: true,
+            source: SlashCommandSource.SLASH_COMMAND_SOURCE_AGENT_BUILTIN,
+          ),
+        ],
       );
       final catSession = ControlCatalog(
+        accountId: 'acc1',
         revision: 'sess_rev',
-        slashCommands: [SlashCommand(name: 'swarm', available: true)],
+        slashCommands: [
+          SlashCommand(
+            name: 'swarm',
+            available: true,
+            source: SlashCommandSource.SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN,
+          ),
+        ],
       );
       final catExact = ControlCatalog(
+        accountId: 'acc2',
         revision: 'exact_rev',
         slashCommands: [SlashCommand(name: 'handoff', available: true)],
       );
@@ -347,7 +362,7 @@ void main() {
         cache
             .cachedCatalogWithFallback('agy', sessionId: 's1', accountId: 'acc2', workspaceId: 'ws2')
             ?.revision,
-        equals('agent_rev'),
+        isEmpty,
       );
       expect(
         cache.validSlashCommandsFor('agy', sessionId: 's1', accountId: 'acc2', workspaceId: 'ws2'),
@@ -359,8 +374,8 @@ void main() {
       expect(
         cache
             .cachedCatalogWithFallback('agy', sessionId: 's1', accountId: 'acc2', workspaceId: 'ws2')
-            ?.revision,
-        equals('sess_rev'),
+            ?.slashCommands.single.name,
+        equals('swarm'),
       );
 
       // Level 1 exact match
@@ -372,6 +387,25 @@ void main() {
         equals('exact_rev'),
       );
       cache.dispose();
+    });
+
+    test('rejects missing, unexpected and mismatched catalog accounts', () async {
+      final conn = _FakeCatalogConnection();
+      final cache = ControlCache(connectionGetter: () => conn);
+      addTearDown(cache.dispose);
+      for (final (requested, returned) in [('B', ''), ('', 'A'), ('B', 'A')]) {
+        cache.clear();
+        conn.nextHandler = (_) async => CommandResult(
+          getControlCatalog: GetControlCatalogResponse(
+            catalog: ControlCatalog(
+              accountId: returned,
+              models: [ModelDescriptor(modelId: 'private', isDefault: true)],
+            ),
+          ),
+        );
+        expect(await cache.getControlCatalog('agy', accountId: requested), isNull);
+        expect(cache.cachedCatalog('agy', accountId: requested), isNull);
+      }
     });
 
     test('deduplicates in-flight requests and enforces 3s failure cooldown', () async {
@@ -509,7 +543,9 @@ class _FakeCatalogConnection extends ConduitConnection {
       catalogCalls++;
       if (nextHandler != null) return nextHandler!(command);
       return CommandResult(
-        getControlCatalog: GetControlCatalogResponse(catalog: _sampleCatalog()),
+        getControlCatalog: GetControlCatalogResponse(
+          catalog: _sampleCatalog()..accountId = command.getControlCatalog.accountId,
+        ),
       );
     }
     return CommandResult();

@@ -6,6 +6,14 @@ import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../link/conduit_connection.dart';
 
+typedef _CatalogKey = ({
+  String agentId,
+  String sessionId,
+  String accountId,
+  String workspaceId,
+  String workspaceRoot,
+});
+
 /// Lightweight L2 read-through cache for `ControlCatalog`, `SubagentGraph`,
 /// and `UsageStatsReport`. Zero client-side heuristics or mutations.
 class ControlCache extends ChangeNotifier {
@@ -21,22 +29,28 @@ class ControlCache extends ChangeNotifier {
 
   final ConduitConnection? Function() _getConn;
   final DateTime Function() _now;
-  final Map<String, ControlCatalog> _catalogs = {};
-  final Map<String, Future<ControlCatalog?>> _inFlightCatalogs = {};
-  final Map<String, DateTime> _failedCatalogAt = {};
+  final Map<_CatalogKey, ControlCatalog> _catalogs = {};
+  final Map<_CatalogKey, Future<ControlCatalog?>> _inFlightCatalogs = {};
+  final Map<_CatalogKey, DateTime> _failedCatalogAt = {};
   final Map<String, SubagentGraph> _graphs = {};
   final Map<String, Object> _usageRequests = {};
   final Map<String, UsageStatsReport> _usageReports = {};
   int _generation = 0;
   bool _disposed = false;
 
-  String _catalogKey(
+  _CatalogKey _catalogKey(
     String agentId, {
     String sessionId = '',
     String accountId = '',
     String workspaceId = '',
     String workspaceRoot = '',
-  }) => '$agentId|$sessionId|$accountId|$workspaceId|$workspaceRoot';
+  }) => (
+    agentId: agentId,
+    sessionId: sessionId,
+    accountId: accountId,
+    workspaceId: workspaceId,
+    workspaceRoot: workspaceRoot,
+  );
 
   ControlCatalog? cachedCatalog(
     String agentId, {
@@ -53,12 +67,8 @@ class ControlCache extends ChangeNotifier {
         workspaceRoot: workspaceRoot,
       )];
 
-  /// 3-level fallback lookup so account switches, workspaceId hydration, or
-  /// freshly opened sessions of the same agent never flash missing slash menus
-  /// or lose slash command pills while the exact key refreshes in background:
-  ///   1. Exact agent, session, account and workspace (ID or manual root)
-  ///   2. Latest cached entry for `agentId|sessionId|*`
-  ///   3. Latest cached entry for `agentId|*`
+  /// Prefer the exact key, then this account's latest session or agent catalog.
+  /// Only built-in commands can bridge accounts while the catalog loads.
   ControlCatalog? cachedCatalogWithFallback(
     String agentId, {
     String sessionId = '',
@@ -72,39 +82,38 @@ class ControlCache extends ChangeNotifier {
       accountId: accountId,
       workspaceId: workspaceId,
     );
-    ControlCatalog scoped(ControlCatalog cat) {
-      if (accountId.isEmpty || cat.accountId == accountId) return cat;
-      // Shared controls can bridge account switches while the new quota loads.
-      return ControlCatalog(
-        agentId: agentId,
-        accountId: accountId,
-        revision: cat.revision,
-        models: cat.models.map((m) => m.deepCopy()),
-        slashCommands: cat.slashCommands.map((c) => c.deepCopy()),
-      );
-    }
+    if (exact != null) return exact;
 
-    if (exact != null) return scoped(exact);
-
-    if (sessionId.isNotEmpty) {
-      final sessionPrefix = '$agentId|$sessionId|';
-      ControlCatalog? sessionMatch;
-      for (final entry in _catalogs.entries) {
-        if (entry.key.startsWith(sessionPrefix)) {
-          sessionMatch = entry.value;
-        }
-      }
-      if (sessionMatch != null) return scoped(sessionMatch);
-    }
-
-    final agentPrefix = '$agentId|';
-    ControlCatalog? agentMatch;
+    ControlCatalog? accountSession, accountAgent, sharedSession, sharedAgent;
     for (final entry in _catalogs.entries) {
-      if (entry.key.startsWith(agentPrefix)) {
-        agentMatch = entry.value;
+      if (entry.key.agentId != agentId) continue;
+      final sameSession =
+          sessionId.isNotEmpty && entry.key.sessionId == sessionId;
+      final cat = entry.value;
+      if (entry.key.accountId == accountId) {
+        accountAgent = cat;
+        if (sameSession) accountSession = cat;
+      } else {
+        sharedAgent = cat;
+        if (sameSession) sharedSession = cat;
       }
     }
-    return agentMatch == null ? null : scoped(agentMatch);
+    final account = accountSession ?? accountAgent;
+    if (account != null) return account;
+    final shared = sharedSession ?? sharedAgent;
+    if (shared == null) return null;
+    return ControlCatalog(
+      agentId: agentId,
+      accountId: accountId,
+      slashCommands: [
+        for (final command in shared.slashCommands)
+          if (command.source ==
+                  SlashCommandSource.SLASH_COMMAND_SOURCE_AGENT_BUILTIN ||
+              command.source ==
+                  SlashCommandSource.SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN)
+            command.deepCopy(),
+      ],
+    );
   }
 
   /// Whether a fetch for the exact catalog key is currently in flight.
@@ -150,6 +159,7 @@ class ControlCache extends ChangeNotifier {
     String accountId = '',
     String workspaceId = '',
   }) {
+    if (catalog.accountId != accountId) return;
     final key = _catalogKey(
       agentId,
       sessionId: sessionId,
@@ -220,13 +230,12 @@ class ControlCache extends ChangeNotifier {
         );
         if (_disposed || gen != _generation) return _catalogs[key];
         final cat = res.getControlCatalog.catalog;
-        _failedCatalogAt.remove(key);
-        if (cat.notModified && cached != null) return cached;
-        if (accountId.isNotEmpty &&
-            cat.accountId.isNotEmpty &&
-            accountId != cat.accountId) {
+        if (cat.accountId != accountId) {
+          _failedCatalogAt[key] = _now();
           return null;
         }
+        _failedCatalogAt.remove(key);
+        if (cat.notModified && cached != null) return cached;
         _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
         return _catalogs[key];
       } catch (_) {
@@ -333,7 +342,7 @@ class ControlCache extends ChangeNotifier {
     _notify();
   }
 
-  static void _putLru<V>(Map<String, V> map, String key, V value, int cap) {
+  static void _putLru<K, V>(Map<K, V> map, K key, V value, int cap) {
     map.remove(key);
     map[key] = value;
     while (map.length > cap) {

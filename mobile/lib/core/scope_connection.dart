@@ -3,7 +3,7 @@ part of 'conduit_scope.dart';
 /// Binds only the winning transport and ignores frames from old generations.
 extension _ScopeConnection on ConduitAppScope {
   void _handleConnected(ConduitConnection conn, HandshakeResult result) {
-    _stagedDirectorySnapshot = null;
+    _resetSnapshotState();
     for (final s in _connSubs) {
       unawaited(s.cancel());
     }

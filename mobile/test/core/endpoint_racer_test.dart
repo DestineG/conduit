@@ -160,11 +160,59 @@ void main() {
     conn.deltas.add(page('second', 0));
   }
 
+  HostDelta resync(int rev) => HostDelta(
+    resync: ResyncRequired(hostEpoch: 'epoch', currentRev: Int64(rev)),
+  );
+
+  testWidgets('zero baseline accepts the first delta and directory refresh', (
+    tester,
+  ) async {
+    final scope = await openDirectory();
+    final conn = trials.single;
+    conn.deltas.add(resync(0));
+    conn.deltas.add(
+      HostDelta(
+        directorySnapshot: DirectorySnapshot(
+          hostEpoch: 'epoch',
+          rev: Int64.ZERO,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(scope.directory.hasSnapshot, isTrue);
+    expect(scope.directory.rev, Int64.ZERO);
+    expect(scope.link.hostEpoch, 'epoch');
+
+    conn.deltas.add(
+      HostDelta(hostEpoch: 'epoch', rev: Int64.ONE, summary: HostSummary()),
+    );
+    await tester.pump();
+    expect(scope.summary.summary, isNotNull);
+    expect(scope.link.lastHostRev, Int64.ONE);
+
+    conn.download.complete(
+      CommandResult(
+        getDirectorySnapshot: GetDirectorySnapshotResponse(
+          snapshot: DirectorySnapshot(
+            hostEpoch: 'epoch',
+            rev: Int64.ONE,
+            sessions: [SessionRow(sessionId: 'refreshed')],
+          ),
+        ),
+      ),
+    );
+    await scope.refreshDirectory();
+    expect(scope.directory.sessionById('refreshed'), isNotNull);
+    scope.dispose();
+  });
+
   testWidgets('split baseline publishes all pages only at the final revision', (
     tester,
   ) async {
     final scope = await openDirectory();
     final dir = scope.directory;
+    trials.single.deltas.add(resync(42));
+    await tester.pump();
     final revisions = <Int64>[];
     dir.addListener(() => revisions.add(dir.rev));
     startPages(trials.single);

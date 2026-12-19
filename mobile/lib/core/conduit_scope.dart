@@ -120,7 +120,7 @@ class ConduitAppScope {
         unawaited(refreshDirectory());
       }
     };
-    link.onConnectionDisposed = () => _stagedDirectorySnapshot = null;
+    link.onConnectionDisposed = _resetSnapshotState;
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
     link.onHostRemoved = previewStore.remove;
@@ -239,7 +239,13 @@ class ConduitAppScope {
   bool _awaitingSnapshot = false;
   bool _resumeArchived = false;
   DirectorySnapshot? _stagedDirectorySnapshot;
+  bool _expectingZeroRevSnapshot = false;
   int _projectionGeneration = 0;
+
+  void _resetSnapshotState() {
+    _stagedDirectorySnapshot = null;
+    _expectingZeroRevSnapshot = false;
+  }
 
   void _commitRevision(String epoch, Int64 rev) {
     if (epoch.isEmpty || rev <= Int64.ZERO) return;
@@ -264,13 +270,15 @@ class ConduitAppScope {
           : delta.resync.hostEpoch;
       // Keep the last valid projection until its replacement arrives.
       if (epoch.isNotEmpty && epoch != directory.hostEpoch) _clearAllMirrors();
+      _expectingZeroRevSnapshot = delta.resync.currentRev == Int64.ZERO;
       if (sessions.observeEpoch(epoch)) unawaited(sessions.reattachAll());
       return;
     }
 
     if (delta.hasDirectorySnapshot()) {
       final snap = delta.directorySnapshot;
-      if (snap.rev == Int64.ZERO) {
+      // Zero marks a split baseline unless the host itself is at revision zero.
+      if (snap.rev == Int64.ZERO && !_expectingZeroRevSnapshot) {
         _projectionGeneration++;
         _awaitingSnapshot = true;
         _stagedDirectorySnapshot = snap.deepCopy();
@@ -370,7 +378,7 @@ class ConduitAppScope {
 
   void _completeResume(DirectorySnapshot snap) {
     final wasStaged = _stagedDirectorySnapshot != null;
-    _stagedDirectorySnapshot = null;
+    _resetSnapshotState();
     if (directory.hasSnapshot &&
         snap.hostEpoch == link.hostEpoch &&
         snap.rev < link.lastHostRev) {
@@ -488,7 +496,7 @@ class ConduitAppScope {
   }
 
   void _clearAllMirrors({bool preserveForeground = true}) {
-    _stagedDirectorySnapshot = null;
+    _resetSnapshotState();
     snapshotHost = null;
     directory.clear();
     accounts.clear();
