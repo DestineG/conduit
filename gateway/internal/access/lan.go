@@ -115,14 +115,18 @@ func (info DiscoveryInfo) broadcast(conn *net.UDPConn) {
 	}
 }
 
-func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *log.Logger) {
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: info.discoveryPort()}
-	if info.BindHost != "" && info.BindHost != "::" {
-		addr.IP = net.ParseIP(info.BindHost).To4()
-		if addr.IP == nil {
-			return
+func discoverySourceAllowed(ip net.IP, selected []*net.IPNet) bool {
+	for _, network := range selected {
+		if network.Contains(ip) {
+			return true
 		}
 	}
+	return false
+}
+
+func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *log.Logger) {
+	addr := &net.UDPAddr{IP: net.IPv4zero, Port: info.discoveryPort()}
+	// Broadcast destinations do not match a socket bound to a unicast IP.
 	conn, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		if logger != nil {
@@ -130,12 +134,34 @@ func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *lo
 		}
 		return
 	}
+	// Clients infer the WebSocket host from the UDP source. Pin egress to
+	// the selected address even when multiple NICs share a subnet.
+	sender := conn
+	restricted := info.BindHost != "" && info.BindHost != "0.0.0.0" && info.BindHost != "::"
+	if restricted {
+		ip := net.ParseIP(info.BindHost).To4()
+		if !matchesLAN(ip, info.BindHost) {
+			conn.Close()
+			return
+		}
+		sender, err = net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+		if err != nil {
+			conn.Close()
+			if logger != nil {
+				logger.Printf("lan discovery sender %s skipped: %v", info.BindHost, err)
+			}
+			return
+		}
+	}
 	go func() {
 		defer conn.Close()
+		if restricted {
+			defer sender.Close()
+		}
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
-			info.broadcast(conn)
+			info.broadcast(sender)
 			select {
 			case <-ctx.Done():
 				return
@@ -163,7 +189,10 @@ func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *lo
 			}
 			msg := strings.TrimSpace(string(buf[:n]))
 			if strings.Contains(msg, "CONDUIT_DISCOVER") {
-				_, _ = conn.WriteToUDP(info.packet(), remote)
+				if restricted && !discoverySourceAllowed(remote.IP, lanNetworks(info.BindHost)) {
+					continue
+				}
+				_, _ = sender.WriteToUDP(info.packet(), remote)
 			}
 		}
 	}()

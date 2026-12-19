@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,6 +43,10 @@ func TestHookShimProfileAndHeaders(t *testing.T) {
 	}
 	received := make(chan capture, 5)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/")); err == nil {
+			http.Error(w, "plain-text error", status)
+			return
+		}
 		if r.URL.Path == "/redirect" {
 			http.Redirect(w, r, "/", 307)
 			return
@@ -83,6 +90,14 @@ func TestHookShimProfileAndHeaders(t *testing.T) {
 	if err := forwardHook(args, bytes.NewReader(make([]byte, access.MaxHookPayloadBytes+1)), io.Discard); err == nil {
 		t.Fatal("oversize accepted")
 	}
+	for _, status := range []string{"413", "500"} {
+		cfg.HookURL = server.URL + "/" + status
+		publish()
+		var out bytes.Buffer
+		if err := forwardHook(args, strings.NewReader("{}"), &out); err == nil || !strings.Contains(err.Error(), status) || out.Len() != 0 {
+			t.Fatalf("HTTP %s: err=%v stdout=%q", status, err, out.String())
+		}
+	}
 	for _, target := range []string{"http://192.0.2.10/hook", "https://127.0.0.1/hook", server.URL + "/redirect"} {
 		cfg.HookURL = target
 		publish()
@@ -92,5 +107,13 @@ func TestHookShimProfileAndHeaders(t *testing.T) {
 	}
 	if len(received) != 0 {
 		t.Fatal("unexpected request")
+	}
+}
+
+func TestIsConnRefused(t *testing.T) {
+	for code, want := range map[syscall.Errno]bool{syscall.ECONNREFUSED: true, 10061: runtime.GOOS == "windows", syscall.EACCES: false} {
+		if isConnRefused(fmt.Errorf("dial: %w", code)) != want {
+			t.Error(code)
+		}
 	}
 }

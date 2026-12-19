@@ -41,9 +41,9 @@ func TestCustomLimits(t *testing.T) {
 	f.fail(f.client(), "busy")
 }
 
-func TestCustomPumpBurst(t *testing.T) {
+func TestPumpPacingExceedsDeadline(t *testing.T) {
 	f := newDesktop(t)
-	f.start(Config{Domain: domain, Hosts: f.entry(), PumpByteBurst: 4, PumpByteRate: 1})
+	f.start(Config{Domain: domain, Hosts: f.entry(), PumpByteBurst: 4, PumpByteRate: 1, WriteTimeout: time.Second})
 	f.register()
 	c, d, _ := f.bridge()
 	if err := c.WriteMessage(websocket.BinaryMessage, []byte("exceeds burst")); err != nil {

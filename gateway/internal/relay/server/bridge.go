@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"io"
+	"math"
 	"sync"
 	"time"
 
@@ -16,7 +18,8 @@ type link struct {
 	client, data *websocket.Conn
 	result       chan string // exactly one pending -> claimed or rejected transition
 	ready        chan struct{}
-	done         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 func (s *Server) full(h *host, id string, active bool) bool {
@@ -46,7 +49,7 @@ func (s *Server) remove(l *link, code string) {
 		return
 	}
 	delete(s.links, l.open.ConnID)
-	close(l.done)
+	l.cancel()
 	if l.data == nil {
 		l.result <- code
 		return
@@ -82,9 +85,10 @@ func (s *Server) pending(c *peer, m, ch p.Frame) (*link, string) {
 		ConnID: p.Random(16), RouteID: d.RouteID, DeviceID: d.DeviceID,
 		Nonce: p.Random(32), TS: now.UnixMilli(), Exp: exp.UnixMilli(),
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	l := &link{
 		host: h, open: open, expires: exp, client: c.Conn,
-		result: make(chan string, 1), ready: make(chan struct{}), done: make(chan struct{}),
+		result: make(chan string, 1), ready: make(chan struct{}), ctx: ctx, cancel: cancel,
 	}
 	s.release(c)
 	s.links[open.ConnID] = l
@@ -116,10 +120,10 @@ func (s *Server) client(c *peer, m, ch p.Frame) {
 			return
 		}
 		select {
-		case <-l.done:
+		case <-l.ctx.Done():
 			return
 		case <-l.ready:
-			s.pump(c.Conn, l.data, r)
+			s.pump(l.ctx, c.Conn, l.data, r)
 		}
 	})
 	defer func() { c.Close(); wg.Wait() }()
@@ -139,7 +143,7 @@ func (s *Server) client(c *peer, m, ch p.Frame) {
 		s.reject(c.Conn, code)
 		return
 	}
-	<-l.done
+	<-l.ctx.Done()
 }
 
 func (s *Server) claim(c *peer, m p.Frame) (*link, string) {
@@ -187,7 +191,7 @@ func (s *Server) data(c *peer, m p.Frame) {
 		defer ticker.Stop()
 		for {
 			select {
-			case <-l.done:
+			case <-l.ctx.Done():
 				return
 			case <-ticker.C:
 				if s.ping(l.client) != nil || s.ping(c.Conn) != nil {
@@ -197,16 +201,16 @@ func (s *Server) data(c *peer, m p.Frame) {
 			}
 		}
 	})
-	s.pump(c.Conn, l.client, nil)
+	s.pump(l.ctx, c.Conn, l.client, nil)
 	s.finish(l)
 	wg.Wait()
 }
 
 // Each direction has one reader and one writer. Only a single chunk is
 // staged, so slow downstream writes apply backpressure to the source.
-func (s *Server) pump(src, dst *websocket.Conn, r io.Reader) {
+func (s *Server) pump(ctx context.Context, src, dst *websocket.Conn, r io.Reader) {
 	var messages, bytes bucket
-	buf := make([]byte, 32<<10)
+	buf := make([]byte, min(32<<10, s.cfg.PumpByteBurst))
 	for {
 		if r == nil {
 			kind, next, err := src.NextReader()
@@ -215,34 +219,65 @@ func (s *Server) pump(src, dst *websocket.Conn, r io.Reader) {
 			}
 			r = next
 		}
-		if !messages.take(time.Now(), 1, s.cfg.PumpMsgRate, float64(s.cfg.PumpMsgBurst)) {
-			return
-		}
-		dst.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
-		w, err := dst.NextWriter(websocket.BinaryMessage)
-		if err != nil {
-			return
-		}
-		for {
-			n, err := r.Read(buf)
-			if n > 0 {
-				if !bytes.take(time.Now(), float64(n), s.cfg.PumpByteRate, float64(s.cfg.PumpByteBurst)) {
-					return
-				}
-				if _, writeErr := w.Write(buf[:n]); writeErr != nil {
-					return
-				}
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return
-			}
-		}
-		if w.Close() != nil {
+		frame, cancel := context.WithTimeout(ctx, s.cfg.WriteTimeout)
+		ok := s.forwardFrame(frame, dst, r, buf, &messages, &bytes)
+		cancel()
+		if !ok {
 			return
 		}
 		r = nil
 	}
+}
+
+// Share one deadline across message pacing, all chunks and the socket write.
+func (s *Server) forwardFrame(ctx context.Context, dst *websocket.Conn, r io.Reader, buf []byte, messages, bytes *bucket) bool {
+	if !messages.waitN(ctx, 1, s.cfg.PumpMsgRate, s.cfg.PumpMsgBurst) {
+		return false
+	}
+	deadline, _ := ctx.Deadline()
+	dst.SetWriteDeadline(deadline)
+	w, err := dst.NextWriter(websocket.BinaryMessage)
+	if err != nil {
+		return false
+	}
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			if !bytes.waitN(ctx, n, s.cfg.PumpByteRate, s.cfg.PumpByteBurst) {
+				return false
+			}
+			if _, writeErr := w.Write(buf[:n]); writeErr != nil {
+				return false
+			}
+		}
+		if err == io.EOF {
+			return w.Close() == nil
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+// Each pump owns its buckets, so no other waiter can spend the refill.
+func (b *bucket) waitN(ctx context.Context, n int, rate float64, burst int) bool {
+	deadline, _ := ctx.Deadline()
+	for ctx.Err() == nil {
+		now := time.Now()
+		if b.take(now, float64(n), rate, float64(burst)) {
+			return true
+		}
+		seconds := (float64(n) - b.tokens) / rate
+		if seconds > deadline.Sub(now).Seconds() {
+			return false
+		}
+		timer := time.NewTimer(time.Duration(math.Ceil(seconds * float64(time.Second))))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
+	}
+	return false
 }

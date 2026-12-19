@@ -372,9 +372,19 @@ func TestSensitiveSystemAndBrowserPaths(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("SystemRoot", filepath.Join(tmp, "CustomOS"))
 	t.Setenv("WINDIR", filepath.Join(tmp, "LegacyOS"))
-	for _, sub := range []string{"customOS/system32/file", "LegacyOS/file", "System/file", "Library/Keychains/login", "private/etc/passwd", "var/run/secrets/token", "Library/Application Support/Google/Chrome/Default/Cookies", "Library/Application Support/Firefox/Profiles/user/logins", "Library/Safari/History.db"} {
+	for _, sub := range []string{"customOS/system32/file", "LegacyOS/file", "Library/Keychains/login", "Library/Application Support/Google/Chrome/Default/Cookies", "Library/Application Support/Firefox/Profiles/user/logins", "Library/Safari/History.db"} {
 		if !IsSensitivePath(filepath.Join(tmp, sub)) {
 			t.Errorf("allowed %s", sub)
+		}
+	}
+	for _, path := range []string{"/System/Library/x", "/etc/passwd", "/proc", "/sys/kernel", "/private/etc/passwd", "/var/run/secrets/token", "C:/Windows/System32/cmd.exe"} {
+		if !IsSensitivePath(path) {
+			t.Errorf("allowed %s", path)
+		}
+	}
+	for _, path := range []string{"src/system/config.go", "D:/Projects/app/src/system/config.go", "/home/dev/repo/lib/system/boot.dart", "repo/etc/nginx.conf", "/work/repo/system", "/systematic/file", "/work/sys/kernel", "/work/proc/config"} {
+		if IsSensitivePath(path) {
+			t.Errorf("blocked %s", path)
 		}
 	}
 	if IsSensitivePath(filepath.Join(tmp, "CustomOSNotes", "file")) {

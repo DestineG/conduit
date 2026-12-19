@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	p "github.com/conduit-dev/conduit/gateway/internal/relay/protocol"
@@ -403,4 +404,53 @@ func TestShutdown(t *testing.T) {
 	if len(f.srv.sockets) != 0 || len(f.srv.links) != 0 || len(f.srv.hosts) != 0 {
 		t.Fatal("not drained")
 	}
+}
+
+func TestBridgeConsecutiveFullFrames(t *testing.T) {
+	f := setup(t)
+	f.register()
+	c, d, _ := f.bridge()
+	frames := [][]byte{bytes.Repeat([]byte{1}, p.MaxFrameBytes), bytes.Repeat([]byte{2}, p.MaxFrameBytes), bytes.Repeat([]byte{3}, p.MaxFrameBytes)}
+	written := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		for _, frame := range frames {
+			if err := d.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+				written <- err
+				return
+			}
+		}
+		written <- nil
+	}()
+	for i, want := range frames {
+		kind, got, err := c.ReadMessage()
+		if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(got, want) {
+			t.Fatalf("frame %d: got %d bytes, error %v", i, len(got), err)
+		}
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 500*time.Millisecond {
+		t.Fatal("burst was not paced")
+	}
+}
+
+func TestPumpMessagePacingAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		var messages bucket
+		start := time.Now()
+		if !messages.waitN(ctx, 1, 2, 1) || !messages.waitN(ctx, 1, 2, 1) || time.Since(start) != 500*time.Millisecond {
+			t.Fatal("expected second message after refill")
+		}
+		result := make(chan bool, 1)
+		go func() { result <- messages.waitN(ctx, 1, 2, 1) }()
+		synctest.Wait()
+		cancel()
+		if <-result || time.Since(start) != 500*time.Millisecond {
+			t.Fatal("cancellation did not interrupt pacing")
+		}
+	})
 }

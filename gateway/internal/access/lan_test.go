@@ -38,7 +38,7 @@ func TestDiscoveryCustomUDPPort(t *testing.T) {
 	}
 	addr := probe.LocalAddr().(*net.UDPAddr)
 	probe.Close()
-	StartDiscoveryResponder(t.Context(), DiscoveryInfo{BindHost: addr.IP.String(), Port: addr.Port, HostID: "custom-port"}, nil)
+	StartDiscoveryResponder(t.Context(), DiscoveryInfo{Port: addr.Port, HostID: "custom-port"}, nil)
 	client, err := net.DialUDP("udp4", nil, addr)
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +52,47 @@ func TestDiscoveryCustomUDPPort(t *testing.T) {
 	n, err := client.Read(buf)
 	if err != nil || !strings.Contains(string(buf[:n]), "custom-port") {
 		t.Fatal("discovery failed", err)
+	}
+}
+
+func TestDiscoverySelectedReply(t *testing.T) {
+	ips := DetectLANIPs()
+	if len(ips) == 0 {
+		t.Skip("no private LAN interface")
+	}
+	ip := net.ParseIP(ips[0])
+	client, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	probe, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.LocalAddr().(*net.UDPAddr).Port
+	probe.Close()
+	StartDiscoveryResponder(t.Context(), DiscoveryInfo{BindHost: ips[0], Port: port, WSPort: 43210}, nil)
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.WriteToUDP([]byte("CONDUIT_DISCOVER"), &net.UDPAddr{IP: ip, Port: port}); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1024)
+	n, from, err := client.ReadFromUDP(buf)
+	if err != nil || !from.IP.Equal(ip) || !strings.Contains(string(buf[:n]), `"ws_port":43210`) {
+		t.Fatalf("reply from %v: %s (%v)", from, buf[:n], err)
+	}
+}
+
+func TestDiscoverySourceAllowed(t *testing.T) {
+	selected := []*net.IPNet{{IP: net.ParseIP("192.168.1.50"), Mask: net.CIDRMask(25, 32)}}
+	for ip, want := range map[string]bool{"192.168.1.1": true, "192.168.1.126": true, "192.168.1.129": false, "192.168.2.1": false, "127.0.0.1": false} {
+		if discoverySourceAllowed(net.ParseIP(ip), selected) != want {
+			t.Error(ip)
+		}
+	}
+	if discoverySourceAllowed(net.ParseIP("192.168.1.1"), nil) {
+		t.Fatal("no selected interface")
 	}
 }
 

@@ -139,7 +139,14 @@ func IsSensitivePath(p string) bool {
 		}
 	}
 
-	// Hard system & credential directories.
+	// OS directories are sensitive only at the filesystem root.
+	for _, root := range []string{"c:/windows", "/system", "/private/etc", "/var/run/secrets", "/etc", "/proc", "/sys"} {
+		if slashed == root || strings.HasPrefix(slashed, root+"/") {
+			return true
+		}
+	}
+
+	// Credential and browser directories may occur anywhere.
 	for _, seg := range []string{
 		"/.ssh/",
 		"/.aws/",
@@ -151,11 +158,7 @@ func IsSensitivePath(p string) bool {
 		"/appdata/local/google/chrome/user data/",
 		"/appdata/local/microsoft/edge/user data/",
 		"/appdata/roaming/mozilla/firefox/profiles/",
-		"c:/windows/",
-		"/system/",
 		"/library/keychains/",
-		"/private/etc/",
-		"/var/run/secrets/",
 		"/library/application support/google/chrome/",
 		"/library/application support/microsoft edge/",
 		"/library/application support/bravesoftware/brave-browser/",
@@ -165,9 +168,6 @@ func IsSensitivePath(p string) bool {
 		"/.config/google-chrome/",
 		"/.config/chromium/",
 		"/.mozilla/firefox/",
-		"/etc/",
-		"/proc/",
-		"/sys/",
 	} {
 		if strings.HasSuffix(slashed, strings.TrimSuffix(seg, "/")) || strings.Contains(slashed, seg) || strings.HasPrefix(slashed, strings.TrimPrefix(seg, "/")) {
 			return true

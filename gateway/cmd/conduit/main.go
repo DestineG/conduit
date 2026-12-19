@@ -384,6 +384,10 @@ func registerAdminHTTP(mux *http.ServeMux, srv *access.Server, listenAddr string
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if !hasDirectEndpoint(eps) {
+			http.Error(w, pairingRequiresLAN, http.StatusConflict)
+			return
+		}
 		rec, err := st.CreatePairingTicket(ttl)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -413,6 +417,8 @@ func registerAdminHTTP(mux *http.ServeMux, srv *access.Server, listenAddr string
 	}))
 }
 
+const pairingRequiresLAN = "initial device pairing requires a direct connection. Start the gateway with -lan=true, pair the device on the LAN, then restart with -lan=false for relay-only access"
+
 func runPair(args []string) error {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
 	showQR := fs.Bool("qr", true, "print ASCII QR code")
@@ -427,6 +433,9 @@ func runPair(args []string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("pair failed: %s", pairingRequiresLAN)
+	}
 	var out struct {
 		OK         bool   `json:"ok"`
 		PairingURI string `json:"pairing_uri"`

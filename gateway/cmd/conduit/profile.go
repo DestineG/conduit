@@ -205,7 +205,7 @@ func readRuntime(legacy, db string) (runtimeConfig, error) {
 		}
 		if processAbsent(cfg.PID) {
 			conn, dialErr := net.DialTimeout("tcp", cfg.Addr, adminClient.Timeout)
-			if errors.Is(dialErr, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(dialErr, syscall.Errno(10061))) {
+			if isConnRefused(dialErr) {
 				// Serialize stale locator removal with publication.
 				_, release, err := lockDB(canonical)
 				if err != nil {
@@ -229,4 +229,8 @@ func readRuntime(legacy, db string) (runtimeConfig, error) {
 		return cfg, nil
 	}
 	return runtimeConfig{}, os.ErrNotExist
+}
+
+func isConnRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061)))
 }

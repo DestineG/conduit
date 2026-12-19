@@ -11,7 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"syscall"
+
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
@@ -79,12 +79,15 @@ func forwardHook(args []string, in io.Reader, out io.Writer) error {
 	resp, err := client.Do(req)
 	if err != nil {
 		// Hooks should remain usable while the local gateway is offline.
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) {
+		if errors.Is(err, context.DeadlineExceeded) || isConnRefused(err) {
 			return nil
 		}
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("hook request failed (HTTP %d)", resp.StatusCode)
+	}
 	_, err = io.Copy(out, io.LimitReader(resp.Body, 1<<20))
 	return err
 }

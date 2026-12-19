@@ -45,6 +45,18 @@ func gatewayEndpoints(addr, extra string, lan bool, relay *access.RelayClient) (
 	return local, confirmed
 }
 
+func hasDirectEndpoint(eps []*conduitwirev1.HostEndpoint) bool {
+	for _, ep := range eps {
+		switch ep.GetKind() {
+		case conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN, conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK:
+			if ep.GetUrl() != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func envDefault(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
 		return v

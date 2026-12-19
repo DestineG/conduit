@@ -264,6 +264,9 @@ func goingAway(c *websocket.Conn) {
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopped = true
+	for _, l := range s.links {
+		l.cancel()
+	}
 	var writers sync.WaitGroup
 	for c := range s.sockets {
 		writers.Go(func() { goingAway(c) })

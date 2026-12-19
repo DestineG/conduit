@@ -10,7 +10,7 @@
 ## 三步上线
 
 ### 第 1 步：在本地桌面获取主机公钥标识
-在本地 Windows 电脑运行：
+全新配置请先运行 `conduit relay-info -init`，创建本地主机身份并输出公钥标识。已有配置可直接在本地 Windows 电脑运行：
 
 ```powershell
 .\conduit.exe relay-info
@@ -45,7 +45,7 @@ docker compose logs -f
 
 #### 网络与容量设置
 
-如 Docker 网段与现有路由冲突，在 `.env` 中一起修改 `CONDUIT_RELAY_SUBNET`、`CONDUIT_RELAY_CADDY_IP` 和 `CONDUIT_RELAY_TRUST_PROXY`。例如使用 `172.31.0.0/24`、`172.31.0.2`、`172.31.0.2/32`。只信任 Caddy 的单个地址，否则其他容器可能影响按来源 IP 限流。Caddy 通过服务名 `conduit-relay` 访问中继。修改 `CONDUIT_RELAY_PORT` 会同步调整两端的内部端口，除非另设 `CONDUIT_RELAY_UPSTREAM`。无需对外开放该端口。
+如 Docker 网段与现有路由冲突，在 `.env` 中一起修改 `CONDUIT_RELAY_SUBNET` 和 `CONDUIT_RELAY_CADDY_IP`，例如 `172.31.0.0/24` 和 `172.31.0.2`。`CONDUIT_RELAY_TRUST_PROXY` 默认为 Caddy 地址加 `/32`（此例为 `172.31.0.2/32`）。若旧版 `.env` 显式设置了该变量，请删除或同步更新。只信任 Caddy 的单个地址，否则其他容器可能影响按来源 IP 限流。Caddy 通过服务名 `conduit-relay` 访问中继。修改 `CONDUIT_RELAY_PORT` 会同步调整两端的内部端口，除非另设 `CONDUIT_RELAY_UPSTREAM`。无需对外开放该端口。
 
 `.env.example` 列出了可选参数和默认值。取消注释即可调整每秒连接速率（`CONDUIT_RELAY_IP_RATE`）、突发容量（`CONDUIT_RELAY_IP_BURST`）、活动连接和待连接上限。每台设备的上限不得超过每台主机的上限，主机上限不得超过全局上限。`PUMP` 参数按每条隧道的单个方向计算，字节速率单位为字节/秒。认证和反向拨号超时支持 `1ms` 到 `60s`，Pong 超时必须大于 Ping 间隔。命令行参数优先于环境变量，未指定时使用默认值。修改后运行 `docker compose config` 检查，再运行 `docker compose up -d`。中继无需执行 `-init`。
 
@@ -79,5 +79,6 @@ Compose 将整个 `./config` 目录只读挂载到 `/etc/conduit-relay`，这样
   ```
 
 ### 手机端使用
+- **首次配对必须启用局域网。** 请先用模式二启动桌面端，在另一个终端运行 `conduit pair`，让手机在同一局域网内扫码或输入 PIN 完成配对，然后再用 `-lan=false` 重启。纯中继模式无法签发配对码或接收首次配对请求。
 - 已在局域网配对过的手机，只要在局域网连一次开启了 `-relay-url` 的桌面端，就会通过加密信道自动同步公网中继地址，无需重新扫码。
 - 在手机端「连接 / 设置」页可随时切换访问模式：**自动（默认）** / **仅局域网** / **仅公网**，顶栏会实时显示 `局域网直连` 或 `云端中继`。

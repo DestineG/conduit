@@ -27,7 +27,7 @@ type Config struct {
 	MaxDevicePending                     int
 	AuthTimeout                          time.Duration
 	OpenTimeout                          time.Duration
-	WriteTimeout                         time.Duration
+	WriteTimeout                         time.Duration // includes pacing for a complete relay frame
 	PingInterval                         time.Duration
 	PongTimeout                          time.Duration
 	PumpMsgRate                          float64
@@ -58,8 +58,8 @@ func DefaultConfig() Config {
 		PongTimeout:      p.DefaultPongTimeout,
 		PumpMsgRate:      256,
 		PumpMsgBurst:     512,
-		PumpByteRate:     16777216,
-		PumpByteBurst:    4194304,
+		PumpByteRate:     16 << 20,
+		PumpByteBurst:    4 << 20,
 	}
 }
 

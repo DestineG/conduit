@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,22 +164,12 @@ func TestGatewayListeners(t *testing.T) {
 				}
 			}
 			// runtime.json is published after discovery has bound its UDP port.
-			if mode == "specific" {
-				udpAddr.IP = net.ParseIP(host)
-			}
 			probe, err := net.ListenUDP("udp4", udpAddr)
 			if probe != nil {
 				probe.Close()
 			}
 			if (err != nil) != (mode == "wildcard" || mode == "specific") {
 				t.Fatalf("unexpected discovery bind: %v", err)
-			}
-			if mode == "specific" {
-				local, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: udpAddr.Port})
-				if err != nil {
-					t.Fatal("specific discovery bound all interfaces", err)
-				}
-				local.Close()
 			}
 			check(cfg.Addr, "/ws", 404)
 			check(cfg.Addr, "/healthz", 404)
@@ -205,6 +197,16 @@ func TestGatewayListeners(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer resp.Body.Close()
+			if mode == "relay" {
+				body, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != http.StatusConflict || strings.TrimSpace(string(body)) != pairingRequiresLAN {
+					t.Fatalf("pair: %d %q %v", resp.StatusCode, body, err)
+				}
+				if err := runPair([]string{"-data-dir", dir}); err == nil || !strings.Contains(err.Error(), pairingRequiresLAN) {
+					t.Fatalf("pair CLI: %v", err)
+				}
+				return
+			}
 			var result struct {
 				URI string `json:"pairing_uri"`
 			}
@@ -215,19 +217,13 @@ func TestGatewayListeners(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mode == "relay" {
-				if len(ticket.Endpoints) != 1 || ticket.Endpoints[0].Kind != w.EndpointKind_ENDPOINT_KIND_RELAY || ticket.Endpoints[0].Url != "wss://127.0.0.1:1/relay/client" {
+			want := buildEndpoints(cfg.ListenAddr, "")
+			if len(want) != len(ticket.Endpoints) {
+				t.Fatal(ticket.Endpoints)
+			}
+			for i, ep := range want {
+				if ep.Kind != ticket.Endpoints[i].Kind || ep.Url != ticket.Endpoints[i].Url {
 					t.Fatal(ticket.Endpoints)
-				}
-			} else {
-				want := buildEndpoints(cfg.ListenAddr, "")
-				if len(want) != len(ticket.Endpoints) {
-					t.Fatal(ticket.Endpoints)
-				}
-				for i, ep := range want {
-					if ep.Kind != ticket.Endpoints[i].Kind || ep.Url != ticket.Endpoints[i].Url {
-						t.Fatal(ticket.Endpoints)
-					}
 				}
 			}
 		})
