@@ -76,14 +76,13 @@ class SessionMirror extends ChangeNotifier {
   VoidCallback? onSequenceGap;
 
   // A crash can lose the last uncommitted events without changing host epoch.
-  // Only the first promised snapshot of this connection may move us backwards.
-  int? _authorizedGeneration;
-  ({Int64? head})? _baseline;
+  // Superseding a promise must leave the first actual snapshot free to roll back.
+  int? _appliedGeneration;
+  ({int generation, Int64? head})? _baseline;
 
   void authorizeBaseline(int generation, Int64? head) {
-    if (_disposed || _authorizedGeneration == generation) return;
-    _authorizedGeneration = generation;
-    _baseline = (head: head);
+    if (_disposed || _appliedGeneration == generation) return;
+    _baseline = (generation: generation, head: head);
   }
 
   void revokeBaseline() => _baseline = null;
@@ -307,6 +306,7 @@ class SessionMirror extends ChangeNotifier {
     _hasSnapshot = snap.hasDetail() && snap.detail.row.sessionId == sessionId;
     _completedReplay = false;
     _lastAckedSeq = snap.snapshotSeq;
+    if (baseline != null) _appliedGeneration = baseline.generation;
     _notify();
     return true;
   }

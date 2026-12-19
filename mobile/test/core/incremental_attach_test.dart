@@ -350,6 +350,44 @@ void main() {
     expect(system.cancelled, {'h|A', 'h|B'});
   });
 
+  test('superseded 8 to 7 recovery preserves one rollback', () async {
+    connect();
+    final mirror = hub.mirrorFor('s');
+    SessionSnapshot frame(int seq) =>
+        SessionSnapshot(snapshotSeq: Int64(seq), detail: detailAt(seq));
+    mirror.applySnapshot(frame(8));
+    mirror.markReplayComplete(Int64(8));
+    hub.beginConnection('epoch', hostId: 'h', bootId: 'bb');
+    conn.response = AttachSessionResponse(
+      willSendSnapshot: true,
+      headSeq: Int64(7),
+    );
+    await hub.attachSession('s');
+    final replacement = hub.attachSession('s');
+    // The old frame arrives before the replacement response.
+    conn.snapshots.add(frame(7));
+    expect(mirror.lastAckedSeq, Int64(8));
+    await replacement;
+    conn.snapshots.add(frame(6));
+    expect(mirror.lastAckedSeq, Int64(8));
+    conn.snapshots.add(frame(7));
+    expect(mirror.lastAckedSeq, Int64(7));
+    conn.completions.add(ReplayComplete(sessionId: 's', replayToSeq: Int64(7)));
+    expect(mirror.canResume, isTrue);
+    conn.events.add(
+      SessionEvent(
+        sessionId: 's',
+        seq: Int64(8),
+        detailPatch: SessionDetailPatch(detail: detailAt(8)),
+      ),
+    );
+    expect(mirror.lastAckedSeq, Int64(8));
+    expect(mirror.detail!.headSeq, Int64(8));
+    await hub.attachSession('s');
+    conn.snapshots.add(frame(7));
+    expect(mirror.lastAckedSeq, Int64(8));
+  });
+
   test(
     'only the current accepted snapshot may reconcile its watermark',
     () async {

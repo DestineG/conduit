@@ -31,6 +31,9 @@ class _Connection extends ConduitConnection {
     if (command.hasUploadBlobChunk()) {
       final chunk = command.uploadBlobChunk;
       final failure = uploadFailures[commands.length];
+      if (failure is UploadBlobChunkResponse) {
+        return CommandResult(ok: true, uploadBlobChunk: failure);
+      }
       if (failure is ProtocolError) {
         return CommandResult(ok: false, error: failure);
       }
@@ -359,6 +362,35 @@ void main() {
       expect(conn.commands, hasLength(2));
       expect(conn.commands.last.uploadBlobChunk.offset, Int64(chunk));
     });
+    for (final failure in {
+      'bare conflict': ErrorCode.ERROR_CODE_CONFLICT,
+      'unrelated staging reference': ProtocolError(
+        code: ErrorCode.ERROR_CODE_CONFLICT,
+        detailJson: '{"reason":"cmd_pending","previous":"upload_staging_lost"}',
+      ),
+      'pending command': ProtocolError(
+        code: ErrorCode.ERROR_CODE_CONFLICT,
+        detailJson: '{"reason":"cmd_pending"}',
+      ),
+      'queue disconnect': StateError('连接已关闭'),
+    }.entries) {
+      test('final chunk reuses reservation after ${failure.key}', () async {
+        conn.uploadFailures[8] = failure.value;
+        await expectLater(
+          upload(),
+          failure.value is StateError
+              ? throwsStateError
+              : throwsA(isA<ConduitRpcException>()),
+        );
+        expect(conn.commands.length, 8);
+        final last = conn.commands.last;
+        expect(last.uploadBlobChunk.isLast, isTrue);
+        expect((await upload()).blobId, 'blob');
+        expect(conn.commands.length, 9);
+        expect(conn.commands.last.cmdId, last.cmdId);
+        expect(conn.commands.last.uploadBlobChunk, last.uploadBlobChunk);
+      });
+    }
     test('unconfirmed LAN chunk restarts on relay at 64 KiB', () async {
       conn.activeEndpointKind = EndpointKind.ENDPOINT_KIND_LAN;
       conn.uploadFailures[2] = ErrorCode.ERROR_CODE_TIMEOUT;
@@ -383,8 +415,10 @@ void main() {
         );
       },
     );
-    test('terminal state error clears the reservation', () async {
-      conn.uploadFailures[2] = StateError('invalid progress');
+    test('stalled server offset clears the reservation', () async {
+      conn.uploadFailures[2] = UploadBlobChunkResponse(
+        receivedBytes: Int64(chunk),
+      );
       await expectLater(upload(), throwsStateError);
       await upload();
       checkRestart();

@@ -144,10 +144,10 @@ class SessionMirrorHub {
     _requests.remove(sessionId);
     _attachedIds.add(sessionId);
     final mirror = mirrorFor(sessionId);
+    mirror.revokeBaseline();
     final conn = linkStore.activeConnection;
     if (conn == null || !conn.isConnected) return;
 
-    mirror.revokeBaseline();
     final generation = _generation;
     final token = _AttachRequest(generation, alertWatermark?.call() ?? 0);
     _requests[sessionId] = token;

@@ -26,9 +26,20 @@ typedef _UploadKey = ({
   DateTime modified,
 });
 
-bool _isExplicitStagingLoss(ConduitRpcException e) =>
-    e.isNotFound ||
-    (e.isConflict && e.detailJson.contains('"upload_staging_lost"'));
+bool _isExplicitStagingLoss(ConduitRpcException e) {
+  if (e.isNotFound) return true;
+  if (!e.isConflict || e.detailJson.isEmpty) return false;
+  try {
+    final detail = jsonDecode(e.detailJson);
+    return detail is Map && detail['reason'] == 'upload_staging_lost';
+  } on FormatException {
+    return false;
+  }
+}
+
+class _UploadProtocolError extends StateError {
+  _UploadProtocolError() : super('附件上传进度异常');
+}
 
 class _PendingUpload {
   final id = const Uuid().v4();
@@ -392,7 +403,7 @@ class VfsClient {
             received > totalSize ||
             (totalSize > 0 && received <= offset) ||
             (received == totalSize) != lastResp.completed) {
-          throw StateError('附件上传进度异常');
+          throw _UploadProtocolError();
         }
         upload.offset = received;
         upload.unconfirmedLength = null;
@@ -423,10 +434,9 @@ class VfsClient {
     } catch (e) {
       // A transient failure can lose the final ACK even after a restart.
       // Retain the current reservation and exact unconfirmed chunk for replay.
-      if (e is StateError ||
+      if (e is _UploadProtocolError ||
           (e is ConduitRpcException &&
-              (e.isConflict ||
-                  e.isNotFound ||
+              (_isExplicitStagingLoss(e) ||
                   e.isInvalidArgument ||
                   e.isForbidden))) {
         _uploads.remove(key);
