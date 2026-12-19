@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -114,31 +115,52 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 	defer close(flight.done)
 	flight.result = internal()
 	st := b.kernel.Store()
-	raw, found, err := st.GetIdempotency(key)
+	claimed, err := st.ReserveCommand(key, digest[:], time.Now().UnixMilli())
 	if err != nil {
 		return flight.result
 	}
-	if found {
-		data, err := b.kernel.Accounts().OpenReceipt(string(raw))
-		var rec receipt
-		if err != nil || json.Unmarshal(data, &rec) != nil || rec.Key != key {
+	if !claimed {
+		raw, pending, err := st.CommandReceipt(key)
+		if err != nil {
 			return flight.result
 		}
-		if rec.Digest != digest {
-			flight.result = conflict()
+		if pending {
+			if !bytes.Equal(raw, digest[:]) {
+				flight.result = conflict()
+				return flight.result
+			}
+			// Only creation has its own durable staged recovery protocol.
+			if cmd.GetSubmitInput().GetNewSession() == nil {
+				flight.result = fail(model.ErrorCodeConflict, "该指令上次中断状态未明，请刷新确认后再决定是否重发")
+				return flight.result
+			}
+		} else {
+			data, err := b.kernel.Accounts().OpenReceipt(string(raw))
+			var rec receipt
+			if err != nil || json.Unmarshal(data, &rec) != nil || rec.Key != key {
+				return flight.result
+			}
+			if rec.Digest != digest {
+				flight.result = conflict()
+				return flight.result
+			}
+			var res v3.CommandResult
+			if proto.Unmarshal(rec.Result, &res) != nil || res.CmdId != cmd.CmdId {
+				return flight.result
+			}
+			flight.result = replay(&res)
 			return flight.result
 		}
-		var res v3.CommandResult
-		if proto.Unmarshal(rec.Result, &res) != nil || res.CmdId != cmd.CmdId {
-			return flight.result
-		}
-		flight.result = replay(&res)
+	}
+	res := execute()
+	if err := ctx.Err(); err != nil {
+		flight.result = errResult(cmd.CmdId, err)
 		return flight.result
 	}
-	// Kernel create retains its own staged, device-scoped crash recovery.
-	// A failed or canceled create must not mask its eventual staged result.
-	res := execute()
-	if !res.Ok && (ctx.Err() != nil || cmd.GetSubmitInput().GetNewSession() != nil) {
+	if !res.Ok {
+		if err := st.FinishCommand(key, digest[:], nil, time.Now().UnixMilli()); err != nil {
+			return flight.result
+		}
 		flight.result = res
 		return res
 	}
@@ -154,7 +176,7 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 	if err != nil {
 		return flight.result
 	}
-	if err := st.SaveIdempotency(key, "", "cmd", []byte(sealed), time.Now().UnixMilli()); err != nil {
+	if err := st.FinishCommand(key, digest[:], []byte(sealed), time.Now().UnixMilli()); err != nil {
 		return flight.result
 	}
 	flight.result = res

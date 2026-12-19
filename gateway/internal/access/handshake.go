@@ -11,6 +11,13 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
+// Publish the ID before database access so revocation also finds handshakes.
+func (s *SessionEngine) bindHandshake(conn *Conn, id string) {
+	s.mu.Lock()
+	conn.deviceID = id
+	s.mu.Unlock()
+}
+
 func (s *SessionEngine) handlePair(conn *Conn, req *conduitwirev1.PairRequest) error {
 	nowMs := time.Now().UnixMilli()
 	fail := func(code conduitwirev1.ErrorCode, msg string) error {
@@ -75,6 +82,7 @@ func (s *SessionEngine) handlePair(conn *Conn, req *conduitwirev1.PairRequest) e
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_INTERNAL, "aead init failed")
 	}
 
+	s.bindHandshake(conn, req.DeviceId)
 	if ok, err := s.store.ConsumePairingTicketAndUpsertDevice(conn.ctx, matched.TicketID, &store.Device{
 		DeviceID:     req.DeviceId,
 		DeviceName:   req.DeviceName,
@@ -91,7 +99,6 @@ func (s *SessionEngine) handlePair(conn *Conn, req *conduitwirev1.PairRequest) e
 	if relay := s.relay.Load(); relay != nil {
 		relay.NotifyDevicesChanged()
 	}
-	conn.deviceID = req.DeviceId
 	conn.deviceName = req.DeviceName
 	conn.cipher = cs
 
@@ -136,6 +143,7 @@ func (s *SessionEngine) handleHello(conn *Conn, req *conduitwirev1.ClientHello) 
 	if f, ok := conn.frame.(*relayFrame); ok && conn.Source() == SourceRelay && f.ExpectedDeviceID != "" && req.DeviceId != f.ExpectedDeviceID {
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "relay device mismatch")
 	}
+	s.bindHandshake(conn, req.DeviceId)
 	dev, err := s.store.GetDevice(req.DeviceId)
 	if err != nil || dev.RevokedAtMs > 0 {
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "unknown or revoked device")
@@ -192,7 +200,6 @@ func (s *SessionEngine) handleHello(conn *Conn, req *conduitwirev1.ClientHello) 
 	srvSig := ed25519.Sign(s.hostID.Ed25519Priv, srvTranscript)
 	_ = s.store.TouchDevice(req.DeviceId, nowMs)
 
-	conn.deviceID = dev.DeviceID
 	conn.deviceName = dev.DeviceName
 	conn.cipher = cs
 

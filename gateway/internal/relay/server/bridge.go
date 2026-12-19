@@ -98,7 +98,7 @@ func (s *Server) client(c *peer, m, ch p.Frame) {
 		reject(c.Conn, code)
 		return
 	}
-	c.SetReadLimit(1 << 20)
+	c.SetReadLimit(4 << 20)
 	p.Liveness(c.Conn)
 	// Keep reading during reverse dial so a disconnected client cannot leave
 	// a claimable pending entry. Do not forward anything before both readys.
@@ -178,7 +178,7 @@ func (s *Server) data(c *peer, m p.Frame) {
 	if p.Write(c.Conn, ready) != nil || p.Write(l.client, ready) != nil {
 		return
 	}
-	c.SetReadLimit(1 << 20)
+	c.SetReadLimit(4 << 20)
 	p.Liveness(c.Conn)
 	close(l.ready)
 	var wg sync.WaitGroup
@@ -226,7 +226,7 @@ func pump(src, dst *websocket.Conn, r io.Reader) {
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
-				if !bytes.take(time.Now(), float64(n), 16<<20, 2<<20) {
+				if !bytes.take(time.Now(), float64(n), 16<<20, 4<<20) {
 					return
 				}
 				if _, writeErr := w.Write(buf[:n]); writeErr != nil {

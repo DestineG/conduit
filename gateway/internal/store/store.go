@@ -448,7 +448,7 @@ func (s *Store) SaveIdempotency(cmdID, sessionID, kind string, responseBytes []b
 func (s *Store) PruneIdempotency(olderThanMs int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writeDB.Exec(`DELETE FROM idempotency_keys WHERE created_at_ms < ?`, olderThanMs)
+	_, err := s.writeDB.Exec(`DELETE FROM idempotency_keys WHERE kind != 'cmd_pending' AND created_at_ms < ?`, olderThanMs)
 	return err
 }
 

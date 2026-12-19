@@ -24,7 +24,7 @@ import (
 
 const (
 	MaxPreviewBytes      = 512 * 1024 // 512 KiB (#375 P0-B)
-	MaxThumbnailRawBytes = 2 * 1024 * 1024
+	MaxThumbnailRawBytes = 512 << 10
 	DefaultChunkBytes    = 256 * 1024
 	MaxUploadSizeBytes   = 100 * 1024 * 1024
 )
@@ -318,16 +318,19 @@ func (s *Service) GetImageThumbnail(sessionID, rawPath, wsRoot string, authRoots
 
 	img, format, decErr := image.Decode(f)
 	if decErr != nil {
+		raw, err := io.ReadAll(io.NewSectionReader(f, 0, MaxThumbnailRawBytes+1))
+		if err != nil {
+			return "", nil, 0, 0, "", err
+		}
+		if len(raw) > MaxThumbnailRawBytes {
+			return "", nil, 0, 0, "", model.NewError(model.ErrorCodeInvalidArgument, "undecodable image exceeds 512 KiB thumbnail limit")
+		}
 		mt := detectMime(resolved)
 		blobID, err := s.registerPreparedFile(sessionID, resolved, info, mt)
 		if err != nil {
 			return "", nil, 0, 0, "", err
 		}
-		if info.Size() <= MaxThumbnailRawBytes {
-			raw, _ := os.ReadFile(resolved)
-			return mt, raw, 0, 0, blobID, nil
-		}
-		return mt, nil, 0, 0, blobID, nil
+		return mt, raw, 0, 0, blobID, nil
 	}
 	bounds := img.Bounds()
 	ow, oh := bounds.Dx(), bounds.Dy()

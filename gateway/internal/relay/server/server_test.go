@@ -164,7 +164,7 @@ func TestBridge(t *testing.T) {
 	c, d, open := f.bridge()
 	f.fail(f.data(open), "denied")
 	for _, pair := range [][2]*websocket.Conn{{c, d}, {d, c}} {
-		raw := bytes.Repeat([]byte{0, 1, 2, 255}, 128<<10)
+		raw := bytes.Repeat([]byte{0, 1, 2, 255}, 768<<10)
 		written := make(chan error, 1)
 		go func() { written <- pair[0].WriteMessage(websocket.BinaryMessage, raw) }()
 		kind, got, err := pair[1].ReadMessage()
@@ -176,7 +176,7 @@ func TestBridge(t *testing.T) {
 		}
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); _ = c.WriteMessage(websocket.BinaryMessage, make([]byte, 1<<20+1)) }()
+	go func() { defer close(done); _ = c.WriteMessage(websocket.BinaryMessage, make([]byte, 4<<20+1)) }()
 	f.closed(d)
 	<-done
 	f.closed(c)
@@ -363,7 +363,7 @@ func TestCapacity(t *testing.T) {
 }
 
 func TestRates(t *testing.T) {
-	for _, limit := range [][2]float64{{0.5, 6}, {10, 32}, {256, 512}, {16 << 20, 2 << 20}} {
+	for _, limit := range [][2]float64{{0.5, 6}, {10, 32}, {256, 512}, {16 << 20, 4 << 20}} {
 		var b bucket
 		now := time.Now()
 		if !b.take(now, limit[1], limit[0], limit[1]) || b.take(now, 1, limit[0], limit[1]) || !b.take(now.Add(2*time.Second), 1, limit[0], limit[1]) {

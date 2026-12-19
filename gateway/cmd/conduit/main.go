@@ -41,6 +41,8 @@ type hookEndpointConfig struct {
 }
 
 type runtimeConfig struct {
+	DBPath     string                        `json:"db_path"`
+	HostID     string                        `json:"host_id"`
 	Addr       string                        `json:"addr"`
 	AdminToken string                        `json:"admin_token"`
 	PID        int                           `json:"pid"`
@@ -139,19 +141,7 @@ func runServe(args []string) error {
 		return err
 	}
 	// #375 P1-2: Anchor master.key, accounts/, inbox/, runtime.json to dataDir so -db <tmp> never pollutes ~/.conduit!
-	dataDir := strings.TrimSpace(*dataDirFlag)
-	resolvedDB := strings.TrimSpace(*dbPath)
-	if dataDir == "" {
-		if resolvedDB != "" && resolvedDB != ":memory:" {
-			dataDir = filepath.Dir(resolvedDB)
-		} else {
-			dataDir = fsx.DefaultConduitDir()
-		}
-	}
-	if resolvedDB == "" {
-		resolvedDB = filepath.Join(dataDir, "gateway.db")
-	}
-
+	dataDir, resolvedDB := profilePaths(*dataDirFlag, *dbPath)
 	logger := log.Default()
 	res := workspace.NewResolver()
 	st, err := store.OpenWithResolver(resolvedDB, res)
@@ -260,7 +250,13 @@ func runServe(args []string) error {
 	registerAdminHTTP(srv, st, hostID, localEndpoints, shortCodes, adminToken, agyDrv, *pairTTL)
 
 	loopbackAddr := normalizeLoopbackAddr(actualAddr)
+	canonical, err := canonicalDBPath(resolvedDB)
+	if err != nil {
+		return err
+	}
 	rtCfg := runtimeConfig{
+		DBPath:     canonical,
+		HostID:     hostID.HostID,
 		Addr:       loopbackAddr,
 		AdminToken: adminToken,
 		PID:        os.Getpid(),
@@ -273,8 +269,12 @@ func runServe(args []string) error {
 			},
 		},
 	}
-	if raw, err := json.MarshalIndent(rtCfg, "", "  "); err == nil {
-		_ = fsx.WriteFileAtomic(filepath.Join(dataDir, "runtime.json"), raw, 0o600)
+	metadata, err := json.MarshalIndent(rtCfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = fsx.WriteFileAtomic(filepath.Join(dataDir, "runtime.json"), metadata, 0600); err != nil {
+		return err
 	}
 
 	if *lan {
@@ -360,20 +360,13 @@ func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostId
 func runPair(args []string) error {
 	fs := flag.NewFlagSet("pair", flag.ExitOnError)
 	showQR := fs.Bool("qr", true, "print ASCII QR code")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	raw, err := os.ReadFile(defaultRuntimePath())
+	cfg, err := adminRuntime(fs, args)
 	if err != nil {
-		return fmt.Errorf("gateway not running (read runtime.json): %w", err)
-	}
-	var cfg runtimeConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
 	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("http://%s/internal/admin/pair", cfg.Addr), nil)
 	req.Header.Set("X-Conduit-Admin-Token", cfg.AdminToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := adminClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -396,17 +389,13 @@ func runPair(args []string) error {
 }
 
 func runStatus(args []string) error {
-	raw, err := os.ReadFile(defaultRuntimePath())
+	cfg, err := adminRuntime(flag.NewFlagSet("status", flag.ExitOnError), args)
 	if err != nil {
-		return fmt.Errorf("gateway not running: %w", err)
-	}
-	var cfg runtimeConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return err
 	}
 	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://%s/internal/admin/status", cfg.Addr), nil)
 	req.Header.Set("X-Conduit-Admin-Token", cfg.AdminToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := adminClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -417,13 +406,14 @@ func runStatus(args []string) error {
 
 func runDevices(args []string) error {
 	fs := flag.NewFlagSet("devices", flag.ExitOnError)
-	dbPath := fs.String("db", defaultDBPath(), "SQLite database path")
+	dir, db := profileFlags(fs)
 	revokeID := fs.String("revoke", "", "revoke device_id")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	dataDir, dbPath := profilePaths(*dir, *db)
 	if *revokeID != "" {
-		ok, offline, err := revokeLive(filepath.Join(filepath.Dir(*dbPath), "runtime.json"), *revokeID)
+		ok, offline, err := revokeLive(filepath.Join(dataDir, "runtime.json"), dbPath, *revokeID)
 		if err != nil {
 			return err
 		}
@@ -432,7 +422,7 @@ func runDevices(args []string) error {
 			return nil
 		}
 	}
-	st, err := store.Open(*dbPath)
+	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
 	}

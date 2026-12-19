@@ -34,7 +34,7 @@ type priorityQueue struct {
 func newPriorityQueue(src ConnSource) *priorityQueue {
 	q := &priorityQueue{limit: 16 << 20, ready: make(chan struct{}, 1)}
 	if src == SourceRelay {
-		q.limit = 1 << 20
+		q.limit = 4 << 20
 	}
 	return q
 }
@@ -42,7 +42,7 @@ func newPriorityQueue(src ConnSource) *priorityQueue {
 func (q *priorityQueue) push(p Priority, m outbound) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if p > PriorityBulk || len(q.tiers[p]) >= [3]int{32, 64, 2}[p] || len(m.plain) > q.limit-q.bytes {
+	if p > PriorityBulk || len(q.tiers[p]) >= [3]int{32, 64, 16}[p] || len(m.plain) > q.limit-q.bytes {
 		return false
 	}
 	q.bytes += len(m.plain)
@@ -161,6 +161,9 @@ func (c *Conn) enqueue(env *conduitwirev1.WireEnvelope, p Priority, wait bool) e
 func (c *Conn) SendWire(env *conduitwirev1.WireEnvelope) error {
 	return c.enqueue(env, PriorityHigh, false)
 }
+
+// AppPayloadLimit reserves space for both wire envelopes and AEAD.
+func (c *Conn) AppPayloadLimit() int { return c.queue.limit - 256 }
 
 func (c *Conn) SendAppPayload(payload []byte) error {
 	return c.SendAppPayloadWithPriority(payload, PriorityNormal)

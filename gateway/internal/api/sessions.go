@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"sort"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"google.golang.org/protobuf/proto"
 )
 
 func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
@@ -71,17 +73,32 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 			b.mu.Unlock()
 			return nil
 		}
-		if err := sendOrdered(conn, access.PriorityHigh, &conduitv3.AppEnvelope{
-			Body: &conduitv3.AppEnvelope_CommandResult{CommandResult: attachRes},
-		}); err != nil {
+		var snapshot []byte
+		limit := conn.AppPayloadLimit()
+		if ar.Snapshot != nil {
+			snap := toProtoSessionSnapshot(*ar.Snapshot)
+			env := fitSnapshot(snap, limit)
+			if env != nil {
+				snapshot, err = proto.Marshal(env)
+			}
+			if env == nil || err != nil || len(snapshot) > limit {
+				detachOnErr()
+				return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "session snapshot exceeds connection frame limit"))
+			}
+			attachRes.GetAttachSession().Detail = snap.Detail
+		}
+		response := &conduitv3.AppEnvelope{Body: &conduitv3.AppEnvelope_CommandResult{CommandResult: attachRes}}
+		if proto.Size(response) > limit {
+			detachOnErr()
+			return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "session detail exceeds connection frame limit"))
+		}
+		if err := sendOrdered(conn, access.PriorityHigh, response); err != nil {
 			return detachOnErr()
 		}
 		maxSent := r.AfterSeq
 		if ar.Snapshot != nil {
 			maxSent = ar.Snapshot.SnapshotSeq
-			if err := sendOrdered(conn, access.PriorityBulk, &conduitv3.AppEnvelope{
-				Body: &conduitv3.AppEnvelope_SessionSnapshot{SessionSnapshot: toProtoSessionSnapshot(*ar.Snapshot)},
-			}); err != nil {
+			if err := conn.SendOrdered(snapshot, access.PriorityBulk); err != nil {
 				return detachOnErr()
 			}
 		} else {
@@ -292,4 +309,24 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 	default:
 		return b.serviceCommand(ctx, conn, cmd)
 	}
+}
+
+// fitSnapshot keeps the largest suffix that fits, including the AppEnvelope.
+// The frozen schema carries the older-history flag on the session detail.
+func fitSnapshot(s *conduitv3.SessionSnapshot, limit int) *conduitv3.AppEnvelope {
+	env := &conduitv3.AppEnvelope{Body: &conduitv3.AppEnvelope_SessionSnapshot{SessionSnapshot: s}}
+	if proto.Size(env) <= limit {
+		return env
+	}
+	items := s.Items
+	s.Detail.History.HasOlder = true
+	drop := sort.Search(len(items), func(i int) bool {
+		s.Items = items[i:]
+		return proto.Size(env) <= limit
+	})
+	if drop == len(items) {
+		return nil
+	}
+	s.Items = items[drop:]
+	return env
 }

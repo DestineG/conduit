@@ -17,7 +17,9 @@ import (
 )
 
 func TestLiveRevoke(t *testing.T) {
-	st, err := store.Open(":memory:")
+	dir := t.TempDir()
+	db := filepath.Join(dir, "gateway.db")
+	st, err := store.Open(db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,13 +59,33 @@ func TestLiveRevoke(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	path := filepath.Join(t.TempDir(), "runtime.json")
+	path := filepath.Join(dir, "runtime.json")
+	canonical, err := canonicalDBPath(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(runtimeConfig{DBPath: canonical, HostID: "wrong", Addr: addr, AdminToken: "admin"})
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-data-dir", dir, "-db", db}
+	if runStatus(args) == nil || runPair(args) == nil || runDevices(append(args, "-revoke", id)) == nil {
+		t.Fatal("accepted wrong host identity")
+	}
 	for _, token := range []string{"bad", "admin"} {
-		raw, _ = json.Marshal(runtimeConfig{Addr: addr, AdminToken: token})
+		raw, _ = json.Marshal(runtimeConfig{DBPath: canonical, HostID: h.HostID, Addr: addr, AdminToken: token})
 		if err := os.WriteFile(path, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-		ok, offline, err := revokeLive(path, id)
+		if token == "admin" {
+			if err := runDevices([]string{"-data-dir", dir, "-db", filepath.Join(dir, "other.db"), "-revoke", id}); err == nil {
+				t.Fatal("accepted wrong database")
+			}
+			if s.ActiveConnections() != 1 {
+				t.Fatal("wrong daemon received revoke")
+			}
+		}
+		ok, offline, err := revokeLive(path, db, id)
 		if offline || ok != (token == "admin") || (err == nil) != ok {
 			t.Fatal(ok, offline, err)
 		}
@@ -78,7 +100,7 @@ func TestLiveRevoke(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, offline, err := revokeLive(path, id); err != nil || !offline {
+	if _, offline, err := revokeLive(path, db, id); err != nil || !offline {
 		t.Fatal(offline, err)
 	}
 }

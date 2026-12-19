@@ -254,6 +254,20 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryDirty = true
 	}
 
+	// Some transitions (completion, preemption) already emitted their queue.
+	// Turn or item evidence may also finish dispatch before SendTurn returns.
+	if res.QueueDirty {
+		patched := false
+		for _, ev := range res.Events {
+			if p := ev.DetailPatch; p != nil && p.Queue != nil && p.Queue.Version == s.Queue.Version {
+				patched = true
+				break
+			}
+		}
+		if !patched {
+			res.Events = append(res.Events, confirmationPatch(s.Queue, nowMs))
+		}
+	}
 	updatePhase(s, nowMs, &res)
 	if (len(before) > 0 || len(s.PendingInputs) > 0) && !reflect.DeepEqual(before, s.PendingInputs) {
 		if before == nil {

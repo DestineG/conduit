@@ -103,8 +103,8 @@ func (s *SessionEngine) ActiveConnections() int {
 func (s *SessionEngine) DisconnectDevice(id string) {
 	s.mu.Lock()
 	var targets []*Conn
-	for c, active := range s.all {
-		if active && c.deviceID == id {
+	for c := range s.all {
+		if id != "" && c.deviceID == id {
 			targets = append(targets, c)
 		}
 	}
@@ -214,12 +214,21 @@ func (s *SessionEngine) Serve(parent context.Context, f FrameConn) {
 		return
 	}
 
+	var confirmation []byte
 	if conn.confirm() {
 		env := &conduitwirev1.WireEnvelope{V: ProtocolVersion, TraceId: "boot." + engineBootIDHex, Message: &conduitwirev1.WireEnvelope_ServerHello{ServerHello: s.hostHello()}}
-		raw, err := proto.Marshal(env)
-		if err != nil || conn.write(raw, true) != nil {
+		confirmation, err = proto.Marshal(env)
+		if err != nil {
 			return
 		}
+	}
+	// The device is visible to DisconnectDevice throughout confirmation.
+	// Recheck after assembling host info, immediately before the first encrypted write.
+	if d, err := s.store.GetDevice(conn.deviceID); err != nil || d.RevokedAtMs != 0 || ctx.Err() != nil {
+		return
+	}
+	if confirmation != nil && conn.write(confirmation, true) != nil {
+		return
 	}
 	s.mu.Lock()
 	if s.stopping || ctx.Err() != nil {
@@ -228,10 +237,6 @@ func (s *SessionEngine) Serve(parent context.Context, f FrameConn) {
 	}
 	s.all[conn] = true
 	s.mu.Unlock()
-	// Close the lookup/registration race with admin revocation.
-	if d, err := s.store.GetDevice(conn.deviceID); err != nil || d.RevokedAtMs != 0 {
-		return
-	}
 	var workers sync.WaitGroup
 	workers.Go(conn.writer)
 	if s.handler != nil {
@@ -241,6 +246,7 @@ func (s *SessionEngine) Serve(parent context.Context, f FrameConn) {
 	defer func() { _ = conn.Close(); workers.Wait() }()
 	conn.lastActivity.Store(time.Now().UnixMilli())
 	workers.Go(func() { s.heartbeatLoop(ctx, conn) })
+	var ordered payloadOrder
 	pools := [3]chan struct{}{make(chan struct{}, 4), make(chan struct{}, 26), make(chan struct{}, 2)}
 	for {
 		raw, err := read(s.cfg.HeartbeatInterval * 3)
@@ -288,14 +294,19 @@ func (s *SessionEngine) Serve(parent context.Context, f FrameConn) {
 		case *conduitwirev1.WireEnvelope_AppPayload:
 			if s.handler != nil {
 				payload := m.AppPayload
-				p := PriorityNormal
-				if classifier, ok := s.handler.(interface{ ClassifyPayload([]byte) Priority }); ok {
+				p, key := PriorityNormal, ""
+				if classifier, ok := s.handler.(interface {
+					PayloadSchedule([]byte) (Priority, string)
+				}); ok {
+					p, key = classifier.PayloadSchedule(payload)
+				} else if classifier, ok := s.handler.(interface{ ClassifyPayload([]byte) Priority }); ok {
 					p = classifier.ClassifyPayload(payload)
 				}
 				sem := pools[p]
 				select {
 				case sem <- struct{}{}:
-					workers.Go(func() { defer func() { <-sem }(); s.handler.HandleAppPayload(ctx, conn, payload) })
+					run := ordered.schedule(key, func() { s.handler.HandleAppPayload(ctx, conn, payload) })
+					workers.Go(func() { defer func() { <-sem }(); run() })
 				default:
 					if busy, ok := s.handler.(interface{ RejectBusy(*Conn, []byte) }); ok {
 						busy.RejectBusy(conn, payload)

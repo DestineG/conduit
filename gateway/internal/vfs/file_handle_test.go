@@ -298,3 +298,16 @@ func TestExplicitFileMIME(t *testing.T) {
 		}
 	}
 }
+
+func TestThumbnailRawBudget(t *testing.T) {
+	s, root := fileService(t)
+	for _, size := range []int{512 << 10, 512<<10 + 1} {
+		if err := os.WriteFile(filepath.Join(root, "bad.png"), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, data, _, _, _, err := s.GetImageThumbnail("s", "bad.png", root, nil, nil, 32)
+		if size == 512<<10 && (err != nil || len(data) != size) || size > 512<<10 && (err == nil || len(data) > 0) {
+			t.Fatal(size, len(data), err)
+		}
+	}
+}

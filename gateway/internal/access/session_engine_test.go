@@ -273,7 +273,7 @@ func TestWriterPriorityAndCounters(t *testing.T) {
 			t.Fatal(i, m)
 		}
 	}
-	if q.push(PriorityNormal, outbound{plain: make([]byte, 1<<20)}) {
+	if q.push(PriorityNormal, outbound{plain: make([]byte, 4<<20)}) {
 		t.Fatal("relay budget ignored")
 	}
 	c.Close()
@@ -381,7 +381,7 @@ func TestReservedWorkersAndHeartbeat(t *testing.T) {
 }
 
 func TestQueueOverflowDisconnects(t *testing.T) {
-	for p, limit := range []int{32, 64, 2} {
+	for p, limit := range []int{32, 64, 16} {
 		f := makeFrame(SourceLAN, "")
 		ctx, cancel := context.WithCancel(t.Context())
 		c := &Conn{ctx: ctx, cancel: cancel, frame: f, queue: newPriorityQueue(SourceLAN)}
@@ -394,5 +394,61 @@ func TestQueueOverflowDisconnects(t *testing.T) {
 			t.Fatal("queue did not fail closed", p)
 		}
 		cancel()
+	}
+}
+
+// Pause at the plaintext response, before the encrypted confirmation.
+type gatedHelloFrame struct {
+	*testFrame
+	resume chan struct{}
+}
+
+func (f *gatedHelloFrame) WriteFrame(ctx context.Context, p []byte) error {
+	if err := f.testFrame.WriteFrame(ctx, p); err != nil {
+		return err
+	}
+	select {
+	case <-f.resume:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func TestRevocationDuringHello(t *testing.T) {
+	for _, disconnect := range []bool{false, true} {
+		e := testEngine(t)
+		pub, priv, _ := ed25519.GenerateKey(nil)
+		id := store.DeriveID(pub)
+		if err := e.store.UpsertDevice(&store.Device{DeviceID: id, Ed25519Pub: pub}); err != nil {
+			t.Fatal(err)
+		}
+		f := &gatedHelloFrame{makeFrame(SourceRelay, ""), make(chan struct{})}
+		x, _ := GenerateX25519Key()
+		h := &w.ClientHello{ProtocolVersion: 3, DeviceId: id, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), CipherSuite: 1, ClientX25519EphemeralPub: x.PublicKey().Bytes()}
+		h.ClientSignature = ed25519.Sign(priv, BuildHelloClientTranscript(e.hostID.HostID, id, 3, 1, h.ClientX25519EphemeralPub, h.ClientNonce, h.TsMs))
+		f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: h}})
+		go e.Serve(t.Context(), f)
+		if sh := f.receive(t).GetServerHello(); !sh.GetAccepted() || sh.HostInfo != nil || f.limit != 4<<20 {
+			t.Fatal(sh)
+		}
+		if _, err := e.store.RevokeDevice(id, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if disconnect {
+			e.DisconnectDevice(id)
+		} else {
+			close(f.resume)
+		}
+		select {
+		case code := <-f.closed:
+			if disconnect && code != 1008 {
+				t.Fatal(code)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("handshake stayed open")
+		}
+		if len(f.out) != 0 {
+			t.Fatal("confirmation leaked")
+		}
 	}
 }

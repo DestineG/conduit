@@ -78,3 +78,38 @@ func TestUploadIsolationLimitsAndCleanup(t *testing.T) {
 		t.Fatal("stale part survived restart")
 	}
 }
+
+func TestUploadResumeAndReclaim(t *testing.T) {
+	svc, _ := fileService(t)
+	chunk := func(id string, offset int64, data string) (*UploadChunkResult, error) {
+		return svc.UploadForDevice("device", "gen", id, "s", "a.txt", "", 3, offset, []byte(data), offset+int64(len(data)) == 3, nil)
+	}
+	for _, id := range []string{"old", "active"} {
+		if _, err := chunk(id, 0, "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := svc.uploads[uploadKey{"device", "s", "old"}]
+	old.updated = time.Now().Add(-2 * time.Minute)
+	if _, err := chunk("active", 1, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := chunk("active", 0, "a"); err != nil || r.ReceivedBytes != 2 {
+		t.Fatal(r, err)
+	}
+	if _, err := chunk("active", 0, "z"); err == nil {
+		t.Fatal("changed bytes accepted")
+	}
+	if _, err := chunk("new", 0, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old.tmpPath); !os.IsNotExist(err) {
+		t.Fatal("stale part not deleted")
+	}
+	if r, err := chunk("active", 2, "c"); err != nil || !r.Completed || r.SHA256Hex != fmt.Sprintf("%x", sha256.Sum256([]byte("abc"))) {
+		t.Fatal(r, err)
+	}
+	if svc.reserved != 3 || svc.incomplete["device"] != 1 {
+		t.Fatal("incorrect staging accounting")
+	}
+}

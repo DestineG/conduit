@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -24,6 +25,7 @@ type uploadState struct {
 	totalBytes, received        int64
 }
 
+const reclaimIdle = 2 * time.Minute
 const uploadIdle = 30 * time.Minute
 const stagingLimit = 1 << 30
 
@@ -33,9 +35,26 @@ func (s *Service) acquire(key uploadKey, generation string, offset, total int64)
 	s.uploadMu.Lock()
 	st := s.uploads[key]
 	if st == nil {
-		defer s.uploadMu.Unlock()
+		var reclaimed *uploadState
+		defer func() {
+			s.uploadMu.Unlock()
+			if reclaimed != nil {
+				s.removePart(reclaimed)
+				reclaimed.mu.Unlock()
+			}
+		}()
 		if offset != 0 {
 			return nil, model.NewError(model.ErrorCodeConflict, "upload not started")
+		}
+		if s.incomplete[key.device] >= 2 {
+			if oldKey, old := s.oldestIdleLocked(key.device, time.Now()); old != nil {
+				if s.reserved-old.totalBytes+total <= stagingLimit {
+					s.unreserveLocked(oldKey, old)
+					reclaimed = old
+				} else {
+					old.mu.Unlock()
+				}
+			}
 		}
 		if s.incomplete[key.device] >= 2 || s.reserved+total > stagingLimit {
 			return nil, model.NewError(model.ErrorCodeRateLimited, "staging capacity reached")
@@ -59,12 +78,40 @@ func (s *Service) acquire(key uploadKey, generation string, offset, total int64)
 	return st, nil
 }
 
-func (s *Service) release(key uploadKey, st *uploadState) {
+// Caller holds uploadMu. Keep the selected state locked until removal.
+func (s *Service) oldestIdleLocked(device string, now time.Time) (uploadKey, *uploadState) {
+	var selected uploadKey
+	var oldest *uploadState
+	for key, st := range s.uploads {
+		if key.device != device || !st.mu.TryLock() {
+			continue
+		}
+		if now.Sub(st.updated) < reclaimIdle || (oldest != nil && !st.updated.Before(oldest.updated)) {
+			st.mu.Unlock()
+			continue
+		}
+		if oldest != nil {
+			oldest.mu.Unlock()
+		}
+		selected, oldest = key, st
+	}
+	return selected, oldest
+}
+
+func (s *Service) removePart(st *uploadState) {
 	if st.tmpPath != "" && s.controlledDirectory(filepath.Dir(st.tmpPath)) {
 		_ = os.Remove(st.tmpPath)
 	}
+}
+
+func (s *Service) release(key uploadKey, st *uploadState) {
+	s.removePart(st)
 	s.uploadMu.Lock()
 	defer s.uploadMu.Unlock()
+	s.unreserveLocked(key, st)
+}
+
+func (s *Service) unreserveLocked(key uploadKey, st *uploadState) {
 	delete(s.uploads, key)
 	s.reserved -= st.totalBytes
 	s.incomplete[key.device]--
@@ -170,7 +217,7 @@ func (s *Service) UploadForDevice(device, generation, uploadID, sessionID, filen
 		return nil, err
 	}
 	defer st.mu.Unlock()
-	if offset != st.received || totalSize != st.totalBytes || st.generation != generation {
+	if offset > st.received || (offset < st.received && offset+nbytes > st.received) || totalSize != st.totalBytes || st.generation != generation {
 		return nil, model.NewError(model.ErrorCodeConflict, "inconsistent upload binding or offset")
 	}
 	// Validation errors above leave the previous position intact. I/O or
@@ -194,8 +241,25 @@ func (s *Service) UploadForDevice(device, generation, uploadID, sessionID, filen
 		}
 	}
 	info, err := os.Lstat(st.tmpPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != offset {
+	if err != nil || !info.Mode().IsRegular() || info.Size() != st.received {
 		return nil, model.NewError(model.ErrorCodeConflict, "staged file changed")
+	}
+	if offset < st.received {
+		f, err := os.Open(st.tmpPath)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		prior := make([]byte, len(data))
+		if _, err = f.ReadAt(prior, offset); err != nil {
+			return nil, err
+		}
+		keep = true
+		if !bytes.Equal(prior, data) {
+			return nil, model.NewError(model.ErrorCodeConflict, "chunk differs from staged data")
+		}
+		st.updated = time.Now()
+		return &UploadChunkResult{UploadID: uploadID, ReceivedBytes: st.received}, nil
 	}
 	f, err := os.OpenFile(st.tmpPath, os.O_WRONLY, 0600)
 	if err != nil {

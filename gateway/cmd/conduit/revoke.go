@@ -48,20 +48,13 @@ func revokeHandler(srv *access.Server, st *store.Store, auth func(*http.Request)
 
 // Only missing runtime metadata or a refused connection means offline.
 // In particular, auth failures and timeouts must not bypass a live server.
-func revokeLive(path, id string) (revoked, offline bool, err error) {
-	raw, err := os.ReadFile(path)
+func revokeLive(path, db, id string) (revoked, offline bool, err error) {
+	cfg, err := readRuntime(path, db)
 	if os.IsNotExist(err) {
 		return false, true, nil
 	}
 	if err != nil {
 		return false, false, err
-	}
-	var cfg runtimeConfig
-	if err = json.Unmarshal(raw, &cfg); err != nil {
-		return false, false, err
-	}
-	if !access.IsLoopbackAddr(cfg.Addr) || cfg.AdminToken == "" {
-		return false, false, errors.New("invalid local gateway address or token")
 	}
 	body, _ := json.Marshal(map[string]string{"device_id": id})
 	req, err := http.NewRequest(http.MethodPost, "http://"+cfg.Addr+revokePath, bytes.NewReader(body))
@@ -70,8 +63,7 @@ func revokeLive(path, id string) (revoked, offline bool, err error) {
 	}
 	req.Header.Set("X-Conduit-Admin-Token", cfg.AdminToken)
 	req.Header.Set("Content-Type", "application/json")
-	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
+	resp, err := adminClient.Do(req)
 	// Windows reports the Winsock WSAECONNREFUSED value.
 	if errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061))) {
 		return false, true, nil
