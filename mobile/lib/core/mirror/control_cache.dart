@@ -230,14 +230,26 @@ class ControlCache extends ChangeNotifier {
         );
         if (_disposed || gen != _generation) return _catalogs[key];
         final cat = res.getControlCatalog.catalog;
-        if (cat.accountId != accountId) {
+        if (accountId.isNotEmpty && cat.accountId != accountId) {
           _failedCatalogAt[key] = _now();
           return null;
         }
+        // The gateway may resolve an omitted account to the session or default.
+        final resolvedKey = _catalogKey(
+          agentId,
+          sessionId: sessionId,
+          accountId: cat.accountId,
+          workspaceId: workspaceId,
+          workspaceRoot: workspaceRoot,
+        );
         _failedCatalogAt.remove(key);
-        if (cat.notModified && cached != null) return cached;
-        _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
-        return _catalogs[key];
+        if (resolvedKey != key) _failedCatalogAt.remove(resolvedKey);
+        if (cat.notModified) {
+          final existing = resolvedKey == key ? cached : _catalogs[resolvedKey];
+          if (existing != null) return existing;
+        }
+        _putLru(_catalogs, resolvedKey, cat.deepCopy(), _maxCatalogs);
+        return _catalogs[resolvedKey];
       } catch (_) {
         if (!_disposed && gen == _generation) {
           _failedCatalogAt[key] = _now();

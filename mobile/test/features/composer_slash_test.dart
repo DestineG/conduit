@@ -389,11 +389,11 @@ void main() {
       cache.dispose();
     });
 
-    test('rejects missing, unexpected and mismatched catalog accounts', () async {
+    test('rejects missing or mismatched explicit catalog accounts', () async {
       final conn = _FakeCatalogConnection();
       final cache = ControlCache(connectionGetter: () => conn);
       addTearDown(cache.dispose);
-      for (final (requested, returned) in [('B', ''), ('', 'A'), ('B', 'A')]) {
+      for (final returned in ['', 'A']) {
         cache.clear();
         conn.nextHandler = (_) async => CommandResult(
           getControlCatalog: GetControlCatalogResponse(
@@ -403,9 +403,31 @@ void main() {
             ),
           ),
         );
-        expect(await cache.getControlCatalog('agy', accountId: requested), isNull);
-        expect(cache.cachedCatalog('agy', accountId: requested), isNull);
+        expect(await cache.getControlCatalog('agy', accountId: 'B'), isNull);
+        expect(cache.cachedCatalog('agy', accountId: 'B'), isNull);
+        expect(cache.cachedCatalog('agy', accountId: returned), isNull);
       }
+    });
+
+    test('caches a default catalog only under the resolved account', () async {
+      final conn = _FakeCatalogConnection();
+      final cache = ControlCache(connectionGetter: () => conn);
+      addTearDown(cache.dispose);
+      conn.nextHandler = (_) async => CommandResult(
+        getControlCatalog: GetControlCatalogResponse(
+          catalog: ControlCatalog(
+            accountId: 'A',
+            models: [ModelDescriptor(modelId: 'private', isDefault: true)],
+          ),
+        ),
+      );
+
+      final catalog = await cache.getControlCatalog('agy', accountId: '');
+      expect(catalog?.accountId, 'A');
+      expect(catalog?.models.single.modelId, 'private');
+      expect(cache.cachedCatalog('agy', accountId: 'A'), catalog);
+      expect(cache.cachedCatalog('agy', accountId: ''), isNull);
+      expect(cache.cachedCatalog('agy', accountId: 'B'), isNull);
     });
 
     test('deduplicates in-flight requests and enforces 3s failure cooldown', () async {
