@@ -310,6 +310,27 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	}, nil
 }
 
+// CommitAttach replaces the live subscription only after the caller has
+// validated the staged replay. Events arriving during validation stay queued.
+func (k *Kernel) CommitAttach(sessionID, subID string, staged *SessionSubscriber) error {
+	actor, ok := k.getActor(sessionID)
+	if !ok {
+		return model.NewError(model.ErrorCodeNotFound, "session not found")
+	}
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	if actor.subs[staged.ID] != staged || staged.NeedsResync() {
+		return model.NewError(model.ErrorCodeConflict, "session changed during attach")
+	}
+	delete(actor.subs, staged.ID)
+	if old := actor.subs[subID]; old != nil {
+		old.Close()
+	}
+	staged.ID = subID
+	actor.subs[subID] = staged
+	return nil
+}
+
 func (k *Kernel) DetachSession(subID, sessionID string) {
 	if actor, ok := k.getActor(sessionID); ok {
 		actor.Unsubscribe(subID)

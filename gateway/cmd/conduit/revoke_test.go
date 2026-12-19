@@ -72,22 +72,42 @@ func TestLiveRevoke(t *testing.T) {
 	if runStatus(args) == nil || runPair(args) == nil || runDevices(append(args, "-revoke", id)) == nil {
 		t.Fatal("accepted wrong host identity")
 	}
+	// Serve with a separate data directory. The devices command only knows -db.
+	dataDir := t.TempDir()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	for _, token := range []string{"bad", "admin"} {
-		raw, _ = json.Marshal(runtimeConfig{DBPath: canonical, HostID: h.HostID, Addr: addr, AdminToken: token})
-		if err := os.WriteFile(path, raw, 0600); err != nil {
+		cfg := runtimeConfig{DBPath: canonical, HostID: h.HostID, Addr: addr, AdminToken: token, PID: os.Getpid()}
+		cleanup, err := publishRuntime(dataDir, cfg)
+		if err != nil {
 			t.Fatal(err)
 		}
+		defer cleanup()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("unexpected legacy runtime beside database")
+		}
 		if token == "admin" {
-			if err := runDevices([]string{"-data-dir", dir, "-db", filepath.Join(dir, "other.db"), "-revoke", id}); err == nil {
+			if err := runStatus([]string{"-db", db}); err != nil {
+				t.Fatal(err)
+			}
+			if err := runDevices([]string{"-data-dir", dataDir, "-db", filepath.Join(dir, "other.db"), "-revoke", id}); err == nil {
 				t.Fatal("accepted wrong database")
 			}
 			if s.ActiveConnections() != 1 {
 				t.Fatal("wrong daemon received revoke")
 			}
 		}
-		ok, offline, err := revokeLive(path, db, id)
-		if offline || ok != (token == "admin") || (err == nil) != ok {
-			t.Fatal(ok, offline, err)
+		err = runDevices([]string{"-db", db, "-revoke", id})
+		if token == "bad" {
+			if err == nil {
+				t.Fatal("bypassed live daemon")
+			}
+			if devices, e := st.ListActiveDevices(t.Context()); e != nil || len(devices) != 1 || s.ActiveConnections() != 1 {
+				t.Fatal("failed revoke mutated device", e)
+			}
+		} else if err != nil {
+			t.Fatal(err)
 		}
 	}
 	if _, _, err = ws.ReadMessage(); !websocket.IsCloseError(err, 1008) {
@@ -100,7 +120,48 @@ func TestLiveRevoke(t *testing.T) {
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if _, offline, err := revokeLive(path, db, id); err == nil || offline {
+		t.Fatal("refused connection with live PID allowed offline revoke")
+	}
+	cleanup, err := publishRuntime(dataDir, runtimeConfig{DBPath: canonical, HostID: h.HostID, Addr: addr, AdminToken: "stale"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, offline, err := revokeLive(path, db, id); err != nil || !offline {
 		t.Fatal(offline, err)
+	}
+	if _, err := os.Stat(canonical + ".runtime.json"); !os.IsNotExist(err) {
+		t.Fatal("stale locator remains")
+	}
+	cleanup()
+	if _, err := os.Stat(filepath.Join(dataDir, "runtime.json")); !os.IsNotExist(err) {
+		t.Fatal("legacy locator remains")
+	}
+}
+
+func TestRuntimeCleanup(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "gateway.db")
+	paths := []string{db + ".runtime.json", filepath.Join(dir, "runtime.json")}
+	publish := func(token string) func() {
+		cleanup, err := publishRuntime(dir, runtimeConfig{DBPath: db, PID: os.Getpid(), AdminToken: token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cleanup
+	}
+	first := publish("first")
+	second := publish("second")
+	first()
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second()
+	for _, path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("locator remains", path)
+		}
 	}
 }

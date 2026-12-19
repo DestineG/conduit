@@ -445,10 +445,20 @@ func (s *Store) SaveIdempotency(cmdID, sessionID, kind string, responseBytes []b
 	return err
 }
 
+// PruneIdempotency retains unresolved create stages and completed recovery
+// records while their cmd:<digest> parent still needs them.
 func (s *Store) PruneIdempotency(olderThanMs int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writeDB.Exec(`DELETE FROM idempotency_keys WHERE kind != 'cmd_pending' AND created_at_ms < ?`, olderThanMs)
+	_, err := s.writeDB.Exec(`DELETE FROM idempotency_keys WHERE kind != 'cmd_pending' AND created_at_ms < ?
+ AND NOT (kind='create' AND (
+   CASE WHEN json_valid(CAST(response_bytes AS TEXT))
+     THEN coalesce(json_extract(CAST(response_bytes AS TEXT), '$.status'), '') IN ('pending', 'created')
+     ELSE 1 END
+   OR EXISTS (
+   SELECT 1 FROM idempotency_keys parent
+   WHERE parent.cmd_id='cmd:' || substr(idempotency_keys.cmd_id, 8) AND parent.kind='cmd_pending'
+ )))`, olderThanMs)
 	return err
 }
 

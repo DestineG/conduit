@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
+	w "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"google.golang.org/protobuf/proto"
 )
@@ -152,18 +153,23 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 			return flight.result
 		}
 	}
-	res := execute()
-	if err := ctx.Err(); err != nil {
-		flight.result = errResult(cmd.CmdId, err)
-		return flight.result
+	var res *v3.CommandResult
+	if claimed {
+		res = execute()
+	} else {
+		res = b.submitCommand(ctx, device, cmd, true)
 	}
 	if !res.Ok {
-		if err := st.FinishCommand(key, digest[:], nil, time.Now().UnixMilli()); err != nil {
-			return flight.result
+		// A failed recovery says nothing about the original mutation.
+		if claimed && ctx.Err() == nil && noEffect(res.Error) {
+			if err := st.FinishCommand(key, digest[:], nil, time.Now().UnixMilli()); err != nil {
+				return flight.result
+			}
 		}
 		flight.result = res
 		return res
 	}
+	// A committed mutation needs a durable ACK even after disconnect.
 	result, err := proto.Marshal(res)
 	if err != nil {
 		return flight.result
@@ -181,4 +187,16 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 	}
 	flight.result = res
 	return res
+}
+
+func noEffect(e *w.ProtocolError) bool {
+	switch e.GetCode() {
+	case w.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, w.ErrorCode_ERROR_CODE_UNAUTHORIZED,
+		w.ErrorCode_ERROR_CODE_FORBIDDEN, w.ErrorCode_ERROR_CODE_NOT_FOUND,
+		w.ErrorCode_ERROR_CODE_CONFLICT, w.ErrorCode_ERROR_CODE_UNSUPPORTED_CAPABILITY,
+		w.ErrorCode_ERROR_CODE_RATE_LIMITED, w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE,
+		w.ErrorCode_ERROR_CODE_QUOTA_EXHAUSTED, w.ErrorCode_ERROR_CODE_ACCOUNT_AUTH_REQUIRED:
+		return true
+	}
+	return false
 }

@@ -142,8 +142,21 @@ func createKey(device, cmd string) string {
 }
 
 func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
+	return k.submitWithRecovery(ctx, p, false)
+}
+
+// RecoverCreate joins an in-flight creation or reads its receipt. A pending
+// parent command must never authorize another native creation.
+func (k *Kernel) RecoverCreate(ctx context.Context, p SubmitInputParams) (*SubmitInputResult, error) {
+	return k.submitWithRecovery(ctx, p, true)
+}
+
+func (k *Kernel) submitWithRecovery(ctx context.Context, p SubmitInputParams, recoveryOnly bool) (*SubmitInputResult, error) {
 	cmd := firstNonEmpty(p.CmdID, p.IdempotencyKey)
 	if p.NewSession == nil || cmd == "" {
+		if recoveryOnly {
+			return nil, uncertainCreate()
+		}
 		return k.submitInput(ctx, p, nil)
 	}
 	key := createKey(p.DeviceID, cmd)
@@ -160,7 +173,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 		}
 		call = pending
 	} else {
-		go k.runCreate(call, p)
+		go k.runCreate(call, p, recoveryOnly)
 	}
 	select {
 	case <-ctx.Done():
@@ -170,7 +183,7 @@ func (k *Kernel) SubmitInput(ctx context.Context, p SubmitInputParams) (*SubmitI
 	}
 }
 
-func (k *Kernel) runCreate(call *createCall, p SubmitInputParams) {
+func (k *Kernel) runCreate(call *createCall, p SubmitInputParams, recoveryOnly bool) {
 	defer close(call.done)
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -194,6 +207,10 @@ func (k *Kernel) runCreate(call *createCall, p SubmitInputParams) {
 	}
 	if found {
 		call.result, call.err = k.replayCreate(cached, call.payload)
+		return
+	}
+	if recoveryOnly {
+		call.err = uncertainCreate()
 		return
 	}
 	call.result, call.err = k.submitInput(execCtx, p, call)

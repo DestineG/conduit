@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
@@ -62,30 +65,110 @@ func adminRuntime(fs *flag.FlagSet, args []string) (runtimeConfig, error) {
 	return readRuntime(filepath.Join(dataDir, "runtime.json"), path)
 }
 
-func readRuntime(path, db string) (runtimeConfig, error) {
-	var cfg runtimeConfig
+func runtimePaths(legacy, canonical string) []string {
+	if canonical == ":memory:" {
+		return []string{legacy}
+	}
+	return []string{canonical + ".runtime.json", legacy}
+}
+
+// Don't remove metadata belonging to a successor daemon.
+func removeRuntime(path string, cfg runtimeConfig) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, err
+		return err
 	}
-	if err = json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, err
+	var current runtimeConfig
+	if json.Unmarshal(raw, &current) != nil || current.AdminToken != cfg.AdminToken || current.PID != cfg.PID || current.DBPath != cfg.DBPath || current.Addr != cfg.Addr {
+		return errors.New("runtime metadata changed")
 	}
-	canonical, err := canonicalDBPath(db)
+	return os.Remove(path)
+}
+
+func publishRuntime(dataDir string, cfg runtimeConfig) (func(), error) {
+	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
-		return cfg, err
+		return nil, err
 	}
-	if cfg.DBPath != canonical {
-		return cfg, errors.New("runtime.json database mismatch")
-	}
-	if !access.IsLoopbackAddr(cfg.Addr) || cfg.AdminToken == "" {
-		return cfg, errors.New("invalid local gateway address or token")
-	}
-	if canonical != ":memory:" {
-		id, err := store.ReadHostID(canonical)
-		if err != nil || id == "" || id != cfg.HostID {
-			return cfg, errors.New("cannot verify runtime.json host identity")
+	var written []string
+	cleanup := func() {
+		for _, path := range written {
+			_ = removeRuntime(path, cfg)
 		}
 	}
-	return cfg, nil
+	for _, path := range runtimePaths(filepath.Join(dataDir, "runtime.json"), cfg.DBPath) {
+		if err := fsx.WriteFileAtomic(path, raw, 0600); err != nil {
+			cleanup()
+			return nil, err
+		}
+		written = append(written, path)
+	}
+	return cleanup, nil
+}
+
+// An inaccessible process might still be serving. Only a known absent PID
+// (or a legacy locator without a PID) allows testing for a refused endpoint.
+func processAbsent(pid int) bool {
+	if pid == 0 {
+		return true
+	}
+	if pid < 0 {
+		return false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(87))
+	}
+	defer p.Release()
+	return runtime.GOOS != "windows" && errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
+
+func readRuntime(legacy, db string) (runtimeConfig, error) {
+	canonical, err := canonicalDBPath(db)
+	if err != nil {
+		return runtimeConfig{}, err
+	}
+	for _, path := range runtimePaths(legacy, canonical) {
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return runtimeConfig{}, err
+		}
+		var cfg runtimeConfig
+		if err = json.Unmarshal(raw, &cfg); err != nil {
+			return cfg, err
+		}
+		if cfg.DBPath != canonical {
+			return cfg, errors.New("runtime.json database mismatch")
+		}
+		if !access.IsLoopbackAddr(cfg.Addr) || cfg.AdminToken == "" {
+			return cfg, errors.New("invalid local gateway address or token")
+		}
+		if canonical != ":memory:" {
+			id, err := store.ReadHostID(canonical)
+			if err != nil || id == "" || id != cfg.HostID {
+				return cfg, errors.New("cannot verify runtime.json host identity")
+			}
+		}
+		if processAbsent(cfg.PID) {
+			conn, dialErr := net.DialTimeout("tcp", cfg.Addr, adminClient.Timeout)
+			if errors.Is(dialErr, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(dialErr, syscall.Errno(10061))) {
+				if err := removeRuntime(path, cfg); err != nil {
+					return cfg, errors.New("could not safely clear stale runtime metadata")
+				}
+				continue
+			}
+			if dialErr != nil {
+				return cfg, dialErr
+			}
+			conn.Close()
+			if cfg.PID > 0 {
+				return cfg, errors.New("gateway PID is gone but its endpoint is still in use")
+			}
+		}
+		return cfg, nil
+	}
+	return runtimeConfig{}, os.ErrNotExist
 }

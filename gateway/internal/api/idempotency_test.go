@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -59,9 +61,9 @@ func TestCommandFailureAndInterruption(t *testing.T) {
 				t.Fatal("mutation started before reservation", err)
 			}
 			cancel()
-			return run()
+			return &v3.CommandResult{Error: &w.ProtocolError{Code: w.ErrorCode_ERROR_CODE_CONFLICT}}
 		}); r.Ok {
-			t.Fatal("cancelled command returned success")
+			t.Fatal("cancelled failure returned success")
 		}
 		if err := st.PruneIdempotency(time.Now().Add(time.Hour).UnixMilli()); err != nil {
 			t.Fatal(err)
@@ -159,6 +161,90 @@ func TestMutationCoverageAndChunkLimits(t *testing.T) {
 	for src, want := range map[access.ConnSource]uint32{access.SourceRelay: 64 << 10, access.SourceLAN: 256 << 10, access.SourceLoopback: 256 << 10} {
 		if chunkLimit(src, 0) != want || chunkLimit(src, 1<<30) != want || chunkLimit(src, 2048) != 2048 {
 			t.Fatal(src)
+		}
+	}
+}
+
+func TestReceiptFinalization(t *testing.T) {
+	b, st := commandFixture(t, ":memory:")
+	cmd := &v3.Command{CmdId: "chunk", Body: &v3.Command_UploadBlobChunk{UploadBlobChunk: &v3.UploadBlobChunkRequest{Data: []byte("chunk")}}}
+	success := func() *v3.CommandResult { return &v3.CommandResult{CmdId: cmd.CmdId, Ok: true, AppliedRev: 42} }
+	never := func() *v3.CommandResult { t.Fatal("repeated mutation"); return nil }
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if r := b.once(ctx, "A", cmd, func() *v3.CommandResult { cancel(); return success() }); !r.Ok {
+		t.Fatal(r)
+	}
+	b = NewBridge(b.kernel, nil, nil, "")
+	if r := b.once(t.Context(), "A", cmd, never); !r.Ok || r.AppliedRev != 42 {
+		t.Fatal(r)
+	}
+	for _, code := range []w.ErrorCode{w.ErrorCode_ERROR_CODE_TIMEOUT, w.ErrorCode_ERROR_CODE_INTERNAL, w.ErrorCode_ERROR_CODE_UNSPECIFIED, w.ErrorCode_ERROR_CODE_CONFLICT, w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE} {
+		cmd.CmdId = code.String()
+		if r := b.once(t.Context(), "A", cmd, func() *v3.CommandResult { return &v3.CommandResult{Error: &w.ProtocolError{Code: code}} }); r.Ok {
+			t.Fatal(r)
+		}
+		if code == w.ErrorCode_ERROR_CODE_CONFLICT || code == w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE {
+			if r := b.once(t.Context(), "A", cmd, success); !r.Ok {
+				t.Fatal(r)
+			}
+		} else {
+			if _, pending, err := st.CommandReceipt(commandKey("A", cmd.CmdId)); err != nil || !pending {
+				t.Fatal(err)
+			}
+			if r := b.once(t.Context(), "A", cmd, never); r.GetError().GetCode() != w.ErrorCode_ERROR_CODE_CONFLICT {
+				t.Fatal(r)
+			}
+		}
+	}
+}
+
+func TestPendingCreateRecovery(t *testing.T) {
+	b, st := commandFixture(t, ":memory:")
+	cmd := &v3.Command{CmdId: "new", Body: &v3.Command_SubmitInput{SubmitInput: &v3.SubmitInputRequest{Target: &v3.SubmitInputRequest_NewSession{NewSession: &v3.NewSessionTarget{AgentId: "fake"}}}}}
+	key := commandKey("A", cmd.CmdId)
+	digest, _ := digestCommand(cmd)
+	if ok, err := st.ReserveCommand(key, digest[:], 1); !ok || err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := st.PruneIdempotency(100); err != nil {
+			t.Fatal(err)
+		}
+		r := b.once(t.Context(), "A", cmd, func() *v3.CommandResult { t.Fatal("created again"); return nil })
+		if r.GetError().GetCode() != w.ErrorCode_ERROR_CODE_CONFLICT {
+			t.Fatal(r)
+		}
+	}
+	create := "create:" + strings.TrimPrefix(key, "cmd:")
+	payload, err := json.Marshal(kernel.SubmitInputParams{DeviceID: "A", NewSession: &kernel.NewSessionParams{AgentID: "fake"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{"status": "done", "payload": sha256.Sum256(payload), "result": kernel.SubmitInputResult{SessionID: "fake:existing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.ClaimCreate(create, data, 1); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if err := st.PruneIdempotency(100); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := st.GetIdempotency(create); err != nil || !found {
+		t.Fatal("lost recovery record", err)
+	}
+	never := func() *v3.CommandResult { t.Fatal("repeated creation"); return nil }
+	for range 2 {
+		r := b.once(t.Context(), "A", cmd, never)
+		if !r.Ok || r.GetSubmitInput().GetSessionId() != "fake:existing" {
+			t.Fatal(r)
+		}
+		if err := st.PruneIdempotency(100); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := st.GetIdempotency(create); err != nil || found {
+			t.Fatal("completed recovery record retained", err)
 		}
 	}
 }

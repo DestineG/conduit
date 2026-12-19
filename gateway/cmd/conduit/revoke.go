@@ -3,12 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"runtime"
-	"syscall"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
@@ -46,8 +43,7 @@ func revokeHandler(srv *access.Server, st *store.Store, auth func(*http.Request)
 	})
 }
 
-// Only missing runtime metadata or a refused connection means offline.
-// In particular, auth failures and timeouts must not bypass a live server.
+// Once a runtime is located, every admin failure must fail closed.
 func revokeLive(path, db, id string) (revoked, offline bool, err error) {
 	cfg, err := readRuntime(path, db)
 	if os.IsNotExist(err) {
@@ -64,10 +60,7 @@ func revokeLive(path, db, id string) (revoked, offline bool, err error) {
 	req.Header.Set("X-Conduit-Admin-Token", cfg.AdminToken)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := adminClient.Do(req)
-	// Windows reports the Winsock WSAECONNREFUSED value.
-	if errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10061))) {
-		return false, true, nil
-	}
+
 	if err != nil {
 		return false, false, err
 	}

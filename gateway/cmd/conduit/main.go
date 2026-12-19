@@ -269,13 +269,11 @@ func runServe(args []string) error {
 			},
 		},
 	}
-	metadata, err := json.MarshalIndent(rtCfg, "", "  ")
+	cleanupRuntime, err := publishRuntime(dataDir, rtCfg)
 	if err != nil {
 		return err
 	}
-	if err = fsx.WriteFileAtomic(filepath.Join(dataDir, "runtime.json"), metadata, 0600); err != nil {
-		return err
-	}
+	defer cleanupRuntime()
 
 	if *lan {
 		access.StartDiscoveryResponder(ctx, access.DiscoveryInfo{

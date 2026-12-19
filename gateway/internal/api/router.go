@@ -237,49 +237,7 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 	switch req := cmd.Body.(type) {
 	// --- 1..9 Input & Queue Intents ---
 	case *conduitv3.Command_SubmitInput:
-		r := req.SubmitInput
-		p := kernel.SubmitInputParams{
-			CmdID:        cmd.CmdId,
-			Text:         r.Text,
-			BlobIDs:      r.BlobIds,
-			Mode:         model.SubmitInputMode(r.Mode),
-			BaseDraftRev: r.BaseDraftRev,
-			ClearDraft:   r.ClearDraft,
-			DeviceID:     conn.DeviceID(),
-		}
-		if ns := r.GetNewSession(); ns != nil {
-			p.NewSession = &kernel.NewSessionParams{
-				AgentID:       ns.AgentId,
-				WorkspaceID:   ns.WorkspaceId,
-				WorkspaceRoot: ns.WorkspaceRoot,
-				AccountID:     ns.AccountId,
-				Title:         ns.Title,
-				InitialConfig: fromProtoSessionConfig(ns.InitialConfig),
-			}
-		} else {
-			p.SessionID = r.GetSessionId()
-		}
-		out, err := b.kernel.SubmitInput(ctx, p)
-		if err != nil {
-			return errResult(cmd.CmdId, err)
-		}
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: out.AppliedRev,
-			Body: &conduitv3.CommandResult_SubmitInput{
-				SubmitInput: &conduitv3.SubmitInputResponse{
-					Disposition:   conduitv3.SubmitDisposition(out.Disposition),
-					SessionId:     out.SessionID,
-					TurnId:        out.TurnID,
-					QueueItemId:   out.QueueItemID,
-					QueuePosition: out.QueuePosition,
-					AppliedRev:    out.AppliedRev,
-					Queue:         toProtoQueueState(out.Queue),
-					Draft:         toProtoDraft(out.Draft),
-					Downgraded:    out.Downgraded,
-				},
-			},
-		}
+		return b.submitCommand(ctx, conn.DeviceID(), cmd, false)
 
 	case *conduitv3.Command_PutDraft:
 		r := req.PutDraft
@@ -415,5 +373,56 @@ func (b *Bridge) dispatchCommand(ctx context.Context, conn *access.Conn, cmd *co
 
 	default:
 		return b.sessionCommand(ctx, conn, cmd)
+	}
+}
+
+func (b *Bridge) submitCommand(ctx context.Context, device string, cmd *conduitv3.Command, recoveryOnly bool) *conduitv3.CommandResult {
+	r := cmd.GetSubmitInput()
+	p := kernel.SubmitInputParams{
+		CmdID:        cmd.CmdId,
+		Text:         r.Text,
+		BlobIDs:      r.BlobIds,
+		Mode:         model.SubmitInputMode(r.Mode),
+		BaseDraftRev: r.BaseDraftRev,
+		ClearDraft:   r.ClearDraft,
+		DeviceID:     device,
+	}
+	if ns := r.GetNewSession(); ns != nil {
+		p.NewSession = &kernel.NewSessionParams{
+			AgentID:       ns.AgentId,
+			WorkspaceID:   ns.WorkspaceId,
+			WorkspaceRoot: ns.WorkspaceRoot,
+			AccountID:     ns.AccountId,
+			Title:         ns.Title,
+			InitialConfig: fromProtoSessionConfig(ns.InitialConfig),
+		}
+	} else {
+		p.SessionID = r.GetSessionId()
+	}
+	submit := b.kernel.SubmitInput
+	if recoveryOnly {
+		submit = b.kernel.RecoverCreate
+	}
+	out, err := submit(ctx, p)
+	if err != nil {
+		return errResult(cmd.CmdId, err)
+	}
+	return &conduitv3.CommandResult{
+		CmdId:      cmd.CmdId,
+		Ok:         true,
+		AppliedRev: out.AppliedRev,
+		Body: &conduitv3.CommandResult_SubmitInput{
+			SubmitInput: &conduitv3.SubmitInputResponse{
+				Disposition:   conduitv3.SubmitDisposition(out.Disposition),
+				SessionId:     out.SessionID,
+				TurnId:        out.TurnID,
+				QueueItemId:   out.QueueItemID,
+				QueuePosition: out.QueuePosition,
+				AppliedRev:    out.AppliedRev,
+				Queue:         toProtoQueueState(out.Queue),
+				Draft:         toProtoDraft(out.Draft),
+				Downgraded:    out.Downgraded,
+			},
+		},
 	}
 }
