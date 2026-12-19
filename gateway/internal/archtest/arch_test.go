@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -69,7 +70,11 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 		}
 
 		for _, imp := range file.Imports {
-			impPath := strings.Trim(imp.Path.Value, `"`)
+			impPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Errorf("invalid import in %s: %v", relSlash, err)
+				continue
+			}
 
 			// Rule 1: os/exec allowed ONLY in internal/platform/procx
 			if impPath == "os/exec" && pkgDir != "internal/platform/procx" {
@@ -115,8 +120,20 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 				}
 			}
 
-			// Rule 4: internal/access zero business imports
-			if pkgDir == "internal/access" {
+			// Rule 12: relay code may only forward opaque frames.
+			if strings.HasPrefix(pkgDir+"/", "internal/relay/") || strings.HasPrefix(pkgDir+"/", "cmd/conduit-relay/") {
+				forbidden := strings.Contains(strings.ToLower(impPath), "sqlite")
+				for _, name := range []string{"access", "api", "kernel", "store", "driver", "model", "projection", "vfs", "account", "gen/proto"} {
+					if strings.HasPrefix(impPath+"/", modulePrefix+"internal/"+name+"/") {
+						forbidden = true
+					}
+				}
+				if forbidden {
+					t.Errorf("ARCH VIOLATION [relay-isolation]: %s imports %s", relSlash, impPath)
+				}
+			}
+			// Rule 4: internal/access and all descendants have zero business imports.
+			if strings.HasPrefix(pkgDir+"/", "internal/access/") {
 				forbidden := []string{
 					modulePrefix + "internal/kernel",
 					modulePrefix + "internal/driver",

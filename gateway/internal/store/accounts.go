@@ -359,9 +359,10 @@ func (s *Store) ListProjectionDeltasAfter(hostEpoch string, afterRev uint64, lim
 			return nil, err
 		}
 		var d model.HostDelta
-		if json.Unmarshal(raw, &d) == nil {
-			out = append(out, d)
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return nil, err
 		}
+		out = append(out, d)
 	}
 	return out, rows.Err()
 }

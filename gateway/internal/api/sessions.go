@@ -71,7 +71,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 			b.mu.Unlock()
 			return nil
 		}
-		if err := b.sendApp(conn, &conduitv3.AppEnvelope{
+		if err := sendOrdered(conn, access.PriorityHigh, &conduitv3.AppEnvelope{
 			Body: &conduitv3.AppEnvelope_CommandResult{CommandResult: attachRes},
 		}); err != nil {
 			return detachOnErr()
@@ -79,7 +79,7 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 		maxSent := r.AfterSeq
 		if ar.Snapshot != nil {
 			maxSent = ar.Snapshot.SnapshotSeq
-			if err := b.sendApp(conn, &conduitv3.AppEnvelope{
+			if err := sendOrdered(conn, access.PriorityBulk, &conduitv3.AppEnvelope{
 				Body: &conduitv3.AppEnvelope_SessionSnapshot{SessionSnapshot: toProtoSessionSnapshot(*ar.Snapshot)},
 			}); err != nil {
 				return detachOnErr()
@@ -89,14 +89,14 @@ func (b *Bridge) sessionCommand(ctx context.Context, conn *access.Conn, cmd *con
 				if ev.Seq > maxSent {
 					maxSent = ev.Seq
 				}
-				if err := b.sendApp(conn, &conduitv3.AppEnvelope{
+				if err := sendOrdered(conn, access.PriorityBulk, &conduitv3.AppEnvelope{
 					Body: &conduitv3.AppEnvelope_SessionEvent{SessionEvent: toProtoSessionEvent(ev)},
 				}); err != nil {
 					return detachOnErr()
 				}
 			}
 		}
-		if err := b.sendApp(conn, &conduitv3.AppEnvelope{
+		if err := sendOrdered(conn, access.PriorityHigh, &conduitv3.AppEnvelope{
 			Body: &conduitv3.AppEnvelope_ReplayComplete{ReplayComplete: &conduitv3.ReplayComplete{SessionId: r.SessionId, ReplayToSeq: maxSent}},
 		}); err != nil {
 			return detachOnErr()

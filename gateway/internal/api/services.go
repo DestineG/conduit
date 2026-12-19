@@ -196,7 +196,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 
 	case *conduitv3.Command_ReadFileChunk:
 		r := req.ReadFileChunk
-		ch, err := b.kernel.ReadFileChunk(ctx, r.SessionId, r.Path, r.Offset, r.MaxBytes)
+		ch, err := b.kernel.ReadFileChunk(ctx, r.SessionId, r.Path, r.Offset, readLimit(conn, r.MaxBytes))
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}
@@ -227,7 +227,7 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 
 	case *conduitv3.Command_FetchBlob:
 		r := req.FetchBlob
-		mt, data, tot, next, eof, err := b.kernel.VFS().FetchBlob(r.SessionId, r.BlobId, r.Offset, r.MaxBytes)
+		mt, data, tot, next, eof, err := b.kernel.VFS().FetchBlob(r.SessionId, r.BlobId, r.Offset, readLimit(conn, r.MaxBytes))
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}
@@ -242,7 +242,11 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 
 	case *conduitv3.Command_UploadBlobChunk:
 		r := req.UploadBlobChunk
-		res, err := b.kernel.UploadBlobChunk(r.UploadId, r.SessionId, r.Filename, r.MimeType, r.TotalSizeBytes, r.Offset, r.Data, r.IsLast)
+		var device string
+		if conn != nil {
+			device = conn.DeviceID()
+		}
+		res, err := b.kernel.UploadForDevice(device, r.UploadId, r.SessionId, r.Filename, r.MimeType, r.TotalSizeBytes, r.Offset, r.Data, r.IsLast)
 		if err != nil {
 			return errResult(cmd.CmdId, err)
 		}
@@ -271,4 +275,23 @@ func (b *Bridge) serviceCommand(ctx context.Context, conn *access.Conn, cmd *con
 	default:
 		return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "unknown command body"))
 	}
+}
+
+func readLimit(conn *access.Conn, requested uint32) uint32 {
+	source := access.SourceLAN
+	if conn != nil {
+		source = conn.Source()
+	}
+	return chunkLimit(source, requested)
+}
+
+func chunkLimit(source access.ConnSource, requested uint32) uint32 {
+	var limit uint32 = 256 << 10
+	if source == access.SourceRelay {
+		limit = 64 << 10
+	}
+	if requested == 0 || requested > limit {
+		return limit
+	}
+	return requested
 }

@@ -38,7 +38,7 @@ func DetectLANIPs() []string {
 				continue
 			}
 			ip := ipNet.IP.To4()
-			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			if ip == nil || ip.IsLoopback() || !ip.IsPrivate() {
 				continue
 			}
 			s := ip.String()
@@ -52,21 +52,45 @@ func DetectLANIPs() []string {
 }
 
 type DiscoveryInfo struct {
-	HostID          string `json:"host_id"`
-	DisplayName     string `json:"display_name"`
-	Port            int    `json:"port"`
-	ProtocolVersion uint32 `json:"protocol_version"`
-	WSPath          string `json:"ws_path"`
+	HostID        string
+	DisplayName   string
+	WSPort        int
+	HostPublicKey []byte
+	PairingActive func() bool
 }
 
-// StartDiscoveryResponder answers UDP LAN discovery probes on port 18421.
+func (info DiscoveryInfo) packet() []byte {
+	active := info.PairingActive != nil && info.PairingActive()
+	data, _ := json.Marshal(map[string]any{
+		"v": 1, "host_id": info.HostID, "display_name": info.DisplayName, "ws_port": info.WSPort, "pairing_active": active,
+		"ed25519_fingerprint": fmt.Sprintf("%.8x", info.HostPublicKey),
+	})
+	return data
+}
+
+// Announce only on private IPv4 networks, never on a public interface.
+func (info DiscoveryInfo) broadcast(conn *net.UDPConn) {
+	addrs, _ := net.InterfaceAddrs()
+	for _, addr := range addrs {
+		network, ok := addr.(*net.IPNet)
+		if !ok || !network.IP.IsPrivate() {
+			continue
+		}
+		ip := network.IP.To4()
+		if ip == nil || len(network.Mask) != 4 {
+			continue
+		}
+		dst := make(net.IP, 4)
+		for i := range ip {
+			dst[i] = ip[i] | ^network.Mask[i]
+		}
+		if dst.IsPrivate() {
+			_, _ = conn.WriteToUDP(info.packet(), &net.UDPAddr{IP: dst, Port: DiscoveryUDPPort})
+		}
+	}
+}
+
 func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *log.Logger) {
-	if info.WSPath == "" {
-		info.WSPath = "/ws"
-	}
-	if info.ProtocolVersion == 0 {
-		info.ProtocolVersion = ProtocolVersion
-	}
 	addr := &net.UDPAddr{IP: net.IPv4zero, Port: DiscoveryUDPPort}
 	conn, err := net.ListenUDP("udp4", addr)
 	if err != nil {
@@ -76,12 +100,22 @@ func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *lo
 		return
 	}
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		defer conn.Close()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			info.broadcast(conn)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+
 	}()
 	go func() {
 		buf := make([]byte, 1024)
-		respBytes, _ := json.Marshal(info)
+
 		for {
 			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 			n, remote, err := conn.ReadFromUDP(buf)
@@ -93,9 +127,12 @@ func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *lo
 					continue
 				}
 			}
+			if !remote.IP.IsPrivate() && !remote.IP.IsLoopback() {
+				continue
+			}
 			msg := strings.TrimSpace(string(buf[:n]))
 			if strings.Contains(msg, "CONDUIT_DISCOVER") {
-				_, _ = conn.WriteToUDP(respBytes, remote)
+				_, _ = conn.WriteToUDP(info.packet(), remote)
 			}
 		}
 	}()

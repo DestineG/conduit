@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -451,6 +452,10 @@ func mergeUniqueRoots(base, extra []string) []string {
 }
 
 func (k *Kernel) UploadBlobChunk(uploadID, sessionID, filename, mimeType string, totalSize, offset int64, data []byte, isLast bool) (*vfs.UploadChunkResult, error) {
+	return k.UploadForDevice("", uploadID, sessionID, filename, mimeType, totalSize, offset, data, isLast)
+}
+
+func (k *Kernel) UploadForDevice(deviceID, uploadID, sessionID, filename, mimeType string, totalSize, offset int64, data []byte, isLast bool) (*vfs.UploadChunkResult, error) {
 	actor, ok := k.getActor(sessionID)
 	if !ok {
 		return nil, model.NewError(model.ErrorCodeNotFound, "session not found")
@@ -458,11 +463,24 @@ func (k *Kernel) UploadBlobChunk(uploadID, sessionID, filename, mimeType string,
 	if err := k.lockForSubmit(actor); err != nil {
 		return nil, err
 	}
-	defer actor.mu.Unlock()
-	if !actor.state.Record.Capabilities.SendMessage {
+	rec := actor.state.Record
+	actor.mu.Unlock()
+	if !rec.Capabilities.SendMessage {
 		return nil, model.NewError(model.ErrorCodeForbidden, "session is read-only")
 	}
-	return k.vfsSvc.UploadBlobChunk(uploadID, sessionID, filename, mimeType, totalSize, offset, data, isLast)
+	verify := func() error {
+		if err := k.lockForSubmit(actor); err != nil {
+			return err
+		}
+		defer actor.mu.Unlock()
+		current := actor.state.Record
+		if other, ok := k.getActor(sessionID); !ok || other != actor || !current.Capabilities.SendMessage || rec.WorkspaceRoot != current.WorkspaceRoot || rec.NativeID != current.NativeID || rec.AccountID != current.AccountID {
+			return model.NewError(model.ErrorCodeConflict, "upload session changed")
+		}
+		return nil
+	}
+	generation := fmt.Sprintf("%d:%q:%q:%q", actor.generation, rec.AccountID, rec.NativeID, rec.WorkspaceRoot)
+	return k.vfsSvc.UploadForDevice(deviceID, generation, uploadID, sessionID, filename, mimeType, totalSize, offset, data, isLast, verify)
 }
 
 func (k *Kernel) resolveAttachmentRefs(sid string, blobIDs []string) ([]model.AttachmentRef, error) {
@@ -476,6 +494,7 @@ func (k *Kernel) resolveAttachmentRefs(sid string, blobIDs []string) ([]model.At
 	}
 	return out, nil
 }
+
 func (k *Kernel) refreshAttachments(sid string, atts []model.AttachmentRef) ([]model.AttachmentRef, error) {
 	ids := make([]string, len(atts))
 	for i, att := range atts {

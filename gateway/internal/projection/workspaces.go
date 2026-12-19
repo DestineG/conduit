@@ -70,14 +70,10 @@ func (e *Engine) recomputeWorkspacesLocked() []model.Workspace {
 func (e *Engine) RemoveWorkspace(id string) {
 	e.mu.Lock()
 	delete(e.workspaces, id)
-	var deltas []model.HostDelta
 	if e.emittedWorkspaces[id] {
-		deltas = e.flushDirectoryLocked()
+		e.flushDirectoryLocked()
 	}
 	e.mu.Unlock()
-	for _, d := range deltas {
-		e.broadcast(d)
-	}
 }
 
 func (e *Engine) trackWorkspacesLocked(list []model.Workspace) []string {

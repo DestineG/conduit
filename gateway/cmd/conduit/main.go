@@ -95,7 +95,7 @@ func printUsage() {
 	fmt.Println(`Conduit Gateway v3 CLI
 
 Usage:
-  conduit serve      Start local Conduit v3 WebSocket gateway and print pairing URI
+  conduit serve      Start local Conduit v3 WebSocket gateway
   conduit pair       Issue a one-time pairing URI + QR
   conduit status     Show running gateway status
   conduit devices    List or revoke paired client devices
@@ -157,7 +157,7 @@ func runServe(args []string) error {
 	displayName := fs.String("name", "", "host display name")
 	adaptersFlag := fs.String("adapters", "antigravity,codex", "comma-separated adapters (antigravity,codex)")
 	allowInsecure := fs.Bool("allow-insecure-loopback", false, "allow unencrypted loopback dev mode")
-	pairTTL := fs.Duration("pair-ttl", 10*time.Minute, "initial pairing ticket TTL")
+	pairTTL := fs.Duration("pair-ttl", 10*time.Minute, "pairing ticket TTL")
 	approvalTimeout := fs.Duration("approval-timeout", antigravity.DefaultApprovalTimeout, "approval wait timeout")
 	extraURL := fs.String("advertise-url", "", "optional additional ws:// endpoint URL")
 	extraRootsFlag := fs.String("extra-roots", "", "optional extra authorized VFS root directories separated by OS path list separator (or CONDUIT_EXTRA_ROOTS)")
@@ -247,7 +247,7 @@ func runServe(args []string) error {
 		return fmt.Errorf("kernel bootstrap: %w", err)
 	}
 
-	bridge := api.NewBridge(k, hostID, nil, "3.0.0")
+	bridge := api.NewBridge(k, hostID, nil, api.GatewayVersion)
 	srv := access.NewServer(access.ServerConfig{
 		Addr:                  *addr,
 		AllowInsecureLoopback: *allowInsecure,
@@ -260,17 +260,23 @@ func runServe(args []string) error {
 	}
 
 	shortCodes := access.NewShortCodeRegistry()
-	srv.HandleHTTP("/pair-code", shortCodes.HTTPHandler())
+	srv.HandleHTTP("/api/v1/pair/pin", shortCodes.HTTPHandler())
 
 	actualAddr, err := srv.Start(ctx)
 	if err != nil {
 		return fmt.Errorf("start server: %w", err)
 	}
-	eps := buildEndpoints(actualAddr, *extraURL)
-	bridge.SetEndpoints(eps)
+	localEndpoints := buildEndpoints(actualAddr, *extraURL)
+	var confirmedEndpoints []*conduitwirev1.HostEndpoint
+	for _, ep := range localEndpoints {
+		if ep.Kind != conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK {
+			confirmedEndpoints = append(confirmedEndpoints, ep)
+		}
+	}
+	bridge.SetEndpoints(confirmedEndpoints)
 
 	adminToken := ids.NewPrefixed("adm")
-	registerAdminHTTP(srv, st, hostID, eps, shortCodes, adminToken, agyDrv)
+	registerAdminHTTP(srv, st, hostID, localEndpoints, shortCodes, adminToken, agyDrv, *pairTTL)
 
 	loopbackAddr := normalizeLoopbackAddr(actualAddr)
 	rtCfg := runtimeConfig{
@@ -291,44 +297,31 @@ func runServe(args []string) error {
 	}
 
 	access.StartDiscoveryResponder(ctx, access.DiscoveryInfo{
-		HostID:          hostID.HostID,
-		DisplayName:     hostID.DisplayName,
-		Port:            access.ParseListenPort(actualAddr),
-		ProtocolVersion: access.ProtocolVersion,
-		WSPath:          "/ws",
+		HostID:      hostID.HostID,
+		DisplayName: hostID.DisplayName,
+		WSPort:      access.ParseListenPort(actualAddr), HostPublicKey: hostID.Ed25519Pub,
+		PairingActive: func() bool {
+			tickets, err := st.ListActivePairingTickets(time.Now().UnixMilli())
+			return err == nil && len(tickets) > 0
+		},
 	}, logger)
-
-	ticketRec, err := st.CreatePairingTicket(*pairTTL)
-	if err == nil {
-		uri, _ := access.EncodePairingURI(&conduitwirev1.PairingTicket{
-			Version:         2,
-			HostId:          hostID.HostID,
-			HostDisplayName: hostID.DisplayName,
-			HostEd25519Pub:  hostID.Ed25519Pub,
-			PairingSecret:   ticketRec.PairingSecret,
-			ExpiresAtMs:     ticketRec.ExpiresAtMs,
-			Endpoints:       eps,
-		})
-		pin := shortCodes.Issue(uri, *pairTTL)
-		logger.Printf("Conduit Gateway v3 listening on %s (host_id=%s, epoch=%s)", actualAddr, hostID.HostID, proj.HostEpoch())
-		logger.Printf("Pairing PIN: %s | URI: %s", pin, uri)
-	}
-
+	logger.Printf("Conduit Gateway v%s listening on %s (host_id=%s)", api.GatewayVersion, actualAddr, hostID.HostID)
 	<-ctx.Done()
-	logger.Printf("Conduit Gateway v3 shutting down...")
-	return nil
+	logger.Printf("Conduit Gateway shutting down...")
+	return srv.Shutdown(context.Background())
 }
 
-func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string, agyDrv *antigravity.Driver) {
+func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string, agyDrv *antigravity.Driver, ttl time.Duration) {
 	auth := func(r *http.Request) bool {
-		return access.IsLoopbackAddr(r.RemoteAddr) && r.Header.Get("X-Conduit-Admin-Token") == adminToken
+		return adminToken != "" && access.IsLoopbackAddr(r.RemoteAddr) && r.Header.Get("X-Conduit-Admin-Token") == adminToken
 	}
+	srv.HandleHTTP(revokePath, revokeHandler(srv, st, auth))
 	srv.HandleHTTP("/internal/admin/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		devs, _ := st.ListDevices()
+		devs, _ := st.ListActiveDevices(r.Context())
 		payload := map[string]any{
 			"ok":               true,
 			"host_id":          hostID.HostID,
@@ -347,7 +340,11 @@ func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostId
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		ttl := 10 * time.Minute
+		if r.Method != http.MethodPost {
+			w.WriteHeader(405)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
 		rec, err := st.CreatePairingTicket(ttl)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -441,6 +438,16 @@ func runDevices(args []string) error {
 	revokeID := fs.String("revoke", "", "revoke device_id")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *revokeID != "" {
+		ok, offline, err := revokeLive(filepath.Join(filepath.Dir(*dbPath), "runtime.json"), *revokeID)
+		if err != nil {
+			return err
+		}
+		if !offline {
+			fmt.Printf("revoked=%v device_id=%s\n", ok, *revokeID)
+			return nil
+		}
 	}
 	st, err := store.Open(*dbPath)
 	if err != nil {

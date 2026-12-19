@@ -237,7 +237,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		k.mu.Unlock()
 		return context.Canceled
 	}
-	k.quota.wg.Add(1)
+	k.quota.wg.Add(2)
 	k.mu.Unlock()
 	go func() {
 		defer k.quota.wg.Done()
@@ -252,6 +252,22 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	}()
 	// 5. Lease reaper ticker.
 	go k.leaseReaperLoop()
+	go func() {
+		defer k.quota.wg.Done()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			_ = k.st.PruneIdempotency(time.Now().Add(-24 * time.Hour).UnixMilli())
+			if k.vfsSvc != nil {
+				k.vfsSvc.CleanupUploads(time.Now())
+			}
+			select {
+			case <-ticker.C:
+			case <-k.stopCh:
+				return
+			}
+		}
+	}()
 	return nil
 }
 
@@ -347,6 +363,7 @@ func (k *Kernel) leaseReaperLoop() {
 		}
 	}
 }
+
 func (k *Kernel) reapLeases(now int64) {
 	k.mu.RLock()
 	list := make([]*SessionActor, 0, len(k.actors))

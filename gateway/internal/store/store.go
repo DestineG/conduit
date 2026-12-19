@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
@@ -330,11 +331,7 @@ func (s *Store) ConsumePairingTicket(ticketID, deviceID string, nowMs int64) (bo
 	return n > 0, nil
 }
 
-func (s *Store) UpsertDevice(d *Device) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	_, err := s.writeDB.Exec(`
+const upsertDeviceSQL = `
 		INSERT INTO devices (device_id, device_name, platform, ed25519_pub, paired_at_ms, last_seen_at_ms, revoked_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id) DO UPDATE SET
@@ -342,9 +339,17 @@ func (s *Store) UpsertDevice(d *Device) error {
 			platform = excluded.platform,
 			ed25519_pub = excluded.ed25519_pub,
 			last_seen_at_ms = excluded.last_seen_at_ms,
-			revoked_at_ms = 0`,
-		d.DeviceID, d.DeviceName, d.Platform, []byte(d.Ed25519Pub), d.PairedAtMs, d.LastSeenAtMs, d.RevokedAtMs,
-	)
+			revoked_at_ms = 0`
+
+func deviceArgs(d *Device) []any {
+	return []any{d.DeviceID, d.DeviceName, d.Platform, []byte(d.Ed25519Pub), d.PairedAtMs, d.LastSeenAtMs, d.RevokedAtMs}
+}
+
+func (s *Store) UpsertDevice(d *Device) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.Exec(upsertDeviceSQL, deviceArgs(d)...)
 	return err
 }
 
@@ -374,9 +379,17 @@ func (s *Store) TouchDevice(deviceID string, nowMs int64) error {
 }
 
 func (s *Store) ListDevices() ([]*Device, error) {
-	rows, err := s.readDB.Query(
+	return s.listDevices(context.Background(), false)
+}
+
+func (s *Store) ListActiveDevices(ctx context.Context) ([]*Device, error) {
+	return s.listDevices(ctx, true)
+}
+
+func (s *Store) listDevices(ctx context.Context, active bool) ([]*Device, error) {
+	rows, err := s.readDB.QueryContext(ctx,
 		`SELECT device_id, device_name, platform, ed25519_pub, paired_at_ms, last_seen_at_ms, revoked_at_ms
-		 FROM devices ORDER BY paired_at_ms DESC`,
+		 FROM devices WHERE NOT ? OR revoked_at_ms=0 ORDER BY paired_at_ms DESC`, active,
 	)
 	if err != nil {
 		return nil, err
@@ -542,5 +555,12 @@ func (s *Store) UpsertTranscriptCursor(c *TranscriptCursor) error {
 			updated_at_ms = excluded.updated_at_ms`,
 		c.SessionID, c.Path, c.ForwardOffset, c.OldestOffset, c.UpdatedAtMs,
 	)
+	return err
+}
+
+func (s *Store) RemoveBlobFile(blobID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.Exec("DELETE FROM blob_files WHERE blob_id=?", blobID)
 	return err
 }

@@ -1,0 +1,162 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	v3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"google.golang.org/protobuf/proto"
+)
+
+func isIdempotentWrite(cmd *v3.Command) bool {
+	switch cmd.Body.(type) {
+	case *v3.Command_SubmitInput,
+		*v3.Command_PutDraft,
+		*v3.Command_EditQueueItem,
+		*v3.Command_MoveQueueItem,
+		*v3.Command_RemoveQueueItem,
+		*v3.Command_PullQueueItemToDraft,
+		*v3.Command_FlushQueueItem,
+		*v3.Command_SetQueuePaused,
+		*v3.Command_ResolveDispatchConfirmation,
+		*v3.Command_CancelTurn,
+		*v3.Command_DecideApproval,
+		*v3.Command_AckAttention,
+		*v3.Command_AckNotification,
+		*v3.Command_SetSessionConfig,
+		*v3.Command_ExecuteSlashCommand,
+		*v3.Command_AnnotateSession,
+		*v3.Command_DeleteSession,
+		*v3.Command_AddAccount,
+		*v3.Command_UpdateAccount,
+		*v3.Command_RemoveAccount,
+		*v3.Command_StartAccountLogin,
+		*v3.Command_CancelAccountLogin,
+		*v3.Command_SetAgentDefaultAccount,
+		*v3.Command_SwitchSessionAccount,
+		*v3.Command_RefreshAccountQuota,
+		*v3.Command_TriggerAutomation,
+		*v3.Command_UploadBlobChunk,
+		*v3.Command_RespondInput:
+		return true
+	}
+	return false
+}
+
+type commandFlight struct {
+	digest [32]byte
+	done   chan struct{}
+	result *v3.CommandResult
+}
+
+type receipt struct {
+	Key    string
+	Digest [32]byte
+	Result []byte
+}
+
+func commandKey(device, id string) string {
+	raw, _ := json.Marshal([2]string{device, id})
+	return fmt.Sprintf("cmd:%x", sha256.Sum256(raw))
+}
+
+func digestCommand(cmd *v3.Command) ([32]byte, error) {
+	normalized := proto.Clone(cmd).(*v3.Command)
+	normalized.CmdId = ""
+	normalized.SentAtMs = 0
+	raw, err := proto.MarshalOptions{Deterministic: true}.MarshalAppend([]byte("conduit-cmd-v1"), normalized)
+	return sha256.Sum256(raw), err
+}
+
+func replay(res *v3.CommandResult) *v3.CommandResult {
+	copy := proto.Clone(res).(*v3.CommandResult)
+	// This is the only replay field in the frozen v3 schema.
+	if approval := copy.GetDecideApproval(); approval != nil {
+		approval.IdempotentReplay = true
+	}
+	return copy
+}
+
+func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execute func() *v3.CommandResult) *v3.CommandResult {
+	fail := func(code model.ErrorCode, msg string) *v3.CommandResult {
+		return errResult(cmd.CmdId, model.NewError(code, msg))
+	}
+	conflict := func() *v3.CommandResult {
+		return fail(model.ErrorCodeConflict, "command id already used with a different request")
+	}
+	internal := func() *v3.CommandResult { return fail(model.ErrorCodeInternal, "command receipt unavailable") }
+	if len(cmd.CmdId) < 1 || len(cmd.CmdId) > 128 || device == "" {
+		return fail(model.ErrorCodeInvalidArgument, "invalid device or command id")
+	}
+	key := commandKey(device, cmd.CmdId)
+	digest, err := digestCommand(cmd)
+	if err != nil {
+		return fail(model.ErrorCodeInvalidArgument, "invalid command")
+	}
+	flight := &commandFlight{digest: digest, done: make(chan struct{})}
+	if value, loaded := b.flights.LoadOrStore(key, flight); loaded {
+		other := value.(*commandFlight)
+		if digest != other.digest {
+			return conflict()
+		}
+		select {
+		case <-ctx.Done():
+			return errResult(cmd.CmdId, ctx.Err())
+		case <-other.done:
+			return replay(other.result)
+		}
+	}
+	defer b.flights.Delete(key)
+	defer close(flight.done)
+	flight.result = internal()
+	st := b.kernel.Store()
+	raw, found, err := st.GetIdempotency(key)
+	if err != nil {
+		return flight.result
+	}
+	if found {
+		data, err := b.kernel.Accounts().OpenReceipt(string(raw))
+		var rec receipt
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.Key != key {
+			return flight.result
+		}
+		if rec.Digest != digest {
+			flight.result = conflict()
+			return flight.result
+		}
+		var res v3.CommandResult
+		if proto.Unmarshal(rec.Result, &res) != nil || res.CmdId != cmd.CmdId {
+			return flight.result
+		}
+		flight.result = replay(&res)
+		return flight.result
+	}
+	// Kernel create retains its own staged, device-scoped crash recovery.
+	// A failed or canceled create must not mask its eventual staged result.
+	res := execute()
+	if !res.Ok && (ctx.Err() != nil || cmd.GetSubmitInput().GetNewSession() != nil) {
+		flight.result = res
+		return res
+	}
+	result, err := proto.Marshal(res)
+	if err != nil {
+		return flight.result
+	}
+	data, err := json.Marshal(receipt{key, digest, result})
+	if err != nil {
+		return flight.result
+	}
+	sealed, err := b.kernel.Accounts().SealReceipt(data)
+	if err != nil {
+		return flight.result
+	}
+	if err := st.SaveIdempotency(key, "", "cmd", []byte(sealed), time.Now().UnixMilli()); err != nil {
+		return flight.result
+	}
+	flight.result = res
+	return res
+}

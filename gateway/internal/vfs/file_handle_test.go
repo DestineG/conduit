@@ -176,9 +176,19 @@ func TestPreviewTextUTF8(t *testing.T) {
 			if _, err := proto.Marshal(&conduitv3.PrepareFileAccessResponse{PreviewText: p.PreviewText}); err != nil {
 				t.Fatal(err)
 			}
-			_, data, _, _, _, err := s.FetchBlob("owner", p.BlobID, 0, uint32(len(tc.raw)))
-			if err != nil || string(data) != tc.raw {
-				t.Fatalf("raw content mismatch: %v", err)
+			var data []byte
+			for {
+				_, chunk, _, next, eof, err := s.FetchBlob("owner", p.BlobID, uint64(len(data)), uint32(len(tc.raw)))
+				if err != nil || len(chunk) > DefaultChunkBytes || next != uint64(len(data)+len(chunk)) || (!eof && len(chunk) == 0) {
+					t.Fatalf("invalid chunk: %d, %d, %v", len(chunk), next, err)
+				}
+				data = append(data, chunk...)
+				if eof {
+					break
+				}
+			}
+			if string(data) != tc.raw {
+				t.Fatal("raw content mismatch")
 			}
 		})
 	}

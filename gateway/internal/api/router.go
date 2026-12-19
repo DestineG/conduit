@@ -4,7 +4,6 @@ import (
 	"context"
 	"runtime"
 	"sync"
-	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
@@ -14,6 +13,8 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"google.golang.org/protobuf/proto"
 )
+
+const GatewayVersion = "3.6.0"
 
 type connSubscriptions struct {
 	mu       sync.Mutex
@@ -29,13 +30,14 @@ type Bridge struct {
 	endpoints []*conduitwirev1.HostEndpoint
 	version   string
 
-	mu    sync.Mutex
-	conns map[string]*connSubscriptions
+	mu      sync.Mutex
+	conns   map[string]*connSubscriptions
+	flights sync.Map
 }
 
 func NewBridge(k *kernel.Kernel, hostID *store.HostIdentity, endpoints []*conduitwirev1.HostEndpoint, version string) *Bridge {
 	if version == "" {
-		version = "3.0.0"
+		version = GatewayVersion
 	}
 	return &Bridge{
 		kernel:    k,
@@ -76,7 +78,15 @@ func (b *Bridge) sendApp(conn *access.Conn, env *conduitv3.AppEnvelope) error {
 	if err != nil {
 		return err
 	}
-	return conn.SendAppPayload(raw)
+	p := access.PriorityHigh
+	if env.GetSessionEvent() != nil {
+		p = access.PriorityNormal
+	}
+	switch env.GetCommandResult().GetBody().(type) {
+	case *conduitv3.CommandResult_FetchHistoryPage, *conduitv3.CommandResult_ReadFileChunk, *conduitv3.CommandResult_FetchBlob, *conduitv3.CommandResult_GetImageThumbnail, *conduitv3.CommandResult_GetDirectorySnapshot, *conduitv3.CommandResult_PrepareFileAccess:
+		p = access.PriorityBulk
+	}
+	return conn.SendAppPayloadWithPriority(raw, p)
 }
 
 func (b *Bridge) OnAuthenticated(conn *access.Conn, clientEpoch string, afterHostRev uint64) {
@@ -133,7 +143,7 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 	if req == nil {
 		return
 	}
-	sub := b.kernel.Projection().Subscribe(conn.ID())
+	sub, catchup := b.kernel.Projection().SubscribeResume(conn.ID(), req.HostEpoch, req.AfterRev, req.IncludeArchived)
 	b.mu.Lock()
 	if cs := b.conns[conn.ID()]; cs != nil {
 		cs.mu.Lock()
@@ -142,25 +152,44 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 	}
 	b.mu.Unlock()
 
-	catchup := b.kernel.Projection().Resume(req.HostEpoch, req.AfterRev, req.IncludeArchived)
-	var maxSent uint64
 	for _, d := range catchup {
-		if d.Rev > maxSent {
-			maxSent = d.Rev
+		select {
+		case <-sub.Done():
+			if sub.NeedsResync() {
+				_ = conn.Close()
+			}
+			return
+		default:
 		}
 		pd := toProtoHostDelta(d)
-		_ = b.sendApp(conn, &conduitv3.AppEnvelope{
-			Body: &conduitv3.AppEnvelope_HostDelta{HostDelta: pd},
-		})
+		p := access.PriorityHigh
+		if pd.GetDirectorySnapshot() != nil {
+			p = access.PriorityBulk
+		}
+		if err := sendOrdered(conn, p, &conduitv3.AppEnvelope{Body: &conduitv3.AppEnvelope_HostDelta{HostDelta: pd}}); err != nil {
+			_ = conn.Close()
+			return
+		}
 	}
 
 	go func() {
 		for {
 			select {
 			case <-sub.Done():
+				if sub.NeedsResync() {
+					_ = conn.Close()
+				}
 				return
 			case d := <-sub.Ch:
-				if d.Rev <= maxSent {
+				select {
+				case <-sub.Done():
+					if sub.NeedsResync() {
+						_ = conn.Close()
+					}
+					return
+				default:
+				}
+				if d.Rev <= sub.Rev {
 					continue
 				}
 				if err := b.sendApp(conn, &conduitv3.AppEnvelope{
@@ -177,47 +206,23 @@ func (b *Bridge) handleCommand(ctx context.Context, conn *access.Conn, cmd *cond
 	if cmd == nil {
 		return &conduitv3.CommandResult{Ok: false, Error: toProtoError(model.NewError(model.ErrorCodeInvalidArgument, "empty command"))}
 	}
-	// Check idempotency cache for commands carrying cmd_id (excluding read-only / attach).
-	if cmd.CmdId != "" && isIdempotentWrite(cmd) {
-		if cached, found, err := b.kernel.Store().GetIdempotency(cmd.CmdId); err == nil && found {
-			var res conduitv3.CommandResult
-			if proto.Unmarshal(cached, &res) == nil {
-				return &res
-			}
-		}
+	// Apply transport limits before receipt lookup. A cached LAN success
+	// must not exempt an oversized relay request.
+	if upload := cmd.GetUploadBlobChunk(); upload != nil && len(upload.Data) > int(readLimit(conn, 0)) {
+		return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "chunk exceeds source limit"))
 	}
-
-	res := b.dispatchCommand(ctx, conn, cmd)
-	if res == nil {
-		return nil
+	if !isIdempotentWrite(cmd) {
+		return b.execute(ctx, conn, cmd)
 	}
-	res.CmdId = cmd.CmdId
-
-	if cmd.CmdId != "" && res.Ok && isIdempotentWrite(cmd) {
-		if raw, err := proto.Marshal(res); err == nil {
-			_ = b.kernel.Store().SaveIdempotency(cmd.CmdId, "", "cmd", raw, time.Now().UnixMilli())
-		}
-	}
-	return res
+	return b.once(ctx, conn.DeviceID(), cmd, func() *conduitv3.CommandResult { return b.execute(ctx, conn, cmd) })
 }
 
-func isIdempotentWrite(cmd *conduitv3.Command) bool {
-	switch cmd.Body.(type) {
-	case *conduitv3.Command_SubmitInput:
-		// Creates use device-scoped coalescing and persistent results in the kernel.
-		return cmd.GetSubmitInput().GetNewSession() == nil
-	case *conduitv3.Command_FlushQueueItem,
-		*conduitv3.Command_ResolveDispatchConfirmation,
-		*conduitv3.Command_RespondInput,
-		*conduitv3.Command_DecideApproval,
-		*conduitv3.Command_AddAccount,
-		*conduitv3.Command_SwitchSessionAccount,
-		*conduitv3.Command_DeleteSession,
-		*conduitv3.Command_TriggerAutomation:
-		return true
-	default:
-		return false
+func (b *Bridge) execute(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
+	res := b.dispatchCommand(ctx, conn, cmd)
+	if res != nil {
+		res.CmdId = cmd.CmdId
 	}
+	return res
 }
 
 func errResult(cmdID string, err error) *conduitv3.CommandResult {

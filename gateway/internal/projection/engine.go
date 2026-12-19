@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -16,12 +17,16 @@ const (
 )
 
 type HostSubscriber struct {
-	ID   string
-	Ch   chan model.HostDelta
-	done chan struct{}
-	once sync.Once
+	Rev    uint64
+	resync atomic.Bool
+	ID     string
+	Ch     chan model.HostDelta
+	done   chan struct{}
+	once   sync.Once
 }
 
+func (s *HostSubscriber) NeedsResync() bool { return s.resync.Load() }
+func (s *HostSubscriber) fail()             { s.resync.Store(true); s.Close() }
 func (s *HostSubscriber) Close() {
 	s.once.Do(func() { close(s.done) })
 }
@@ -38,7 +43,7 @@ func (s *HostSubscriber) TrySend(d model.HostDelta) {
 	case s.Ch <- d:
 	case <-s.done:
 	default:
-		// Slow subscriber: drop oldest or let client resync on reconnect.
+		s.fail()
 	}
 }
 
@@ -51,6 +56,7 @@ type Engine struct {
 
 	mu                sync.Mutex
 	rev               uint64
+	persistFailed     bool
 	sessions          map[string]model.SessionRow
 	emittedWorkspaces map[string]bool
 	workspaces        map[string]model.Workspace
@@ -119,14 +125,28 @@ func (e *Engine) CurrentRev() uint64 {
 }
 
 func (e *Engine) Subscribe(id string) *HostSubscriber {
-	sub := &HostSubscriber{
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.subscribeLocked(id)
+}
+
+// SubscribeResume installs the live tail and captures catchup at the same revision.
+func (e *Engine) SubscribeResume(id, epoch string, after uint64, archived bool) (*HostSubscriber, []model.HostDelta) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.subscribeLocked(id), e.resumeLocked(epoch, after, archived)
+}
+
+func (e *Engine) subscribeLocked(id string) *HostSubscriber {
+	if old := e.subs[id]; old != nil {
+		old.Close()
+	}
+	sub := &HostSubscriber{Rev: e.rev,
 		ID:   id,
 		Ch:   make(chan model.HostDelta, 128),
 		done: make(chan struct{}),
 	}
-	e.mu.Lock()
 	e.subs[id] = sub
-	e.mu.Unlock()
 	return sub
 }
 
@@ -221,7 +241,6 @@ func (e *Engine) SetAgent(a model.AgentInfo) uint64 {
 		Agents: &model.AgentsPatch{UpsertedAgents: []model.AgentInfo{a}},
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
 	return delta.Rev
 }
 
@@ -233,7 +252,7 @@ func (e *Engine) SetAccounts(upserted []model.Account, removed []string) uint64 
 	for _, id := range removed {
 		delete(e.accounts, id)
 	}
-	delta := e.appendLocked(model.HostDelta{
+	e.appendLocked(model.HostDelta{
 		Kind: model.HostDeltaAccounts,
 		Accounts: &model.AccountsPatch{
 			UpsertedAccounts:  upserted,
@@ -245,8 +264,6 @@ func (e *Engine) SetAccounts(upserted []model.Account, removed []string) uint64 
 		Summary: e.buildSummaryLocked(),
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
-	e.broadcast(sumDelta)
 	return sumDelta.Rev
 }
 
@@ -271,12 +288,9 @@ func (e *Engine) UpsertSessionRow(row model.SessionRow, canSend bool, immediate 
 	delete(e.pendingRemoves, row.SessionID)
 	e.pendingUpserts[row.SessionID] = row
 	if immediate {
-		deltas := e.flushDirectoryLocked()
+		e.flushDirectoryLocked()
 		rev := e.rev
 		e.mu.Unlock()
-		for _, d := range deltas {
-			e.broadcast(d)
-		}
 		return rev
 	}
 	if e.flushTimer == nil {
@@ -292,26 +306,20 @@ func (e *Engine) RemoveSessionRow(sessionID string) uint64 {
 	delete(e.sessions, sessionID)
 	delete(e.pendingUpserts, sessionID)
 	e.pendingRemoves[sessionID] = true
-	deltas := e.flushDirectoryLocked()
+	e.flushDirectoryLocked()
 	rev := e.rev
 	e.mu.Unlock()
-	for _, d := range deltas {
-		e.broadcast(d)
-	}
 	return rev
 }
 
 func (e *Engine) flushCoalesced() {
 	e.mu.Lock()
 	e.flushTimer = nil
-	deltas := e.flushDirectoryLocked()
+	e.flushDirectoryLocked()
 	e.mu.Unlock()
-	for _, d := range deltas {
-		e.broadcast(d)
-	}
 }
 
-func (e *Engine) flushDirectoryLocked() []model.HostDelta {
+func (e *Engine) flushDirectoryLocked() {
 
 	upserts := make([]model.SessionRow, 0, len(e.pendingUpserts))
 	for _, r := range e.pendingUpserts {
@@ -327,9 +335,9 @@ func (e *Engine) flushDirectoryLocked() []model.HostDelta {
 	wsList := e.recomputeWorkspacesLocked()
 	removedWS := e.trackWorkspacesLocked(wsList)
 	if len(upserts)+len(removes)+len(removedWS) == 0 {
-		return nil
+		return
 	}
-	dirDelta := e.appendLocked(model.HostDelta{
+	e.appendLocked(model.HostDelta{
 		Kind: model.HostDeltaDirectory,
 		Directory: &model.DirectoryPatch{
 			UpsertedSessions:    upserts,
@@ -338,11 +346,7 @@ func (e *Engine) flushDirectoryLocked() []model.HostDelta {
 			RemovedWorkspaceIDs: removedWS,
 		},
 	})
-	sumDelta := e.appendLocked(model.HostDelta{
-		Kind:    model.HostDeltaSummary,
-		Summary: e.buildSummaryLocked(),
-	})
-	return []model.HostDelta{dirDelta, sumDelta}
+	e.appendLocked(model.HostDelta{Kind: model.HostDeltaSummary, Summary: e.buildSummaryLocked()})
 }
 
 func (e *Engine) PublishNotification(n model.HostNotification) uint64 {
@@ -355,7 +359,6 @@ func (e *Engine) PublishNotification(n model.HostNotification) uint64 {
 		Notification: &n,
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
 	return delta.Rev
 }
 
@@ -366,7 +369,6 @@ func (e *Engine) PublishNotificationAcked(ack model.NotificationAcked) uint64 {
 		NotificationAcked: &ack,
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
 	return delta.Rev
 }
 
@@ -377,7 +379,6 @@ func (e *Engine) PublishAccountLogin(ch model.AccountLoginChallenge) uint64 {
 		AccountLogin: &ch,
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
 	return delta.Rev
 }
 
@@ -388,7 +389,6 @@ func (e *Engine) PublishApproval(ap model.ApprovalUpdated) uint64 {
 		Approval: &ap,
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
 	return delta.Rev
 }
 
@@ -399,13 +399,16 @@ func (e *Engine) PublishSubagentGraph(g model.SubagentGraph) uint64 {
 		SubagentGraph: &g,
 	})
 	e.mu.Unlock()
-	e.broadcast(delta)
 	return delta.Rev
 }
 
 func (e *Engine) Snapshot(includeArchived bool) model.DirectorySnapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.snapshotLocked(includeArchived)
+}
+
+func (e *Engine) snapshotLocked(includeArchived bool) model.DirectorySnapshot {
 	wsList := e.recomputeWorkspacesLocked()
 	// Retain removals until the next flush for existing subscribers.
 	for _, w := range wsList {
@@ -450,58 +453,29 @@ func (e *Engine) Snapshot(includeArchived bool) model.DirectorySnapshot {
 // Resume returns incremental HostDeltas after (clientEpoch, afterRev), or [ResyncRequired, DirectorySnapshot]
 // when the epoch changed or afterRev fell out of retention.
 func (e *Engine) Resume(clientEpoch string, afterRev uint64, includeArchived bool) []model.HostDelta {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.resumeLocked(clientEpoch, afterRev, includeArchived)
+}
+
+func (e *Engine) resumeLocked(epoch string, after uint64, archived bool) []model.HostDelta {
+	if !e.persistFailed && epoch == e.hostEpoch && after <= e.rev {
+		ds, err := e.st.ListProjectionDeltasAfter(epoch, after, 501)
+		valid := err == nil && len(ds) <= 500 && uint64(len(ds)) == e.rev-after
+		for i, d := range ds {
+			if d.HostEpoch != epoch || d.Rev != after+uint64(i)+1 {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return ds
+		}
+	}
+	snap := e.snapshotLocked(archived)
 	now := time.Now().UnixMilli()
-	curRev := e.CurrentRev()
-
-	needSnapshot := clientEpoch == "" || clientEpoch != e.hostEpoch || afterRev == 0 || afterRev > curRev
-	if !needSnapshot && afterRev < curRev {
-		minRev, err := e.st.MinProjectionRev(e.hostEpoch)
-		if err != nil || (minRev > 0 && afterRev+1 < minRev) {
-			needSnapshot = true
-		}
-	}
-
-	if needSnapshot {
-		snap := e.Snapshot(includeArchived)
-		out := make([]model.HostDelta, 0, 2)
-		if clientEpoch != "" && clientEpoch != e.hostEpoch {
-			out = append(out, model.HostDelta{
-				HostEpoch: e.hostEpoch,
-				Rev:       snap.Rev,
-				TsMs:      now,
-				Kind:      model.HostDeltaResync,
-				Resync: &model.ResyncRequired{
-					HostEpoch:  e.hostEpoch,
-					CurrentRev: snap.Rev,
-					Reason:     "host_epoch changed",
-				},
-			})
-		}
-		out = append(out, model.HostDelta{
-			HostEpoch:         e.hostEpoch,
-			Rev:               snap.Rev,
-			TsMs:              now,
-			Kind:              model.HostDeltaDirectorySnapshot,
-			DirectorySnapshot: &snap,
-		})
-		return out
-	}
-
-	if afterRev == curRev {
-		return nil
-	}
-	deltas, err := e.st.ListProjectionDeltasAfter(e.hostEpoch, afterRev, 500)
-	if err != nil {
-		snap := e.Snapshot(includeArchived)
-		return []model.HostDelta{{
-			HostEpoch:         e.hostEpoch,
-			Rev:               snap.Rev,
-			TsMs:              now,
-			Kind:              model.HostDeltaDirectorySnapshot,
-			DirectorySnapshot: &snap,
-		}}
-	}
-	return deltas
+	snapshot := model.HostDelta{HostEpoch: e.hostEpoch, Rev: e.rev, TsMs: now, Kind: model.HostDeltaDirectorySnapshot, DirectorySnapshot: &snap}
+	return []model.HostDelta{{HostEpoch: e.hostEpoch, Rev: e.rev, TsMs: now, Kind: model.HostDeltaResync, Resync: &model.ResyncRequired{HostEpoch: e.hostEpoch, CurrentRev: e.rev, Reason: "projection cursor unavailable"}}, snapshot}
 }
 
 func (e *Engine) buildSummaryLocked() *model.HostSummary {
@@ -589,27 +563,26 @@ func formatCompactTokens(n int64) string {
 }
 
 func (e *Engine) appendLocked(d model.HostDelta) model.HostDelta {
-	e.rev++
 	d.HostEpoch = e.hostEpoch
-	d.Rev = e.rev
+	d.Rev = e.rev + 1
 	d.TsMs = time.Now().UnixMilli()
-	_ = e.st.AppendProjectionDelta(&d)
+	if err := e.st.AppendProjectionDelta(&d); err != nil {
+		// Memory has changed without a durable revision. Force future resumes
+		// through a full snapshot for the rest of this engine's lifetime.
+		e.persistFailed = true
+		for _, sub := range e.subs {
+			sub.fail()
+		}
+		return model.HostDelta{Rev: e.rev}
+	}
+	e.rev = d.Rev
+	for _, sub := range e.subs {
+		sub.TrySend(d)
+	}
 	if e.rev%500 == 0 {
 		_ = e.st.PruneProjectionLog(e.hostEpoch, DefaultLogRetention)
 	}
 	return d
-}
-
-func (e *Engine) broadcast(d model.HostDelta) {
-	e.mu.Lock()
-	subs := make([]*HostSubscriber, 0, len(e.subs))
-	for _, s := range e.subs {
-		subs = append(subs, s)
-	}
-	e.mu.Unlock()
-	for _, s := range subs {
-		s.TrySend(d)
-	}
 }
 
 func quotaSummaryLine(accounts []model.AccountBrief) string {

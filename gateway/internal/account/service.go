@@ -671,3 +671,21 @@ func (s *Service) notifyAccountsChanged(upserted []model.Account, removed []stri
 		cb(upserted, removed)
 	}
 }
+
+// SealReceipt protects command results, including login challenges and
+// potentially sensitive drafts, with the gateway's existing master key.
+func (s *Service) SealReceipt(raw []byte) (string, error) {
+	return s.box.Seal("receipt:" + string(raw))
+}
+
+func (s *Service) OpenReceipt(ciphertext string) ([]byte, error) {
+	plain, err := s.box.Open(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	raw, ok := strings.CutPrefix(plain, "receipt:")
+	if !ok {
+		return nil, model.NewError(model.ErrorCodeInternal, "invalid receipt")
+	}
+	return []byte(raw), nil
+}

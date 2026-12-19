@@ -216,7 +216,7 @@ func (c *CipherSession) Open(frame *conduitwirev1.EncryptedFrame) ([]byte, error
 	if frame.KeyEpoch != c.keyEpoch {
 		return nil, fmt.Errorf("%w: got %d want %d", ErrInvalidKeyEpoch, frame.KeyEpoch, c.keyEpoch)
 	}
-	if frame.Counter <= c.recvCounter {
+	if frame.Counter == 0 || frame.Counter != c.recvCounter+1 {
 		return nil, fmt.Errorf("%w: got %d last %d", ErrInvalidCounter, frame.Counter, c.recvCounter)
 	}
 	nonce := BuildFrameNonce(frame.KeyEpoch, frame.Counter)

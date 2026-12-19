@@ -257,7 +257,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	needSnap := preferSnapshot || afterSeq > headSeq || afterSeq == 0 || (maxReplay > 0 && headSeq > afterSeq && headSeq-afterSeq > uint64(maxReplay))
 	var snap *model.SessionSnapshot
 	var replay []model.SessionEvent
-	var replayFrom, replayTo uint64
+	replayFrom, replayTo := headSeq+1, headSeq
 
 	if needSnap {
 		s := actor.SnapshotLocked(now)
@@ -283,13 +283,8 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 			actor.mu.Unlock()
 			return &AttachResult{Detail: current.Detail, HeadSeq: current.SnapshotSeq, WillSendSnapshot: true, ReplayFromSeq: current.SnapshotSeq, ReplayToSeq: current.SnapshotSeq, Snapshot: &current, Sub: sub}, nil
 		}
-		// Attach already captured authoritative live input. Historical patches
-		// retain their sequence numbers without restoring expired RPC handles.
-		for i := range evs {
-			if patch := evs[i].DetailPatch; patch != nil && patch.Detail != nil {
-				patch.Detail = &detail
-			}
-		}
+		// Replay historical patches intact. AttachResult.Detail is the
+		// authoritative state at the ReplayComplete boundary.
 		return &AttachResult{
 			Detail:           detail,
 			HeadSeq:          headSeq,

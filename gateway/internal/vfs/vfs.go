@@ -2,8 +2,6 @@ package vfs
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"image"
 	_ "image/gif"
@@ -16,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -32,15 +29,6 @@ const (
 	MaxUploadSizeBytes   = 100 * 1024 * 1024
 )
 
-type uploadState struct {
-	sessionID  string
-	filename   string
-	mimeType   string
-	tmpPath    string
-	totalBytes int64
-	received   int64
-}
-
 // Service implements zero-trust multi-root file preview, sensitive-file blacklisting,
 // chunked reads, raw-byte image thumbnails, and bounded streaming attachment uploads.
 type Service struct {
@@ -48,20 +36,25 @@ type Service struct {
 	inboxDir   string
 	extraRoots []string
 
-	mu       sync.Mutex
-	uploadMu sync.Mutex
-	uploads  map[string]*uploadState
+	mu         sync.Mutex
+	uploadMu   sync.Mutex
+	uploads    map[uploadKey]*uploadState
+	incomplete map[string]int
+	reserved   int64
+	orphans    map[string]os.FileInfo
 }
 
 func NewService(st *store.Store, dataDir string) *Service {
 	if dataDir == "" {
 		dataDir = fsx.DefaultConduitDir()
 	}
-	return &Service{
+	s := &Service{
 		st:       st,
 		inboxDir: filepath.Join(dataDir, "inbox"),
-		uploads:  make(map[string]*uploadState),
+		uploads:  make(map[uploadKey]*uploadState), incomplete: make(map[string]int), orphans: make(map[string]os.FileInfo),
 	}
+	s.scanParts()
+	return s
 }
 
 // SetExtraRoots configures optional operator-supplied extra authorized root directories
@@ -173,7 +166,7 @@ func (s *Service) ReadFileChunk(sessionID, rawPath, wsRoot string, authRoots []s
 }
 
 func (s *Service) FetchBlob(sessionID, blobID string, offset uint64, maxBytes uint32) (mimeType string, data []byte, total uint64, next uint64, eof bool, err error) {
-	if maxBytes == 0 {
+	if maxBytes == 0 || maxBytes > DefaultChunkBytes {
 		maxBytes = DefaultChunkBytes
 	}
 	if b, bErr := s.st.GetBlob(blobID); bErr == nil {
@@ -246,7 +239,7 @@ func readBlobChunk(bf *store.BlobFileRecord, offset uint64, maxBytes uint32, ver
 }
 
 func readLocalChunk(path, mimeType string, offset uint64, maxBytes uint32, ver string, expected os.FileInfo) (*FileChunk, error) {
-	if maxBytes == 0 {
+	if maxBytes == 0 || maxBytes > DefaultChunkBytes {
 		maxBytes = DefaultChunkBytes
 	}
 	f, err := os.Open(path)
@@ -364,155 +357,6 @@ func (s *Service) GetImageThumbnail(sessionID, rawPath, wsRoot string, authRoots
 	}
 	_ = jpeg.Encode(&out, img, &jpeg.Options{Quality: 80})
 	return "image/jpeg", out.Bytes(), nw, nh, "", nil
-}
-
-type UploadChunkResult struct {
-	UploadID      string
-	ReceivedBytes int64
-	Completed     bool
-	BlobID        string
-	SHA256Hex     string
-	MimeType      string
-	SizeBytes     int64
-	Attachment    *model.AttachmentRef
-}
-
-func (s *Service) UploadBlobChunk(uploadID, sessionID, filename, mimeType string, totalSize, offset int64, data []byte, isLast bool) (*UploadChunkResult, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, model.NewError(model.ErrorCodeInvalidArgument, "upload requires a session")
-	}
-	s.uploadMu.Lock()
-	defer s.uploadMu.Unlock()
-	if uploadID == "" {
-		uploadID = ids.NewPrefixed("upl")
-	}
-	if offset < 0 || totalSize < 0 || totalSize > MaxUploadSizeBytes || offset > MaxUploadSizeBytes-int64(len(data)) {
-		return nil, model.NewError(model.ErrorCodeInvalidArgument, "upload offset or size out of bounds")
-	}
-	safeName := filepath.Base(strings.TrimSpace(filename))
-	if safeName == "" || safeName == "." || safeName == ".." {
-		safeName = "attachment.bin"
-	}
-	if strings.ContainsAny(safeName, "/\\:") || IsSensitivePath(safeName) {
-		return nil, model.NewError(model.ErrorCodeForbidden, "invalid attachment name")
-	}
-	sessDir := s.uploadDir(sessionID)
-	if err := os.MkdirAll(sessDir, 0o700); err != nil {
-		return nil, err
-	}
-
-	if !s.controlledDirectory(sessDir) {
-		return nil, model.NewError(model.ErrorCodeForbidden, "invalid inbox directory")
-	}
-	st, ok := s.uploads[uploadID]
-	if !ok {
-		if offset != 0 {
-			return nil, model.NewError(model.ErrorCodeConflict, "upload not started")
-		}
-		tmp, err := os.CreateTemp(sessDir, "upload-*.part")
-		if err != nil {
-			return nil, err
-		}
-		_ = tmp.Close()
-		st = &uploadState{
-			sessionID:  sessionID,
-			filename:   safeName,
-			mimeType:   mimeType,
-			tmpPath:    tmp.Name(),
-			totalBytes: totalSize,
-		}
-		s.uploads[uploadID] = st
-	}
-	if st.sessionID != sessionID {
-		return nil, model.NewError(model.ErrorCodeForbidden, "upload belongs to a different session")
-	}
-	if offset != st.received || totalSize != st.totalBytes || (totalSize > 0 && (offset+int64(len(data)) > totalSize || (isLast && offset+int64(len(data)) != totalSize))) {
-		return nil, model.NewError(model.ErrorCodeConflict, "inconsistent upload size or offset")
-	}
-	f, err := os.OpenFile(st.tmpPath, os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	n, err := f.Write(data)
-	_ = f.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	if offset+int64(n) > st.received {
-		st.received = offset + int64(n)
-	}
-	recv := st.received
-
-	if !isLast {
-		return &UploadChunkResult{
-			UploadID:      uploadID,
-			ReceivedBytes: recv,
-			Completed:     false,
-		}, nil
-	}
-
-	// #375 P0-B: Stream SHA256 without loading up to 100 MiB into RAM, then os.Rename atomically!
-	rf, err := os.Open(st.tmpPath)
-	if err != nil {
-		return nil, err
-	}
-	hasher := sha256.New()
-	writtenSize, copyErr := io.Copy(hasher, rf)
-	_ = rf.Close()
-	if copyErr != nil {
-		return nil, copyErr
-	}
-	shaHex := hex.EncodeToString(hasher.Sum(nil))
-	blobID := ids.NewPrefixed("att")
-	finalPath := filepath.Join(sessDir, blobID+"_"+st.filename)
-	if err := os.Rename(st.tmpPath, finalPath); err != nil {
-		return nil, err
-	}
-	delete(s.uploads, uploadID)
-
-	mt := st.mimeType
-	if mt == "" {
-		mt = detectMime(finalPath)
-	}
-	isImg := strings.HasPrefix(mt, "image/")
-	if err := s.st.PutBlobFile(&store.BlobFileRecord{
-		BlobID:      blobID,
-		SessionID:   sessionID,
-		Filename:    st.filename,
-		MimeType:    mt,
-		FilePath:    finalPath,
-		SizeBytes:   writtenSize,
-		SHA256Hex:   shaHex,
-		CreatedAtMs: time.Now().UnixMilli(),
-	}); err != nil {
-		_ = os.Remove(finalPath)
-		return nil, err
-	}
-
-	att := &model.AttachmentRef{
-		BlobID:    blobID,
-		Filename:  st.filename,
-		MimeType:  mt,
-		SizeBytes: writtenSize,
-		SHA256Hex: shaHex,
-		FilePath:  finalPath,
-		IsImage:   isImg,
-	}
-	return &UploadChunkResult{
-		UploadID:      uploadID,
-		ReceivedBytes: writtenSize,
-		Completed:     true,
-		BlobID:        blobID,
-		SHA256Hex:     shaHex,
-		MimeType:      mt,
-		SizeBytes:     writtenSize,
-		Attachment:    att,
-	}, nil
 }
 
 func detectMime(path string) string {
