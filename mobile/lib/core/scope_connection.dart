@@ -66,12 +66,14 @@ extension _ScopeConnection on ConduitAppScope {
   void _handleSessionSnapshot(SessionSnapshot snap) {
     final sid = snap.detail.row.sessionId;
     if (sid.isEmpty) return;
-    final mirror = sessions.mirrorFor(sid);
+    final mirror = sessions.existingFor(sid);
+    if (mirror == null) return;
     mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
-    if (!mirror.applySnapshot(snap)) return;
+    final watermark = sessions.applyAcceptedSnapshot(snap);
+    if (watermark == null) return;
     notifications.reconcileSession(
       sid,
-      throughArrival: sessions.attachWatermark(sid),
+      throughArrival: watermark,
       inputIds: snap.detail.pendingInputs.map((q) => q.requestId).toSet(),
       approvalIds: snap.pendingApprovals.map((a) => a.approvalId).toSet(),
     );
@@ -96,6 +98,9 @@ extension _ScopeConnection on ConduitAppScope {
     if (sid.isEmpty) return;
     final mirror = sessions.mirrorFor(sid);
     mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    // Full patches replace the per-session detail. Keep the prior pending
+    // set as evidence of what the session stream has actually observed.
+    final previous = mirror.detail;
     final res = mirror.applyEvent(event);
     if (!res.changed) return;
     // Historical inputs must not dismiss a still-current notification.
@@ -103,9 +108,10 @@ extension _ScopeConnection on ConduitAppScope {
         event.hasDetailPatch() &&
         event.detailPatch.hasDetail()) {
       final detail = event.detailPatch.detail;
-      notifications.reconcileSession(
+      notifications.resolveInputs(
         sid,
-        inputIds: detail.pendingInputs.map((q) => q.requestId).toSet(),
+        (previous?.pendingInputs.map((q) => q.requestId).toSet() ?? <String>{})
+          ..removeAll(detail.pendingInputs.map((q) => q.requestId)),
       );
     }
     if (event.hasApprovalResolved()) {

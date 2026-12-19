@@ -26,6 +26,10 @@ typedef _UploadKey = ({
   DateTime modified,
 });
 
+bool _isExplicitStagingLoss(ConduitRpcException e) =>
+    e.isNotFound ||
+    (e.isConflict && e.detailJson.contains('"upload_staging_lost"'));
+
 class _PendingUpload {
   final id = const Uuid().v4();
   int offset = 0;
@@ -345,8 +349,8 @@ class VfsClient {
     if (upload.active) throw StateError('附件正在上传');
     final chunkBytes = _chunkBytes(conn);
     // A smaller transport cannot resend the exact unconfirmed payload.
-    var restarted = (upload.unconfirmedLength ?? 0) > chunkBytes;
-    if (restarted) {
+    final retriedFromZero = (upload.unconfirmedLength ?? 0) > chunkBytes;
+    if (retriedFromZero) {
       _uploads.remove(key);
       upload = _uploads[key] = _PendingUpload();
     }
@@ -407,19 +411,19 @@ class VfsClient {
       try {
         lastResp = await sendChunks(raf);
       } on ConduitRpcException catch (e) {
-        if (restarted ||
+        if (retriedFromZero ||
             upload.offset == 0 ||
-            !(e.isConflict || e.isNotFound)) {
+            !_isExplicitStagingLoss(e)) {
           rethrow;
         }
-        restarted = true;
         _uploads.remove(key);
         upload = _uploads[key] = _PendingUpload()..active = true;
         lastResp = await sendChunks(raf);
       }
     } catch (e) {
-      if (restarted ||
-          e is StateError ||
+      // A transient failure can lose the final ACK even after a restart.
+      // Retain the current reservation and exact unconfirmed chunk for replay.
+      if (e is StateError ||
           (e is ConduitRpcException &&
               (e.isConflict ||
                   e.isNotFound ||

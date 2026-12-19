@@ -31,6 +31,7 @@ class SessionMirror extends ChangeNotifier {
   final List<Item> _olderItems = [];
   final Set<String> _olderIds = {};
   bool _hasOlderHistory = false;
+  bool _paginationOwnedBySnapshot = false;
   String _oldestCursor = '';
   bool _isLoadingOlder = false;
   String? _olderLoadError;
@@ -114,6 +115,7 @@ class SessionMirror extends ChangeNotifier {
     _olderItems.clear();
     _olderIds.clear();
     _hasOlderHistory = false;
+    _paginationOwnedBySnapshot = false;
     _oldestCursor = '';
     _isLoadingOlder = false;
     _olderLoadError = null;
@@ -209,11 +211,11 @@ class SessionMirror extends ChangeNotifier {
     return true;
   }
 
-  void _replaceDetail(SessionDetail detail) {
+  void _replaceDetail(SessionDetail detail, {bool fromSnapshot = false}) {
     _detail = detail.deepCopy();
-    // A trimmed window explicitly restarts pagination at the tail ('').
-    // Only omission of the history window leaves pagination unchanged.
-    if (detail.hasHistory()) {
+    // Actor details describe the original window, which may differ from
+    // the trimmed snapshot or the pages already loaded on this device.
+    if (detail.hasHistory() && (fromSnapshot || !_paginationOwnedBySnapshot)) {
       _hasOlderHistory = detail.history.hasOlder;
       _oldestCursor = detail.history.oldestCursor;
     }
@@ -265,7 +267,8 @@ class SessionMirror extends ChangeNotifier {
 
     revokeBaseline();
     _outOfSync = false;
-    if (snap.hasDetail()) _replaceDetail(snap.detail);
+    _paginationOwnedBySnapshot = true;
+    if (snap.hasDetail()) _replaceDetail(snap.detail, fromSnapshot: true);
     _queue = snap.hasQueue() ? snap.queue.deepCopy() : null;
     _draft = null;
     if (snap.hasDraft()) {
@@ -323,6 +326,7 @@ class SessionMirror extends ChangeNotifier {
     if (fresh.isNotEmpty) {
       _olderItems.insertAll(0, fresh);
     }
+    _paginationOwnedBySnapshot = true;
     _hasOlderHistory = hasMore;
     _oldestCursor = nextCursor;
     _isLoadingOlder = false;

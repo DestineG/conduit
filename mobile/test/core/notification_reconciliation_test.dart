@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Connection extends ConduitConnection {
+  Int64 snapshotHead = Int64.ONE;
   final deltas = StreamController<HostDelta>.broadcast(sync: true);
   final frames = StreamController<SessionSnapshot>.broadcast(sync: true);
   @override
@@ -32,7 +33,12 @@ class _Connection extends ConduitConnection {
   Future<CommandResult> sendCommand(
     Command command, {
     Duration timeout = const Duration(seconds: 25),
-  }) async => CommandResult(ok: true);
+  }) async => CommandResult(
+    ok: true,
+    attachSession: command.hasAttachSession()
+        ? AttachSessionResponse(willSendSnapshot: true, headSeq: snapshotHead)
+        : null,
+  );
   @override
   Future<void> dispose() async {
     await deltas.close();
@@ -133,11 +139,14 @@ void main() {
           pendingInputs: [PendingInput(requestId: 'request-$seq')],
         ),
       );
+      old.snapshotHead = Int64(15);
+      await scope.sessions.attachSession('s');
       old.frames.add(snapshot(15));
       final mirror = scope.sessions.mirrorFor('s');
       expect(mirror.lastAckedSeq, Int64(15));
       connect(next, 'b');
       expect(mirror.detail, isNull);
+      await Future<void>.delayed(Duration.zero);
       next.frames.add(snapshot(1));
       old.frames.add(snapshot(22));
       expect(mirror.lastAckedSeq, Int64.ONE);

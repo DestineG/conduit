@@ -4,6 +4,7 @@ import 'package:fixnum/fixnum.dart';
 
 import '../../gen/proto/conduit/v3/approval.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
+import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../link/link_store.dart';
@@ -13,8 +14,10 @@ import 'session_mirror.dart';
 // The wire completion carries only session ID and sequence. The current
 // request object owns its response until that sequence is reached.
 class _AttachRequest {
-  _AttachRequest(this.alertWatermark);
-  final int? alertWatermark;
+  _AttachRequest(this.generation, this.alertWatermark);
+  final int generation;
+  final int alertWatermark;
+  Int64? snapshotHead;
   Int64? replayTo;
   SessionDetail? detail;
 }
@@ -146,7 +149,7 @@ class SessionMirrorHub {
 
     mirror.revokeBaseline();
     final generation = _generation;
-    final token = _AttachRequest(alertWatermark?.call());
+    final token = _AttachRequest(generation, alertWatermark?.call() ?? 0);
     _requests[sessionId] = token;
     bool current() =>
         !_disposed &&
@@ -184,6 +187,7 @@ class SessionMirrorHub {
             : resp.detail.hasHeadSeq()
             ? resp.detail.headSeq
             : null;
+        token.snapshotHead = head ?? Int64.ZERO;
         token.replayTo = resp.hasReplayToSeq()
             ? resp.replayToSeq
             : head ?? Int64.ZERO;
@@ -201,10 +205,31 @@ class SessionMirrorHub {
     }
   }
 
+  /// Consume the current attach's snapshot once and return its original
+  /// notification boundary. A stale frame must never get an unbounded one.
+  int? applyAcceptedSnapshot(SessionSnapshot snap) {
+    final sid = snap.detail.row.sessionId;
+    final request = _requests[sid];
+    final mirror = existingFor(sid);
+    if (request == null ||
+        request.generation != _generation ||
+        request.snapshotHead != snap.snapshotSeq ||
+        snap.detail.headSeq != snap.snapshotSeq ||
+        mirror == null ||
+        !mirror.applySnapshot(snap)) {
+      return null;
+    }
+    request.snapshotHead = null;
+    return request.alertWatermark;
+  }
+
   bool completeReplay(String sessionId, Int64 replayToSeq) {
     final request = _requests[sessionId];
     final mirror = existingFor(sessionId);
-    if (request == null || mirror == null || request.replayTo != replayToSeq) {
+    if (request == null ||
+        request.snapshotHead != null ||
+        mirror == null ||
+        request.replayTo != replayToSeq) {
       return false;
     }
     _requests.remove(sessionId);

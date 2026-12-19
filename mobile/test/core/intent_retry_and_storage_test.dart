@@ -31,6 +31,9 @@ class _Connection extends ConduitConnection {
     if (command.hasUploadBlobChunk()) {
       final chunk = command.uploadBlobChunk;
       final failure = uploadFailures[commands.length];
+      if (failure is ProtocolError) {
+        return CommandResult(ok: false, error: failure);
+      }
       if (failure is ErrorCode) {
         return CommandResult(
           ok: false,
@@ -317,15 +320,45 @@ void main() {
       expect(sent.map((c) => c.cmdId).toSet(), hasLength(sent.length));
     }
 
+    ProtocolError stagingLoss() => ProtocolError(
+      code: ErrorCode.ERROR_CODE_CONFLICT,
+      detailJson: '{"reason":"upload_staging_lost"}',
+    );
+
     test(
-      'conflict after progress retries once from zero with fresh IDs',
+      'explicit staging loss restarts once and replays a lost final ACK',
       () async {
-        conn.uploadFailures[2] = ErrorCode.ERROR_CODE_CONFLICT;
-        expect((await upload()).blobId, 'blob');
+        conn.uploadFailures[2] = stagingLoss();
+        conn.uploadFailures[10] = ErrorCode.ERROR_CODE_TIMEOUT;
+        await expectLater(upload(), throwsA(isA<ConduitRpcException>()));
         expect(conn.commands[1].uploadBlobChunk.offset, Int64(chunk));
         checkRestart();
+        final finalChunk = conn.commands.last;
+        expect(finalChunk.uploadBlobChunk.isLast, isTrue);
+        expect((await upload()).blobId, 'blob');
+        expect(conn.commands, hasLength(11));
+        expect(conn.commands.last.cmdId, finalChunk.cmdId);
+        expect(conn.commands.last.uploadBlobChunk, finalChunk.uploadBlobChunk);
       },
     );
+    test('cmd_pending conflict surfaces without a fresh upload', () async {
+      conn.uploadFailures[2] = ProtocolError(
+        code: ErrorCode.ERROR_CODE_CONFLICT,
+        detailJson: '{"reason":"cmd_pending"}',
+      );
+      await expectLater(
+        upload(),
+        throwsA(
+          isA<ConduitRpcException>().having(
+            (e) => e.isConflict,
+            'conflict',
+            isTrue,
+          ),
+        ),
+      );
+      expect(conn.commands, hasLength(2));
+      expect(conn.commands.last.uploadBlobChunk.offset, Int64(chunk));
+    });
     test('unconfirmed LAN chunk restarts on relay at 64 KiB', () async {
       conn.activeEndpointKind = EndpointKind.ENDPOINT_KIND_LAN;
       conn.uploadFailures[2] = ErrorCode.ERROR_CODE_TIMEOUT;
@@ -339,7 +372,7 @@ void main() {
       'second staging loss stops and clears the fresh reservation',
       () async {
         conn.uploadFailures[2] = ErrorCode.ERROR_CODE_NOT_FOUND;
-        conn.uploadFailures[4] = ErrorCode.ERROR_CODE_CONFLICT;
+        conn.uploadFailures[4] = stagingLoss();
         await expectLater(upload(), throwsA(isA<ConduitRpcException>()));
         expect(conn.commands, hasLength(4));
         await upload();

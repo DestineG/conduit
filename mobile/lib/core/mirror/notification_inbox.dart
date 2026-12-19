@@ -148,6 +148,24 @@ class NotificationInbox extends ChangeNotifier {
     if (changed) _notify();
   }
 
+  void resolveInputs(String sid, Set<String> resolved) {
+    if (resolved.isEmpty) return;
+    final keys = {
+      for (final id in resolved)
+        if (id.isNotEmpty) ...['input:$id', 'input:$sid:$id'],
+    };
+    var changed = false;
+    for (final n in _postedFor(sid, null)) {
+      if (n.kind == NotificationKind.NOTIFICATION_KIND_NEEDS_INPUT &&
+          keys.contains(n.collapseKey)) {
+        _cancel(n.notifId);
+        _notifications.remove(n.notifId);
+        changed = true;
+      }
+    }
+    if (changed) _notify();
+  }
+
   void resolveApproval(String sid, String id, {int? throughArrival}) {
     if (id.isEmpty) return;
     for (final n in _postedFor(sid, throughArrival)) {
