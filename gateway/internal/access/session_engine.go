@@ -33,6 +33,7 @@ var engineBootIDHex = func() string {
 }()
 
 type SessionEngine struct {
+	relay   atomic.Pointer[RelayClient]
 	cfg     ServerConfig
 	store   *store.Store
 	hostID  *store.HostIdentity

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -69,6 +68,8 @@ func main() {
 	switch subcmd {
 	case "serve":
 		err = runServe(args)
+	case "relay-info":
+		err = runRelayInfo(args)
 	case "pair":
 		err = runPair(args)
 	case "status":
@@ -96,46 +97,11 @@ func printUsage() {
 
 Usage:
   conduit serve      Start local Conduit v3 WebSocket gateway
+  conduit relay-info Print host_id:public_key for the relay allowlist
   conduit pair       Issue a one-time pairing URI + QR
   conduit status     Show running gateway status
   conduit devices    List or revoke paired client devices
   conduit hook-shim  Forward hook stdin JSON to local gateway`)
-}
-
-func normalizeLoopbackAddr(addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		return net.JoinHostPort("127.0.0.1", port)
-	}
-	return addr
-}
-
-func buildEndpoints(actualAddr, extraURL string) []*conduitwirev1.HostEndpoint {
-	port := access.ParseListenPort(actualAddr)
-	var eps []*conduitwirev1.HostEndpoint
-	if extra := strings.TrimSpace(extraURL); extra != "" {
-		eps = append(eps, &conduitwirev1.HostEndpoint{
-			Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN,
-			Url:      extra,
-			Priority: 5,
-		})
-	}
-	for i, ip := range access.DetectLANIPs() {
-		eps = append(eps, &conduitwirev1.HostEndpoint{
-			Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN,
-			Url:      fmt.Sprintf("ws://%s:%d/ws", ip, port),
-			Priority: int32(10 + i),
-		})
-	}
-	eps = append(eps, &conduitwirev1.HostEndpoint{
-		Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
-		Url:      fmt.Sprintf("ws://%s/ws", normalizeLoopbackAddr(actualAddr)),
-		Priority: 50,
-	})
-	return eps
 }
 
 func parseAdapterSet(raw string) map[string]bool {
@@ -152,6 +118,9 @@ func parseAdapterSet(raw string) map[string]bool {
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", "0.0.0.0:18420", "listen address")
+	lan := fs.Bool("lan", true, "enable LAN listener and UDP discovery")
+	relayURL := fs.String("relay-url", os.Getenv("CONDUIT_RELAY_URL"), "outbound relay wss:// origin")
+	domain := fs.String("relay-domain", "", "relay signing domain (defaults to URL hostname)")
 	dataDirFlag := fs.String("data-dir", "", "Conduit data directory (defaults to dirname(-db) if non-default, else ~/.conduit)")
 	dbPath := fs.String("db", "", "SQLite database path (defaults to <data-dir>/gateway.db)")
 	displayName := fs.String("name", "", "host display name")
@@ -165,6 +134,10 @@ func runServe(args []string) error {
 		return err
 	}
 
+	listenAddr, err := gatewayAddress(*addr, *lan, *relayURL)
+	if err != nil {
+		return err
+	}
 	// #375 P1-2: Anchor master.key, accounts/, inbox/, runtime.json to dataDir so -db <tmp> never pollutes ~/.conduit!
 	dataDir := strings.TrimSpace(*dataDirFlag)
 	resolvedDB := strings.TrimSpace(*dbPath)
@@ -249,11 +222,18 @@ func runServe(args []string) error {
 
 	bridge := api.NewBridge(k, hostID, nil, api.GatewayVersion)
 	srv := access.NewServer(access.ServerConfig{
-		Addr:                  *addr,
+		Addr:                  listenAddr,
 		AllowInsecureLoopback: *allowInsecure,
 		HeartbeatInterval:     15 * time.Second,
 		Logger:                logger,
 	}, st, hostID, bridge)
+	var relay *access.RelayClient
+	if *relayURL != "" {
+		relay, err = access.NewRelayClient(access.RelayConfig{URL: *relayURL, Domain: *domain}, srv.SessionEngine)
+		if err != nil {
+			return err
+		}
+	}
 
 	if agyDrv != nil {
 		agyDrv.RegisterHooks(srv, k.IngestFact)
@@ -266,14 +246,13 @@ func runServe(args []string) error {
 	if err != nil {
 		return fmt.Errorf("start server: %w", err)
 	}
-	localEndpoints := buildEndpoints(actualAddr, *extraURL)
-	var confirmedEndpoints []*conduitwirev1.HostEndpoint
-	for _, ep := range localEndpoints {
-		if ep.Kind != conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK {
-			confirmedEndpoints = append(confirmedEndpoints, ep)
-		}
-	}
+	localEndpoints, confirmedEndpoints := gatewayEndpoints(actualAddr, *extraURL, *lan, relay)
 	bridge.SetEndpoints(confirmedEndpoints)
+	if relay != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); relay.Run(ctx) }()
+		defer func() { stop(); <-done }()
+	}
 
 	adminToken := ids.NewPrefixed("adm")
 	registerAdminHTTP(srv, st, hostID, localEndpoints, shortCodes, adminToken, agyDrv, *pairTTL)
@@ -296,15 +275,17 @@ func runServe(args []string) error {
 		_ = fsx.WriteFileAtomic(filepath.Join(dataDir, "runtime.json"), raw, 0o600)
 	}
 
-	access.StartDiscoveryResponder(ctx, access.DiscoveryInfo{
-		HostID:      hostID.HostID,
-		DisplayName: hostID.DisplayName,
-		WSPort:      access.ParseListenPort(actualAddr), HostPublicKey: hostID.Ed25519Pub,
-		PairingActive: func() bool {
-			tickets, err := st.ListActivePairingTickets(time.Now().UnixMilli())
-			return err == nil && len(tickets) > 0
-		},
-	}, logger)
+	if *lan {
+		access.StartDiscoveryResponder(ctx, access.DiscoveryInfo{
+			HostID:      hostID.HostID,
+			DisplayName: hostID.DisplayName,
+			WSPort:      access.ParseListenPort(actualAddr), HostPublicKey: hostID.Ed25519Pub,
+			PairingActive: func() bool {
+				tickets, err := st.ListActivePairingTickets(time.Now().UnixMilli())
+				return err == nil && len(tickets) > 0
+			},
+		}, logger)
+	}
 	logger.Printf("Conduit Gateway v%s listening on %s (host_id=%s)", api.GatewayVersion, actualAddr, hostID.HostID)
 	<-ctx.Done()
 	logger.Printf("Conduit Gateway shutting down...")

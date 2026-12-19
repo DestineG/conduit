@@ -88,6 +88,9 @@ func (s *SessionEngine) handlePair(conn *Conn, req *conduitwirev1.PairRequest) e
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_CONFLICT, "ticket unavailable")
 	}
 
+	if relay := s.relay.Load(); relay != nil {
+		relay.NotifyDevicesChanged()
+	}
 	conn.deviceID = req.DeviceId
 	conn.deviceName = req.DeviceName
 	conn.cipher = cs
@@ -130,6 +133,9 @@ func (s *SessionEngine) handleHello(conn *Conn, req *conduitwirev1.ClientHello) 
 		)
 	}
 
+	if f, ok := conn.frame.(*relayFrame); ok && conn.Source() == SourceRelay && f.ExpectedDeviceID != "" && req.DeviceId != f.ExpectedDeviceID {
+		return fail(conduitwirev1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "relay device mismatch")
+	}
 	dev, err := s.store.GetDevice(req.DeviceId)
 	if err != nil || dev.RevokedAtMs > 0 {
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_UNAUTHORIZED, "unknown or revoked device")

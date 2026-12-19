@@ -40,6 +40,7 @@ func revokeHandler(srv *access.Server, st *store.Store, auth func(*http.Request)
 			return
 		}
 		srv.DisconnectDevice(req.ID)
+		srv.KickDevice(req.ID)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]bool{"revoked": revoked})
 	})
