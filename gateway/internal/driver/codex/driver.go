@@ -473,13 +473,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 		r.emitFact(model.FactRuntimeLost{FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli()}, AgentID: AgentID, AccountID: r.env.AccountID, Reason: "Codex 进程已断开"})
 	}
 	for _, p := range approvals {
-		ap := p.fact.Approval
-		ap.Version++
-		ap.State = model.ApprovalStateExpired
-		ap.ResolvedAtMs = time.Now().UnixMilli()
-		meta := p.fact.FactMeta
-		meta.TsMs = ap.ResolvedAtMs
-		r.emitFact(model.FactApprovalResolved{FactMeta: meta, Approval: ap})
+		r.emitExpiredApproval(p)
 	}
 }
 

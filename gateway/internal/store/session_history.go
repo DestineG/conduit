@@ -121,11 +121,17 @@ func (s *Store) GetSessionSnapshot(sessionID string) (*model.SessionSnapshot, er
 func (s *Store) UpsertApproval(a *model.Approval) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return upsertApproval(s.writeDB, a)
+}
+
+func upsertApproval(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, a *model.Approval) error {
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	_, err = s.writeDB.Exec(`
+	_, err = db.Exec(`
 		INSERT INTO approvals (approval_id, session_id, state, version, created_at_ms, expires_at_ms, resolved_at_ms, resolved_by, payload_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(approval_id) DO UPDATE SET

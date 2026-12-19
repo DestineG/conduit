@@ -201,10 +201,55 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// A late transcript read is displayable even if its contents predate the
+// current send. Check the original item too, before a delta or upsert
+// replaces its timestamps.
+func observeOutput(s *SessionState, item model.Item, observed, now int64, res *ReduceResult) {
+	fg := &s.Foreground
+	start := max(fg.StartedAtMs, fg.SendStartedAtMs)
+	if now < start || observed > 0 && observed < start {
+		return
+	}
+	fresh := func(it model.Item) bool {
+		return (it.StartedAtMs <= 0 || it.StartedAtMs >= start) &&
+			(it.UpdatedAtMs <= 0 || it.UpdatedAtMs >= start) &&
+			(it.TurnID == "" || it.TurnID == fg.TurnID || it.TurnID == fg.NativeTurnID)
+	}
+	if fg.SendStarted || fg.Kind == FGActive {
+		if fg.SendStarted && !fg.HasEvidenceAfterDispatch && item.TurnID == "" && item.StartedAtMs <= 0 && item.UpdatedAtMs <= 0 {
+			return
+		}
+		if !fresh(item) {
+			return
+		}
+		if idx, ok := s.ItemIndex[item.ItemID]; ok && !fresh(s.Items[idx]) {
+			return
+		}
+	}
+	if preemptUnsent(s, now, res) {
+		s.Foreground.TurnID = item.TurnID
+		return
+	}
+	if fg.Kind == FGDispatching {
+		fg.Kind = FGActive
+		fg.Provenance = ProvenanceOurs
+		fg.Dispatched = true
+		fg.Reason = "正在回复"
+	}
+	if fg.Kind == FGActive {
+		fg.HasEvidenceAfterDispatch = true
+		fg.IdleConfirmCount = 0
+		fg.LastEvidenceMs = now
+	}
+}
+
 func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResult) {
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
 		item := f.Item
+		if isAgentOutputItemKind(item.Kind) {
+			observeOutput(s, item, f.TsMs, nowMs, res)
+		}
 		if item.UpdatedAtMs == 0 {
 			item.UpdatedAtMs = nowMs
 		}
@@ -272,23 +317,6 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				res.DirectoryDirty = true
 				res.DirectoryImmediate = true
 			}
-			// #459 §3: T2 agent output after Dispatching promotes Dispatching -> Active(Ours)
-			// and refreshes LastEvidenceMs on Active(Ours).
-			if nowMs >= s.Foreground.StartedAtMs && preemptUnsent(s, nowMs, res) {
-				s.Foreground.TurnID = item.TurnID
-			} else if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
-				s.Foreground.Kind = FGActive
-				s.Foreground.Provenance = ProvenanceOurs
-				s.Foreground.Dispatched = true
-				s.Foreground.HasEvidenceAfterDispatch = true
-				s.Foreground.IdleConfirmCount = 0
-				s.Foreground.LastEvidenceMs = nowMs
-				s.Foreground.Reason = "正在回复"
-			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
-				s.Foreground.HasEvidenceAfterDispatch = true
-				s.Foreground.IdleConfirmCount = 0
-				s.Foreground.LastEvidenceMs = nowMs
-			}
 		} else if item.Kind == model.ItemKindSystemNotice && item.Status == model.ItemStatusFailed {
 			resolveActiveRetryNotices(s, false, nowMs, res)
 		}
@@ -316,21 +344,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				res.DirectoryDirty = true
 				res.DirectoryImmediate = true
 			}
-			if nowMs >= s.Foreground.StartedAtMs && preemptUnsent(s, nowMs, res) {
-				s.Foreground.TurnID = f.TurnID
-			} else if s.Foreground.Kind == FGDispatching && nowMs >= s.Foreground.StartedAtMs {
-				s.Foreground.Kind = FGActive
-				s.Foreground.Provenance = ProvenanceOurs
-				s.Foreground.Dispatched = true
-				s.Foreground.HasEvidenceAfterDispatch = true
-				s.Foreground.IdleConfirmCount = 0
-				s.Foreground.LastEvidenceMs = nowMs
-				s.Foreground.Reason = "正在回复"
-			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
-				s.Foreground.HasEvidenceAfterDispatch = true
-				s.Foreground.IdleConfirmCount = 0
-				s.Foreground.LastEvidenceMs = nowMs
-			}
+			observeOutput(s, model.Item{ItemID: f.ItemID, TurnID: f.TurnID}, f.TsMs, nowMs, res)
 		}
 		if idx, ok := s.ItemIndex[f.ItemID]; ok {
 			it := &s.Items[idx]

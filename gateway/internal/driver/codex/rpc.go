@@ -9,6 +9,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/procx"
@@ -161,6 +162,11 @@ func (c *RPCClient) writeContext(ctx context.Context, v any) error {
 		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
 	default:
 	}
+	// A writer can become available after the deadline but before the
+	// context timer runs. Never start that overdue write.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
 	// Only the owner can retire a stalled pipe. A cancelled waiter must
 	// never interrupt another caller's write.
 	stop := context.AfterFunc(ctx, func() {
@@ -305,13 +311,9 @@ func (c *RPCClient) dispatch(env rpcEnvelope) {
 	if env.Method != "" {
 		if hasID {
 			if c.onServerRequest != nil {
-				// Preserve request order relative to turn/completed. The input
-				// handler publishes a fact and never waits for the user here.
-				if env.Method == "item/tool/requestUserInput" {
-					c.onServerRequest(env.ID, env.Method, env.Params)
-				} else {
-					go c.onServerRequest(env.ID, env.Method, env.Params)
-				}
+				// Publish approvals and input requests in wire order so a following
+				// turn/completed cannot overtake them. Replies arrive separately.
+				c.onServerRequest(env.ID, env.Method, env.Params)
 			}
 			return
 		}

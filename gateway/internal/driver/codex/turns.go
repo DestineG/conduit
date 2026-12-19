@@ -312,15 +312,33 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 	case model.ApprovalActionReject:
 		decStr = "decline"
 	}
-	err := rpc.Respond(ctx, p.id, map[string]any{"decision": decStr}, nil)
+	deadline := time.Now().Add(replyTimeout)
+	expires := p.fact.Approval.ExpiresAtMs
+	if expires > 0 && expires <= deadline.UnixMilli() {
+		deadline = time.UnixMilli(expires)
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	err := ctx.Err()
+	if err == nil {
+		err = rpc.Respond(ctx, p.id, map[string]any{"decision": decStr}, nil)
+	}
+	expired := expires > 0 && time.Now().UnixMilli() >= expires
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.pendingApprovals[approvalID] == p {
-		if err == nil {
+	owned := r.pendingApprovals[approvalID] == p
+	if owned {
+		if err == nil || expired {
 			delete(r.pendingApprovals, approvalID)
 		} else {
 			p.inFlight = false
 		}
+	}
+	r.mu.Unlock()
+	if expired {
+		if owned {
+			r.emitExpiredApproval(p)
+		}
+		return model.NewError(model.ErrorCodeConflict, "审批已过期")
 	}
 	return err
 }

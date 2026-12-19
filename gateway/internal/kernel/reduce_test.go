@@ -82,7 +82,7 @@ func TestForegroundSlotTransitionsTableDriven(t *testing.T) {
 			t.Fatalf("SystemNotice must not promote Dispatching")
 		}
 		// T2 Markdown promotes Dispatching -> Active(Ours)
-		Reduce(s, model.FactItemUpsert{FactMeta: model.FactMeta{SID: "agy:3", TsMs: 1500}, Item: model.Item{ItemID: "m1", Kind: model.ItemKindMarkdown, Text: "OK"}}, 1500)
+		Reduce(s, model.FactItemUpsert{FactMeta: model.FactMeta{SID: "agy:3", TsMs: 1500}, Item: model.Item{ItemID: "m1", Kind: model.ItemKindMarkdown, Text: "OK", StartedAtMs: 1500}}, 1500)
 		if s.Foreground.Kind != FGActive || s.Foreground.Provenance != ProvenanceOurs || !s.Foreground.HasEvidenceAfterDispatch {
 			t.Fatalf("expected Active(Ours) after T2 Markdown, got %+v", s.Foreground)
 		}

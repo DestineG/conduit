@@ -13,12 +13,25 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 )
 
+const replyTimeout = 15 * time.Second
+
 type inputKey struct{ thread, item string }
 type pendingApproval struct {
 	id       json.RawMessage
 	fact     model.FactApprovalRequested
 	inFlight bool
 }
+
+func (r *Runtime) emitExpiredApproval(p *pendingApproval) {
+	ap := p.fact.Approval
+	ap.Version++
+	ap.State = model.ApprovalStateExpired
+	ap.ResolvedAtMs = time.Now().UnixMilli()
+	meta := p.fact.FactMeta
+	meta.TsMs = ap.ResolvedAtMs
+	r.emitFact(model.FactApprovalResolved{FactMeta: meta, Approval: ap})
+}
+
 type pendingInput struct {
 	id       json.RawMessage
 	input    model.PendingInput
@@ -27,6 +40,8 @@ type pendingInput struct {
 }
 
 func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer string) error {
+	ctx, cancel := context.WithTimeout(ctx, replyTimeout)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

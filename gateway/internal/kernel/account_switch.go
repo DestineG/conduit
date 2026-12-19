@@ -395,11 +395,25 @@ func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor,
 		return nil, model.NewError(model.ErrorCodeConflict, "session owner or activity changed during switch")
 	}
 	rec.AccountID, rec.NativeID, rec.UpdatedAtMs = targetAcc.AccountID, newNativeID, now
-	if err := k.st.CommitSessionAccountSwitch(&rec, binding, conflictSID); err != nil {
+	// Old owner callbacks cannot resolve approvals after rebinding. Persist
+	// expiry atomically and publish it only once the switch succeeds.
+	var expired []model.Approval
+	for _, ap := range actor.state.PendingApprovals {
+		ap.Version++
+		ap.State = model.ApprovalStateExpired
+		ap.ResolvedAtMs = k.clk.NowMs()
+		expired = append(expired, ap)
+	}
+	if err := k.st.CommitSessionAccountSwitch(&rec, binding, conflictSID, expired...); err != nil {
 		actor.mu.Unlock()
 		return nil, fmt.Errorf("commit account switch: %w", err)
 	}
 
+	for _, ap := range expired {
+		res := Reduce(actor.state, model.FactApprovalResolved{FactMeta: model.FactMeta{SID: sid, TsMs: ap.ResolvedAtMs}, Approval: ap}, ap.ResolvedAtMs)
+		actor.appendEventsLocked(res.Events)
+		k.proj.PublishApproval(model.ApprovalUpdated{Approval: ap})
+	}
 	actor.state.Record.AccountID, actor.state.Record.NativeID, actor.state.Record.UpdatedAtMs = rec.AccountID, rec.NativeID, rec.UpdatedAtMs
 
 	copied = "" // PORT now owns the published file.

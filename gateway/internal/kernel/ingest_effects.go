@@ -161,6 +161,9 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 	}
 	if apRes, ok := fact.(model.FactApprovalResolved); ok {
 		_ = k.st.UpsertApproval(&apRes.Approval)
+		if apRes.Approval.State == model.ApprovalStateExpired {
+			k.proj.PublishApproval(model.ApprovalUpdated{Approval: apRes.Approval})
+		}
 	}
 	nowExtBusy := actor.state.IsExternallyBusy()
 	nowTasks := collectDisplayTasks(actor.state)

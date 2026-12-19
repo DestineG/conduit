@@ -108,12 +108,22 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.mu.Lock()
 			delete(r.activeRPCTurns, p.ThreadID)
+			var expired []*pendingApproval
+			for id, ap := range r.pendingApprovals {
+				if ap.fact.OwnerNativeID == p.ThreadID && (ap.fact.Approval.TurnID == "" || ap.fact.Approval.TurnID == p.Turn.ID) && !ap.inFlight {
+					delete(r.pendingApprovals, id)
+					expired = append(expired, ap)
+				}
+			}
 			for key, in := range r.pendingInputs {
 				if key.thread == p.ThreadID && (in.input.TurnID == "" || in.input.TurnID == p.Turn.ID) && !in.inFlight {
 					delete(r.pendingInputs, key)
 				}
 			}
 			r.mu.Unlock()
+			for _, ap := range expired {
+				r.emitExpiredApproval(ap)
+			}
 			outcome := "completed"
 			errMsg := ""
 			errClass := ""

@@ -458,7 +458,8 @@ func TestCreatePanicLeavesDurableClaim(t *testing.T) {
 func TestCreateDefersUnverifiedModel(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true, CreateSession: true}
 	k, rt, _, _ := newInvariantKernel(t, caps)
-	rt.catalog.Models = []model.ModelDescriptor{{ModelID: "old"}}
+	rt.catalog.Models = []model.ModelDescriptor{{ModelID: "old", Available: true}}
+	rt.catalog.ModelScope = model.ControlScopeNextTurn
 	rt.catalog.ModelReadOnlyReason = "cached"
 	rt.onCreate = func(req driver.CreateSessionReq) driver.CreateSessionResult {
 		if req.InitialConfig.Model == nil || req.InitialConfig.Model.ModelID != "brand-new" {

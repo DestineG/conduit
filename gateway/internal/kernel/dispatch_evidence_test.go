@@ -1,8 +1,11 @@
 package kernel
 
 import (
+	"context"
 	"testing"
+	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
@@ -119,5 +122,132 @@ func TestExpiredApprovalUnblocksQueue(t *testing.T) {
 	Reduce(s, model.FactApprovalResolved{Approval: ap}, 3)
 	if !ShouldScheduleDequeue(s) {
 		t.Fatal("queue blocked after expiry")
+	}
+}
+
+// Simulate synchronous output from the new turn after desktop activity
+// preempted the previous reservation.
+func synchronousEvidence(fact model.Fact, turnID string) model.Fact {
+	switch reply := fact.(type) {
+	case model.FactItemUpsert:
+		reply.Item.ItemID, reply.Item.TurnID, reply.Item.Text = "reply", turnID, "reply"
+		return reply
+	case model.FactItemDelta:
+		reply.ItemID, reply.TurnID, reply.TextDelta = "reply", turnID, "reply"
+		return reply
+	}
+	return fact
+}
+
+func TestLateOutputIsHistoryOnly(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		s := NewSessionState(model.SessionRecord{})
+		p := model.QueueItem{ItemID: "q", Text: "preserve"}
+		s.Foreground = ForegroundSlot{Kind: FGDispatching, TurnID: "new", NativeTurnID: "native", StartedAtMs: 10, SendStarted: true, SendStartedAtMs: 20, DeadlineMs: 50}
+		if queued {
+			s.Foreground.QueueItemID = p.ItemID
+			s.Queue.Items = []model.QueueItem{p}
+		} else {
+			s.Foreground.Unsent = &p
+		}
+		meta := model.FactMeta{TsMs: 30}
+		for _, fact := range []model.Fact{
+			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "old", StartedAtMs: 15, UpdatedAtMs: 31, Text: "late"}},
+			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindArtifact, ItemID: "art", UpdatedAtMs: 9}},
+			model.FactItemDelta{FactMeta: meta, Kind: model.ItemKindMarkdown, ItemID: "old", TextDelta: " delta", TurnID: "native"},
+			model.FactItemDelta{FactMeta: meta, Kind: model.ItemKindMarkdown, ItemID: "other", TurnID: "previous"},
+			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "different", TurnID: "previous", StartedAtMs: 25}},
+			model.FactItemUpsert{FactMeta: model.FactMeta{TsMs: 16}, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "stale", StartedAtMs: 25}},
+			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "unknown"}},
+		} {
+			Reduce(s, fact, 35)
+			if s.Foreground.Kind != FGDispatching || queued && len(s.Queue.Items) != 1 || !queued && s.Foreground.Unsent == nil {
+				t.Fatal(fact, s.Foreground)
+			}
+		}
+		if len(s.Items) != 6 || s.Items[0].Text != "late delta" || s.Items[1].Kind != model.ItemKindArtifact {
+			t.Fatal(s.Items)
+		}
+		CheckStartingTimeout(s, 50)
+		if len(s.Queue.Items) != 1 || s.Queue.Items[0].State != model.QueueItemStateNeedsConfirm {
+			t.Fatal(s.Queue)
+		}
+	}
+}
+
+func TestRuntimeLostBeforeDispatchTimeout(t *testing.T) {
+	for _, mode := range []string{"direct", "queued", "accepted", "cancelling"} {
+		t.Run(mode, func(t *testing.T) {
+			k, a, rt := switchFixture(t)
+			lost := model.FactRuntimeLost{AgentID: "inv", AccountID: rt.accID}
+			spec := dispatchSpec{Text: "preserve"}
+			a.mu.Lock()
+			if mode != "direct" {
+				a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: spec.Text}}
+				spec = dispatchSpec{QueueItemID: "q"}
+			}
+			dr, err := k.beginDispatchLocked(a, spec, k.clk.NowMs())
+			a.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "accepted" {
+				k.dispatchTurnEffect(a, dr)
+				k.IngestFact(lost)
+			} else {
+				rt.sendErr = context.DeadlineExceeded
+				rt.onSend = func(driver.SendTurnReq) {
+					if mode == "cancelling" {
+						a.mu.Lock()
+						BeginCancel(a.state, k.clk.NowMs())
+						a.mu.Unlock()
+					}
+					k.IngestFact(lost)
+				}
+				k.dispatchTurnEffect(a, dr)
+			}
+			q, err := k.st.LoadQueueState("s")
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if err != nil || !SlotFree(a.state) || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" || q.Items[0].State != model.QueueItemStateNeedsConfirm {
+				t.Fatal(err, q, a.state.Foreground)
+			}
+		})
+	}
+}
+
+func TestInterruptSwitchRetiresApprovalsAndDequeues(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, AccountSwitchMode: model.AccountSwitchModeRebind}
+	k, rt, clk, st := newInvariantKernel(t, caps)
+	f := auditFact("s", rt.accID)
+	f.Capabilities = &caps
+	k.IngestFact(f)
+	meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+	k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "t", NativeTurnID: "t"})
+	for _, id := range []string{"a", "b"} {
+		k.IngestFact(model.FactApprovalRequested{FactMeta: meta, Approval: model.Approval{ApprovalID: id, TurnID: "t", Version: 1, State: model.ApprovalStatePending}})
+	}
+	a, _ := k.getActor("s")
+	a.mu.Lock()
+	a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: "next"}}
+	a.mu.Unlock()
+	sent := make(chan driver.SendTurnReq, 1)
+	rt.onSend = func(req driver.SendTurnReq) { sent <- req }
+	if _, err := k.SwitchSessionAccount(t.Context(), "s", "inv/acc2", model.SwitchAccountModeInterrupt, true, false); err != nil || rt.cancelCalls.Load() != 1 {
+		t.Fatal(err)
+	}
+	k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "t", Outcome: "cancelled"})
+	clk.Advance(time.Minute)
+	req := waitSwitchSignal(t, sent)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if req.Text != "next" || a.state.Record.AccountID != "inv/acc2" || len(a.state.PendingApprovals) != 0 {
+		t.Fatal(req, a.state.PendingApprovals)
+	}
+	for _, id := range []string{"a", "b"} {
+		ap, err := st.GetApproval(id)
+		if err != nil || ap.State != model.ApprovalStateExpired || ap.Version != 2 {
+			t.Fatal(ap, err)
+		}
 	}
 }

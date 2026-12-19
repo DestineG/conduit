@@ -100,10 +100,13 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		}
 		cancel()
 	}
+	if len(cat.Models) == 0 {
+		// A cache hit is useful for display, but cannot validate new model IDs.
+		cat.ModelReadOnlyReason = unavailableModels
+	}
 	cat.Models = r.cachedModels(cat.Models)
 	if len(cat.Models) == 0 {
 		cat.ModelScope = model.ControlScopeReadOnly
-		cat.ModelReadOnlyReason = unavailableModels
 	}
 	if err == nil {
 		cat.QuotaWindows, _ = r.quotaWithRPC(ctx, rpc)

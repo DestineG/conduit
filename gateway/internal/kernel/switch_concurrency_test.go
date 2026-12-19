@@ -290,7 +290,10 @@ func TestExternalActivityDuringAcquire(t *testing.T) {
 			d := &blockedOpenDriver{&invFakeDriver{id: "inv", rt: rt}, make(chan struct{}), make(chan struct{})}
 			k.accounts.Pool().RegisterDriver(d)
 			sent := make(chan driver.SendTurnReq, 1)
-			rt.onSend = func(req driver.SendTurnReq) { k.IngestFact(fact); sent <- req }
+			rt.onSend = func(req driver.SendTurnReq) {
+				k.IngestFact(synchronousEvidence(fact, req.TurnID))
+				sent <- req
+			}
 			a.mu.Lock()
 			a.onSettle = nil
 			a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", Text: "preserve", State: model.QueueItemStateQueued}}

@@ -100,6 +100,17 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			}
 		}
 		if failOurs {
+			// A lost pipe can precede SendTurn's timeout. Preserve uncertain delivery
+			// before normal failure cleanup removes an accepted queue entry.
+			fg := s.Foreground
+			if fg.Kind == FGCancelling && fg.Saved != nil {
+				fg = *fg.Saved
+			}
+			if !fg.HasEvidenceAfterDispatch && (fg.Unsent != nil || fg.QueueItemID != "") {
+				s.Foreground = fg
+				res.QueueDirty = preserveDispatchForConfirmation(s, nowMs)
+				s.Foreground.QueueItemID = ""
+			}
 			completeForeground(s, s.Foreground.TurnID, "failed", "fatal", firstNonEmpty(f.Reason, "驱动进程意外退出"), nil, nowMs, &res)
 		}
 

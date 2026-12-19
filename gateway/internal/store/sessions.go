@@ -366,7 +366,7 @@ func (s *Store) IsNativeSessionDeleted(agentID, accountID, nativeID string) (boo
 }
 
 // CommitSessionAccountSwitch retires the racing discovery and transfers ownership atomically.
-func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.SessionBinding, conflictSessionID string) error {
+func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.SessionBinding, conflictSessionID string, expired ...model.Approval) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	tx, err := s.writeDB.Begin()
@@ -393,6 +393,11 @@ func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.Se
 	}
 	if err := insertBinding(tx, b); err != nil {
 		return err
+	}
+	for i := range expired {
+		if err := upsertApproval(tx, &expired[i]); err != nil {
+			return err
+		}
 	}
 	res, err := tx.Exec("UPDATE sessions SET account_id=?,native_id=?,updated_at_ms=? WHERE session_id=? AND deleted_at_ms=0 AND detached_at_ms=0", rec.AccountID, rec.NativeID, rec.UpdatedAtMs, rec.SessionID)
 	if err != nil {

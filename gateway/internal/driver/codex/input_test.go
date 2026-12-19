@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver/drivertest"
@@ -289,5 +290,81 @@ func TestRespondDeadlineWaitingForWriter(t *testing.T) {
 	<-rpc.writeSem
 	if err := rpc.Respond(t.Context(), []byte("2"), "fresh", nil); err != nil || strings.Contains(w.String(), "late") {
 		t.Fatal(err, w)
+	}
+}
+
+func TestServerReplyDeadlines(t *testing.T) {
+	for _, mode := range []string{"input", "approval", "expired", "expires while waiting"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &testOutput{}
+				rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+				var facts []model.Fact
+				r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 1, sink: func(f model.Fact) { facts = append(facts, f) }}
+				// Hold the writer so even a live connection cannot send a late reply.
+				if mode != "expired" {
+					rpc.writeSem <- struct{}{}
+				}
+				start := time.Now()
+				var err error
+				ctx := context.Background()
+				if mode == "input" {
+					r.requestInput(1, []byte("1"), []byte(`{"threadId":"a","itemId":"i","questions":[{"id":"q","question":"Name?"}]}`), start.UnixMilli())
+					err = r.RespondInput(ctx, "a", "rpc:1:i", "answer")
+					if r.pendingInputs[inputKey{"a", "i"}].inFlight {
+						t.Fatal("input stuck")
+					}
+				} else {
+					r.handleServerRequest(1, []byte("1"), "item/commandExecution/requestApproval", []byte(`{"threadId":"a","turnId":"t"}`))
+					id := facts[0].(model.FactApprovalRequested).Approval.ApprovalID
+					p := r.pendingApprovals[id]
+					switch mode {
+					case "expired":
+						p.fact.Approval.ExpiresAtMs = start.UnixMilli() - 1
+					case "expires while waiting":
+						p.fact.Approval.ExpiresAtMs = start.Add(time.Second).UnixMilli()
+					}
+					err = r.DecideApproval(ctx, id, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce})
+					if mode == "approval" {
+						if r.pendingApprovals[id] != p || p.inFlight {
+							t.Fatal("approval not retryable")
+						}
+					} else {
+						de, ok := err.(*model.DomainError)
+						if !ok || de.Code != model.ErrorCodeConflict || len(r.pendingApprovals) != 0 || len(facts) != 2 || facts[1].(model.FactApprovalResolved).Approval.State != model.ApprovalStateExpired || time.Since(start) > time.Second {
+							t.Fatal(err, facts)
+						}
+					}
+				}
+				if mode == "approval" || mode == "input" {
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 15*time.Second {
+						t.Fatal(err, time.Since(start))
+					}
+				}
+				if mode != "expired" {
+					<-rpc.writeSem
+				}
+				synctest.Wait()
+				if w.Len() != 0 {
+					t.Fatal("late reply", w)
+				}
+			})
+		})
+	}
+}
+
+func TestTurnCompletionExpiresItsApprovals(t *testing.T) {
+	var facts []model.Fact
+	r := &Runtime{driver: New(Config{}), rpc: &RPCClient{}, sink: func(f model.Fact) { facts = append(facts, f) }}
+	r.rpc.onServerRequest = func(id json.RawMessage, method string, params json.RawMessage) {
+		r.handleServerRequest(0, id, method, params)
+	}
+	r.rpc.onNotification = r.handleNotification
+	for _, params := range []string{`{"threadId":"a","turnId":"t"}`, `{"threadId":"b","turnId":"t"}`, `{"threadId":"a","turnId":"other"}`} {
+		r.rpc.dispatch(rpcEnvelope{ID: []byte("1"), Method: "item/commandExecution/requestApproval", Params: []byte(params)})
+	}
+	r.rpc.dispatch(rpcEnvelope{Method: "turn/completed", Params: []byte(`{"threadId":"a","turn":{"id":"t","status":"interrupted"}}`)})
+	if len(r.pendingApprovals) != 2 || len(facts) != 5 || facts[3].(model.FactApprovalResolved).Approval.ApprovalID != facts[0].(model.FactApprovalRequested).Approval.ApprovalID {
+		t.Fatal(facts)
 	}
 }
