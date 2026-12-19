@@ -22,6 +22,7 @@ type fixture struct {
 	t            *testing.T
 	srv          *Server
 	base, id     string
+	ip           string
 	host, device ed25519.PrivateKey
 	d            p.Device
 	ctrl         *websocket.Conn
@@ -29,10 +30,25 @@ type fixture struct {
 }
 
 func setup(t *testing.T) *fixture {
+	f := newDesktop(t)
+	f.start(Config{Domain: domain, Hosts: f.entry(), TrustProxy: "loopback"})
+	return f
+}
+
+func newDesktop(t *testing.T) *fixture {
 	hp, h, _ := ed25519.GenerateKey(nil)
 	dp, d, _ := ed25519.GenerateKey(nil)
 	id := p.ID(hp)
-	s, err := New(Config{Domain: domain, Hosts: id + ":" + p.Encode(hp), TrustProxy: "loopback"})
+	return &fixture{t: t, id: id, host: h, device: d, d: p.NewDevice(domain, id, dp)}
+}
+
+func (f *fixture) entry() string {
+	return f.id + ":" + p.Encode(f.host.Public().(ed25519.PublicKey))
+}
+
+func (f *fixture) start(cfg Config) {
+	t := f.t
+	s, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,12 +59,16 @@ func setup(t *testing.T) *fixture {
 			t.Error(err)
 		}
 	})
-	return &fixture{t: t, srv: s, base: "ws" + strings.TrimPrefix(ts.URL, "http"), id: id, host: h, device: d, d: p.NewDevice(domain, id, dp)}
+	f.srv, f.base = s, "ws"+strings.TrimPrefix(ts.URL, "http")
 }
 
 func (f *fixture) dial(path string) *websocket.Conn {
 	f.t.Helper()
-	c, _, err := websocket.DefaultDialer.Dial(f.base+path, nil)
+	headers := http.Header{}
+	if f.ip != "" {
+		headers.Set("X-Forwarded-For", f.ip)
+	}
+	c, _, err := websocket.DefaultDialer.Dial(f.base+path, headers)
 	if err != nil {
 		f.t.Fatal(err)
 	}

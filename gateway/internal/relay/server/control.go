@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"sync"
 	"time"
@@ -58,13 +59,17 @@ func (s *Server) writer(h *host, done <-chan struct{}) {
 }
 
 func (s *Server) control(c *peer, m, ch p.Frame) {
-	if !m.Verify(s.keys[m.HostID], s.domain, m.HostID, ch) || !p.ValidDevices(s.domain, m.HostID, m.Devices) {
+	s.mu.Lock()
+	key := s.keys[m.HostID]
+	s.mu.Unlock()
+	if !m.Verify(key, s.domain, m.HostID, ch) || !p.ValidDevices(s.domain, m.HostID, m.Devices) {
 		reject(c.Conn, "denied")
 		return
 	}
 	h := &host{peer: c, id: m.HostID, generation: ch.Nonce, rev: 1, queue: make(chan []byte, 32)}
 	s.mu.Lock()
-	if s.stopped || time.Now().After(c.deadline) || s.latest[h.id] >= c.seq {
+	// The allowlist may have changed while verifying the signature.
+	if s.stopped || !bytes.Equal(key, s.keys[h.id]) || time.Now().After(c.deadline) || s.latest[h.id] >= c.seq {
 		s.mu.Unlock()
 		reject(c.Conn, "denied")
 		return
@@ -92,7 +97,7 @@ func (s *Server) control(c *peer, m, ch p.Frame) {
 	}()
 	for {
 		m, err := p.Read(c.Conn)
-		if err != nil || m.Generation != h.generation || (m.Type != "sync_devices" && m.Type != "kick_device") || !m.Verify(s.keys[h.id], s.domain, h.id, p.Frame{}) {
+		if err != nil || m.Generation != h.generation || (m.Type != "sync_devices" && m.Type != "kick_device") || !m.Verify(key, s.domain, h.id, p.Frame{}) {
 			return
 		}
 		if m.Type == "sync_devices" && !p.ValidDevices(s.domain, h.id, m.Devices) {

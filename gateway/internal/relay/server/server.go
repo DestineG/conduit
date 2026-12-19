@@ -18,16 +18,18 @@ import (
 type Config struct {
 	Domain     string
 	Hosts      string
+	HostsFile  string
 	TrustProxy string
 }
 
 type Server struct {
 	domain        string
-	keys          map[string]ed25519.PublicKey
+	allowlist     allowlist
 	proxy         *net.IPNet
 	trustLoopback bool
 
 	mu      sync.Mutex // serializes admission, generations, route updates and claims
+	keys    map[string]ed25519.PublicKey
 	stopped bool
 	wg      sync.WaitGroup
 	seq     uint64
@@ -70,18 +72,19 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("invalid relay domain")
 	}
 	s := &Server{
-		domain: cfg.Domain, keys: map[string]ed25519.PublicKey{},
+		domain: cfg.Domain, allowlist: allowlist{static: cfg.Hosts, path: cfg.HostsFile},
 		ips: map[string]*admission{}, latest: map[string]uint64{},
 		sockets: map[*websocket.Conn]bool{}, hosts: map[string]*host{},
 		routes: map[string]*host{}, links: map[string]*link{},
 	}
-	for _, entry := range strings.Split(cfg.Hosts, ",") {
-		id, key, _ := strings.Cut(strings.TrimSpace(entry), ":")
-		pub := p.Decode(key, 32)
-		if pub == nil || p.ID(pub) != id || s.keys[id] != nil {
-			return nil, errors.New("invalid relay host list")
+	if cfg.HostsFile != "" {
+		if err := s.ReloadHostsFile(); err != nil {
+			return nil, err
 		}
-		s.keys[id] = pub
+	} else if err := s.ReloadHosts(cfg.Hosts); err != nil {
+		return nil, err
+	} else if len(s.keys) == 0 {
+		return nil, errors.New("relay hosts or hosts file required")
 	}
 	if cfg.TrustProxy == "loopback" {
 		s.trustLoopback = true

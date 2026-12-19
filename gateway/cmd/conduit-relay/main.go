@@ -23,6 +23,7 @@ func main() {
 	flag.StringVar(&addr, "addr", addr, "listen address")
 	flag.StringVar(&cfg.Domain, "domain", os.Getenv("CONDUIT_RELAY_DOMAIN"), "lowercase relay domain")
 	flag.StringVar(&cfg.Hosts, "hosts", os.Getenv("CONDUIT_RELAY_HOSTS"), "comma-separated host_id:public_key list")
+	flag.StringVar(&cfg.HostsFile, "hosts-file", os.Getenv("CONDUIT_RELAY_HOSTS_FILE"), "hot-reloaded host allowlist file")
 	flag.StringVar(&cfg.TrustProxy, "trust-proxy", "", "trusted proxy CIDR or loopback")
 	flag.Parse()
 	relay, err := server.New(cfg)
@@ -32,6 +33,11 @@ func main() {
 	srv := &http.Server{Addr: addr, Handler: relay, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cfg.HostsFile != "" {
+		hup, unsubscribe := reloadSignals()
+		defer unsubscribe()
+		go watchHosts(ctx, relay, hup)
+	}
 	exited := make(chan error, 1)
 	go func() { exited <- srv.ListenAndServe() }()
 	select {
@@ -50,5 +56,34 @@ func main() {
 	}
 	if err := <-httpDone; err != nil {
 		log.Print(err)
+	}
+}
+
+func watchHosts(ctx context.Context, relay *server.Server, hup <-chan os.Signal) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	var lastError string
+	for {
+		var changed bool
+		var err error
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			changed, err = true, relay.ReloadHostsFile()
+		case <-ticker.C:
+			changed, err = relay.PollHostsFile()
+		}
+		if err != nil {
+			if err.Error() != lastError {
+				log.Printf("hosts reload skipped (kept previous allowlist): %v", err)
+				lastError = err.Error()
+			}
+			continue
+		}
+		lastError = ""
+		if changed {
+			log.Printf("reloaded hosts allowlist: count=%d", relay.HostCount())
+		}
 	}
 }

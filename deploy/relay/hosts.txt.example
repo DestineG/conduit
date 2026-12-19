@@ -1,0 +1,9 @@
+# Copy to ./config/hosts.txt. Paste one complete public line from
+# `conduit relay-info` per desktop, without a leading #. Never paste private keys.
+# Blank lines and comments are ignored. An empty list admits no file hosts.
+
+# My desktop
+# <my_host_id>:<my_base64url_ed25519_pub>
+
+# A friend's desktop
+# <friend_host_id>:<friend_base64url_ed25519_pub>

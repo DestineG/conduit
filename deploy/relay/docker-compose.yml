@@ -7,7 +7,11 @@ services:
     environment:
       CONDUIT_RELAY_ADDR: 0.0.0.0:18430
       CONDUIT_RELAY_DOMAIN: ${CONDUIT_RELAY_DOMAIN:?Set CONDUIT_RELAY_DOMAIN in .env}
-      CONDUIT_RELAY_HOSTS: ${CONDUIT_RELAY_HOSTS:?Set CONDUIT_RELAY_HOSTS in .env}
+      CONDUIT_RELAY_HOSTS: "${CONDUIT_RELAY_HOSTS:-}"
+      CONDUIT_RELAY_HOSTS_FILE: "${CONDUIT_RELAY_HOSTS_FILE:-}"
+    volumes:
+      # Mount the directory so atomic file replacements are visible.
+      - ./config:/etc/conduit-relay:ro
     command:
       - -trust-proxy=172.30.0.0/24
     networks:

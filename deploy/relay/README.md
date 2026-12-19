@@ -29,8 +29,12 @@
 ```bash
 cd deploy/relay
 cp .env.example .env
-# 编辑 .env，填入 CONDUIT_RELAY_DOMAIN 和第 1 步输出的 CONDUIT_RELAY_HOSTS
+# 填入 CONDUIT_RELAY_DOMAIN，保留默认的 CONDUIT_RELAY_HOSTS_FILE
 nano .env
+mkdir -p config
+cp hosts.txt.example config/hosts.txt
+# 每台电脑粘贴一行第 1 步的输出，行首不加 #
+nano config/hosts.txt
 docker compose up -d --build
 ```
 
@@ -38,6 +42,20 @@ docker compose up -d --build
 ```bash
 docker compose logs -f
 ```
+
+#### 后续增删桌面（无需重启）
+
+编辑 VPS 上的 `./config/hosts.txt`，每行填写一组 `host_id:base64url_ed25519_pub`，也可用英文逗号分隔。空行和 `#` 注释会被忽略。请确保容器内的非 root 用户可读取该文件。
+
+中继每 2 秒检查一次文件内容。保存后，新桌面可在下一次检查后连接，保留的桌面及其手机会话不中断。删除桌面会断开它的控制连接、取消等待中的拨号并关闭数据连接。Linux 上可执行 `docker compose kill -s SIGHUP conduit-relay` 立即重读。直接运行二进制时用 `-hosts-file /path/to/hosts.txt`，Windows 也支持轮询。
+
+Compose 将整个 `./config` 目录只读挂载到 `/etc/conduit-relay`，这样即使用 `vim`、`sed -i` 或 `mv` 替换文件，容器也能看到新版本。建议先在同目录编辑临时文件，再用 `mv` 原子替换。**空文件有效，会撤销所有文件中的授权**，请避免先清空再写入。
+
+启动时文件缺失、无法读取、条目格式错误、公钥与 ID 不匹配或 ID 重复都会导致启动失败。运行中遇到这些错误会保留上一份有效名单并记录日志，修复后自动重试。
+
+#### 仅用环境变量
+
+可跳过创建和编辑 `hosts.txt` 的步骤，在 `.env` 中清空 `CONDUIT_RELAY_HOSTS_FILE=`，将第 1 步的输出填入 `CONDUIT_RELAY_HOSTS`，多台用英文逗号分隔。已有的纯环境变量配置可继续使用。修改环境变量后运行 `docker compose up -d` 重建中继容器。两种来源也可同时使用，名单合并且主机 ID 不可重复，文件热更新不会撤销环境变量中的授权。
 
 ### 第 3 步：选择桌面端启动模式
 
