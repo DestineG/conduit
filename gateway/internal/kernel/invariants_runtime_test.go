@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -327,10 +328,17 @@ func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T)
 	_ = os.WriteFile(fToolNoise, []byte("noise\n"), 0o600)
 	_ = os.WriteFile(fSibling, []byte("nope\n"), 0o600)
 
-	attachURI := "file:///" + filepath.ToSlash(fAttach)
-	pageURI := "file:///" + filepath.ToSlash(fPage)
-	lazyURI := "file:///" + filepath.ToSlash(fLazy)
-	noiseURI := "file:///" + filepath.ToSlash(fToolNoise)
+	fileURI := func(abs string) string {
+		path := filepath.ToSlash(abs)
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		return (&url.URL{Scheme: "file", Path: path}).String()
+	}
+	attachURI := fileURI(fAttach)
+	pageURI := fileURI(fPage)
+	lazyURI := fileURI(fLazy)
+	noiseURI := fileURI(fToolNoise)
 
 	rt.historyPages = []driver.HistoryPageResult{
 		{
@@ -397,7 +405,7 @@ func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T)
 	}
 }
 
-func TestV316GetControlCatalogFallsBackToDefaultAccountOnDeletedAccount(t *testing.T) {
+func TestV316GetControlCatalogIsolatesDeletedAccount(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true}
 	k, _, clk, _ := newInvariantKernel(t, caps)
 	ctx := context.Background()
@@ -413,7 +421,7 @@ func TestV316GetControlCatalogFallsBackToDefaultAccountOnDeletedAccount(t *testi
 	})
 
 	cat, err := k.GetControlCatalog(ctx, "inv", "inv:stale_acc", "inv/deleted_acc", "", "")
-	if err != nil || cat == nil || cat.SessionID != "inv:stale_acc" {
-		t.Fatalf("expected GetControlCatalog to fall back to default account inv/acc1, got cat=%+v err=%v", cat, err)
+	if err != nil || cat == nil || cat.SessionID != "inv:stale_acc" || cat.AccountID != "inv/deleted_acc" || cat.ModelReadOnlyReason == "" || len(cat.Models) != 0 {
+		t.Fatalf("expected unverified catalog, got cat=%+v err=%v", cat, err)
 	}
 }

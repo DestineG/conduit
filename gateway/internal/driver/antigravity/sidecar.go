@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -88,6 +89,7 @@ type Conversation struct {
 }
 
 type SidecarClient struct {
+	childTokens       sync.Map // parent ID -> next page token
 	lsAddr            string
 	csrfToken         string
 	agentAPIBin       string
@@ -358,8 +360,6 @@ func (c *SidecarClient) ListConversationsPage(ctx context.Context, pageSize int,
 	return out.Conversations, out.NextPageToken, nil
 }
 
-// ListConversations paginates up to 200 pages (20000 conversations, includeArchived=true),
-// falling back to strict UUID brain scan only when LS is offline.
 func (c *SidecarClient) ListConversations(ctx context.Context) ([]Conversation, error) {
 	convs, _, _, err := c.ListConversationsWithStatus(ctx)
 	return convs, err
@@ -371,44 +371,28 @@ func (c *SidecarClient) ListConversationsWithStatus(ctx context.Context) ([]Conv
 	if !c.HasLS() {
 		return c.scanBrainDirFallback(), false, false, nil
 	}
-	var all []Conversation
-	seen := make(map[string]bool)
-	pageToken := ""
-	complete := false
-	seenPageTokens := map[string]bool{}
-	for page := 0; page < 200; page++ {
-		pageCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		convs, nextToken, err := c.ListConversationsPage(pageCtx, 100, pageToken, true)
-		cancel()
-		if err != nil {
-			if len(all) > 0 {
-				return all, false, true, nil
-			}
-			return c.scanBrainDirFallback(), false, false, err
-		}
-		for _, cv := range convs {
-			if cv.ID != "" && !seen[cv.ID] {
-				seen[cv.ID] = true
-				all = append(all, cv)
-			}
-		}
-		if nextToken == "" {
-			complete = true
-			break
-		}
-		if seenPageTokens[nextToken] {
-			break
-		}
-		seenPageTokens[nextToken] = true
-		pageToken = nextToken
+	var scan conversationScan
+	rows, complete, fromLS, err := c.listRound(ctx, &scan, 200)
+	if err != nil {
+		return c.scanBrainDirFallback(), false, false, err
 	}
-	return all, complete, true, nil
+	return rows, complete, fromLS, nil
 }
 
-func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID string) ([]Conversation, error) {
+func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID string) ([]Conversation, bool, error) {
 	var all []Conversation
 	seen := map[string]bool{}
-	token := ""
+	saved, _ := c.childTokens.Load(parentConvID)
+	token, _ := saved.(string)
+	defer func() {
+		if token == "" {
+			c.childTokens.Delete(parentConvID)
+		} else {
+			c.childTokens.Store(parentConvID, token)
+		}
+	}()
+	ctx, cancelRound := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelRound()
 	for page := 0; page < 20; page++ {
 		var out struct {
 			Conversations []Conversation
@@ -422,19 +406,20 @@ func (c *SidecarClient) ListChildConversations(ctx context.Context, parentConvID
 		err := c.callConversationService(pageCtx, "ListConversations", params, &out)
 		cancel()
 		if err != nil {
-			if len(all) > 0 {
-				break
-			}
-			return nil, err
+			return all, false, err
 		}
 		all = append(all, out.Conversations...)
 		token = out.NextPageToken
-		if token == "" || seen[token] {
+		if token == "" {
+			return all, true, nil
+		}
+		if seen[token] {
+			token = ""
 			break
 		}
 		seen[token] = true
 	}
-	return all, nil
+	return all, false, nil
 }
 
 func (c *SidecarClient) GetConversation(ctx context.Context, convID string) (*Conversation, error) {
@@ -554,11 +539,18 @@ func (c *SidecarClient) SendMessageAsUser(ctx context.Context, convID, content, 
 		args = append(args, "--model="+strings.TrimSpace(modelName))
 	}
 	args = append(args, convID, content)
-	cmdCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+	cmdCtx := ctx
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		cmdCtx, cancel = context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+	}
 	out, err := c.runAgentAPI(cmdCtx, args...)
+	if cmdCtx.Err() != nil {
+		return fmt.Errorf("agentapi send-message: %w", cmdCtx.Err())
+	}
 	if err != nil {
-		return fmt.Errorf("agentapi send-message failed: %v (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("agentapi send-message failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

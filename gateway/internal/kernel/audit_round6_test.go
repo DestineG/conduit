@@ -69,6 +69,9 @@ func TestUnloadWaitsForRowPublication(t *testing.T) {
 			a.mu.Lock()
 			a.state.Foreground = ForegroundSlot{Kind: FGActive, TurnID: "turn"}
 			if op == "dispatch" {
+				rt.onSend = func(req driver.SendTurnReq) {
+					k.IngestFact(model.FactTurnStarted{FactMeta: model.FactMeta{SID: "s", TsMs: clk.NowMs()}, TurnID: req.TurnID})
+				}
 				a.state.Foreground.Kind = FGDispatching
 				a.state.Foreground.QueueItemID = "q"
 				a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s"}}
@@ -132,5 +135,37 @@ func TestUnloadWaitsForRowPublication(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestApprovalExpiresDuringRuntimeAcquisition(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true}
+	k, rt, clk, st := newInvariantKernel(t, caps)
+	d := &blockedOpenDriver{&invFakeDriver{id: "inv", caps: caps, rt: rt}, make(chan struct{}), make(chan struct{})}
+	k.accounts.Pool().RegisterDriver(d)
+	k.IngestFact(auditFact("s", rt.accID))
+	meta := model.FactMeta{SID: "s", TsMs: clk.NowMs()}
+	ap := model.Approval{SessionID: "s", ApprovalID: "a", State: model.ApprovalStatePending, Version: 1}
+	k.IngestFact(model.FactApprovalRequested{FactMeta: meta, Approval: ap})
+	done := make(chan bool, 1)
+	go func() {
+		got, conflict, _, err := k.DecideApproval(t.Context(), model.ApprovalDecision{SessionID: "s", ApprovalID: "a", ExpectedVersion: 1, Action: model.ApprovalActionApproveOnce}, "device")
+		done <- err == nil && conflict && got.State == model.ApprovalStateExpired
+	}()
+	select {
+	case <-d.entered:
+	case <-time.After(3 * time.Second):
+		close(d.resume)
+		t.Fatal("runtime not acquired")
+	}
+	ap.State = model.ApprovalStateExpired
+	ap.Version++
+	k.IngestFact(model.FactApprovalResolved{FactMeta: meta, Approval: ap})
+	close(d.resume)
+	if !<-done {
+		t.Fatal("decision overwrote expiry")
+	}
+	if stored, err := st.GetApproval("a"); err != nil || stored.State != model.ApprovalStateExpired {
+		t.Fatal(stored, err)
 	}
 }

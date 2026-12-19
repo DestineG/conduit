@@ -140,12 +140,6 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Foreground.IdleConfirmCount = 0
 			s.Foreground.LastEvidenceMs = nowMs
 			s.Foreground.Reason = "正在回复"
-			if s.Foreground.QueueItemID != "" {
-				if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
-					s.Foreground.QueueItemID = ""
-					res.QueueDirty = true
-				}
-			}
 		}
 		s.AttentionFlags &^= (model.AttentionError | model.AttentionQuota | model.AttentionAuthRequired)
 		s.AttentionSummary = ""
@@ -254,6 +248,16 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryDirty = true
 	}
 
+	if s.Foreground.Kind == FGActive && s.Foreground.HasEvidenceAfterDispatch {
+		s.Foreground.Unsent = nil
+		if id := s.Foreground.QueueItemID; id != "" {
+			if removeQueueItemByID(&s.Queue, id) {
+				res.QueueDirty = true
+				res.DirectoryDirty = true
+			}
+			s.Foreground.QueueItemID = ""
+		}
+	}
 	// Some transitions (completion, preemption) already emitted their queue.
 	// Turn or item evidence may also finish dispatch before SendTurn returns.
 	if res.QueueDirty {

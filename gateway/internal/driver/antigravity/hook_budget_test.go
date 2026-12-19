@@ -2,10 +2,13 @@ package antigravity
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,5 +90,115 @@ func TestProjectRoots(t *testing.T) {
 	cache.projectsByID["other"] = ProjectInfo{WorkspacePath: p.WorkspacePaths[1]}
 	if _, ok := cache.FindByWorkspacePath(p.WorkspacePaths[1]); ok {
 		t.Fatal("ambiguous secondary root")
+	}
+}
+
+func TestHookHeaderAndSingleDelivery(t *testing.T) {
+	d := New(Config{ApprovalTimeout: time.Second})
+	rt := &Runtime{driver: d}
+	var h hookHandler
+	var delivered atomic.Int32
+	d.RegisterHooks(&h, func(f model.Fact) {
+		req, ok := f.(model.FactApprovalRequested)
+		if !ok {
+			t.Errorf("unexpected expiry %T", f)
+			return
+		}
+		done := make(chan struct{}, 2)
+		for range 2 {
+			go func() {
+				if err := rt.DecideApproval(t.Context(), req.Approval.ApprovalID, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce}); err == nil {
+					delivered.Add(1)
+				}
+				done <- struct{}{}
+			}()
+		}
+		<-done
+		<-done
+	})
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"conversationId":"c"}`))
+	req.Header.Set(driver.HookEventHeader, "PreToolUse")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if delivered.Load() != 1 || !strings.Contains(w.Body.String(), "allow") {
+		t.Fatal(delivered.Load(), w.Body)
+	}
+}
+func TestSessionStartHeaderPolls(t *testing.T) {
+	calls := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- struct{}{}
+		_, _ = w.Write([]byte(`{"conversations":[]}`))
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := runtime.(*Runtime)
+	rt.sink = func(model.Fact) {}
+	rt.lsStartTimeFn = func(string) int64 { return 1 }
+	var h hookHandler
+	d.RegisterHooks(&h, rt.sink)
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"conversationId":"c"}`))
+	req.Header.Set(driver.HookEventHeader, "SessionStart")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	select {
+	case <-calls:
+	case <-time.After(time.Second):
+		t.Fatal("missing poll")
+	}
+	rt.listMu.Lock()
+	rt.listMu.Unlock()
+}
+func TestSendMessageContextErrors(t *testing.T) {
+	c := &SidecarClient{}
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	for _, ctx := range []context.Context{expired, stopped} {
+		if err := c.SendMessageAsUser(ctx, "c", "text", ""); !errors.Is(err, ctx.Err()) {
+			t.Fatal(err)
+		}
+	}
+}
+func TestSecondaryProjectRootAuthorized(t *testing.T) {
+	d := New(Config{ConfigDir: t.TempDir(), DataDir: t.TempDir()})
+	d.projects.projectsByID["p"] = ProjectInfo{WorkspacePath: "first", WorkspacePaths: []string{"first", "second"}}
+	c := Conversation{ID: "c"}
+	c.Metadata.ProjectID = "p"
+	f := d.convsToFacts("account", []Conversation{c}, true)[0]
+	if !slices.Contains(f.AuthorizedRoots, "second") {
+		t.Fatal(f.AuthorizedRoots)
+	}
+}
+func TestStaleCatalogMissOnSend(t *testing.T) {
+	r := &Runtime{client: &SidecarClient{dataDir: t.TempDir(), configDir: t.TempDir()}, env: driver.AccountEnv{CacheDir: t.TempDir(), AccountID: "a"}}
+	defer r.catalog.stop()
+	r.cachedModels([]model.ModelDescriptor{{ModelID: "old", Available: true}})
+	cat, err := r.GetControlCatalog(t.Context(), "", "")
+	if err != nil || len(cat.Models) != 1 || cat.ModelReadOnlyReason == "" {
+		t.Fatal(cat, err)
+	}
+	r.catalog.mu.Lock()
+	loading := r.catalog.loading
+	r.catalog.mu.Unlock()
+	if loading != nil {
+		<-loading
+	}
+	r.catalog.mu.Lock()
+	r.catalog.next = time.Now().Add(time.Hour)
+	r.catalog.mu.Unlock()
+	_, err = r.SendTurn(t.Context(), driver.SendTurnReq{Config: model.SessionConfig{Model: &model.ModelSelection{ModelID: "newer"}}})
+	if err == nil || !strings.Contains(err.Error(), "agentapi executable not found") {
+		t.Fatal(err)
+	}
+	r.catalog.mu.Lock()
+	retried := r.catalog.loading != nil || time.Until(r.catalog.next) < time.Minute
+	r.catalog.mu.Unlock()
+	if !retried {
+		t.Fatal("model miss did not trigger refresh")
 	}
 }

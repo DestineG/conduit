@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/access"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
@@ -45,7 +44,7 @@ type Driver struct {
 	projects *projectCache
 
 	hookMu           sync.Mutex
-	pendingHookWaits map[string]chan model.ApprovalDecision
+	pendingHookWaits map[string]hookWaiter
 	activeRuntime    *Runtime
 }
 
@@ -57,7 +56,7 @@ func New(cfg Config) *Driver {
 	return &Driver{
 		cfg:              cfg,
 		projects:         newProjectCache(filepath.Join(client.ConfigDir(), "projects")),
-		pendingHookWaits: make(map[string]chan model.ApprovalDecision),
+		pendingHookWaits: make(map[string]hookWaiter),
 	}
 }
 
@@ -175,7 +174,10 @@ type Runtime struct {
 	env     driver.AccountEnv
 	client  *SidecarClient
 
-	pollMu            sync.Mutex // #405 P0-5: non-reentrant pollOnce guard
+	listMu            sync.Mutex // serializes background discovery only
+	hotMu             sync.Mutex
+	tailMu            sync.Mutex
+	scan              conversationScan // protected by listMu
 	mu                sync.Mutex
 	rtCtx             context.Context
 	sink              driver.FactSink
@@ -186,7 +188,7 @@ type Runtime struct {
 	hotSessions       map[string]bool
 	lastFullList      time.Time
 	emptyFullStreak   int
-	lastOfflineScan   time.Time // protected by pollMu
+	lastOfflineScan   time.Time // protected by listMu
 	lsFailStreak      int       // #459: consecutive LS failure counter (>=2 -> ActivityUnknown)
 	taskCache         map[string]taskCacheEntry
 	activeTaskConvs   map[string]bool
@@ -240,7 +242,7 @@ func (r *Runtime) Stop() error {
 }
 
 func (r *Runtime) pollLoop(ctx context.Context) {
-	r.pollOnce(ctx)
+	go r.pollOnce(ctx)
 	ticker := time.NewTicker(PollInterval)
 	defer ticker.Stop()
 	for {
@@ -250,7 +252,7 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 		case <-r.stopCh:
 			return
 		case <-ticker.C:
-			r.pollOnce(ctx)
+			go r.pollOnce(ctx)
 		}
 	}
 }
@@ -268,8 +270,8 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, access.MaxHookPayloadBytes+1))
-		if len(body) > access.MaxHookPayloadBytes {
+		body, err := io.ReadAll(io.LimitReader(r.Body, driver.MaxHookPayloadBytes+1))
+		if len(body) > driver.MaxHookPayloadBytes {
 			http.Error(w, "hook too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -306,7 +308,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			http.Error(w, "missing conversationId", http.StatusBadRequest)
 			return
 		}
-		evName := strings.ToLower(firstNonEmptyStr(payload.EventName, payload.HookEventName, payload.Event))
+		evName := strings.ToLower(firstNonEmptyStr(payload.EventName, payload.HookEventName, payload.Event, r.Header.Get(driver.HookEventHeader)))
 		sid := CanonicalSessionID(convID)
 		now := time.Now().UnixMilli()
 
@@ -335,14 +337,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 		if sink != nil && (strings.Contains(evName, "pretool") || strings.Contains(evName, "before_tool") || strings.Contains(evName, "approval")) {
 			apID := ids.NewPrefixed("ap")
 			ch := make(chan model.ApprovalDecision, 1)
-			d.hookMu.Lock()
-			d.pendingHookWaits[apID] = ch
-			d.hookMu.Unlock()
-			cleanup := func() {
-				d.hookMu.Lock()
-				delete(d.pendingHookWaits, apID)
-				d.hookMu.Unlock()
-			}
+
 			budget := d.cfg.ApprovalTimeout
 			if ms, err := strconv.ParseInt(r.Header.Get(driver.HookDeadlineHeader), 10, 64); err == nil {
 				budget = min(budget, time.Until(time.UnixMilli(ms).Add(-time.Second)))
@@ -351,6 +346,9 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 				budget = min(budget, time.Until(deadline))
 			}
 			budget = max(budget, 100*time.Millisecond)
+			d.hookMu.Lock()
+			d.pendingHookWaits[apID] = hookWaiter{ch: ch, ctx: r.Context(), expires: time.Now().Add(budget)}
+			d.hookMu.Unlock()
 			timer := time.NewTimer(budget)
 			defer timer.Stop()
 			kind := model.ApprovalKindGenericTool
@@ -387,9 +385,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			}
 			sink(requested)
 			w.Header().Set("Content-Type", "application/json")
-			select {
-			case dec := <-ch:
-				cleanup()
+			if dec, ok := d.waitDecision(r.Context(), timer, apID, ch); ok {
 				decisionStr := "deny"
 				if dec.Action == model.ApprovalActionApproveOnce || dec.Action == model.ApprovalActionApproveSession || dec.Action == model.ApprovalActionEditAndApprove {
 					decisionStr = "allow"
@@ -398,10 +394,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": decisionStr, "reason": dec.Reason})
 				return
-			case <-timer.C:
-			case <-r.Context().Done():
 			}
-			cleanup()
 			ap := requested.Approval
 			ap.State = model.ApprovalStateExpired
 			ap.Version++
@@ -518,15 +511,18 @@ func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string)
 }
 
 func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {
-	r.driver.hookMu.Lock()
-	ch, ok := r.driver.pendingHookWaits[approvalID]
-	r.driver.hookMu.Unlock()
-	if ok {
-		select {
-		case ch <- decision:
-		default:
-		}
+	d := r.driver
+	d.hookMu.Lock()
+	defer d.hookMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	waiter, ok := d.pendingHookWaits[approvalID]
+	if !ok || waiter.ctx.Err() != nil || !time.Now().Before(waiter.expires) {
+		return model.NewError(model.ErrorCodeConflict, "approval expired or already resolved")
+	}
+	delete(d.pendingHookWaits, approvalID)
+	waiter.ch <- decision
 	return nil
 }
 
@@ -583,8 +579,8 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 	if nativeID != "" {
 		ctxUsage, _ = ComputeSessionContextUsage(TranscriptPath(r.client.BrainDir(), nativeID))
 	}
-	models := r.models(ctx)
-	if len(models) == 0 {
+	models, verified := r.catalogSnapshot(ctx, "")
+	if !verified || len(models) == 0 {
 		modelScope = model.ControlScopeReadOnly
 		readOnlyReason = unavailableModels
 	}

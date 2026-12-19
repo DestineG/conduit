@@ -73,12 +73,12 @@ func publishModels(models []model.ModelDescriptor) {
 }
 
 type agyCatalog struct {
-	mu      sync.Mutex
-	next    time.Time
-	good    []model.ModelDescriptor
-	loading chan struct{}
-	cancel  context.CancelFunc
-	stopped bool
+	mu                  sync.Mutex
+	next, verifiedUntil time.Time
+	good                []model.ModelDescriptor
+	loading             chan struct{}
+	cancel              context.CancelFunc
+	stopped             bool
 }
 
 func (c *agyCatalog) snapshot() []model.ModelDescriptor {
@@ -91,6 +91,11 @@ func (c *agyCatalog) snapshot() []model.ModelDescriptor {
 }
 
 func (r *Runtime) models(ctx context.Context) []model.ModelDescriptor {
+	models, _ := r.catalogSnapshot(ctx, "")
+	return models
+}
+
+func (r *Runtime) catalogSnapshot(ctx context.Context, selected string) ([]model.ModelDescriptor, bool) {
 	c := &r.catalog
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -100,8 +105,13 @@ func (r *Runtime) models(ctx context.Context) []model.ModelDescriptor {
 			publishModels(c.good)
 		}
 	}
-	if c.stopped || time.Now().Before(c.next) || ctx.Err() != nil {
-		return c.snapshot()
+	miss := selected != "" && !slices.ContainsFunc(c.good, func(m model.ModelDescriptor) bool { return m.ModelID == selected })
+	now := time.Now()
+	verified := now.Before(c.verifiedUntil)
+	// A miss in an unverified cache may bypass the retry delay.
+	retry := miss && !verified
+	if c.stopped || ctx.Err() != nil || (!retry && now.Before(c.next)) {
+		return c.snapshot(), verified
 	}
 	warm := len(c.good) > 0
 	if c.loading == nil {
@@ -127,7 +137,7 @@ func (r *Runtime) models(ctx context.Context) []model.ModelDescriptor {
 		}
 		c.mu.Lock()
 	}
-	return c.snapshot()
+	return c.snapshot(), time.Now().Before(c.verifiedUntil)
 }
 
 func (r *Runtime) refreshModels(ctx context.Context, cancel context.CancelFunc) {
@@ -144,6 +154,7 @@ func (r *Runtime) refreshModels(ctx context.Context, cancel context.CancelFunc) 
 		c.good = r.cachedModels(models)
 		publishModels(models)
 		c.next = time.Now().Add(15 * time.Minute)
+		c.verifiedUntil = c.next
 	} else if !errors.Is(ctx.Err(), context.Canceled) {
 		c.next = time.Now().Add(30 * time.Second)
 	}
@@ -173,5 +184,9 @@ func (r *Runtime) validateSelection(ctx context.Context, sel *model.ModelSelecti
 	if explicit := strings.ToLower(strings.TrimSpace(sel.ReasoningEffort)); explicit != "" {
 		eff = explicit
 	}
-	return model.ValidateModelSelection(r.models(ctx), base, eff)
+	models, verified := r.catalogSnapshot(ctx, base)
+	if !verified {
+		return nil
+	}
+	return model.ValidateModelSelection(models, base, eff)
 }

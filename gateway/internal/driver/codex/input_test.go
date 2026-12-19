@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver/drivertest"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -46,7 +47,7 @@ func TestDriverCompliance(t *testing.T) {
 func TestRequestUserInputLifecycle(t *testing.T) {
 	w := &testOutput{fail: true}
 	var facts []model.Fact
-	rpc := &RPCClient{stdin: w, done: make(chan struct{})}
+	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
 	r := &Runtime{rpc: rpc, rpcGen: 2, sink: func(f model.Fact) { facts = append(facts, f) }}
 	ctx := context.Background()
 	const text = `{"threadId":"a","itemId":"item","questions":[{"id":"q","question":"Name?"}]}`
@@ -107,7 +108,7 @@ func TestInputReservation(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	defer writer.Close()
-	rpc := &RPCClient{stdin: writer, done: make(chan struct{})}
+	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: writer, done: make(chan struct{})}
 	r := &Runtime{rpc: rpc, rpcGen: 1}
 	r.requestInput(1, []byte("77"), []byte(`{"threadId":"thread","itemId":"item","questions":[{"id":"q","question":"Name?"}]}`), 1)
 	result := make(chan error, 1)
@@ -141,7 +142,7 @@ func TestUnsupportedAndMalformedInputReplies(t *testing.T) {
 		{`{`, -32602},
 	} {
 		w := &testOutput{}
-		rt := &Runtime{rpc: &RPCClient{stdin: w, done: make(chan struct{})}, rpcGen: 1}
+		rt := &Runtime{rpc: &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}, rpcGen: 1}
 		rt.handleServerRequest(1, []byte(`"request-7"`), "item/tool/requestUserInput", []byte(tc.params))
 		var reply rpcEnvelope
 		if err := json.Unmarshal(w.Bytes(), &reply); err != nil || reply.Error == nil || reply.Error.Code != tc.code || string(reply.ID) != `"request-7"` || len(rt.pendingInputs) != 0 {
@@ -179,5 +180,41 @@ func TestInvalidAttachmentRejectsWholePrompt(t *testing.T) {
 	items, err := buildCodexInput("hello", []model.AttachmentRef{{FilePath: "inbox/f"}, {Filename: "missing.txt"}})
 	if err == nil || len(items) > 0 {
 		t.Fatal("partial prompt", items, err)
+	}
+}
+
+func TestCallDeadlineBehindStalledWrite(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	stdout, replies := io.Pipe()
+	defer replies.Close()
+	rpc := NewRPCClientFromStreams(writer, stdout, nil, nil)
+	defer rpc.Close()
+	sent := make(chan error, 1)
+	go func() { sent <- rpc.Notify("initialized", nil) }()
+	if _, err := reader.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- rpc.Call(ctx, "turn/start", nil, nil) }()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked waiting for write ownership")
+	}
+	if _, err := reader.Read(make([]byte, 1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	rpc.Close()
+	if extra, err := io.ReadAll(reader); err != nil || len(extra) != 0 {
+		t.Fatal(string(extra), err)
 	}
 }

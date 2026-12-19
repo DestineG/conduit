@@ -155,7 +155,8 @@ func TestCatalogUnavailableAccount(t *testing.T) {
 	}
 	rt.catalog.AccountID = rt.accID
 	rt.catalog.QuotaWindows = acc.QuotaWindows
-	if cat, err := k.GetControlCatalog(t.Context(), "inv", "", "inv/missing", "", ""); err != nil || cat == nil || cat.AccountID != "inv/missing" || len(cat.QuotaWindows) != 0 {
+	rt.catalog.Models = []model.ModelDescriptor{{ModelID: "private"}}
+	if cat, err := k.GetControlCatalog(t.Context(), "inv", "", "inv/missing", "", ""); err != nil || cat == nil || cat.AccountID != "inv/missing" || len(cat.Models) != 0 || cat.ModelReadOnlyReason == "" || len(cat.QuotaWindows) != 0 {
 		t.Fatal(cat, err)
 	}
 }

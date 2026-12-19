@@ -146,6 +146,9 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 					kind = model.SessionKindBackground
 				} else if p.WorkspacePath != "" {
 					wsRoot = p.WorkspacePath
+					if len(p.WorkspacePaths) > 1 {
+						authRoots = append(authRoots, p.WorkspacePaths[1:]...)
+					}
 				} else {
 					virtWsID = "agy-project:" + p.ID
 					virtWsName = p.Name

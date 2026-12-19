@@ -84,6 +84,7 @@ func TestAgyModels(t *testing.T) {
 		t.Fatal("cold fallback")
 	}
 	r.catalog.good = models
+	r.catalog.verifiedUntil = time.Now().Add(time.Minute)
 	if r.validateSelection(ctx, &model.ModelSelection{ModelID: ids[1], ReasoningEffort: "xhigh"}) == nil {
 		t.Fatal("carbon xhigh accepted")
 	}
@@ -184,6 +185,7 @@ func TestWarmModelsDuringRefresh(t *testing.T) {
 	done := make(chan struct{})
 	r.catalog.loading = done
 	r.catalog.good = []model.ModelDescriptor{{ModelID: "fixed"}}
+	r.catalog.verifiedUntil = time.Now().Add(time.Minute)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if got := r.models(ctx); len(got) != 1 || got[0].ModelID != "fixed" || ctx.Err() != nil || r.catalog.loading != done {

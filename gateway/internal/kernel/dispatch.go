@@ -477,24 +477,11 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		return
 	}
 	if matches(actor) {
-		actor.state.Foreground.Unsent = nil
-		actor.state.Foreground.NativeTurnID = nativeTurnID
-		actor.state.Foreground.Dispatched = true
-		if actor.state.Foreground.QueueItemID != "" {
-			if removeQueueItemByID(&actor.state.Queue, actor.state.Foreground.QueueItemID) {
-				actor.state.Foreground.QueueItemID = ""
-				_ = k.st.SaveQueueState(actor.state.Queue)
-				RefreshDerivedFlags(actor.state)
-				qCopy := actor.state.Queue
-				qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-				actor.appendEventsLocked([]model.SessionEvent{{
-					TsMs:        k.clk.NowMs(),
-					Kind:        model.EventDetailPatch,
-					DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
-				}})
-				k.proj.UpsertSessionRow(BuildSessionRow(actor.state), actor.state.Record.Capabilities.SendMessage, false)
-			}
+		// CLI acceptance alone is not evidence that the turn started.
+		if nativeTurnID != "" {
+			actor.state.Foreground.NativeTurnID = nativeTurnID
 		}
+		actor.state.Foreground.Dispatched = true
 	}
 	actor.mu.Unlock()
 }

@@ -372,7 +372,7 @@ func scanRecentRollouts(codexHome string, limit int, titles bool, since int64, h
 
 // ScanRolloutUsage scans Codex rollout JSONLs modified since sinceMs for token_count events (#388 #3).
 func ScanRolloutUsage(codexHome, accountID string, sinceMs int64) []model.UsageLedgerEntry {
-	metas := scanRecentRollouts(codexHome, 200, false, sinceMs, nil)
+	metas := scanRecentRollouts(codexHome, 0, false, sinceMs, nil)
 	defaultModel := readDefaultModelFromConfigTOML(codexHome)
 	var out []model.UsageLedgerEntry
 	for _, m := range metas {

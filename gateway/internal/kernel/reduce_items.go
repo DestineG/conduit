@@ -192,6 +192,15 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				s.AbsorbedUserItems = make(map[string]bool)
 			}
 			s.AbsorbedUserItems[prev.ItemID] = true
+			if fg := &s.Foreground; fg.Kind == FGDispatching && fg.SendStarted && fg.UserItemID == prev.ItemID {
+				fg.Kind = FGActive
+				fg.Dispatched = true
+				fg.HasEvidenceAfterDispatch = true
+				fg.LastEvidenceMs = nowMs
+				fg.IdleConfirmCount = 0
+				fg.Reason = ""
+				res.DirectoryDirty = true
+			}
 			s.ItemIndex[item.ItemID] = absorbedIdx
 			if len(prev.Attachments) == 0 && len(item.Attachments) > 0 {
 				prev.Attachments = item.Attachments
@@ -236,12 +245,6 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				s.Foreground.IdleConfirmCount = 0
 				s.Foreground.LastEvidenceMs = nowMs
 				s.Foreground.Reason = "正在回复"
-				if s.Foreground.QueueItemID != "" {
-					if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
-						s.Foreground.QueueItemID = ""
-						res.QueueDirty = true
-					}
-				}
 			} else if s.Foreground.Kind == FGActive && nowMs >= s.Foreground.StartedAtMs {
 				s.Foreground.HasEvidenceAfterDispatch = true
 				s.Foreground.IdleConfirmCount = 0

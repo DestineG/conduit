@@ -12,8 +12,9 @@ import (
 type FactSink func(model.Fact)
 
 const (
-	HookDeadlineHeader = "X-Conduit-Hook-Deadline-Ms"
-	HookEventHeader    = "X-Conduit-Hook-Event"
+	MaxHookPayloadBytes = 2 << 20
+	HookDeadlineHeader  = "X-Conduit-Hook-Deadline-Ms"
+	HookEventHeader     = "X-Conduit-Hook-Event"
 )
 
 // HTTPRegistrar allows a driver to register loopback-only HTTP hook endpoints

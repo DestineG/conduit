@@ -498,3 +498,69 @@ func TestCatalogInheritAndAllGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyGenerationAndMissingFields(t *testing.T) {
+	rpc := &RPCClient{}
+	r := &Runtime{rpc: rpc, rpcGen: 1}
+	p := sessionPolicy{ApprovalPolicy: "never", Sandbox: "workspaceWrite"}
+	r.recordPolicy("s", 1, p)
+	r.recordPolicy("s", 1, sessionPolicy{})
+	if r.policies["s"] != [2]string{} {
+		t.Fatal(r.policies)
+	}
+	r.recordPolicy("s", 1, p)
+	r.disconnect(rpc, false)
+	r.recordPolicy("s", 1, p)
+	if len(r.policies) != 0 {
+		t.Fatal(r.policies)
+	}
+}
+
+func TestActiveScanContinuesAcrossTicks(t *testing.T) {
+	script := []syncCall{chat}
+	for i := 0; i < 17; i++ {
+		params := active
+		if i > 0 {
+			params = fmt.Sprintf("%s,\"cursor\":\"%d\"}", active[:len(active)-1], i)
+		}
+		if i == 16 {
+			script = append(script, chat)
+		}
+		cursor := fmt.Sprint(i + 1)
+		if i == 16 {
+			cursor = ""
+		}
+		script = append(script, syncCall{"thread/list", params, fmt.Sprintf(`{"data":[{"id":"t%d"}],"nextCursor":%q}`, i, cursor)})
+	}
+	r, facts := scriptedRuntime(t, script...)
+	r.syncOnce(t.Context())
+	for _, f := range *facts {
+		if _, ok := f.(model.FactTopLevelSnapshot); ok {
+			t.Fatal("partial snapshot")
+		}
+	}
+	r.syncOnce(t.Context())
+	snap, ok := (*facts)[len(*facts)-1].(model.FactTopLevelSnapshot)
+	if !ok || len(snap.TopLevelNativeIDs) != 17 || snap.TopLevelNativeIDs[16] != "t16" {
+		t.Fatal(snap)
+	}
+}
+
+func TestUsageIncludesRollout201(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "sessions")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 201 {
+		data := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"t%d","cwd":"repo"}}
+{"timestamp":"2026-12-11T05:00:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":20}}}}
+`, i)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("rollout-t%d.jsonl", i)), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(ScanRolloutUsage(home, "account", 1)); got != 201 {
+		t.Fatal(got)
+	}
+}

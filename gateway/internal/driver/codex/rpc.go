@@ -40,8 +40,8 @@ type RPCClient struct {
 	stdin  io.WriteCloser
 	stdout io.Reader
 
-	writeMu sync.Mutex
-	nextID  atomic.Uint64
+	writeSem chan struct{}
+	nextID   atomic.Uint64
 
 	pendingMu sync.Mutex
 	pending   map[string]chan rpcEnvelope
@@ -69,6 +69,7 @@ func NewRPCClientFromStreams(stdin io.WriteCloser, stdout io.Reader, onNotif Not
 
 func newRPCClient(stdin io.WriteCloser, stdout io.Reader, proc *procx.Process, onNotif NotificationHandler, onReq ServerRequestHandler) *RPCClient {
 	c := &RPCClient{
+		writeSem:        make(chan struct{}, 1),
 		proc:            proc,
 		stdin:           stdin,
 		stdout:          stdout,
@@ -134,14 +135,24 @@ func (c *RPCClient) closeInternal() error {
 	return nil
 }
 
-func (c *RPCClient) writeJSON(v any) error {
+func (c *RPCClient) writeJSON(v any) error { return c.writeContext(context.Background(), v) }
+func (c *RPCClient) writeContext(ctx context.Context, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	select {
+	case c.writeSem <- struct{}{}:
+		defer func() { <-c.writeSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex disconnected")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case <-c.done:
 		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
@@ -187,7 +198,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, resultO
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := c.writeJSON(req); err != nil {
+	if err := c.writeContext(ctx, req); err != nil {
 		return err
 	}
 

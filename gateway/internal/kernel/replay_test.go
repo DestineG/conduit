@@ -24,11 +24,11 @@ import (
 )
 
 // TestRealTraceReplayConduitAndKetii verifies the two real field failure traces from #454/#459:
-// 1. Conduit trace: swarm/members.json has coordinator.wake_mode="working" + worker has historical GENERIC(RUNNING),
-//    while LS returns RUN_STATE_IDLE -> root MUST be IDLE within 2 polls and queued message MUST dequeue!
-// 2. 课题 trace: cloud-ops worker has GENERIC(RUNNING) "Timer: 2h 30m" + swarm_wait, while LS returns RUN_STATE_IDLE ->
-//    root MUST be IDLE (never stuck in "后台运行中")!
-// 3. Recursive grandchild propagation + LS 2x failure UNKNOWN freeze & recovery!
+//  1. Conduit trace: swarm/members.json has coordinator.wake_mode="working" + worker has historical GENERIC(RUNNING),
+//     while LS returns RUN_STATE_IDLE -> root MUST be IDLE within 2 polls and queued message MUST dequeue!
+//  2. 课题 trace: cloud-ops worker has GENERIC(RUNNING) "Timer: 2h 30m" + swarm_wait, while LS returns RUN_STATE_IDLE ->
+//     root MUST be IDLE (never stuck in "后台运行中")!
+//  3. Recursive grandchild propagation + LS 2x failure UNKNOWN freeze & recovery!
 func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -118,10 +118,11 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 		}
 	})
 	agyDrv := antigravity.New(antigravity.Config{
-		DataDir:   tmpData,
-		ConfigDir: t.TempDir(),
-		LSAddress: strings.TrimPrefix(srv.URL, "http://"),
-		CSRFToken: "tok",
+		AgentAPIBinary: fakeAgentAPI(t),
+		DataDir:        tmpData,
+		ConfigDir:      t.TempDir(),
+		LSAddress:      strings.TrimPrefix(srv.URL, "http://"),
+		CSRFToken:      "tok",
 	})
 	pool.RegisterDriver(agyDrv)
 	box, _ := secrets.NewEphemeralBox()

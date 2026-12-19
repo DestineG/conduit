@@ -2,6 +2,8 @@ package antigravity
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -140,5 +142,90 @@ func TestLongListAndTokenCycle(t *testing.T) {
 		if err != nil || !ls || complete == cycle || cycle && len(rows) != 2 || !cycle && len(rows) != 11 {
 			t.Fatal(len(rows), complete, ls, err)
 		}
+	}
+}
+
+func TestPollHotDuringBlockedList(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "GetConversation") {
+			_, _ = w.Write([]byte(`{"conversation":{"id":"hot","state":{"runState":"RUN_STATE_RUNNING"}}}`))
+			return
+		}
+		close(entered)
+		<-release
+		_, _ = w.Write([]byte(`{"conversations":[]}`))
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runtime.(*Runtime)
+	r.SetHotSessions([]string{"hot"})
+	r.lsStartTimeFn = func(string) int64 { return 1 }
+	var busy atomic.Bool
+	r.sink = func(f model.Fact) {
+		if obs, ok := f.(model.FactActivityObserved); ok && obs.State == model.ActivityBusy {
+			busy.Store(true)
+		}
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); r.pollOnce(t.Context()) }()
+	defer func() { close(release); <-done }()
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("no list")
+	}
+	r.pollOnce(t.Context())
+	if !busy.Load() {
+		t.Fatal("hot poll starved")
+	}
+}
+
+func TestPagedRoundsKeepContinuation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ PageToken string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+		}
+		page, _ := strconv.Atoi(in.PageToken)
+		next := strconv.Itoa(page + 1)
+		if page == 21 {
+			next = ""
+		}
+		fmt.Fprintf(w, `{"conversations":[{"id":"c%d"}],"nextPageToken":%q}`, page, next)
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := runtime.(*Runtime)
+	r.lsStartTimeFn = func(string) int64 { return 1 }
+	var ids []string
+	r.sink = func(f model.Fact) {
+		if snap, ok := f.(model.FactTopLevelSnapshot); ok {
+			ids = snap.TopLevelNativeIDs
+		}
+	}
+	r.pollOnce(t.Context())
+	if len(ids) != 0 || r.scan.token != "16" {
+		t.Fatal(ids, r.scan.token)
+	}
+	r.pollOnce(t.Context())
+	if len(ids) != 22 || ids[21] != "c21" {
+		t.Fatal(ids)
+	}
+	children, complete, err := r.client.ListChildConversations(t.Context(), "parent")
+	if err != nil || complete || len(children) != 20 {
+		t.Fatal(len(children), complete, err)
+	}
+	children, complete, err = r.client.ListChildConversations(t.Context(), "parent")
+	if err != nil || !complete || len(children) != 2 || children[0].ID != "c20" {
+		t.Fatal(children, complete, err)
 	}
 }

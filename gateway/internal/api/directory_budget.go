@@ -8,6 +8,7 @@ import (
 	v "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	w "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/projection"
 )
 
 func directoryError() *w.ProtocolError {
@@ -47,6 +48,11 @@ func catchupFrames(batch []model.HostDelta, limit int) ([]*v.AppEnvelope, bool) 
 		if split == nil {
 			return nil, true
 		}
+		if len(split) > 1 && len(frames) > 0 {
+			if prev := frames[len(frames)-1].GetHostDelta(); prev.GetResync() != nil {
+				prev.Rev = 0
+			}
+		}
 		frames = append(frames, split...)
 	}
 	return frames, true
@@ -59,6 +65,10 @@ func fitAndSplitDirectorySnapshot(s *v.DirectorySnapshot, limit int) []*v.AppEnv
 	if proto.Size(main) <= limit {
 		return frames
 	}
+	// Stage the prefix. Only the last patch commits the snapshot revision.
+	rev := s.Rev
+	s.Rev = 0
+	main.GetHostDelta().Rev = 0
 	refs := map[string]bool{}
 	for _, n := range s.UnreadNotifications {
 		refs[n.SessionId] = true
@@ -73,6 +83,14 @@ func fitAndSplitDirectorySnapshot(s *v.DirectorySnapshot, limit int) []*v.AppEnv
 			rest = append(rest, r)
 		}
 	}
+	if len(rest) == 0 {
+		if len(s.Sessions) == 0 {
+			return nil
+		}
+		last := len(s.Sessions) - 1
+		rest = append(rest, s.Sessions[last])
+		s.Sessions = s.Sessions[:last]
+	}
 	if proto.Size(main) > limit {
 		// If priority rows alone fill the frame, spill the suffix before ordinary rows.
 		priority := s.Sessions
@@ -86,7 +104,14 @@ func fitAndSplitDirectorySnapshot(s *v.DirectorySnapshot, limit int) []*v.AppEnv
 	for len(rest) > 0 {
 		patch := &v.DirectoryPatch{}
 		env := hostFrame(&v.HostDelta{HostEpoch: s.HostEpoch, Body: &v.HostDelta_Directory{Directory: patch}})
-		fits := func(n int) bool { patch.UpsertedSessions = rest[:n]; return proto.Size(env) <= limit }
+		fits := func(n int) bool {
+			patch.UpsertedSessions = rest[:n]
+			env.GetHostDelta().Rev = 0
+			if n == len(rest) {
+				env.GetHostDelta().Rev = rev
+			}
+			return proto.Size(env) <= limit
+		}
 		hi := 1
 		for hi < len(rest) && fits(hi) {
 			hi = min(len(rest), hi*2)
@@ -95,7 +120,7 @@ func fitAndSplitDirectorySnapshot(s *v.DirectorySnapshot, limit int) []*v.AppEnv
 		if n == 0 {
 			return nil
 		}
-		patch.UpsertedSessions = rest[:n]
+		fits(n)
 		frames = append(frames, env)
 		rest = rest[n:]
 	}
@@ -107,4 +132,18 @@ func sendDirectoryFailure(c *access.Conn) {
 	// Ordered command error also drains the high priority wire error before closing.
 	_ = sendOrdered(c, access.PriorityHigh, &v.AppEnvelope{Body: &v.AppEnvelope_CommandResult{CommandResult: &v.CommandResult{Error: directoryError()}}})
 	_ = c.Close()
+}
+
+// A replacement must capture the snapshot and its live tail together.
+func (b *Bridge) liveFrames(sub *projection.HostSubscriber, d model.HostDelta, archived bool, limit int) (*projection.HostSubscriber, []*v.AppEnvelope) {
+	env := hostFrame(toProtoHostDelta(d))
+	if proto.Size(env) <= limit {
+		return sub, []*v.AppEnvelope{env}
+	}
+	next, batch := b.kernel.Projection().ReplaceSnapshot(sub, archived)
+	if next == nil {
+		return nil, nil
+	}
+	frames, _ := catchupFrames(batch, limit)
+	return next, frames
 }

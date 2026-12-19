@@ -304,6 +304,7 @@ type Runtime struct {
 	hasReconciled       bool
 	reconcileMu         sync.Mutex
 	syncMu              sync.Mutex
+	activeScan          activeScan // protected by syncMu
 	syncTriggerCh       chan struct{}
 	syncIncludeArchived bool
 	notFoundStreaks     map[string]int
@@ -462,6 +463,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	clear(r.notFoundStreaks)
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0
+	clear(r.policies)
 	clear(r.pendingApprovals)
 	clear(r.pendingInputs)
 	clear(r.activeRPCTurns)

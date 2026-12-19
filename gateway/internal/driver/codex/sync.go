@@ -116,18 +116,24 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 	if !ok {
 		return
 	}
-	facts, complete, err := r.listActive(ctx, rpc, gen, only)
+	scan := &r.activeScan
+	if scan.auth != gen || scan.rpc != rpc.gen || scan.only != only || scan.cursor == "" {
+		*scan = activeScan{auth: gen, rpc: rpc.gen, only: only, started: started}
+	}
+	round, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	facts, complete, err := r.listActiveRound(round, rpc, gen, only, scan, 16)
 	if err != nil {
 		return
 	}
-	var ids []string
 	for _, f := range facts {
 		if ctx.Err() != nil || r.currentAuthGen() != gen {
+			scan.cursor = "" // no complete ID set if delivery was interrupted
 			return
 		}
 		r.emitFact(f)
 		if f.Kind == model.SessionKindUser {
-			ids = append(ids, f.NativeID)
+			scan.ids = append(scan.ids, f.NativeID)
 		}
 	}
 	r.mu.Lock()
@@ -148,9 +154,9 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 		return
 	}
 	r.emitFact(model.FactTopLevelSnapshot{
-		FactMeta: model.FactMeta{TsMs: started}, AuthGen: gen, RuntimeGen: rpc.gen,
+		FactMeta: model.FactMeta{TsMs: scan.started}, AuthGen: gen, RuntimeGen: rpc.gen,
 		AgentID: AgentID, AccountID: r.env.AccountID,
-		TopLevelNativeIDs: ids, IncludeArchived: include,
+		TopLevelNativeIDs: scan.ids, IncludeArchived: include,
 	})
 }
 
@@ -174,15 +180,33 @@ type threadPage struct {
 	NextCursor string
 }
 
+type activeScan struct {
+	auth, rpc uint64
+	only      bool
+	started   int64
+	cursor    string
+	seen      map[string]bool
+	ids       []string
+}
+
 func (r *Runtime) listActive(ctx context.Context, rpc rpcSnapshot, gen uint64, only bool) ([]model.FactSessionDiscovered, bool, error) {
+	return r.listActiveRound(ctx, rpc, gen, only, &activeScan{}, 1000)
+}
+
+func (r *Runtime) listActiveRound(ctx context.Context, rpc rpcSnapshot, gen uint64, only bool, scan *activeScan, limit int) ([]model.FactSessionDiscovered, bool, error) {
 	params := map[string]any{
 		"archived": false, "currentAccountOnly": only,
 		"modelProviders": []string{}, "sortKey": "updated_at", "limit": 100,
 	}
-	seen := map[string]bool{}
+	if scan.seen == nil {
+		scan.seen = map[string]bool{}
+	}
+	if scan.cursor != "" {
+		params["cursor"] = scan.cursor
+	}
 	var facts []model.FactSessionDiscovered
 	now := time.Now().UnixMilli()
-	for page := 0; page < 1000; page++ {
+	for page := 0; page < limit; page++ {
 		if r.currentAuthGen() != gen {
 			return nil, false, errors.New("codex account changed")
 		}
@@ -207,13 +231,15 @@ func (r *Runtime) listActive(ctx context.Context, rpc rpcSnapshot, gen uint64, o
 				facts = append(facts, r.threadToFact(th, now))
 			}
 		}
+		scan.cursor = resp.NextCursor
 		if resp.NextCursor == "" {
 			return facts, true, nil
 		}
-		if seen[resp.NextCursor] {
+		if scan.seen[resp.NextCursor] {
+			scan.cursor = ""
 			return facts, false, nil
 		}
-		seen[resp.NextCursor] = true
+		scan.seen[resp.NextCursor] = true
 		params["cursor"] = resp.NextCursor
 	}
 	return facts, false, nil

@@ -35,10 +35,14 @@ func TestDirectoryBudget(t *testing.T) {
 		}
 		rows := d.GetDirectory().GetUpsertedSessions()
 		if i == 0 {
-			if d.Rev != 7 || d.GetDirectorySnapshot() == nil {
+			if d.Rev != 0 || d.GetDirectorySnapshot() == nil || s.Rev != 0 {
 				t.Fatal(d.Rev)
 			}
 			rows = s.Sessions
+		} else if i == len(frames)-1 {
+			if d.Rev != 7 {
+				t.Fatal(d.Rev)
+			}
 		} else if d.Rev != 0 {
 			t.Fatal(d.Rev)
 		}
@@ -72,5 +76,47 @@ func TestOversizedCatchupRequiresFullResync(t *testing.T) {
 	batch := []model.HostDelta{{Rev: 1}, {Rev: 2, Kind: model.HostDeltaDirectory, Directory: &model.DirectoryPatch{UpsertedSessions: []model.SessionRow{{Title: strings.Repeat("x", 1024)}}}}}
 	if frames, ok := catchupFrames(batch, 500); ok || len(frames) != 0 {
 		t.Fatal("partial replay")
+	}
+}
+
+func TestLiveDeltaOversizeResubscribes(t *testing.T) {
+	b, _ := commandFixture(t, ":memory:")
+	p := b.kernel.Projection()
+	sub := p.Subscribe("live")
+	defer p.Unsubscribe("live")
+	for i := range 12 {
+		p.UpsertSessionRow(model.SessionRow{SessionID: strconv.Itoa(i), Title: strings.Repeat("x", 300)}, true, i == 11)
+	}
+	delta := <-sub.Ch
+	const limit = 2560
+	next, frames := b.liveFrames(sub, delta, false, limit)
+	if next == nil || next == sub || len(frames) < 3 {
+		t.Fatal(next, len(frames))
+	}
+	count := 0
+	for i, env := range frames {
+		d := env.GetHostDelta()
+		if proto.Size(env) > limit || i < len(frames)-1 && d.Rev != 0 {
+			t.Fatal(i, d.Rev)
+		}
+		count += len(d.GetDirectorySnapshot().GetSessions()) + len(d.GetDirectory().GetUpsertedSessions())
+	}
+	if count != 12 || frames[len(frames)-1].GetHostDelta().Rev != next.Rev {
+		t.Fatal(count, next.Rev)
+	}
+	rev := p.UpsertSessionRow(model.SessionRow{SessionID: "later"}, true, true)
+	if d := <-next.Ch; d.Rev != next.Rev+1 || d.Kind != model.HostDeltaDirectory {
+		t.Fatal(d)
+	}
+	if d := <-next.Ch; d.Rev != rev || d.Kind != model.HostDeltaSummary {
+		t.Fatal(d)
+	}
+}
+
+func TestSingleFrameRetainsRevision(t *testing.T) {
+	s := &v.DirectorySnapshot{HostEpoch: "epoch", Rev: 42}
+	frames := fitAndSplitDirectorySnapshot(s, 1024)
+	if len(frames) != 1 || frames[0].GetHostDelta().Rev != 42 || frames[0].GetHostDelta().GetDirectorySnapshot().Rev != 42 {
+		t.Fatal(frames)
 	}
 }

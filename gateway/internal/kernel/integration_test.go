@@ -488,10 +488,11 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	}))
 	defer agySrv.Close()
 	agyDrv2 := antigravity.New(antigravity.Config{
-		DataDir:   tmpData,
-		ConfigDir: t.TempDir(),
-		LSAddress: strings.TrimPrefix(agySrv.URL, "http://"),
-		CSRFToken: "tok",
+		AgentAPIBinary: fakeAgentAPI(t),
+		DataDir:        tmpData,
+		ConfigDir:      t.TempDir(),
+		LSAddress:      strings.TrimPrefix(agySrv.URL, "http://"),
+		CSRFToken:      "tok",
 	})
 	pool.RegisterDriver(agyDrv2)
 	pool.Evict("antigravity/default")
@@ -516,4 +517,13 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	if gotItems != 1 {
 		t.Fatalf("expected FactItemUpsert on agy:created-999 to reach created actor, got %d items", gotItems)
 	}
+}
+
+func fakeAgentAPI(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "agentapi")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

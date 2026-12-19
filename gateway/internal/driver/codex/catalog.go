@@ -57,21 +57,6 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		},
 	}
 
-	cfg := ParseCodexConfigToml(r.homeDir)
-	r.mu.Lock()
-	actual := r.policies[nativeID]
-	r.mu.Unlock()
-	for i, val := range []string{cfg.ApprovalPolicy, cfg.SandboxMode} {
-		desc := "不覆盖桌面策略"
-		if val != "" {
-			desc += " (config.toml: " + val + ")"
-		}
-		if actual[i] != "" {
-			desc += "，当前会话 " + actual[i]
-		}
-		setting := &cat.Settings[i]
-		setting.Options = append([]model.SettingOption{{Label: "继承桌面默认", Description: desc}}, setting.Options...)
-	}
 	rpc, err := r.acquireRPC(ctx)
 	if err == nil {
 		var mResp struct {
@@ -122,6 +107,24 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 	}
 	if err == nil {
 		cat.QuotaWindows, _ = r.quotaWithRPC(ctx, rpc)
+	}
+	cfg := ParseCodexConfigToml(r.homeDir)
+	r.mu.Lock()
+	var actual [2]string
+	if err == nil && rpc.gen == r.rpcGen && r.rpc == rpc.RPCClient {
+		actual = r.policies[nativeID]
+	}
+	r.mu.Unlock()
+	for i, val := range []string{cfg.ApprovalPolicy, cfg.SandboxMode} {
+		desc := "不覆盖桌面策略"
+		if val != "" {
+			desc += " (config.toml: " + val + ")"
+		}
+		if actual[i] != "" {
+			desc += "，当前会话 " + actual[i]
+		}
+		setting := &cat.Settings[i]
+		setting.Options = append([]model.SettingOption{{Label: "继承桌面默认", Description: desc}}, setting.Options...)
 	}
 	return cat, nil
 }

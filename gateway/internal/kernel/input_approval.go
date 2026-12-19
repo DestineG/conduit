@@ -174,13 +174,44 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	accID := actor.state.Record.AccountID
 	actor.mu.Unlock()
 
-	if rt, err := k.accounts.AcquireRuntime(ctx, accID); err == nil {
-		_ = rt.DecideApproval(ctx, ap.ApprovalID, dec)
+	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	if err != nil {
+		return model.Approval{}, false, 0, err
 	}
+	current := func(a *SessionActor) bool {
+		pending, ok := a.state.PendingApprovals[ap.ApprovalID]
+		return a == actor && k.currentActorLocked(a) && a.state.Record.AccountID == accID && ok && pending.Version == ap.Version-1
+	}
+	conflict := func() (model.Approval, bool, uint64, error) {
+		actor.mu.Lock()
+		latest, ok := actor.state.PendingApprovals[ap.ApprovalID]
+		actor.mu.Unlock()
+		if !ok {
+			stored, err := k.st.GetApproval(ap.ApprovalID)
+			if err != nil {
+				return model.Approval{}, true, 0, model.NewError(model.ErrorCodeConflict, "approval no longer pending")
+			}
+			latest = *stored
+		}
+		return latest, true, k.proj.CurrentRev(), nil
+	}
+	actor.mu.Lock()
+	valid := current(actor)
+	actor.mu.Unlock()
+	if !valid {
+		return conflict()
+	}
+	if err := rt.DecideApproval(ctx, ap.ApprovalID, dec); err != nil {
+		return model.Approval{}, false, 0, err
+	}
+	committed := false
 	k.ingestSessionFact(model.FactApprovalResolved{
 		FactMeta: model.FactMeta{SID: dec.SessionID, TsMs: now},
 		Approval: ap,
-	}, now, func(a *SessionActor) bool { return a == actor && k.currentActorLocked(a) })
+	}, now, func(a *SessionActor) bool { committed = current(a); return committed })
+	if !committed {
+		return conflict()
+	}
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 	if !k.currentActorLocked(actor) {

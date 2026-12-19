@@ -551,7 +551,7 @@ func (r *Runtime) recordPolicy(id string, gen uint64, p sessionPolicy) {
 	if r.policies == nil {
 		r.policies = make(map[string][2]string)
 	}
-	v := r.policies[id]
+	var v [2]string
 	if s, ok := p.ApprovalPolicy.(string); ok {
 		v[0] = s
 	}

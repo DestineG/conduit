@@ -45,6 +45,7 @@ type invFakeRuntime struct {
 	onApplied        func()
 	reconcile        func([]string) map[string]driver.ReconcileResult
 	createRPC        func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error)
+	nilCatalog       bool
 	onSend           func(driver.SendTurnReq)
 	sendErr          error
 	onCreate         func(driver.CreateSessionReq) driver.CreateSessionResult
@@ -146,6 +147,9 @@ func (r *invFakeRuntime) GetControlCatalog(_ context.Context, _, root string) (*
 	}
 	if r.onCatalog != nil {
 		r.onCatalog()
+	}
+	if r.nilCatalog {
+		return nil, nil
 	}
 	cat := r.catalog
 	cat.AgentID = "inv"
@@ -485,9 +489,9 @@ func TestV313CancelThenDispatchWaitingInputAccountSwitchAndResend(t *testing.T) 
 		time.Sleep(10 * time.Millisecond)
 	}
 	act.mu.Lock()
-	if act.state.Foreground.Kind != FGDispatching || rt.sendCalls.Load() != 1 || len(act.state.Queue.Items) != 1 || act.state.Queue.Items[0].ItemID != sub2.QueueItemID {
+	if act.state.Foreground.Kind != FGDispatching || rt.sendCalls.Load() != 1 || len(act.state.Queue.Items) != 2 || act.state.Queue.Items[0].ItemID != sub1.QueueItemID || act.state.Queue.Items[1].ItemID != sub2.QueueItemID {
 		act.mu.Unlock()
-		t.Fatalf("expected #1 (%s) auto-dispatched (sendCalls=%d) and #2 remaining, got fg=%+v q=%+v", sub1.QueueItemID, rt.sendCalls.Load(), act.state.Foreground, act.state.Queue.Items)
+		t.Fatalf("expected #1 (%s) auto-dispatched (sendCalls=%d) and retained alongside #2, got fg=%+v q=%+v", sub1.QueueItemID, rt.sendCalls.Load(), act.state.Foreground, act.state.Queue.Items)
 	}
 	act.state.Foreground = ForegroundSlot{Kind: FGNone}
 	act.state.Queue.Items = nil
@@ -688,7 +692,7 @@ func TestClearInheritedSettingUnverifiedModels(t *testing.T) {
 	a.state.Record.ActiveConfig = model.SessionConfig{Model: &model.ModelSelection{ModelID: "existing"}, ConfigRev: 7, Settings: []model.SettingValue{{Key: "approval_policy", Value: "never"}, {Key: "sandbox_mode", Value: "read-only"}}}
 	a.mu.Unlock()
 	cfg, _, err := k.SetSessionConfig(t.Context(), "s", &model.ModelSelection{ModelID: "unknown"}, []model.SettingValue{{Key: "approval_policy"}}, 7)
-	if err != nil || cfg.ConfigRev != 8 || cfg.Model.ModelID != "existing" || len(cfg.Settings) != 1 || cfg.Settings[0].Key != "sandbox_mode" {
+	if err != nil || cfg.ConfigRev != 8 || cfg.Model.ModelID != "unknown" || len(cfg.Settings) != 1 || cfg.Settings[0].Key != "sandbox_mode" {
 		t.Fatal(cfg, err)
 	}
 }

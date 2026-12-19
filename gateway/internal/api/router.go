@@ -160,29 +160,35 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 		sub, catchup = b.kernel.Projection().SubscribeSnapshot(conn.ID(), req.IncludeArchived)
 		frames, ok = catchupFrames(catchup, limit)
 	}
-	if !ok || frames == nil && len(catchup) > 0 {
-		sendDirectoryFailure(conn)
+	sendCatchup := func(frames []*conduitv3.AppEnvelope) bool {
+		if len(frames) == 0 {
+			sendDirectoryFailure(conn)
+			return false
+		}
+		for _, env := range frames {
+			select {
+			case <-sub.Done():
+				if sub.NeedsResync() {
+					_ = conn.Close()
+				}
+				return false
+			default:
+			}
+			p := access.PriorityHigh
+			if d := env.GetHostDelta(); d.GetDirectorySnapshot() != nil || d.Rev == 0 && d.GetDirectory() != nil {
+				p = access.PriorityBulk
+			}
+			if err := sendOrdered(conn, p, env); err != nil {
+				_ = conn.Close()
+				return false
+			}
+		}
+
+		return true
+	}
+	if (!ok || len(catchup) > 0) && !sendCatchup(frames) {
 		return
 	}
-	for _, env := range frames {
-		select {
-		case <-sub.Done():
-			if sub.NeedsResync() {
-				_ = conn.Close()
-			}
-			return
-		default:
-		}
-		p := access.PriorityHigh
-		if d := env.GetHostDelta(); d.GetDirectorySnapshot() != nil || d.Rev == 0 && d.GetDirectory() != nil {
-			p = access.PriorityBulk
-		}
-		if err := sendOrdered(conn, p, env); err != nil {
-			_ = conn.Close()
-			return
-		}
-	}
-
 	go func() {
 		for {
 			select {
@@ -203,12 +209,18 @@ func (b *Bridge) handleHostResume(conn *access.Conn, req *conduitv3.HostResume) 
 				if d.Rev <= sub.Rev {
 					continue
 				}
-				env := hostFrame(toProtoHostDelta(d))
-				if proto.Size(env) > limit {
-					sendDirectoryFailure(conn)
+				next, live := b.liveFrames(sub, d, req.IncludeArchived, limit)
+				if next == nil {
 					return
 				}
-				if err := b.sendApp(conn, env); err != nil {
+				if next != sub {
+					sub = next
+					if !sendCatchup(live) {
+						return
+					}
+					continue
+				}
+				if err := b.sendApp(conn, live[0]); err != nil {
 					return
 				}
 			}

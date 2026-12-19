@@ -118,8 +118,8 @@ func TestConversationPageCycles(t *testing.T) {
 	if err != nil || !fromLS || complete || len(all) != 2 || all[1].ID != "two" {
 		t.Fatal(all, complete, fromLS, err)
 	}
-	children, err := c.ListChildConversations(t.Context(), "parent")
-	if err != nil || len(children) != 2 || children[1].ID != "two" {
+	children, complete, err := c.ListChildConversations(t.Context(), "parent")
+	if err != nil || complete || len(children) != 2 || children[1].ID != "two" {
 		t.Fatal(children, err)
 	}
 }

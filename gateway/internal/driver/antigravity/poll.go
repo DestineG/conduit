@@ -19,17 +19,18 @@ import (
 // 3. GENERIC(RUNNING) transcript scraping is completely removed.
 // 4. Consecutive LS failures >= 2 emit account-level ActivityUnknown (freezes dequeue, no false completed).
 func (r *Runtime) pollOnce(ctx context.Context) {
-	if !r.pollMu.TryLock() {
+	if !r.listMu.TryLock() {
+		r.pollHot(ctx)
 		return
 	}
-	defer r.pollMu.Unlock()
+	defer r.listMu.Unlock()
 
 	r.mu.Lock()
 	sink := r.sink
 	replay := r.lastFullList.IsZero()
-	needFull := replay || time.Since(r.lastFullList) >= FullListInterval
+	needFull := r.scan.token != "" || replay || time.Since(r.lastFullList) >= FullListInterval
 	r.mu.Unlock()
-	if sink == nil {
+	if sink == nil || ctx.Err() != nil {
 		return
 	}
 
@@ -79,19 +80,20 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		return
 	}
 
+	listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
+	defer listCancel()
 	var convs []Conversation
 	var complete, fromLS bool
 	var err error
 	if needFull {
-		convs, complete, fromLS, err = r.client.ListConversationsWithStatus(ctx)
+		convs, complete, fromLS, err = r.client.listRound(listCtx, &r.scan, 16)
 	} else {
-		listCtx, listCancel := context.WithTimeout(ctx, 4*time.Second)
 		convs, _, err = r.client.ListConversationsPage(listCtx, 100, "", false)
-		listCancel()
 		fromLS = err == nil
 	}
 
 	if err != nil || !fromLS {
+		r.pollHot(ctx)
 		offlineScan()
 		r.mu.Lock()
 		r.emptyFullStreak = 0
@@ -112,7 +114,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	}
 
 	r.mu.Lock()
-	emitSnapshot := r.observeListLocked(needFull, complete, len(convs))
+	count := len(convs)
+	if needFull {
+		count = len(r.scan.ids)
+	}
+	emitSnapshot := r.observeListLocked(needFull, complete, count)
 	prevFailStreak := r.lsFailStreak
 	wasDown := prevFailStreak >= 2
 	r.lsFailStreak = 0
@@ -152,19 +158,12 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 			sink(f)
 		}
 		if emitSnapshot {
-			var topIDs []string
-			for _, c := range convs {
-				pNat := strings.TrimSpace(c.Metadata.ParentConversationID)
-				if c.ID != "" && (pNat == "" || strings.EqualFold(pNat, "swarm")) {
-					topIDs = append(topIDs, c.ID)
-				}
-			}
 			sink(model.FactTopLevelSnapshot{
 				IncludeArchived:   true,
-				FactMeta:          model.FactMeta{TsMs: now},
+				FactMeta:          model.FactMeta{TsMs: r.scan.started},
 				AgentID:           AgentID,
 				AccountID:         r.env.AccountID,
-				TopLevelNativeIDs: topIDs,
+				TopLevelNativeIDs: r.scan.top,
 			})
 		}
 	}
@@ -356,7 +355,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for _, parentID := range hotChildQueryIDs {
-		if ctx.Err() != nil {
+		if listCtx.Err() != nil {
 			break
 		}
 		wg.Add(1)
@@ -364,8 +363,10 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		go func(pid string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			children, cErr := r.client.ListChildConversations(ctx, pid)
-			if cErr != nil {
+			children, complete, cErr := r.client.ListChildConversations(listCtx, pid)
+			// Partial pages provide positive evidence only. Unseen hot children
+			// still get direct coverage below.
+			if !complete && cErr != nil && len(children) == 0 {
 				return
 			}
 			for _, child := range children {
@@ -552,6 +553,8 @@ func (r *Runtime) isHotConv(brainDir, convID string, isRunning bool, now time.Ti
 }
 
 func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, sid string, now int64) {
+	r.tailMu.Lock()
+	defer r.tailMu.Unlock()
 	tPath := TranscriptPath(r.client.BrainDir(), convID)
 	r.mu.Lock()
 	off, initialized := r.transcriptOffsets[convID]

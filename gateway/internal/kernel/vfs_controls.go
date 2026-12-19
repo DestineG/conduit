@@ -45,10 +45,10 @@ func (k *Kernel) SetSessionConfig(ctx context.Context, sessionID string, mdl *mo
 		if err != nil {
 			return model.SessionConfig{}, 0, err
 		}
-		if cat == nil || len(cat.Models) == 0 {
-			mdl = nil
+		if cat == nil || cat.AccountID != "" && cat.AccountID != accountID {
+			return model.SessionConfig{}, 0, model.NewError(model.ErrorCodeAgentUnavailable, "model catalog unavailable")
 		}
-		if mdl != nil {
+		if cat.ModelReadOnlyReason == "" {
 			if err := model.ValidateModelSelection(cat.Models, mdl.ModelID, mdl.ReasoningEffort); err != nil {
 				return model.SessionConfig{}, 0, err
 			}
@@ -131,20 +131,25 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 	if accountID == "" && agentID != "" {
 		accountID = k.accounts.DefaultAccountID(agentID)
 	}
-	rt, err := k.accounts.AcquireRuntime(ctx, accountID)
-	if err != nil && agentID != "" {
-		if fallback := k.accounts.DefaultAccountID(agentID); fallback != "" && fallback != accountID {
-			if other, e := k.accounts.AcquireRuntime(ctx, fallback); e == nil {
-				rt, accountID, err = other, fallback, nil
-			}
-		}
+	unverified := func(id string) *model.ControlCatalog {
+		return &model.ControlCatalog{AgentID: agentID, AccountID: id, SessionID: sessionID, ModelScope: model.ControlScopeReadOnly, ModelReadOnlyReason: "account catalog unavailable"}
 	}
+	if requestedAccountID != "" && requestedAccountID != accountID {
+		return unverified(requestedAccountID), nil
+	}
+	rt, err := k.accounts.AcquireRuntime(ctx, accountID)
 	if err != nil {
+		if accountID != "" && ctx.Err() == nil {
+			return unverified(accountID), nil
+		}
 		return nil, err
 	}
 	cat, err := rt.GetControlCatalog(ctx, nativeID, wsRoot)
 	if err != nil {
 		return nil, err
+	}
+	if cat == nil || cat.AccountID != "" && cat.AccountID != accountID {
+		return unverified(accountID), nil
 	}
 	copyCat := *cat
 	cat = &copyCat
@@ -152,11 +157,7 @@ func (k *Kernel) GetControlCatalog(ctx context.Context, agentID, sessionID, acco
 	if cat.ContextUsage == nil {
 		cat.ContextUsage = cu
 	}
-	if requestedAccountID != "" && requestedAccountID != accountID {
-		cat.AccountID = requestedAccountID
-		cat.QuotaWindows = nil
-		return cat, nil
-	}
+
 	driverQuota := cat.QuotaWindows
 	if cat.AccountID != accountID {
 		driverQuota = nil

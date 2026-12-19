@@ -144,6 +144,16 @@ func (e *Engine) SubscribeSnapshot(id string, archived bool) (*HostSubscriber, [
 	return e.subscribeLocked(id), e.resyncLocked(archived)
 }
 
+// ReplaceSnapshot avoids resurrecting a closed or superseded stream during resync.
+func (e *Engine) ReplaceSnapshot(old *HostSubscriber, archived bool) (*HostSubscriber, []model.HostDelta) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.subs[old.ID] != old {
+		return nil, nil
+	}
+	return e.subscribeLocked(old.ID), e.resyncLocked(archived)
+}
+
 func (e *Engine) subscribeLocked(id string) *HostSubscriber {
 	if old := e.subs[id]; old != nil {
 		old.Close()
@@ -442,7 +452,7 @@ func (e *Engine) snapshotLocked(includeArchived bool) model.DirectorySnapshot {
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].AgentID < agents[j].AgentID })
 
-	unread, _ := e.st.ListUnreadNotifications(50)
+	unread, _ := e.st.ListUnreadNotifications(0)
 	return model.DirectorySnapshot{
 		HostEpoch:           e.hostEpoch,
 		Rev:                 e.rev,

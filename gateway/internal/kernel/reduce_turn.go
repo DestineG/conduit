@@ -328,12 +328,6 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 			s.Foreground.IdleConfirmCount = 0
 			s.Foreground.LastEvidenceMs = nowMs
 			s.Foreground.Reason = firstNonEmpty(f.Reason, "正在回复")
-			if s.Foreground.QueueItemID != "" {
-				if removeQueueItemByID(&s.Queue, s.Foreground.QueueItemID) {
-					s.Foreground.QueueItemID = ""
-					res.QueueDirty = true
-				}
-			}
 			res.DirectoryDirty = true
 			res.DirectoryImmediate = true
 		case FGActive:
