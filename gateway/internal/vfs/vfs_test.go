@@ -5,8 +5,11 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -138,16 +141,23 @@ func TestVFSDesktopUserUploadedJPEGThumbnailWithVirtualWorkspace(t *testing.T) {
 	}
 }
 
+func localFileURL(p string) string {
+	path := filepath.ToSlash(p)
+	if runtime.GOOS == "windows" {
+		path = "/" + path
+	}
+	return (&url.URL{Scheme: "file", Path: path}).String()
+}
+
 func TestVFSNormalizeFileURIAndExtractReferencedFiles(t *testing.T) {
-	// 1. Valid Windows file:/// URIs with #L10-L20, %20, c%3A, localhost, UTF-8 Chinese
-	validCases := []struct {
-		raw  string
-		want string
-	}{
-		{"file:///C:/Users/six/Desktop/Phone-clash.yaml", `C:\Users\six\Desktop\Phone-clash.yaml`},
-		{"file:///C:/Users/six/Desktop/Phone-clash.yaml#L10-L20", `C:\Users\six\Desktop\Phone-clash.yaml`},
-		{"file:///c%3A/Users/six/My%20Files/%E9%85%8D%E7%BD%AE.yaml?raw=1", `c:\Users\six\My Files\配置.yaml`},
-		{"FILE://localhost/C:/Users/six/Desktop/a.yaml", `C:\Users\six\Desktop\a.yaml`},
+	tmp := t.TempDir()
+	first := filepath.Join(tmp, "config.yaml")
+	second := filepath.Join(tmp, "My Files", "配置.yaml")
+	validCases := []struct{ raw, want string }{
+		{localFileURL(first), first},
+		{localFileURL(first) + "#L10-L20", first},
+		{"file://" + strings.Replace(strings.TrimPrefix(localFileURL(second), "file://"), ":", "%3A", 1), second},
+		{strings.Replace(localFileURL(first), "file://", "FILE://localhost", 1), first},
 	}
 	for _, tc := range validCases {
 		got, ok := NormalizeFileURI(tc.raw)
@@ -173,13 +183,10 @@ func TestVFSNormalizeFileURIAndExtractReferencedFiles(t *testing.T) {
 	}
 
 	// 3. ExtractReferencedFilePaths extracts ONLY explicit file:// links (never plain text paths)
-	md := "Saved [Phone-clash.yaml](file:///C:/Users/six/Desktop/Phone-clash.yaml#L1-L5) and bare file:///C:/Users/six/Desktop/note%201.txt. " +
-		"Plain text path C:\\Users\\six\\Desktop\\plain_not_linked.yaml must be ignored! Remote file://evil/share/x.txt ignored."
+	md := "Saved [config](" + localFileURL(first) + "#L1-L5) and bare " + localFileURL(second) + ". Plain " + filepath.Join(tmp, "other.txt") + " file://evil/share/x"
 	extracted := ExtractReferencedFilePaths(md)
-	if len(extracted) != 2 ||
-		extracted[0] != `C:\Users\six\Desktop\Phone-clash.yaml` ||
-		extracted[1] != `C:\Users\six\Desktop\note 1.txt` {
-		t.Fatalf("unexpected ExtractReferencedFilePaths: %+v", extracted)
+	if len(extracted) != 2 || extracted[0] != first || extracted[1] != second {
+		t.Fatal(extracted)
 	}
 }
 
@@ -195,11 +202,11 @@ func TestVFSAllowedFilesSingleFileWhitelistAndHardenedSensitivePaths(t *testing.
 	_ = os.MkdirAll(desktopDir, 0o700)
 	_ = os.MkdirAll(extraDir, 0o700)
 
-	clashPath := filepath.Join(desktopDir, "Phone-clash.yaml")
+	configPath := filepath.Join(desktopDir, "config.yaml")
 	siblingPath := filepath.Join(desktopDir, "other.yaml")
 	sensDesktopPath := filepath.Join(desktopDir, "release.keystore")
 	extraFile := filepath.Join(extraDir, "doc.txt")
-	_ = os.WriteFile(clashPath, []byte("port: 7890\n"), 0o600)
+	_ = os.WriteFile(configPath, []byte("port: 7890\n"), 0o600)
 	_ = os.WriteFile(siblingPath, []byte("sibling\n"), 0o600)
 	_ = os.WriteFile(sensDesktopPath, []byte("secret\n"), 0o600)
 	_ = os.WriteFile(extraFile, []byte("from-extra\n"), 0o600)
@@ -207,18 +214,18 @@ func TestVFSAllowedFilesSingleFileWhitelistAndHardenedSensitivePaths(t *testing.
 	svc := NewService(st, filepath.Join(tmp, ".conduit"))
 
 	// 1. Exact single file in allowedFiles succeeds via file:/// URI with #L anchor!
-	clashURI := "file:///" + filepath.ToSlash(clashPath) + "#L1-L2"
-	pf, err := svc.PrepareFileAccess("s1", clashURI, wsDir, nil, []string{clashPath})
+	configURI := localFileURL(configPath) + "#L1-L2"
+	pf, err := svc.PrepareFileAccess("s1", configURI, wsDir, nil, []string{configPath})
 	if err != nil || pf.PreviewText != "port: 7890\n" {
 		t.Fatalf("PrepareFileAccess(allowed single file) = %+v, %v", pf, err)
 	}
-	ch, err := svc.ReadFileChunk("s1", clashURI, wsDir, nil, []string{clashPath}, 0, 64)
+	ch, err := svc.ReadFileChunk("s1", configURI, wsDir, nil, []string{configPath}, 0, 64)
 	if err != nil || string(ch.Data) != "port: 7890\n" {
 		t.Fatalf("ReadFileChunk(allowed single file) = %+v, %v", ch, err)
 	}
 
 	// 2. Sibling file in the SAME Desktop directory MUST be rejected (no parent dir leak!)
-	if _, err := svc.PrepareFileAccess("s1", siblingPath, wsDir, nil, []string{clashPath}); err == nil {
+	if _, err := svc.PrepareFileAccess("s1", siblingPath, wsDir, nil, []string{configPath}); err == nil {
 		t.Fatalf("sibling file in same directory must be FORBIDDEN")
 	}
 
@@ -234,19 +241,19 @@ func TestVFSAllowedFilesSingleFileWhitelistAndHardenedSensitivePaths(t *testing.
 
 	// 5. Hardened IsSensitivePath checks (including .conduit/master.key blocked vs .conduit/inbox/a.png allowed)
 	mustBlock := []string{
-		`C:\Users\six\.conduit\master.key`,
-		`C:\Users\six\.conduit\gateway.db`,
-		`C:\Users\six\.conduit\accounts\a.json`,
-		`C:\Users\six\.config\gcloud\application_default_credentials.json`,
-		`C:\Users\six\AppData\Roaming\gcloud\credentials.db`,
-		`C:\Users\six\.codex\auth.json`,
-		`C:\Users\six\AppData\Local\Google\Chrome\User Data\Default\Cookies`,
-		`C:\Users\six\Desktop\app.jks`,
-		`C:\Users\six\Desktop\key.properties`,
-		`C:\Users\six\Desktop\vault.kdbx`,
-		`C:\Users\six\.docker\config.json`,
-		`C:\Users\six\.npmrc`,
-		`C:\Users\six\.git-credentials`,
+		filepath.Join(tmp, ".conduit/master.key"),
+		filepath.Join(tmp, ".conduit/gateway.db"),
+		filepath.Join(tmp, ".conduit/accounts/a.json"),
+		filepath.Join(tmp, ".config/gcloud/application_default_credentials.json"),
+		filepath.Join(tmp, "AppData/Roaming/gcloud/credentials.db"),
+		filepath.Join(tmp, ".codex/auth.json"),
+		filepath.Join(tmp, "AppData/Local/Google/Chrome/User Data/Default/Cookies"),
+		filepath.Join(tmp, "Desktop/app.jks"),
+		filepath.Join(tmp, "Desktop/key.properties"),
+		filepath.Join(tmp, "Desktop/vault.kdbx"),
+		filepath.Join(tmp, ".docker/config.json"),
+		filepath.Join(tmp, ".npmrc"),
+		filepath.Join(tmp, ".git-credentials"),
 	}
 	for _, p := range mustBlock {
 		if !IsSensitivePath(p) {
@@ -254,8 +261,8 @@ func TestVFSAllowedFilesSingleFileWhitelistAndHardenedSensitivePaths(t *testing.
 		}
 	}
 	mustAllow := []string{
-		`C:\Users\six\Desktop\Phone-clash.yaml`,
-		`C:\Users\six\.conduit\inbox\a.png`,
+		filepath.Join(tmp, "Desktop/config.yaml"),
+		filepath.Join(tmp, ".conduit/inbox/a.png"),
 	}
 	for _, p := range mustAllow {
 		if IsSensitivePath(p) {
@@ -340,5 +347,19 @@ func TestSessionOwnedUploads(t *testing.T) {
 	}
 	if _, err := svc.ResolveUpload("a:b", a.BlobID); err == nil {
 		t.Fatal("missing file")
+	}
+}
+
+func TestSensitiveSystemAndBrowserPaths(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("SystemRoot", filepath.Join(tmp, "CustomOS"))
+	t.Setenv("WINDIR", filepath.Join(tmp, "LegacyOS"))
+	for _, sub := range []string{"customOS/system32/file", "LegacyOS/file", "System/file", "Library/Keychains/login", "private/etc/passwd", "var/run/secrets/token", "Library/Application Support/Google/Chrome/Default/Cookies", "Library/Application Support/Firefox/Profiles/user/logins", "Library/Safari/History.db"} {
+		if !IsSensitivePath(filepath.Join(tmp, sub)) {
+			t.Errorf("allowed %s", sub)
+		}
+	}
+	if IsSensitivePath(filepath.Join(tmp, "CustomOSNotes", "file")) {
+		t.Fatal("matched partial prefix")
 	}
 }

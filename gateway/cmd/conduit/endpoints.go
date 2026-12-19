@@ -3,6 +3,9 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
@@ -35,41 +38,77 @@ func gatewayEndpoints(addr, extra string, lan bool, relay *access.RelayClient) (
 			confirmed = append(confirmed, ep)
 		}
 	}
+	// Preserve the only usable endpoint for a loopback-only gateway.
+	if len(confirmed) == 0 {
+		confirmed = local
+	}
 	return local, confirmed
 }
 
-func normalizeLoopbackAddr(addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
+func envDefault(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		return net.JoinHostPort("127.0.0.1", port)
-	}
-	return addr
+	return fallback
 }
 
-func buildEndpoints(actualAddr, extraURL string) []*conduitwirev1.HostEndpoint {
-	port := access.ParseListenPort(actualAddr)
+func envInt(name string, fallback int) int {
+	n, err := strconv.Atoi(envDefault(name, strconv.Itoa(fallback)))
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+func validateAdvertisement(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "ws" || u.Hostname() == "" || u.User != nil ||
+		u.EscapedPath() != "/ws" || strings.ContainsAny(raw, "?#") ||
+		net.ParseIP(u.Hostname()).IsUnspecified() || strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("-advertise-url must be ws://host[:port]/ws")
+	}
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("invalid -advertise-url port")
+		}
+	}
+	return nil
+}
+
+func discoveryHost(addr string) (string, bool) {
+	host, _, err := net.SplitHostPort(addr)
+	return host, err == nil && !access.IsLoopbackAddr(addr)
+}
+
+func buildEndpoints(addr, extra string) []*conduitwirev1.HostEndpoint {
+	host, port, _ := net.SplitHostPort(addr)
 	var eps []*conduitwirev1.HostEndpoint
-	if extra := strings.TrimSpace(extraURL); extra != "" {
-		eps = append(eps, &conduitwirev1.HostEndpoint{
-			Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN,
-			Url:      extra,
-			Priority: 5,
-		})
+	add := func(raw string, kind conduitwirev1.EndpointKind, priority int32) {
+		if len(eps) > 0 && eps[0].Url == raw {
+			return
+		}
+		eps = append(eps, &conduitwirev1.HostEndpoint{Kind: kind, Url: raw, Priority: priority})
 	}
-	for i, ip := range access.DetectLANIPs() {
-		eps = append(eps, &conduitwirev1.HostEndpoint{
-			Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN,
-			Url:      fmt.Sprintf("ws://%s:%d/ws", ip, port),
-			Priority: int32(10 + i),
-		})
+	const lan = conduitwirev1.EndpointKind_ENDPOINT_KIND_LAN
+	const local = conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK
+	if access.IsLoopbackAddr(addr) {
+		add("ws://"+addr+"/ws", local, 50)
+		return eps
 	}
-	eps = append(eps, &conduitwirev1.HostEndpoint{
-		Kind:     conduitwirev1.EndpointKind_ENDPOINT_KIND_LOOPBACK,
-		Url:      fmt.Sprintf("ws://%s/ws", normalizeLoopbackAddr(actualAddr)),
-		Priority: 50,
-	})
+	if extra != "" {
+		add(extra, lan, 5)
+	}
+	if host == "" || net.ParseIP(host).IsUnspecified() {
+		for i, ip := range access.DetectLANIPs() {
+			add("ws://"+net.JoinHostPort(ip, port)+"/ws", lan, int32(10+i))
+		}
+		add("ws://"+net.JoinHostPort("127.0.0.1", port)+"/ws", local, 50)
+	} else {
+		add("ws://"+addr+"/ws", lan, 10)
+	}
 	return eps
 }

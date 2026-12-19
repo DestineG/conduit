@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +66,8 @@ func TestLiveRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := access.NewServer(access.ServerConfig{Addr: "127.0.0.1:0", AllowInsecureLoopback: true}, st, h, nil)
-	registerAdminHTTP(s, st, h, nil, nil, "admin", nil, time.Minute)
+	mux := http.NewServeMux()
+	registerAdminHTTP(mux, s, "", st, h, nil, nil, "admin", nil, time.Minute)
 	addr, err := s.Start(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +95,9 @@ func TestLiveRevoke(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	admin := httptest.NewServer(mux)
+	defer admin.Close()
+	addr = admin.Listener.Addr().String()
 	path := filepath.Join(dir, "runtime.json")
 	canonical, err := canonicalDBPath(db)
 	if err != nil {
@@ -159,6 +165,7 @@ func TestLiveRevoke(t *testing.T) {
 		t.Fatal(devs, err)
 	}
 
+	admin.Close()
 	if err := s.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}

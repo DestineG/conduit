@@ -1,7 +1,13 @@
 {
-  "display_name": "Conduit Mobile Gateway",
+  "args": [
+    "serve",
+    "-addr",
+    "0.0.0.0:18420",
+    "-adapters",
+    "antigravity,codex"
+  ],
+  "command": "conduit",
   "description": "Local E2EE gateway bridging Antigravity sessions to Conduit mobile app.",
-  "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe",
-  "args": ["serve", "-addr", "127.0.0.1:18420", "-adapters", "mock,antigravity"],
+  "display_name": "Conduit Mobile Gateway",
   "restart_policy": "always"
 }

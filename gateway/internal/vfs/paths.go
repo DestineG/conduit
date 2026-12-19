@@ -130,6 +130,15 @@ func IsSensitivePath(p string) bool {
 	slashed := strings.ToLower(filepath.ToSlash(filepath.Clean(p)))
 	base := strings.ToLower(filepath.Base(p))
 
+	for _, name := range []string{"SystemRoot", "WINDIR"} {
+		if root := os.Getenv(name); root != "" {
+			prefix := strings.TrimRight(strings.ToLower(filepath.ToSlash(filepath.Clean(root))), "/")
+			if slashed == prefix || strings.HasPrefix(slashed, prefix+"/") {
+				return true
+			}
+		}
+	}
+
 	// Hard system & credential directories.
 	for _, seg := range []string{
 		"/.ssh/",
@@ -143,11 +152,24 @@ func IsSensitivePath(p string) bool {
 		"/appdata/local/microsoft/edge/user data/",
 		"/appdata/roaming/mozilla/firefox/profiles/",
 		"c:/windows/",
+		"/system/",
+		"/library/keychains/",
+		"/private/etc/",
+		"/var/run/secrets/",
+		"/library/application support/google/chrome/",
+		"/library/application support/microsoft edge/",
+		"/library/application support/bravesoftware/brave-browser/",
+		"/library/application support/firefox/profiles/",
+		"/library/application support/chromium/",
+		"/library/safari/",
+		"/.config/google-chrome/",
+		"/.config/chromium/",
+		"/.mozilla/firefox/",
 		"/etc/",
 		"/proc/",
 		"/sys/",
 	} {
-		if strings.Contains(slashed, seg) || strings.HasPrefix(slashed, strings.TrimPrefix(seg, "/")) {
+		if strings.HasSuffix(slashed, strings.TrimSuffix(seg, "/")) || strings.Contains(slashed, seg) || strings.HasPrefix(slashed, strings.TrimPrefix(seg, "/")) {
 			return true
 		}
 	}

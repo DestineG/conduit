@@ -554,11 +554,13 @@ func (s *Store) AckNotification(notifID, sessionID string, allForSession bool) e
 
 func (s *Store) ListUnreadNotifications(limit int) ([]model.HostNotification, error) {
 	if limit <= 0 {
-		limit = 50
+		limit = 200
+	} else if limit > 500 {
+		limit = 500
 	}
 	rows, err := s.readDB.Query(`
 		SELECT notif_id, kind, session_id, title, body, collapse_key, high_priority, suggestion_json, created_at_ms, acked
-		FROM notifications WHERE acked = 0 ORDER BY created_at_ms DESC LIMIT ?`, limit)
+		FROM notifications WHERE acked = 0 ORDER BY high_priority DESC, created_at_ms DESC, notif_id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

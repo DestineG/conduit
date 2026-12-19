@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -19,13 +19,13 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/access"
 	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/api"
+	"github.com/conduit-dev/conduit/gateway/internal/buildinfo"
 	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
 	"github.com/conduit-dev/conduit/gateway/internal/driver/codex"
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/fsx"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
 	"github.com/conduit-dev/conduit/gateway/internal/projection"
@@ -44,19 +44,12 @@ type runtimeConfig struct {
 	DBPath     string                        `json:"db_path"`
 	HostID     string                        `json:"host_id"`
 	Addr       string                        `json:"addr"`
+	ListenAddr string                        `json:"listen_addr"`
 	AdminToken string                        `json:"admin_token"`
 	PID        int                           `json:"pid"`
 	Hooks      map[string]hookEndpointConfig `json:"hooks,omitempty"`
 	HookURL    string                        `json:"hook_url,omitempty"`
 	HookToken  string                        `json:"hook_token,omitempty"`
-}
-
-func defaultDBPath() string {
-	return filepath.Join(fsx.DefaultConduitDir(), "gateway.db")
-}
-
-func defaultRuntimePath() string {
-	return filepath.Join(fsx.DefaultConduitDir(), "runtime.json")
 }
 
 func main() {
@@ -70,6 +63,8 @@ func main() {
 	switch subcmd {
 	case "serve":
 		err = runServe(args)
+	case "init-plugin":
+		err = runInitPlugin(args)
 	case "relay-info":
 		err = runRelayInfo(args)
 	case "pair":
@@ -103,6 +98,7 @@ Usage:
   conduit pair       Issue a one-time pairing URI + QR
   conduit status     Show running gateway status
   conduit devices    List or revoke paired client devices
+  conduit init-plugin Generate Antigravity sidecar and hooks JSON
   conduit hook-shim  Forward hook stdin JSON to local gateway`)
 }
 
@@ -118,13 +114,23 @@ func parseAdapterSet(raw string) map[string]bool {
 }
 
 func runServe(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return serve(ctx, args)
+}
+
+func serve(parent context.Context, args []string) error {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	adminAddr := fs.String("admin-addr", envDefault("CONDUIT_ADMIN_ADDR", "127.0.0.1:0"), "loopback admin and hook listener")
+	discoveryPort := fs.Int("discovery-port", envInt("CONDUIT_DISCOVERY_PORT", access.DefaultDiscoveryPort), "UDP discovery port")
+	maxStreams := fs.Int("relay-max-streams", envInt("CONDUIT_RELAY_MAX_STREAMS", 12), "maximum concurrent relay streams")
 	addr := fs.String("addr", "0.0.0.0:18420", "listen address")
 	lan := fs.Bool("lan", true, "enable LAN listener and UDP discovery")
 	relayURL := fs.String("relay-url", os.Getenv("CONDUIT_RELAY_URL"), "outbound relay wss:// origin")
-	domain := fs.String("relay-domain", "", "relay signing domain (defaults to URL hostname)")
-	dataDirFlag := fs.String("data-dir", "", "Conduit data directory (defaults to dirname(-db) if non-default, else ~/.conduit)")
-	dbPath := fs.String("db", "", "SQLite database path (defaults to <data-dir>/gateway.db)")
+	domain := fs.String("relay-domain", os.Getenv("CONDUIT_RELAY_DOMAIN"), "relay signing domain (defaults to URL hostname)")
+	dataDirFlag, dbPath := profileFlags(fs)
 	displayName := fs.String("name", "", "host display name")
 	adaptersFlag := fs.String("adapters", "antigravity,codex", "comma-separated adapters (antigravity,codex)")
 	allowInsecure := fs.Bool("allow-insecure-loopback", false, "allow unencrypted loopback dev mode")
@@ -133,9 +139,24 @@ func runServe(args []string) error {
 	extraURL := fs.String("advertise-url", "", "optional additional ws:// endpoint URL")
 	extraRootsFlag := fs.String("extra-roots", "", "optional extra authorized VFS root directories separated by OS path list separator (or CONDUIT_EXTRA_ROOTS)")
 	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return nil
+		}
 		return err
 	}
 
+	if _, _, err := net.SplitHostPort(*adminAddr); err != nil || !access.IsLoopbackAddr(*adminAddr) {
+		return fmt.Errorf("-admin-addr must be a loopback IP:port")
+	}
+	if *discoveryPort < 1 || *discoveryPort > 65535 {
+		return fmt.Errorf("invalid discovery port")
+	}
+	if *maxStreams < 1 {
+		return fmt.Errorf("invalid relay max streams")
+	}
+	if err := validateAdvertisement(*extraURL); err != nil {
+		return err
+	}
 	listenAddr, err := gatewayAddress(*addr, *lan, *relayURL)
 	if err != nil {
 		return err
@@ -159,9 +180,6 @@ func runServe(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load host identity: %w", err)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	ledger := account.NewQuotaLedger(st)
 	proj, err := projection.NewEngine(st, projection.DefaultCoalesceWindow, ledger.BuildAccountBriefs)
@@ -224,7 +242,7 @@ func runServe(args []string) error {
 	}, st, hostID, bridge)
 	var relay *access.RelayClient
 	if *relayURL != "" {
-		cfg := access.RelayConfig{URL: *relayURL, Domain: *domain}
+		cfg := access.RelayConfig{URL: *relayURL, Domain: *domain, MaxStreams: *maxStreams}
 		configureDevRelay(&cfg)
 		relay, err = access.NewRelayClient(cfg, srv.SessionEngine)
 		if err != nil {
@@ -232,17 +250,25 @@ func runServe(args []string) error {
 		}
 	}
 
+	adminMux := adminRegistrar{http.NewServeMux()}
 	if agyDrv != nil {
-		agyDrv.RegisterHooks(srv, k.IngestFact)
+		agyDrv.RegisterHooks(adminMux, k.IngestFact)
 	}
 
 	shortCodes := access.NewShortCodeRegistry()
 	srv.HandleHTTP("/api/v1/pair/pin", shortCodes.HTTPHandler())
 
-	actualAddr, err := srv.Start(ctx)
-	if err != nil {
-		return fmt.Errorf("start server: %w", err)
+	var actualAddr string
+	if *lan {
+		actualAddr, err = srv.Start(ctx)
+		if err != nil {
+			return fmt.Errorf("start server: %w", err)
+		}
 	}
+	defer func() {
+		stop()
+		_ = srv.Shutdown(context.Background())
+	}()
 	localEndpoints, confirmedEndpoints := gatewayEndpoints(actualAddr, *extraURL, *lan, relay)
 	bridge.SetEndpoints(confirmedEndpoints)
 	if relay != nil {
@@ -252,13 +278,33 @@ func runServe(args []string) error {
 	}
 
 	adminToken := ids.NewPrefixed("adm")
-	registerAdminHTTP(srv, st, hostID, localEndpoints, shortCodes, adminToken, agyDrv, *pairTTL)
+	registerAdminHTTP(adminMux.ServeMux, srv, actualAddr, st, hostID, localEndpoints, shortCodes, adminToken, agyDrv, *pairTTL)
 
-	loopbackAddr := normalizeLoopbackAddr(actualAddr)
+	ln, err := net.Listen("tcp", *adminAddr)
+	if err != nil {
+		return fmt.Errorf("start admin: %w", err)
+	}
+	loopbackAddr := ln.Addr().String()
+	adminSrv := &http.Server{Handler: adminMux, ReadHeaderTimeout: 10 * time.Second}
+	defer func() {
+		stop()
+		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := adminSrv.Shutdown(shutdown); err != nil {
+			_ = adminSrv.Close()
+		}
+	}()
+	go func() {
+		if err := adminSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			logger.Printf("admin server: %v", err)
+			stop()
+		}
+	}()
 	rtCfg := runtimeConfig{
 		DBPath:     canonical,
 		HostID:     hostID.HostID,
 		Addr:       loopbackAddr,
+		ListenAddr: actualAddr,
 		AdminToken: adminToken,
 		PID:        os.Getpid(),
 		HookURL:    fmt.Sprintf("http://%s/internal/hooks/antigravity", loopbackAddr),
@@ -270,35 +316,45 @@ func runServe(args []string) error {
 			},
 		},
 	}
-	cleanupRuntime, err := publishRuntime(dataDir, rtCfg)
-	if err != nil {
-		return err
-	}
-	defer cleanupRuntime()
-
-	if *lan {
+	if host, ok := discoveryHost(actualAddr); ok {
 		access.StartDiscoveryResponder(ctx, access.DiscoveryInfo{
-			HostID:      hostID.HostID,
-			DisplayName: hostID.DisplayName,
-			WSPort:      access.ParseListenPort(actualAddr), HostPublicKey: hostID.Ed25519Pub,
+			Port:          *discoveryPort,
+			BindHost:      host,
+			HostID:        hostID.HostID,
+			DisplayName:   hostID.DisplayName,
+			WSPort:        access.ParseListenPort(actualAddr),
+			HostPublicKey: hostID.Ed25519Pub,
 			PairingActive: func() bool {
 				tickets, err := st.ListActivePairingTickets(time.Now().UnixMilli())
 				return err == nil && len(tickets) > 0
 			},
 		}, logger)
 	}
-	logger.Printf("Conduit Gateway v%s listening on %s (host_id=%s)", api.GatewayVersion, actualAddr, hostID.HostID)
+	cleanupRuntime, err := publishRuntime(dataDir, rtCfg)
+	if err != nil {
+		return err
+	}
+	defer cleanupRuntime()
+
+	logger.Printf("Conduit Gateway v%s admin=%s data=%s (host_id=%s)", buildinfo.DisplayVersion(), loopbackAddr, actualAddr, hostID.HostID)
 	<-ctx.Done()
 	logger.Printf("Conduit Gateway shutting down...")
-	return srv.Shutdown(context.Background())
+	return nil
 }
 
-func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string, agyDrv *antigravity.Driver, ttl time.Duration) {
+// adminRegistrar adapts the private mux to driver.HTTPRegistrar.
+type adminRegistrar struct{ *http.ServeMux }
+
+func (a adminRegistrar) HandleHTTP(pattern string, h http.Handler) { a.Handle(pattern, h) }
+
+func registerAdminHTTP(mux *http.ServeMux, srv *access.Server, listenAddr string, st *store.Store, hostID *store.HostIdentity, eps []*conduitwirev1.HostEndpoint, codes *access.ShortCodeRegistry, adminToken string, agyDrv *antigravity.Driver, ttl time.Duration) {
 	auth := func(r *http.Request) bool {
 		return adminToken != "" && access.IsLoopbackAddr(r.RemoteAddr) && r.Header.Get("X-Conduit-Admin-Token") == adminToken
 	}
-	srv.HandleHTTP(revokePath, revokeHandler(srv, st, auth))
-	srv.HandleHTTP("/internal/admin/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	revoke := revokeHandler(srv, st, auth)
+	mux.Handle(revokePath, revoke)
+	mux.Handle("/internal/admin/revoke-device", revoke)
+	mux.Handle("/internal/admin/status", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -306,6 +362,7 @@ func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostId
 		devs, _ := st.ListActiveDevices(r.Context())
 		payload := map[string]any{
 			"ok":               true,
+			"listen_addr":      listenAddr,
 			"host_id":          hostID.HostID,
 			"display_name":     hostID.DisplayName,
 			"protocol_version": access.ProtocolVersion,
@@ -317,7 +374,7 @@ func registerAdminHTTP(srv *access.Server, st *store.Store, hostID *store.HostId
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(payload)
 	}))
-	srv.HandleHTTP("/internal/admin/pair", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/internal/admin/pair", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !auth(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -430,31 +487,5 @@ func runDevices(args []string) error {
 	for _, d := range devs {
 		fmt.Printf("%s  %-16s  %-8s  revoked=%v\n", d.DeviceID, d.DeviceName, d.Platform, d.RevokedAtMs > 0)
 	}
-	return nil
-}
-
-func runHookShim(args []string) error {
-	raw, err := os.ReadFile(defaultRuntimePath())
-	if err != nil {
-		return nil
-	}
-	var cfg runtimeConfig
-	if json.Unmarshal(raw, &cfg) != nil || cfg.HookURL == "" {
-		return nil
-	}
-	stdinBytes, _ := io.ReadAll(io.LimitReader(os.Stdin, 2*1024*1024))
-	req, err := http.NewRequest(http.MethodPost, cfg.HookURL, bytes.NewReader(stdinBytes))
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Conduit-Hook-Token", cfg.HookToken)
-	resp, err := (&http.Client{Timeout: 6 * time.Minute}).Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	// #375 P0-D: Forward hook decision JSON response back to stdout for Antigravity hook protocol.
-	_, _ = io.Copy(os.Stdout, io.LimitReader(resp.Body, 1024*1024))
 	return nil
 }

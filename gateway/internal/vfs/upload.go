@@ -26,7 +26,9 @@ type uploadState struct {
 }
 
 const reclaimIdle = 2 * time.Minute
-const uploadIdle = 30 * time.Minute
+
+// UploadIdleTTL is the inactivity period before staged uploads expire.
+const UploadIdleTTL = 30 * time.Minute
 const stagingLimit = 1 << 30
 
 func stagingLost(message string) *model.DomainError {
@@ -155,7 +157,7 @@ func (s *Service) CleanupUploads(now time.Time) {
 	expired := make(map[uploadKey]*uploadState)
 	for key, st := range s.uploads {
 		if st.mu.TryLock() {
-			if now.Sub(st.updated) >= uploadIdle {
+			if now.Sub(st.updated) >= UploadIdleTTL {
 				expired[key] = st
 			} else {
 				st.mu.Unlock()
@@ -163,7 +165,7 @@ func (s *Service) CleanupUploads(now time.Time) {
 		}
 	}
 	for path, info := range s.orphans {
-		if now.Sub(info.ModTime()) >= uploadIdle && s.controlledDirectory(filepath.Dir(path)) {
+		if now.Sub(info.ModTime()) >= UploadIdleTTL && s.controlledDirectory(filepath.Dir(path)) {
 			if err := os.Remove(path); err == nil || os.IsNotExist(err) {
 				delete(s.orphans, path)
 				s.reserved -= info.Size()

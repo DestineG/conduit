@@ -206,23 +206,6 @@ func (r *Resolver) IsDenied(p string) bool {
 			return true
 		}
 	}
-	// #419 Root Cause D: Reject any path under /documents/codex (Codex desktop ephemeral chats).
-	if strings.Contains(key, "/documents/codex/") || strings.HasSuffix(key, "/documents/codex") {
-		return true
-	}
-	// Reject any path containing sidecars or .conduit/run segments.
-	parts := strings.Split(key, "/")
-	for i, seg := range parts {
-		if seg == "sidecars" {
-			return true
-		}
-		if seg == ".conduit" && i+1 < len(parts) && parts[i+1] == "run" {
-			return true
-		}
-		if seg == "procx" && i > 0 && parts[i-1] == ".conduit" {
-			return true
-		}
-	}
 	return false
 }
 

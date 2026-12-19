@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -328,6 +329,11 @@ func buildV2SessionWireBytes(title, wsRoot, parentID, rootID, parentTitle string
 func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 	// #419: Real dirty v3 DB with agy:* + antigravity:* duplicates, @[Quote] side questions,
 	// and Documents/Codex ephemeral workspaces must self-heal cleanly to 0 duplicates on Open!
+	home := t.TempDir()
+	codexDir := filepath.Join(home, "Documents", "Codex", "session", "new-chat")
+	if err := os.MkdirAll(codexDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	dbPath := filepath.Join(t.TempDir(), "dirty_v3.db")
 	// First open as fresh DB, then downgrade user_version to 3 and inject dirty v3 rows.
 	s0, err := Open(dbPath)
@@ -347,7 +353,7 @@ func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 
 	// Insert virtual valid workspace + denied Documents/Codex workspace
 	_, _ = rawDB.Exec(`INSERT INTO workspaces (workspace_id, canonical_path, display_name, root_display, kind, sort_key, created_at_ms, updated_at_ms) VALUES ('ws_longterm', 'agy-project:longterm', '长期维护项目', '长期维护项目', 3, 'a', 1000, 1000)`)
-	_, _ = rawDB.Exec(`INSERT INTO workspaces (workspace_id, canonical_path, display_name, root_display, kind, sort_key, created_at_ms, updated_at_ms) VALUES ('ws_codex_tmp', 'C:\Users\six\Documents\Codex\2026-11-15\new-chat', 'new-chat', 'new-chat', 2, 'b', 1000, 1000)`)
+	_, _ = rawDB.Exec(`INSERT INTO workspaces (workspace_id, canonical_path, display_name, root_display, kind, sort_key, created_at_ms, updated_at_ms) VALUES ('ws_codex_tmp', ?, 'new-chat', 'new-chat', 2, 'b', 1000, 1000)`, codexDir)
 
 	u1 := "f7c59567-7310-437a-82d7-c42df7297c8c"
 	u2 := "11111111-2222-4333-8444-555555555555"
@@ -355,7 +361,7 @@ func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 
 	// Pair 1: agy:<u1> (good title "Conduit", empty ws, pinned=1) + antigravity:<u1> (ws_longterm, auth_roots, usage_ledger)
 	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, '', '', '[]', 'Conduit', 2, 1, 5, '{}', '{}', '', '[]', 1000, 2000, 0)`, "agy:"+u1, u1)
-	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, 'ws_longterm', 'agy-project:longterm', '["C:/brain/u1"]', ?, 2, 1, 2, '{}', '{"SendMessage":true}', '', '[]', 1500, 3000, 0)`, "antigravity:"+u1, u1, u1)
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, 'ws_longterm', 'agy-project:longterm', '["/brain/u1"]', ?, 2, 1, 2, '{}', '{"SendMessage":true}', '', '[]', 1500, 3000, 0)`, "antigravity:"+u1, u1, u1)
 	_, _ = rawDB.Exec(`INSERT INTO session_annotations (session_id, pinned, updated_at_ms) VALUES (?, 1, 2000)`, "agy:"+u1)
 	_, _ = rawDB.Exec(`INSERT INTO usage_ledger (id, ts_ms, agent_id, account_id, session_id, input_tokens, calls) VALUES ('u_row_1', 3000, 'antigravity', 'antigravity/default', ?, 500, 1)`, "antigravity:"+u1)
 
@@ -367,11 +373,11 @@ func TestStoreV3ToV4DedupAndWorkspaceCleanup(t *testing.T) {
 	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES (?, 'antigravity', 'antigravity/default', ?, '', '', '[]', '@[Quote] solo', 2, 1, 0, '{}', '{}', '', '[]', 1000, 1000, 0)`, "antigravity:"+u3, u3)
 
 	// Row 4: Codex session bound to denied Documents/Codex/2026-11-15/new-chat
-	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES ('codex:th1', 'codex', 'codex/default', 'th1', 'ws_codex_tmp', 'C:\Users\six\Documents\Codex\2026-11-15\new-chat', '[]', 'Codex Chat', 2, 1, 0, '{}', '{}', '', '[]', 1000, 1000, 0)`)
+	_, _ = rawDB.Exec(`INSERT INTO sessions (session_id, agent_id, account_id, native_id, workspace_id, workspace_root, authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json, readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms) VALUES ('codex:th1', 'codex', 'codex/default', 'th1', 'ws_codex_tmp', ?, '[]', 'Codex Chat', 2, 1, 0, '{}', '{}', '', '[]', 1000, 1000, 0)`, codexDir)
 	_ = rawDB.Close()
 
 	// Re-open -> triggers v3 -> v4 self-healing migration!
-	s4, err := Open(dbPath)
+	s4, err := OpenWithResolver(dbPath, workspace.NewResolverWithPaths(home, nil))
 	if err != nil {
 		t.Fatalf("Open v3->v4: %v", err)
 	}
@@ -486,5 +492,28 @@ func TestLegacyHostManagedPlan(t *testing.T) {
 	}
 	if got, err := st.GetAccount(a.AccountID); err != nil || got.Plan != "" || got.Kind != a.Kind {
 		t.Fatal(got, err)
+	}
+}
+
+func TestUnreadPriorityAndLimits(t *testing.T) {
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i := 0; i < 510; i++ {
+		n := model.HostNotification{NotifID: fmt.Sprintf("n%03d", i), HighPriority: i < 2, CreatedAtMs: int64(100 + i/2)}
+		if err := st.SaveNotification(&n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for limit, want := range map[int]int{0: 200, -1: 200, 50: 50, 700: 500} {
+		got, err := st.ListUnreadNotifications(limit)
+		if err != nil || len(got) != want {
+			t.Fatalf("limit %d: got %d, %v", limit, len(got), err)
+		}
+		if got[0].NotifID != "n001" || got[1].NotifID != "n000" || got[2].NotifID != "n509" {
+			t.Fatalf("order: %v", got[:3])
+		}
 	}
 }

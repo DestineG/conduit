@@ -57,3 +57,25 @@ func ReadHostID(path string) (string, error) {
 	err = db.QueryRow("SELECT host_id FROM host_identity WHERE id=1").Scan(&id)
 	return id, err
 }
+
+// ReadHostIdentity reads public identity metadata without loading the signing key
+// or creating or migrating a database.
+func ReadHostIdentity(dbPath string) (*HostIdentity, error) {
+	if err := ValidateDBPath(dbPath); err != nil {
+		return nil, err
+	}
+	if dbPath == ":memory:" {
+		return nil, ErrNotFound
+	}
+	db, err := openReadOnly(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	var id HostIdentity
+	err = db.QueryRow("SELECT host_id, display_name, ed25519_pub, created_at_ms FROM host_identity WHERE id=1").Scan(&id.HostID, &id.DisplayName, &id.Ed25519Pub, &id.CreatedAtMs)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}

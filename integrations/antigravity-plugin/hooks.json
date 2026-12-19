@@ -1,53 +1,53 @@
 {
-  "conduit-bridge": {
-    "enabled": true,
-    "SessionStart": [
+  "conduit-approval-gate": {
+    "PreToolUse": [
       {
-        "type": "command",
-        "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event SessionStart --timeout 1500ms",
-        "timeout": 3
+        "hooks": [
+          {
+            "command": "conduit hook-shim --adapter antigravity --event PreToolUse --timeout 85s",
+            "timeout": 90,
+            "type": "command"
+          }
+        ],
+        "matcher": "run_command"
+      }
+    ],
+    "enabled": false
+  },
+  "conduit-bridge": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "conduit hook-shim --adapter antigravity --event PostToolUse --timeout 1500ms",
+            "timeout": 3,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
       }
     ],
     "PreInvocation": [
       {
-        "type": "command",
-        "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event PreInvocation --timeout 1500ms",
-        "timeout": 3
+        "command": "conduit hook-shim --adapter antigravity --event PreInvocation --timeout 1500ms",
+        "timeout": 3,
+        "type": "command"
       }
     ],
-    "PostToolUse": [
+    "SessionStart": [
       {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event PostToolUse --timeout 1500ms",
-            "timeout": 3
-          }
-        ]
+        "command": "conduit hook-shim --adapter antigravity --event SessionStart --timeout 1500ms",
+        "timeout": 3,
+        "type": "command"
       }
     ],
     "Stop": [
       {
-        "type": "command",
-        "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event Stop --timeout 1500ms",
-        "timeout": 3
+        "command": "conduit hook-shim --adapter antigravity --event Stop --timeout 1500ms",
+        "timeout": 3,
+        "type": "command"
       }
-    ]
-  },
-  "conduit-approval-gate": {
-    "enabled": false,
-    "PreToolUse": [
-      {
-        "matcher": "run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "D:\\Projects\\tools\\conduit\\gateway\\conduit.exe hook-shim --adapter antigravity --event PreToolUse --timeout 85s",
-            "timeout": 90
-          }
-        ]
-      }
-    ]
+    ],
+    "enabled": true
   }
 }

@@ -7,7 +7,7 @@ import (
 )
 
 func TestResolverDenyList(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := canonicalPath(t.TempDir())
 	home := filepath.Join(tmp, "homeuser")
 	tempDir := filepath.Join(tmp, "temp")
 	_ = os.MkdirAll(home, 0o700)
@@ -31,17 +31,17 @@ func TestResolverDenyList(t *testing.T) {
 		filepath.Join(home, "Documents", "Codex", "2026-11-15", "new-chat"),
 		tempDir,
 		filepath.Join(tempDir, "nested"),
-		filepath.Join(tmp, "foo", "sidecars", "bar"),
+		filepath.Join(home, ".conduit", "sidecars"), filepath.Join(home, ".conduit", "procx"),
 	}
 	for _, p := range denied {
-		if ws := r.Resolve(p); ws != nil {
+		if ws := r.Resolve(p); !r.IsDenied(p) || ws != nil {
 			t.Errorf("expected path %q to be denied (Unscoped), got %+v", p, ws)
 		}
 	}
 }
 
 func TestResolverGitToplevelAndCaseFold(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := canonicalPath(t.TempDir())
 	home := filepath.Join(tmp, "home")
 	repo := filepath.Join(tmp, "projects", "conduit")
 	sub := filepath.Join(repo, "gateway", "internal")
@@ -93,5 +93,19 @@ func TestMissingWorktreeMain(t *testing.T) {
 	}
 	if _, _, ok := resolveWorktreeMainRepo(dir); ok {
 		t.Fatal("missing main .git accepted")
+	}
+}
+
+func TestProjectNamesAreNotAppData(t *testing.T) {
+	root := t.TempDir()
+	r := NewResolverWithPaths(root, nil)
+	for _, sub := range []string{"sidecars/api", "Documents/Codex/docs", ".conduit/run", ".conduit/procx"} {
+		path := filepath.Join(root, "work", "myrepo", sub)
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if r.Resolve(path) == nil {
+			t.Errorf("rejected project %s", path)
+		}
 	}
 }
