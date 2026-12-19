@@ -22,7 +22,7 @@ type host struct {
 // All sends (including acknowledgments) are ordered by the routing mutex.
 func (s *Server) enqueue(h *host, m p.Frame) bool {
 	b, err := json.Marshal(m)
-	if err == nil && h.queuedBytes+len(b) <= 64<<10 {
+	if err == nil && h.queuedBytes+len(b) <= p.MaxControlBytes {
 		select {
 		case h.queue <- b:
 			h.queuedBytes += len(b)
@@ -35,7 +35,7 @@ func (s *Server) enqueue(h *host, m p.Frame) bool {
 }
 
 func (s *Server) writer(h *host, done <-chan struct{}) {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(s.cfg.PingInterval)
 	defer ticker.Stop()
 	defer h.Close()
 	for {
@@ -43,14 +43,14 @@ func (s *Server) writer(h *host, done <-chan struct{}) {
 		case <-done:
 			return
 		case <-ticker.C:
-			if p.Ping(h.Conn) != nil {
+			if s.ping(h.Conn) != nil {
 				return
 			}
 		case b := <-h.queue:
 			s.mu.Lock()
 			h.queuedBytes -= len(b)
 			s.mu.Unlock()
-			h.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			h.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
 			if h.WriteMessage(websocket.TextMessage, b) != nil {
 				return
 			}
@@ -63,7 +63,7 @@ func (s *Server) control(c *peer, m, ch p.Frame) {
 	key := s.keys[m.HostID]
 	s.mu.Unlock()
 	if !m.Verify(key, s.domain, m.HostID, ch) || !p.ValidDevices(s.domain, m.HostID, m.Devices) {
-		reject(c.Conn, "denied")
+		s.reject(c.Conn, "denied")
 		return
 	}
 	h := &host{peer: c, id: m.HostID, generation: ch.Nonce, rev: 1, queue: make(chan []byte, 32)}
@@ -71,7 +71,7 @@ func (s *Server) control(c *peer, m, ch p.Frame) {
 	// The allowlist may have changed while verifying the signature.
 	if s.stopped || !bytes.Equal(key, s.keys[h.id]) || time.Now().After(c.deadline) || s.latest[h.id] >= c.seq {
 		s.mu.Unlock()
-		reject(c.Conn, "denied")
+		s.reject(c.Conn, "denied")
 		return
 	}
 	s.release(c)
@@ -84,7 +84,7 @@ func (s *Server) control(c *peer, m, ch p.Frame) {
 	s.enqueue(h, p.Frame{V: 1, Type: "host_auth_ok", Generation: h.generation, Rev: 1})
 	s.mu.Unlock()
 
-	p.Liveness(c.Conn)
+	s.liveness(c.Conn)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() { s.writer(h, done) })

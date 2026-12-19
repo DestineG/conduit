@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	w "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
+	p "github.com/conduit-dev/conduit/gateway/internal/relay/protocol"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -171,6 +173,54 @@ func TestSourceHandshake(t *testing.T) {
 			cli, _ := NewCipherSession(e.hostID.HostID, id, c2s, s2c)
 			checkConfirmation(t, f, cli)
 		})
+	}
+}
+
+func TestPairAtDeviceLimit(t *testing.T) {
+	e := testEngine(t)
+	var priv ed25519.PrivateKey
+	for range p.MaxDevicesPerHost {
+		pub, key, _ := ed25519.GenerateKey(nil)
+		priv = key
+		if err := e.store.UpsertDevice(&store.Device{DeviceID: store.DeriveID(pub), Ed25519Pub: pub}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pair := func(key ed25519.PrivateKey, ticket *store.PairingTicketRecord) *w.PairResponse {
+		t.Helper()
+		pub := key.Public().(ed25519.PublicKey)
+		id := store.DeriveID(pub)
+		x, _ := GenerateX25519Key()
+		ep := x.PublicKey().Bytes()
+		ct := BuildPairClientTranscript(e.hostID.HostID, id, pub, ep)
+		req := &w.PairRequest{DeviceId: id, DeviceEd25519Pub: pub, ClientX25519EphemeralPub: ep, ClientSignature: ed25519.Sign(key, ct), PairingProofHmac: ComputePairingProofHMAC(ticket.PairingSecret, ct)}
+		f := makeFrame(SourceLAN, SubprotocolConfirmV1)
+		f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_PairRequest{PairRequest: req}})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go e.Serve(ctx, f)
+		return f.receive(t).GetPairResponse()
+	}
+	ticket, err := e.store.CreatePairingTicket(time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp := pair(priv, ticket); !resp.GetAccepted() {
+		t.Fatal(resp)
+	}
+	ticket, err = e.store.CreatePairingTicket(time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, next, _ := ed25519.GenerateKey(nil)
+	if resp := pair(next, ticket); resp.GetError().GetCode() != w.ErrorCode_ERROR_CODE_FORBIDDEN || !strings.Contains(resp.GetError().GetMessage(), "conduit devices -revoke") {
+		t.Fatal(resp)
+	}
+	if ok, err := e.store.RevokeDevice(store.DeriveID(priv.Public().(ed25519.PublicKey)), time.Now().UnixMilli()); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if resp := pair(next, ticket); !resp.GetAccepted() {
+		t.Fatal(resp)
 	}
 }
 

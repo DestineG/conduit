@@ -14,7 +14,7 @@
 	}
 
 	handle @relay_ws {
-		reverse_proxy 172.30.0.10:18430 {
+		reverse_proxy {$CONDUIT_RELAY_UPSTREAM:conduit-relay:18430} {
 			flush_interval -1
 			stream_close_delay 30s
 			header_up X-Forwarded-For {remote_host}

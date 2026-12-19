@@ -10,48 +10,71 @@ import (
 	"time"
 )
 
-const DiscoveryUDPPort = 18421
+const DiscoveryUDPPort = DefaultDiscoveryPort
 
-// DetectLANIPs returns non-loopback private IPv4 addresses suitable for LAN pairing.
-func DetectLANIPs() []string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
+// IsFilteredInterface identifies interfaces unsuitable for LAN discovery.
+func IsFilteredInterface(name string, flags net.Flags) bool {
+	if flags&net.FlagUp == 0 || flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		return true
 	}
-	var out []string
-	seen := make(map[string]bool)
+	name = strings.ToLower(name)
+	for _, part := range []string{
+		"virtual", "vethernet", "vmware", "vbox", "docker", "br-", "veth", "wsl",
+		"hyper-v", "tailscale", "utun", "tun", "tap", "wg", "wireguard", "clash", "mihomo",
+		"sing-box", "flclash", "zerotier", "虚拟", "蓝牙",
+	} {
+		if strings.Contains(name, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesLAN(ip net.IP, bindHost string) bool {
+	ip = ip.To4()
+	if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || (ip[0] == 198 && ip[1]&0xfe == 18) || !ip.IsPrivate() {
+		return false
+	}
+	return bindHost == "" || bindHost == "0.0.0.0" || bindHost == "::" || ip.Equal(net.ParseIP(bindHost))
+}
+
+// Pairing and announcements must use the same interfaces and IPv4 addresses.
+func lanNetworks(bindHost string) []*net.IPNet {
+	ifaces, _ := net.Interfaces()
+	var out []*net.IPNet
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if IsFilteredInterface(iface.Name, iface.Flags) {
 			continue
 		}
-		low := strings.ToLower(iface.Name)
-		if strings.Contains(low, "virtual") || strings.Contains(low, "vethernet") || strings.Contains(low, "vmware") || strings.Contains(low, "vbox") {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
+		addrs, _ := iface.Addrs()
 		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipNet.IP.To4()
-			if ip == nil || ip.IsLoopback() || !ip.IsPrivate() {
-				continue
-			}
-			s := ip.String()
-			if !seen[s] {
-				seen[s] = true
-				out = append(out, s)
+			if n, ok := a.(*net.IPNet); ok && matchesLAN(n.IP, bindHost) {
+				out = append(out, n)
 			}
 		}
 	}
 	return out
 }
 
+func DetectLANIPs() []string { return DetectLANIPsForBind("") }
+
+// DetectLANIPsForBind restricts private IPv4 addresses to the listener host.
+func DetectLANIPsForBind(bindHost string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range lanNetworks(bindHost) {
+		ip := n.IP.String()
+		if !seen[ip] {
+			seen[ip] = true
+			out = append(out, ip)
+		}
+	}
+	return out
+}
+
 type DiscoveryInfo struct {
+	Port          int
+	BindHost      string
 	HostID        string
 	DisplayName   string
 	WSPort        int
@@ -68,34 +91,42 @@ func (info DiscoveryInfo) packet() []byte {
 	return data
 }
 
+func (info DiscoveryInfo) discoveryPort() int {
+	if info.Port <= 0 {
+		return DefaultDiscoveryPort
+	}
+	return info.Port
+}
+
 // Announce only on private IPv4 networks, never on a public interface.
 func (info DiscoveryInfo) broadcast(conn *net.UDPConn) {
-	addrs, _ := net.InterfaceAddrs()
-	for _, addr := range addrs {
-		network, ok := addr.(*net.IPNet)
-		if !ok || !network.IP.IsPrivate() {
-			continue
-		}
+	for _, network := range lanNetworks(info.BindHost) {
 		ip := network.IP.To4()
-		if ip == nil || len(network.Mask) != 4 {
+		if len(network.Mask) != net.IPv4len {
 			continue
 		}
-		dst := make(net.IP, 4)
+		dst := make(net.IP, net.IPv4len)
 		for i := range ip {
 			dst[i] = ip[i] | ^network.Mask[i]
 		}
 		if dst.IsPrivate() {
-			_, _ = conn.WriteToUDP(info.packet(), &net.UDPAddr{IP: dst, Port: DiscoveryUDPPort})
+			_, _ = conn.WriteToUDP(info.packet(), &net.UDPAddr{IP: dst, Port: info.discoveryPort()})
 		}
 	}
 }
 
 func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *log.Logger) {
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: DiscoveryUDPPort}
+	addr := &net.UDPAddr{IP: net.IPv4zero, Port: info.discoveryPort()}
+	if info.BindHost != "" && info.BindHost != "::" {
+		addr.IP = net.ParseIP(info.BindHost).To4()
+		if addr.IP == nil {
+			return
+		}
+	}
 	conn, err := net.ListenUDP("udp4", addr)
 	if err != nil {
 		if logger != nil {
-			logger.Printf("lan discovery bind :%d skipped: %v", DiscoveryUDPPort, err)
+			logger.Printf("lan discovery bind :%d skipped: %v", addr.Port, err)
 		}
 		return
 	}
@@ -142,12 +173,12 @@ func StartDiscoveryResponder(ctx context.Context, info DiscoveryInfo, logger *lo
 func ParseListenPort(addr string) int {
 	_, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		return 18420
+		return DefaultWSPort
 	}
 	var p int
 	_, _ = fmt.Sscanf(portStr, "%d", &p)
 	if p <= 0 {
-		return 18420
+		return DefaultWSPort
 	}
 	return p
 }

@@ -17,11 +17,12 @@ const (
 	DefaultWSPort        = 18420
 	DefaultDiscoveryPort = 18421
 
-	DefaultRelayDialTimeout       = 10 * time.Second
-	DefaultRelayChallengeTimeout  = 10 * time.Second
-	DefaultRelayOpenDataTimeout   = 15 * time.Second
-	DefaultRelayControlAckTimeout = 10 * time.Second
-	DefaultSessionWriteTimeout    = 15 * time.Second
+	DefaultRelayDialTimeout        = 10 * time.Second
+	DefaultRelayChallengeTimeout   = 10 * time.Second
+	DefaultRelayOpenDataTimeout    = 15 * time.Second
+	DefaultRelayControlAckTimeout  = 10 * time.Second
+	DefaultSessionWriteTimeout     = 15 * time.Second
+	DefaultSessionHandshakeTimeout = 15 * time.Second
 )
 
 // Treat these arrays as read-only. Copy them for per-session adjustments.

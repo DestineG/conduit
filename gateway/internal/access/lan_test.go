@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,69 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+func TestFilteredInterfaces(t *testing.T) {
+	for _, name := range []string{"VirtualBox", "vEthernet", "VMWARE", "VBox", "docker0", "br-123", "veth1", "WSL", "Hyper-V", "Tailscale", "utun0", "tun1", "tap2", "wg0", "WireGuard", "Clash", "Mihomo", "sing-box", "FlClash", "ZeroTier", "虚拟网卡", "蓝牙网络"} {
+		if !IsFilteredInterface(name, net.FlagUp) {
+			t.Error(name)
+		}
+	}
+	for _, flags := range []net.Flags{0, net.FlagUp | net.FlagLoopback, net.FlagUp | net.FlagPointToPoint} {
+		if !IsFilteredInterface("eth0", flags) {
+			t.Error(flags)
+		}
+	}
+	if IsFilteredInterface("Wi-Fi", net.FlagUp|net.FlagBroadcast) {
+		t.Fatal("physical NIC filtered")
+	}
+}
+
+func TestDiscoveryCustomUDPPort(t *testing.T) {
+	local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	probe, err := net.ListenUDP("udp4", local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.LocalAddr().(*net.UDPAddr)
+	probe.Close()
+	StartDiscoveryResponder(t.Context(), DiscoveryInfo{BindHost: addr.IP.String(), Port: addr.Port, HostID: "custom-port"}, nil)
+	client, err := net.DialUDP("udp4", nil, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.Write([]byte("CONDUIT_DISCOVER")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 1024)
+	n, err := client.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "custom-port") {
+		t.Fatal("discovery failed", err)
+	}
+}
+
+func TestDiscoverySelection(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1", "169.254.1.1", "198.18.0.0", "198.19.255.255", "8.8.8.8", "fd00::1"} {
+		if matchesLAN(net.ParseIP(addr), "") {
+			t.Error(addr)
+		}
+	}
+	ip := net.ParseIP("192.168.2.3")
+	for _, bind := range []string{"", "0.0.0.0", "::", ip.String()} {
+		if !matchesLAN(ip, bind) {
+			t.Error(bind)
+		}
+	}
+	if matchesLAN(ip, "192.168.2.4") || len(DetectLANIPsForBind("127.0.0.1")) != 0 {
+		t.Fatal("wrong bound interface")
+	}
+	for port, want := range map[int]int{-1: DefaultDiscoveryPort, 0: DefaultDiscoveryPort, 19999: 19999} {
+		if (DiscoveryInfo{Port: port}).discoveryPort() != want {
+			t.Error(port)
+		}
+	}
+}
 
 func TestPINRateAndConsumption(t *testing.T) {
 	registry := NewShortCodeRegistry()

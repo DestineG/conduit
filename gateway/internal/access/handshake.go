@@ -8,6 +8,7 @@ import (
 
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/relay/protocol"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -83,14 +84,16 @@ func (s *SessionEngine) handlePair(conn *Conn, req *conduitwirev1.PairRequest) e
 	}
 
 	s.bindHandshake(conn, req.DeviceId)
-	if ok, err := s.store.ConsumePairingTicketAndUpsertDevice(conn.ctx, matched.TicketID, &store.Device{
+	if ok, err := s.store.ConsumePairingTicketAndUpsertDeviceWithLimit(conn.ctx, matched.TicketID, &store.Device{
 		DeviceID:     req.DeviceId,
 		DeviceName:   req.DeviceName,
 		Platform:     req.Platform,
 		Ed25519Pub:   ed25519.PublicKey(req.DeviceEd25519Pub),
 		PairedAtMs:   nowMs,
 		LastSeenAtMs: nowMs,
-	}); err != nil {
+	}, protocol.MaxDevicesPerHost); errors.Is(err, store.ErrDeviceLimitReached) {
+		return fail(conduitwirev1.ErrorCode_ERROR_CODE_FORBIDDEN, "已达到配对设备数量上限，请先运行 conduit devices -revoke <设备ID> 撤销一台不再使用的设备，然后重试。")
+	} else if err != nil {
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_INTERNAL, "save device failed")
 	} else if !ok {
 		return fail(conduitwirev1.ErrorCode_ERROR_CODE_CONFLICT, "ticket unavailable")

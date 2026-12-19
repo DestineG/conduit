@@ -1,22 +1,44 @@
 services:
   conduit-relay:
+    # Start the static endpoint before Docker allocates the relay's dynamic IP.
+    depends_on:
+      - caddy
     build:
       context: ../..
       dockerfile: deploy/relay/Dockerfile
     restart: unless-stopped
     environment:
-      CONDUIT_RELAY_ADDR: 0.0.0.0:18430
+      CONDUIT_RELAY_ADDR: "0.0.0.0:${CONDUIT_RELAY_PORT:-18430}"
       CONDUIT_RELAY_DOMAIN: ${CONDUIT_RELAY_DOMAIN:?Set CONDUIT_RELAY_DOMAIN in .env}
       CONDUIT_RELAY_HOSTS: "${CONDUIT_RELAY_HOSTS:-}"
       CONDUIT_RELAY_HOSTS_FILE: "${CONDUIT_RELAY_HOSTS_FILE:-}"
+      CONDUIT_RELAY_TRUST_PROXY: "${CONDUIT_RELAY_TRUST_PROXY:-172.30.0.2/32}"
+      CONDUIT_RELAY_MAX_UNAUTH: "${CONDUIT_RELAY_MAX_UNAUTH:-64}"
+      CONDUIT_RELAY_IP_MAX_UNAUTH: "${CONDUIT_RELAY_IP_MAX_UNAUTH:-4}"
+      CONDUIT_RELAY_IP_RATE: "${CONDUIT_RELAY_IP_RATE:-0.5}"
+      CONDUIT_RELAY_IP_BURST: "${CONDUIT_RELAY_IP_BURST:-6}"
+      CONDUIT_RELAY_GLOBAL_RATE: "${CONDUIT_RELAY_GLOBAL_RATE:-10}"
+      CONDUIT_RELAY_GLOBAL_BURST: "${CONDUIT_RELAY_GLOBAL_BURST:-32}"
+      CONDUIT_RELAY_MAX_ACTIVE: "${CONDUIT_RELAY_MAX_ACTIVE:-64}"
+      CONDUIT_RELAY_MAX_HOST_ACTIVE: "${CONDUIT_RELAY_MAX_HOST_ACTIVE:-8}"
+      CONDUIT_RELAY_MAX_DEVICE_ACTIVE: "${CONDUIT_RELAY_MAX_DEVICE_ACTIVE:-2}"
+      CONDUIT_RELAY_MAX_PENDING: "${CONDUIT_RELAY_MAX_PENDING:-32}"
+      CONDUIT_RELAY_MAX_HOST_PENDING: "${CONDUIT_RELAY_MAX_HOST_PENDING:-4}"
+      CONDUIT_RELAY_MAX_DEVICE_PENDING: "${CONDUIT_RELAY_MAX_DEVICE_PENDING:-2}"
+      CONDUIT_RELAY_AUTH_TIMEOUT: "${CONDUIT_RELAY_AUTH_TIMEOUT:-5s}"
+      CONDUIT_RELAY_OPEN_TIMEOUT: "${CONDUIT_RELAY_OPEN_TIMEOUT:-10s}"
+      CONDUIT_RELAY_WRITE_TIMEOUT: "${CONDUIT_RELAY_WRITE_TIMEOUT:-15s}"
+      CONDUIT_RELAY_PING_INTERVAL: "${CONDUIT_RELAY_PING_INTERVAL:-15s}"
+      CONDUIT_RELAY_PONG_TIMEOUT: "${CONDUIT_RELAY_PONG_TIMEOUT:-45s}"
+      CONDUIT_RELAY_PUMP_MSG_RATE: "${CONDUIT_RELAY_PUMP_MSG_RATE:-256}"
+      CONDUIT_RELAY_PUMP_MSG_BURST: "${CONDUIT_RELAY_PUMP_MSG_BURST:-512}"
+      CONDUIT_RELAY_PUMP_BYTE_RATE: "${CONDUIT_RELAY_PUMP_BYTE_RATE:-16777216}"
+      CONDUIT_RELAY_PUMP_BYTE_BURST: "${CONDUIT_RELAY_PUMP_BYTE_BURST:-4194304}"
     volumes:
       # Mount the directory so atomic file replacements are visible.
       - ./config:/etc/conduit-relay:ro
-    command:
-      - -trust-proxy=172.30.0.0/24
     networks:
-      relay_internal:
-        ipv4_address: 172.30.0.10
+      - relay_internal
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -26,10 +48,9 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
-    depends_on:
-      - conduit-relay
     environment:
       CONDUIT_RELAY_DOMAIN: ${CONDUIT_RELAY_DOMAIN:?Set CONDUIT_RELAY_DOMAIN in .env}
+      CONDUIT_RELAY_UPSTREAM: "${CONDUIT_RELAY_UPSTREAM:-conduit-relay:${CONDUIT_RELAY_PORT:-18430}}"
     ports:
       - "80:80"
       - "443:443"
@@ -39,14 +60,14 @@ services:
       - caddy_config:/config
     networks:
       relay_internal:
-        ipv4_address: 172.30.0.2
+        ipv4_address: "${CONDUIT_RELAY_CADDY_IP:-172.30.0.2}"
 
 networks:
   relay_internal:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.30.0.0/24
+        - subnet: "${CONDUIT_RELAY_SUBNET:-172.30.0.0/24}"
 
 volumes:
   caddy_data:

@@ -15,14 +15,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-type Config struct {
-	Domain     string
-	Hosts      string
-	HostsFile  string
-	TrustProxy string
-}
-
 type Server struct {
+	cfg           Config
 	domain        string
 	allowlist     allowlist
 	proxy         *net.IPNet
@@ -71,7 +65,12 @@ func New(cfg Config) (*Server, error) {
 	if !p.ValidDomain(cfg.Domain) {
 		return nil, errors.New("invalid relay domain")
 	}
+	cfg.applyDefaults()
+	if err := cfg.ValidateLimits(); err != nil {
+		return nil, err
+	}
 	s := &Server{
+		cfg:    cfg,
 		domain: cfg.Domain, allowlist: allowlist{static: cfg.Hosts, path: cfg.HostsFile},
 		ips: map[string]*admission{}, latest: map[string]uint64{},
 		sockets: map[*websocket.Conn]bool{}, hosts: map[string]*host{},
@@ -128,14 +127,14 @@ func (s *Server) admit(ip string) *peer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	if s.stopped || s.unauth >= 64 {
+	if s.stopped || s.unauth >= s.cfg.MaxUnauth {
 		return nil
 	}
 	a := s.ips[ip]
 	if a == nil {
 		a = &admission{}
 	}
-	if a.count >= 4 || !a.rate.take(now, 1, 0.5, 6) || !s.global.take(now, 1, 10, 32) {
+	if a.count >= s.cfg.IPMaxUnauth || !a.rate.take(now, 1, s.cfg.IPRate, float64(s.cfg.IPBurst)) || !s.global.take(now, 1, s.cfg.GlobalRate, float64(s.cfg.GlobalBurst)) {
 		return nil
 	}
 	s.ips[ip] = a
@@ -190,14 +189,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		s.wg.Done()
 	}()
-	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(*http.Request) bool { return true }}
+	up := websocket.Upgrader{HandshakeTimeout: s.cfg.AuthTimeout, CheckOrigin: func(*http.Request) bool { return true }}
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	c.Conn = ws
 	now := time.Now()
-	c.deadline = now.Add(5 * time.Second)
+	c.deadline = now.Add(s.cfg.AuthTimeout)
 	s.mu.Lock()
 	stopped := s.stopped
 	s.sockets[ws] = true
@@ -208,24 +207,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ws.SetReadLimit(4096)
 	if path == p.PathHost {
-		ws.SetReadLimit(16384)
+		ws.SetReadLimit(p.MaxControlBytes)
 	}
 	ws.SetReadDeadline(c.deadline)
 	var challenge p.Frame
 	// /data answers the one-time challenge already delivered via open_data.
 	if path != p.PathData {
 		challenge = p.Frame{V: 1, Type: "challenge", Domain: s.domain, Path: path, Nonce: p.Random(32), TS: now.UnixMilli(), Exp: c.deadline.UnixMilli()}
-		if p.Write(ws, challenge) != nil {
+		if s.write(ws, challenge) != nil {
 			return
 		}
 	}
 	m, err := p.Read(ws)
 	if time.Now().After(c.deadline) {
-		reject(ws, "timeout")
+		s.reject(ws, "timeout")
 		return
 	}
 	if err != nil {
-		reject(ws, "protocol")
+		s.reject(ws, "protocol")
 		return
 	}
 	switch {
@@ -236,11 +235,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == p.PathData && m.Type == "data_auth":
 		s.data(c, m)
 	default:
-		reject(ws, "protocol")
+		s.reject(ws, "protocol")
 	}
 }
 
-func reject(c *websocket.Conn, code string) { _ = p.Write(c, p.Frame{V: 1, Type: "error", Code: code}) }
+func (s *Server) write(c *websocket.Conn, m p.Frame) error {
+	c.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
+	return c.WriteJSON(m)
+}
+
+func (s *Server) ping(c *websocket.Conn) error {
+	return c.WriteControl(websocket.PingMessage, nil, time.Now().Add(s.cfg.WriteTimeout))
+}
+
+func (s *Server) liveness(c *websocket.Conn) {
+	refresh := func(string) error { return c.SetReadDeadline(time.Now().Add(s.cfg.PongTimeout)) }
+	_ = refresh("")
+	c.SetPongHandler(refresh)
+}
+
+func (s *Server) reject(c *websocket.Conn, code string) {
+	_ = s.write(c, p.Frame{V: 1, Type: "error", Code: code})
+}
 func goingAway(c *websocket.Conn) {
 	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(1001, ""), time.Now().Add(time.Second))
 }

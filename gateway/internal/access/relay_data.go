@@ -14,18 +14,22 @@ type relayFrame struct {
 	ExpectedDeviceID string
 }
 
-func (s *controlSession) open(parent context.Context, m p.Frame) {
+func (s *controlSession) open(parent context.Context, m p.Frame, received time.Time) {
 	i := s.index(m.DeviceID)
-	if i < 0 || s.devices[i].RouteID != m.RouteID || m.Exp-m.TS > 10000 {
+	if i < 0 || s.devices[i].RouteID != m.RouteID || !validRelayWindow(m, p.MaxOpenDataWindowMs) {
 		return
 	}
-	deadline := minTime(time.UnixMilli(m.Exp), time.Now().Add(10*time.Second))
+	budget := min(time.Duration(m.Exp-m.TS)*time.Millisecond, s.openDataTimeout)
+	deadline := received.Add(budget)
+	if d, ok := parent.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
 	if !time.Now().Before(deadline) {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, seen := s.streams[m.ConnID]; seen || len(s.streams) >= 12 {
+	if _, seen := s.streams[m.ConnID]; seen || len(s.streams) >= s.maxStreams {
 		return
 	}
 	ctx, cancel := context.WithCancel(parent)
@@ -39,13 +43,6 @@ func (s *controlSession) open(parent context.Context, m p.Frame) {
 		}()
 		s.serveData(ctx, m, deadline)
 	})
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 func (r *RelayClient) serveData(ctx context.Context, m p.Frame, deadline time.Time) {
@@ -66,7 +63,8 @@ func (r *RelayClient) serveData(ctx context.Context, m p.Frame, deadline time.Ti
 	ws.SetReadDeadline(deadline)
 	auth := p.Frame{V: 1, Type: "data_auth", HostID: r.engine.hostID.HostID, Generation: m.Generation, ConnID: m.ConnID}
 	r.sign(&auth, m)
-	if p.Write(ws, auth) != nil {
+	ws.SetWriteDeadline(deadline)
+	if ws.WriteJSON(auth) != nil {
 		return
 	}
 	ready, err := p.Read(ws)
@@ -74,6 +72,8 @@ func (r *RelayClient) serveData(ctx context.Context, m p.Frame, deadline time.Ti
 		return
 	}
 	end()
+	ws.SetReadDeadline(time.Time{})
+	ws.SetWriteDeadline(time.Time{})
 
 	// SessionEngine sets a deadline on every read. Track pong age separately
 	// so application traffic cannot keep an unresponsive peer alive.
@@ -84,14 +84,14 @@ func (r *RelayClient) serveData(ctx context.Context, m p.Frame, deadline time.Ti
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(p.DefaultPingInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-live.Done():
 				return
 			case <-ticker.C:
-				if time.Since(start)-time.Duration(last.Load()) >= 45*time.Second || p.Ping(ws) != nil {
+				if time.Since(start)-time.Duration(last.Load()) >= p.DefaultPongTimeout || p.Ping(ws) != nil {
 					ws.Close()
 					return
 				}

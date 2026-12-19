@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"sync"
-	"time"
 
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"google.golang.org/protobuf/proto"
@@ -36,15 +35,15 @@ func newPriorityQueue(src ConnSource) *priorityQueue {
 }
 func frameLimit(src ConnSource) int {
 	if src == SourceRelay {
-		return 4 << 20
+		return RelayFrameLimit
 	}
-	return 16 << 20
+	return LANFrameLimit
 }
 
 func (q *priorityQueue) push(p Priority, m outbound) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if p > PriorityBulk || len(q.tiers[p]) >= [3]int{32, 64, 16}[p] || len(m.plain) > q.limit-q.bytes {
+	if p > PriorityBulk || len(q.tiers[p]) >= PriorityQueueSlots[p] || len(m.plain) > q.limit-q.bytes {
 		return false
 	}
 	q.bytes += len(m.plain)
@@ -77,7 +76,7 @@ func (q *priorityQueue) pop() (outbound, bool) {
 			q.bytes -= len(m.plain)
 			return m, true
 		}
-		q.remaining = [3]int{8, 4, 1}
+		q.remaining = PriorityQueueWeights
 	}
 }
 
@@ -92,7 +91,7 @@ func (c *Conn) sendPlain(env *conduitwirev1.WireEnvelope) error {
 // write is owned by Serve during handshake, then exclusively by writer.
 // No ciphertext or counter is allocated until the final ordering is known.
 func (c *Conn) write(raw []byte, encrypt bool) error {
-	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(c.ctx, DefaultSessionWriteTimeout)
 	defer cancel()
 	if encrypt && c.cipher != nil {
 		ef, err := c.cipher.Seal(raw)
@@ -166,7 +165,7 @@ func (c *Conn) SendWire(env *conduitwirev1.WireEnvelope) error {
 
 // AppPayloadLimit reserves space for both wire envelopes and AEAD.
 func (c *Conn) AppPayloadLimit() int     { return AppPayloadLimit(c.Source()) }
-func AppPayloadLimit(src ConnSource) int { return frameLimit(src) - 256 }
+func AppPayloadLimit(src ConnSource) int { return frameLimit(src) - WireOverheadReserve }
 
 func (c *Conn) SendAppPayload(payload []byte) error {
 	return c.SendAppPayloadWithPriority(payload, PriorityNormal)

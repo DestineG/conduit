@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/store"
@@ -42,7 +43,7 @@ func allowOrigin(r *http.Request) bool {
 
 func NewServer(cfg ServerConfig, st *store.Store, hostIdentity *store.HostIdentity, handler AppHandler) *Server {
 	if cfg.Addr == "" {
-		cfg.Addr = "127.0.0.1:18420"
+		cfg.Addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(DefaultWSPort))
 	}
 	s := &Server{SessionEngine: NewSessionEngine(cfg, st, hostIdentity, handler),
 		upgrader: websocket.Upgrader{

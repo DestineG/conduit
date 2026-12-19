@@ -43,6 +43,12 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
+#### 网络与容量设置
+
+如 Docker 网段与现有路由冲突，在 `.env` 中一起修改 `CONDUIT_RELAY_SUBNET`、`CONDUIT_RELAY_CADDY_IP` 和 `CONDUIT_RELAY_TRUST_PROXY`。例如使用 `172.31.0.0/24`、`172.31.0.2`、`172.31.0.2/32`。只信任 Caddy 的单个地址，否则其他容器可能影响按来源 IP 限流。Caddy 通过服务名 `conduit-relay` 访问中继。修改 `CONDUIT_RELAY_PORT` 会同步调整两端的内部端口，除非另设 `CONDUIT_RELAY_UPSTREAM`。无需对外开放该端口。
+
+`.env.example` 列出了可选参数和默认值。取消注释即可调整每秒连接速率（`CONDUIT_RELAY_IP_RATE`）、突发容量（`CONDUIT_RELAY_IP_BURST`）、活动连接和待连接上限。每台设备的上限不得超过每台主机的上限，主机上限不得超过全局上限。`PUMP` 参数按每条隧道的单个方向计算，字节速率单位为字节/秒。认证和反向拨号超时支持 `1ms` 到 `60s`，Pong 超时必须大于 Ping 间隔。命令行参数优先于环境变量，未指定时使用默认值。修改后运行 `docker compose config` 检查，再运行 `docker compose up -d`。中继无需执行 `-init`。
+
 #### 后续增删桌面（无需重启）
 
 编辑 VPS 上的 `./config/hosts.txt`，每行填写一组 `host_id:base64url_ed25519_pub`，也可用英文逗号分隔。空行和 `#` 注释会被忽略。请确保容器内的非 root 用户可读取该文件。

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -319,6 +320,105 @@ func TestRelayNotifyAndReconnect(t *testing.T) {
 	eventuallyRelay(t, func() bool { return replacement.contains("host_auth_ok") })
 	c, _ = f.admit()
 	f.hello(c, f.dev, f.priv)
+}
+
+func TestRelayClockSkew(t *testing.T) {
+	for _, offset := range []time.Duration{-10 * time.Minute, 10 * time.Minute} {
+		t.Run(offset.String(), func(t *testing.T) {
+			f := &e2e{t: t, e: testEngine(t)}
+			f.dev, f.priv = f.device()
+			h := f.e.hostID
+			ts := time.Now().Add(offset).UnixMilli()
+			ch := p.Frame{V: 1, Type: "challenge", Nonce: p.Random(32), Domain: testDomain, Path: p.PathHost, TS: ts, Exp: ts + 12000}
+			open := p.Frame{V: 1, Type: "open_data", Nonce: p.Random(32), Generation: ch.Nonce, Rev: 1, DeviceID: f.dev.DeviceID, RouteID: f.dev.RouteID, ConnID: p.Random(16), TS: ts, Exp: ts + 14000}
+			ctx, cancel := context.WithCancel(t.Context())
+			data := make(chan *websocket.Conn, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				up := websocket.Upgrader{}
+				ws, err := up.Upgrade(w, req, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.Close()
+				expected := open
+				if req.URL.Path == p.PathHost {
+					expected = ch
+					if err := p.Write(ws, ch); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				auth, err := p.Read(ws)
+				if err != nil || !auth.Verify(h.Ed25519Pub, testDomain, h.HostID, expected) {
+					t.Error("signature did not bind raw timestamps", err)
+					return
+				}
+				if expected.Type == "challenge" {
+					if p.Write(ws, p.Frame{V: 1, Type: "host_auth_ok", Generation: ch.Nonce, Rev: 1}) != nil || p.Write(ws, open) != nil {
+						t.Error("registration failed")
+						return
+					}
+				} else {
+					if err := p.Write(ws, p.Frame{V: 1, Type: "ready", ConnID: open.ConnID}); err != nil {
+						t.Error(err)
+						return
+					}
+					data <- ws
+				}
+				<-ctx.Done()
+			}))
+			defer srv.Close()
+			defer cancel()
+			r, err := NewRelayClient(RelayConfig{URL: "ws" + strings.TrimPrefix(srv.URL, "http"), Domain: testDomain, AllowInsecure: true}, f.e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); r.connect(ctx) }()
+			defer func() { cancel(); await(t, done) }()
+			ws := await(t, data)
+			ws.SetReadDeadline(time.Now().Add(4 * time.Second))
+			f.hello(ws, f.dev, f.priv)
+		})
+	}
+}
+
+func TestRelayWindowValidation(t *testing.T) {
+	for _, limit := range []int64{p.MaxChallengeWindowMs, p.MaxOpenDataWindowMs} {
+		for _, m := range []p.Frame{{TS: 0, Exp: 1}, {TS: 2, Exp: 1}, {TS: 1, Exp: 1}, {TS: 1, Exp: 60002}, {TS: 1<<53 - 1, Exp: 1 << 53}} {
+			if validRelayWindow(m, limit) {
+				t.Fatal(m)
+			}
+		}
+		if !validRelayWindow(p.Frame{TS: 1, Exp: 60001}, limit) {
+			t.Fatal("maximum window rejected")
+		}
+	}
+}
+
+func TestRelayDomainAndStreams(t *testing.T) {
+	cfg := RelayConfig{URL: "wss://Relay.Example.Com:8443", Domain: "other.example.com", AllowInsecure: true}
+	if _, err := NewRelayClient(cfg, &SessionEngine{}); err == nil {
+		t.Fatal("mismatched domain")
+	}
+	for _, domain := range []string{"", " Relay.EXAMPLE.com "} {
+		cfg.Domain = domain
+		r, err := NewRelayClient(cfg, &SessionEngine{})
+		if err != nil || r.domain != "relay.example.com" || r.maxStreams != 12 {
+			t.Fatal(domain, err)
+		}
+	}
+	cfg.MaxStreams = 1
+	r, err := NewRelayClient(cfg, &SessionEngine{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := controlSession{RelayClient: r, devices: []p.Device{{DeviceID: "dev", RouteID: "route"}}, streams: map[string]stream{"first": {}}}
+	s.open(t.Context(), p.Frame{ConnID: "second", DeviceID: "dev", RouteID: "route", TS: 1, Exp: 1001}, time.Now())
+	if len(s.streams) != 1 {
+		t.Fatal("stream cap ignored")
+	}
 }
 
 func TestRelayURL(t *testing.T) {

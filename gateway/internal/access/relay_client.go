@@ -15,38 +15,63 @@ import (
 )
 
 type RelayConfig struct {
-	URL, Domain string
+	URL, Domain   string
+	MaxStreams    int // zero defaults to 12 concurrent data tunnels
+	AllowInsecure bool
 	// A custom dialer permits local ws:// loopback integration tests.
 	Dialer *websocket.Dialer
 }
 
 type RelayClient struct {
-	engine       *SessionEngine
-	domain, base string
-	dialer       websocket.Dialer
-	changed      chan struct{}
-	kicks        chan string
+	engine                            *SessionEngine
+	domain, base                      string
+	dialer                            websocket.Dialer
+	changed                           chan struct{}
+	kicks                             chan string
+	maxStreams                        int
+	challengeTimeout, openDataTimeout time.Duration
 }
 
 func NewRelayClient(cfg RelayConfig, e *SessionEngine) (*RelayClient, error) {
 	u, err := url.Parse(cfg.URL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" ||
 		strings.ContainsAny(cfg.URL, "?#") ||
-		u.Scheme != "wss" && !(cfg.Dialer != nil && u.Scheme == "ws" && IsLoopbackAddr(u.Hostname())) {
+		u.Scheme != "wss" && !((cfg.AllowInsecure || cfg.Dialer != nil) && u.Scheme == "ws" && IsLoopbackAddr(u.Hostname())) {
 		return nil, errors.New("relay URL must be a wss:// origin")
 	}
+	urlHost := strings.ToLower(u.Hostname())
 	if cfg.Domain == "" {
-		cfg.Domain = strings.ToLower(u.Hostname())
+		cfg.Domain = urlHost
 	}
+	cfg.Domain = strings.ToLower(strings.TrimSpace(cfg.Domain))
 	if !p.ValidDomain(cfg.Domain) {
 		return nil, errors.New("invalid relay domain")
+	}
+	if u.Scheme == "wss" && cfg.Domain != urlHost {
+		return nil, errors.New("relay-domain must match relay-url hostname")
+	}
+	if cfg.MaxStreams < 0 {
+		return nil, errors.New("invalid relay max streams")
+	}
+	if cfg.MaxStreams == 0 {
+		cfg.MaxStreams = 12
 	}
 	if cfg.Dialer == nil {
 		cfg.Dialer = websocket.DefaultDialer
 	}
-	r := &RelayClient{engine: e, domain: cfg.Domain, base: u.Scheme + "://" + u.Host, dialer: *cfg.Dialer, changed: make(chan struct{}, 1), kicks: make(chan string, 64)}
+	r := &RelayClient{
+		maxStreams:       cfg.MaxStreams,
+		challengeTimeout: DefaultRelayChallengeTimeout,
+		openDataTimeout:  DefaultRelayOpenDataTimeout,
+		engine:           e,
+		domain:           cfg.Domain,
+		base:             u.Scheme + "://" + u.Host,
+		dialer:           *cfg.Dialer,
+		changed:          make(chan struct{}, 1),
+		kicks:            make(chan string, p.MaxDevicesPerHost),
+	}
 	r.dialer.EnableCompression = false
-	r.dialer.HandshakeTimeout = 6 * time.Second
+	r.dialer.HandshakeTimeout = DefaultRelayDialTimeout
 	e.relay.Store(r)
 	return r, nil
 }
@@ -95,7 +120,7 @@ func (r *RelayClient) Run(ctx context.Context) {
 }
 
 func (r *RelayClient) dial(ctx context.Context, path string) (*websocket.Conn, error) {
-	dial, cancel := context.WithTimeout(ctx, 6*time.Second)
+	dial, cancel := context.WithTimeout(ctx, DefaultRelayDialTimeout)
 	defer cancel()
 	ws, resp, err := r.dialer.DialContext(dial, r.base+path, nil)
 	if resp != nil {
@@ -129,6 +154,11 @@ func (r *RelayClient) sign(m *p.Frame, ch p.Frame) {
 	m.Sign(h.Ed25519Priv, r.domain, h.HostID, ch)
 }
 
+// Only the relay can check expiry against its clock. Keep the signed values intact.
+func validRelayWindow(m p.Frame, maxMs int64) bool {
+	return m.TS > 0 && m.Exp > m.TS && m.Exp < 1<<53 && m.Exp-m.TS <= maxMs
+}
+
 type controlSession struct {
 	*RelayClient
 	ws         *websocket.Conn
@@ -154,26 +184,32 @@ func (r *RelayClient) connect(parent context.Context) bool {
 	s := &controlSession{RelayClient: r, ws: ws, rev: 1, streams: map[string]stream{}}
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer func() { cancel(); stop(); ws.Close(); s.wg.Wait() }()
-	ws.SetReadLimit(16384)
-	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	ws.SetReadLimit(p.MaxControlBytes)
+	ws.SetReadDeadline(time.Now().Add(r.challengeTimeout))
 	ch, err := p.Read(ws)
-	if err != nil || ch.Type != "challenge" || ch.Domain != r.domain || ch.Path != p.PathHost || ch.Exp-ch.TS > 5000 || ch.Exp <= time.Now().UnixMilli() {
+	if err != nil || ch.Type != "challenge" || ch.Domain != r.domain || ch.Path != p.PathHost || !validRelayWindow(ch, p.MaxChallengeWindowMs) {
 		return false
 	}
+	register, finish := context.WithTimeout(ctx, r.challengeTimeout)
+	defer finish()
+	deadline, _ := register.Deadline()
+	ws.SetReadDeadline(deadline)
 	s.generation = ch.Nonce
-	s.devices, err = r.devices(ctx)
+	s.devices, err = r.devices(register)
 	if err != nil {
 		return false
 	}
 	auth := p.Frame{V: 1, Type: "host_auth", HostID: r.engine.hostID.HostID, Rev: 1, Devices: s.devices}
 	r.sign(&auth, ch)
-	if p.Write(ws, auth) != nil {
+	ws.SetWriteDeadline(deadline)
+	if ws.WriteJSON(auth) != nil {
 		return false
 	}
 	ok, err := p.Read(ws)
 	if err != nil || ok.Type != "host_auth_ok" || ok.Generation != ch.Nonce || ok.Rev != 1 {
 		return false
 	}
+	finish()
 	start := time.Now()
 	s.loop(ctx)
 	return time.Since(start) >= 30*time.Second
@@ -181,7 +217,11 @@ func (r *RelayClient) connect(parent context.Context) bool {
 
 func (s *controlSession) loop(ctx context.Context) {
 	p.Liveness(s.ws)
-	incoming := make(chan p.Frame)
+	type receivedFrame struct {
+		p.Frame
+		at time.Time
+	}
+	incoming := make(chan receivedFrame)
 	s.wg.Go(func() {
 		defer close(incoming)
 		for {
@@ -190,13 +230,13 @@ func (s *controlSession) loop(ctx context.Context) {
 				return
 			}
 			select {
-			case incoming <- m:
+			case incoming <- receivedFrame{m, time.Now()}:
 			case <-ctx.Done():
 				return
 			}
 		}
 	})
-	ping := time.NewTicker(15 * time.Second)
+	ping := time.NewTicker(p.DefaultPingInterval)
 	reconcile := time.NewTicker(2 * time.Second)
 	defer ping.Stop()
 	defer reconcile.Stop()
@@ -233,7 +273,7 @@ func (s *controlSession) loop(ctx context.Context) {
 				ack = nil
 			case "open_data":
 				if m.Rev == s.rev && ack == nil {
-					s.open(ctx, m)
+					s.open(ctx, m.Frame, m.at)
 				}
 			default:
 				return
@@ -270,7 +310,7 @@ func (s *controlSession) loop(ctx context.Context) {
 		if p.Write(s.ws, update) != nil {
 			return
 		}
-		ack = time.After(5 * time.Second)
+		ack = time.After(DefaultRelayControlAckTimeout)
 	}
 }
 

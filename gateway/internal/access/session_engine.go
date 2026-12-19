@@ -177,7 +177,7 @@ func (s *SessionEngine) Serve(parent context.Context, f FrameConn) {
 		defer end()
 		return f.ReadFrame(rctx)
 	}
-	raw, err := read(15 * time.Second)
+	raw, err := read(DefaultSessionHandshakeTimeout)
 	if err != nil {
 		return
 	}

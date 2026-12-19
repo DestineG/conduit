@@ -34,9 +34,9 @@ func (s *Server) full(h *host, id string, active bool) bool {
 		}
 	}
 	if active {
-		return total >= 64 || hostCount >= 8 || deviceCount >= 2
+		return total >= s.cfg.MaxActive || hostCount >= s.cfg.MaxHostActive || deviceCount >= s.cfg.MaxDeviceActive
 	}
-	return total >= 32 || hostCount >= 4 || deviceCount >= 2
+	return total >= s.cfg.MaxPending || hostCount >= s.cfg.MaxHostPending || deviceCount >= s.cfg.MaxDevicePending
 }
 
 // remove is idempotent under mu. Pending clients own their error write,
@@ -76,7 +76,7 @@ func (s *Server) pending(c *peer, m, ch p.Frame) (*link, string) {
 		return nil, "busy"
 	}
 	now := time.Now()
-	exp := now.Add(10 * time.Second)
+	exp := now.Add(s.cfg.OpenTimeout)
 	open := p.Frame{
 		V: 1, Type: "open_data", Generation: h.generation, Rev: h.rev,
 		ConnID: p.Random(16), RouteID: d.RouteID, DeviceID: d.DeviceID,
@@ -95,11 +95,11 @@ func (s *Server) pending(c *peer, m, ch p.Frame) (*link, string) {
 func (s *Server) client(c *peer, m, ch p.Frame) {
 	l, code := s.pending(c, m, ch)
 	if l == nil {
-		reject(c.Conn, code)
+		s.reject(c.Conn, code)
 		return
 	}
-	c.SetReadLimit(4 << 20)
-	p.Liveness(c.Conn)
+	c.SetReadLimit(p.MaxFrameBytes)
+	s.liveness(c.Conn)
 	// Keep reading during reverse dial so a disconnected client cannot leave
 	// a claimable pending entry. Do not forward anything before both readys.
 	var wg sync.WaitGroup
@@ -119,7 +119,7 @@ func (s *Server) client(c *peer, m, ch p.Frame) {
 		case <-l.done:
 			return
 		case <-l.ready:
-			pump(c.Conn, l.data, r)
+			s.pump(c.Conn, l.data, r)
 		}
 	})
 	defer func() { c.Close(); wg.Wait() }()
@@ -136,7 +136,7 @@ func (s *Server) client(c *peer, m, ch p.Frame) {
 		code = <-l.result
 	}
 	if code != "" {
-		reject(c.Conn, code)
+		s.reject(c.Conn, code)
 		return
 	}
 	<-l.done
@@ -170,41 +170,41 @@ func (s *Server) claim(c *peer, m p.Frame) (*link, string) {
 func (s *Server) data(c *peer, m p.Frame) {
 	l, code := s.claim(c, m)
 	if l == nil {
-		reject(c.Conn, code)
+		s.reject(c.Conn, code)
 		return
 	}
 	defer s.finish(l)
 	ready := p.Frame{V: 1, Type: "ready", ConnID: m.ConnID}
-	if p.Write(c.Conn, ready) != nil || p.Write(l.client, ready) != nil {
+	if s.write(c.Conn, ready) != nil || s.write(l.client, ready) != nil {
 		return
 	}
-	c.SetReadLimit(4 << 20)
-	p.Liveness(c.Conn)
+	c.SetReadLimit(p.MaxFrameBytes)
+	s.liveness(c.Conn)
 	close(l.ready)
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(s.cfg.PingInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-l.done:
 				return
 			case <-ticker.C:
-				if p.Ping(l.client) != nil || p.Ping(c.Conn) != nil {
+				if s.ping(l.client) != nil || s.ping(c.Conn) != nil {
 					s.finish(l)
 					return
 				}
 			}
 		}
 	})
-	pump(c.Conn, l.client, nil)
+	s.pump(c.Conn, l.client, nil)
 	s.finish(l)
 	wg.Wait()
 }
 
 // Each direction has one reader and one writer. Only a single chunk is
 // staged, so slow downstream writes apply backpressure to the source.
-func pump(src, dst *websocket.Conn, r io.Reader) {
+func (s *Server) pump(src, dst *websocket.Conn, r io.Reader) {
 	var messages, bytes bucket
 	buf := make([]byte, 32<<10)
 	for {
@@ -215,10 +215,10 @@ func pump(src, dst *websocket.Conn, r io.Reader) {
 			}
 			r = next
 		}
-		if !messages.take(time.Now(), 1, 256, 512) {
+		if !messages.take(time.Now(), 1, s.cfg.PumpMsgRate, float64(s.cfg.PumpMsgBurst)) {
 			return
 		}
-		dst.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		dst.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
 		w, err := dst.NextWriter(websocket.BinaryMessage)
 		if err != nil {
 			return
@@ -226,7 +226,7 @@ func pump(src, dst *websocket.Conn, r io.Reader) {
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
-				if !bytes.take(time.Now(), float64(n), 16<<20, 4<<20) {
+				if !bytes.take(time.Now(), float64(n), s.cfg.PumpByteRate, float64(s.cfg.PumpByteBurst)) {
 					return
 				}
 				if _, writeErr := w.Write(buf[:n]); writeErr != nil {

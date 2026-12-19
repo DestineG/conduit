@@ -340,7 +340,7 @@ func TestCapacity(t *testing.T) {
 		resp.Body.Close()
 	})
 	for _, active := range []bool{true, false} {
-		s := Server{links: map[string]*link{}}
+		s := Server{cfg: DefaultConfig(), links: map[string]*link{}}
 		h := &host{}
 		hostMax, total := 4, 32
 		if active {
