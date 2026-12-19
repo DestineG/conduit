@@ -21,7 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-const _lan = EndpointKind.ENDPOINT_KIND_LAN;
+const _loopback = EndpointKind.ENDPOINT_KIND_LOOPBACK;
 const _relay = EndpointKind.ENDPOINT_KIND_RELAY;
 const _ip = '127.0.0.1';
 const _domain = 'relay.local';
@@ -142,8 +142,8 @@ class _Stack {
       '-addr',
       '${lan ? _ip : "0.0.0.0"}:$lanPort',
       '-lan=$lan',
-      '-advertise-url',
-      lanUrl,
+      '-admin-addr',
+      '$_ip:0',
       '-relay-url',
       relayOrigin,
       '-relay-domain',
@@ -151,12 +151,18 @@ class _Stack {
     ], runtime.exists);
     final cfg = jsonDecode(await runtime.readAsString());
     expect(cfg['pid'], gateway.pid);
-    expect(cfg['addr'], '$_ip:$lanPort');
+    expect(cfg['addr'], matches(r'^127\.0\.0\.1:[1-9]\d*$'));
+    if (lan) {
+      expect(cfg['listen_addr'], '$_ip:$lanPort');
+      expect(cfg['addr'], isNot(cfg['listen_addr']));
+    } else {
+      expect(cfg['listen_addr'] ?? '', isEmpty);
+    }
   }
 
   Future<void> pair() async {
     addTearDown(() => root.delete(recursive: true));
-    final hostKey = await cli(['relay-info', '-data-dir', data.path]);
+    final hostKey = await cli(['relay-info', '-init', '-data-dir', data.path]);
     relayPort = await _port();
     await start(
       'conduit-relay',
@@ -182,10 +188,10 @@ class _Stack {
     final out = await cli(['pair', '-qr=false']);
     final ticket = await PairingUriCodec.parse(out.split('Pairing URI: ').last);
     expect(ticket.hostId, hostKey.split(':').first);
-    // Only the encrypted confirmation can supply the relay endpoint. Never
-    // fall through to other addresses discovered on the machine under test.
-    ticket.endpoints.retainWhere((e) => e.kind == _lan && e.url == lanUrl);
-    expect(ticket.endpoints, hasLength(1));
+    // Take the relay endpoint only from the encrypted confirmation.
+    ticket.endpoints.removeWhere((e) => e.kind == _relay);
+    expect(ticket.endpoints.single.kind, _loopback);
+    expect(ticket.endpoints.single.url, lanUrl);
     device = await _identity();
     final conn = connection(
       connector: (uri) async => lanChannel = await _ObservedChannel.dial(uri),
@@ -193,21 +199,17 @@ class _Stack {
     pairing = await conn.connectAndPair(ticket: ticket, identity: device);
     expect(pairing.connectedUrl, lanUrl);
     expect(pairing.hostInfo.hostId, ticket.hostId);
-    // Ignore other NICs discovered by Go. Only dial our own test sockets.
+    // Loopback is local to the ticket and omitted from remote host info.
+    final relay = pairing.hostInfo.endpoints.single;
+    expect(relay.kind, _relay);
+    expect(relay.url, relayUrl);
     host = PairedHost(
       hostId: ticket.hostId,
       displayName: 'test',
       hostEd25519Pub: Uint8List.fromList(ticket.hostEd25519Pub),
-      endpoints: pairing.hostInfo.endpoints
-          .where(
-            (e) =>
-                (e.kind == _lan && e.url == lanUrl) ||
-                (e.kind == _relay && e.url == relayUrl),
-          )
-          .toList(),
+      endpoints: [ticket.endpoints.single, relay],
       pairedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
-    expect(host.endpoints.map((e) => e.kind), unorderedEquals([_lan, _relay]));
     await conn.dispose();
   }
 
@@ -308,7 +310,7 @@ void main() {
     await stack.pair();
   });
 
-  test('LAN pairing confirms both endpoints in encrypted frame one', () {
+  test('loopback pairing confirms relay in encrypted frame one', () {
     expect(stack.lanChannel.protocol, _confirm);
     expect(stack.lanChannel.frames.first.pairResponse.accepted, isTrue);
     expect(stack.lanChannel.frames.first.pairResponse.hasHostInfo(), isFalse);
@@ -461,7 +463,7 @@ void main() {
         });
         host = host.copyWith(
           endpoints: [
-            HostEndpoint(kind: _lan, url: 'ws://$_ip:${stalled.port}/ws'),
+            HostEndpoint(kind: _loopback, url: 'ws://$_ip:${stalled.port}/ws'),
             host.endpoints.singleWhere((e) => e.kind == _relay),
           ],
         );
@@ -490,19 +492,19 @@ void main() {
         expect(starts, hasLength(1));
       }
       final lan = mode == AccessMode.lanOnly;
-      expect(winner.result.activeEndpointKind, lan ? _lan : _relay);
+      expect(winner.result.activeEndpointKind, lan ? _loopback : _relay);
       expect(winner.result.connectedUrl, lan ? stack.lanUrl : stack.relayUrl);
       expect(winner.result.bootId, stack.pairing.bootId);
       await _usage(winner.connection);
     });
   }
 
-  test('pure relay restart retains pairing and binds only loopback', () async {
+  test('pure relay restart retains pairing without a data listener', () async {
     stack.gateway.kill();
     await stack.gateway.exitCode;
     await stack.serve(lan: false);
-    // A wildcard LAN listener would prevent a second bind on this port.
-    final probe = await ServerSocket.bind('127.0.0.2', stack.lanPort);
+    // The requested data port must be free even on loopback.
+    final probe = await ServerSocket.bind(_ip, stack.lanPort);
     await probe.close();
     final store = InMemoryDeviceStore(initialSeed: stack.device.seed);
     await store.saveAccessMode(AccessMode.relayOnly);

@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -11,10 +12,27 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
+
+func TestUploadIdleTTL(t *testing.T) {
+	raw, err := os.ReadFile("../../../docs/transport-limits.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limits struct {
+		UploadIdleTTLMS int64 `json:"upload_idle_ttl_ms"`
+	}
+	if err := json.Unmarshal(raw, &limits); err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Duration(limits.UploadIdleTTLMS) * time.Millisecond; UploadIdleTTL != want {
+		t.Errorf("UploadIdleTTL = %v, want %v", UploadIdleTTL, want)
+	}
+}
 
 func TestVFSSensitiveBlacklistAndErrorCodes(t *testing.T) {
 	st, err := store.Open(":memory:")
