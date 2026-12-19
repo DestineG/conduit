@@ -2,10 +2,17 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
 import '../storage/device_store.dart';
 import 'relay_protocol.dart';
-import 'rpc_exception.dart';
+
+class RelayAdmissionException implements Exception {
+  const RelayAdmissionException(this.code);
+  final String code;
+
+  @override
+  String toString() =>
+      code == 'denied' ? '等待桌面端在线，正在重试（$code）' : '中继暂不可达，正在重试（$code）';
+}
 
 /// Owns only the text phase. The connection keeps the same subscription
 /// (paused at ready) for the subsequent binary handshake.
@@ -59,14 +66,7 @@ class RelayConnector {
     resume();
     final control = await waiting.future.timeout(Duration(seconds: seconds));
     if (control.type == RelayType.error) {
-      final code = control.fields['code'];
-      throw ConduitRpcException(
-        code: code == 'denied'
-            ? ErrorCode.ERROR_CODE_FORBIDDEN
-            : ErrorCode.ERROR_CODE_INTERNAL,
-        message: '公网中继连接失败（$code）',
-        retryable: code == 'busy' || code == 'timeout',
-      );
+      throw RelayAdmissionException(control.fields['code'] as String);
     }
     if (control.type != type) throw const FormatException('中继握手顺序错误');
     return control;

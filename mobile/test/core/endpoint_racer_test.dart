@@ -4,6 +4,7 @@ import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/link/endpoint_racer.dart';
 import 'package:conduit_mobile/core/link/link_store.dart';
+import 'package:conduit_mobile/core/link/relay_connector.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
@@ -105,6 +106,81 @@ void main() {
       relay,
     );
   });
+
+  testWidgets('terminal handshake error survives a later timeout', (
+    tester,
+  ) async {
+    for (final code in [
+      ErrorCode.ERROR_CODE_UNAUTHORIZED,
+      ErrorCode.ERROR_CODE_UPGRADE_REQUIRED,
+      ErrorCode.ERROR_CODE_FORBIDDEN,
+    ]) {
+      final error = ConduitRpcException(code: code, message: 'rejected');
+      final result = expectLater(race(wifi: false), throwsA(same(error)));
+      trials[trials.length - 2].verified.completeError(error);
+      await tester.pump();
+      trials.last.verified.completeError(TimeoutException('offline'));
+      await result;
+    }
+  });
+
+  testWidgets(
+    'relay admission retries back off, cap and recover automatically',
+    (tester) async {
+      await store.saveAccessMode(AccessMode.relayOnly);
+      final link = LinkStore(store: store, connectionFactory: create);
+      await link.loadStoredState();
+      unawaited(link.connectToHost(paired));
+      await tester.pump();
+      for (final seconds in [1, 2, 4, 8, 15, 30, 30]) {
+        final count = trials.length;
+        final code = ['denied', 'busy', 'timeout'][(count - 1) % 3];
+        trials.last.verified.completeError(RelayAdmissionException(code));
+        await tester.pump();
+        expect(link.status, ConnectionStatus.reconnecting);
+        expect(link.error, contains('重试'));
+        await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
+        expect(trials, hasLength(count));
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(trials, hasLength(count + 1));
+      }
+      trials.last.verified.complete();
+      await tester.pump();
+      expect(link.activeConnection, trials.last);
+      expect(link.isConnected, true);
+      link.dispose();
+    },
+  );
+
+  testWidgets(
+    'subnet self-heal probes UDP 18421 independently of WebSocket port',
+    (tester) async {
+      await store.saveAccessMode(AccessMode.lanOnly);
+      int? probePort;
+      final link = LinkStore(
+        store: store,
+        connectionFactory: create,
+        lanDiscoverer: ({timeout = Duration.zero}) async => [],
+        subnet24Discoverer:
+            ({
+              required lastKnownIp,
+              required targetHostId,
+              expectedFingerprint,
+              port = 0,
+            }) async {
+              probePort = port;
+              return null;
+            },
+      );
+      await link.loadStoredState();
+      final result = link.connectToHost(paired);
+      await tester.pump();
+      trials.single.verified.completeError(StateError('offline'));
+      await result;
+      link.dispose();
+      expect(probePort, 18421);
+    },
+  );
 
   testWidgets('fast LAN cancels fallback before 250 ms', (tester) async {
     final result = race();

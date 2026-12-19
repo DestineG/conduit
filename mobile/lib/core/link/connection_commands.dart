@@ -19,6 +19,7 @@ mixin ConnectionCommands {
   // Keep each direction occupied until its RPC completes, including after
   // a download consumer has cancelled its local wait.
   final _lanes = <bool, Future<void>>{};
+  final _subscriptions = <String, Future<void>>{};
   int _waitingChunks = 0;
 
   /// Sends a `HostResume` frame to start or resume the durable `(host_epoch, after_rev)`
@@ -69,19 +70,27 @@ mixin ConnectionCommands {
     final upload = command.hasUploadBlobChunk();
     final chunk =
         upload || command.hasFetchBlob() || command.hasReadFileChunk();
-    final previous = chunk ? _lanes[upload] : null;
-    if (previous != null && _waitingChunks >= 2) throw queueFull;
+    // Subscription changes for a session wait for the prior RPC, even
+    // when the detach and subsequent attach originate in different views.
+    final session = switch (command.whichBody()) {
+      Command_Body.attachSession => command.attachSession.sessionId,
+      Command_Body.detachSession => command.detachSession.sessionId,
+      _ => null,
+    };
+    final previous = chunk ? _lanes[upload] : _subscriptions[session];
+    if (chunk && previous != null && _waitingChunks >= 2) throw queueFull;
     final slot = Completer<void>();
     if (chunk) _lanes[upload] = slot.future;
+    if (session != null) _subscriptions[session] = slot.future;
     final completer = Completer<CommandResult>();
     // Disconnect may fail this while still queued or waiting on sink.add.
     completer.future.ignore();
     pendingCommands[id] = completer;
     try {
       if (previous != null) {
-        _waitingChunks++;
+        if (chunk) _waitingChunks++;
         await previous;
-        _waitingChunks--;
+        if (chunk) _waitingChunks--;
       }
       if (!completer.isCompleted) {
         await sendAppEnvelope(AppEnvelope(command: command));
@@ -96,8 +105,13 @@ mixin ConnectionCommands {
       );
     } finally {
       if (identical(pendingCommands[id], completer)) pendingCommands.remove(id);
-      if (chunk) {
-        if (identical(_lanes[upload], slot.future)) _lanes.remove(upload);
+      if (chunk && identical(_lanes[upload], slot.future)) {
+        _lanes.remove(upload);
+      }
+      if (session != null && identical(_subscriptions[session], slot.future)) {
+        _subscriptions.remove(session);
+      }
+      if (chunk || session != null) {
         slot.complete();
       }
     }

@@ -22,6 +22,7 @@ OutboundPriority priorityFor(AppEnvelope envelope) {
     Command_Body.flushQueueItem ||
     Command_Body.setQueuePaused ||
     Command_Body.resolveDispatchConfirmation ||
+    Command_Body.detachSession ||
     Command_Body.attachSession => OutboundPriority.high,
     Command_Body.uploadBlobChunk ||
     Command_Body.readFileChunk ||
@@ -45,7 +46,7 @@ const queueFull = ConduitRpcException(
 class OutboundPriorityQueue {
   OutboundPriorityQueue(this._write);
   final Future<void> Function(WireEnvelope) _write;
-  static const _limits = [32, 64, 2];
+  static const _limits = [32, 64, 16];
   static const _weights = [8, 4, 1];
   final _queues = List.generate(3, (_) => Queue<_Entry>());
   final _remaining = List.of(_weights);

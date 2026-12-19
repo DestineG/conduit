@@ -185,13 +185,17 @@ class SessionMirror extends ChangeNotifier {
 
   bool applyDetail(SessionDetail detail) {
     if (_disposed || _outOfSync || _isStale(detail)) return false;
+    _replaceDetail(detail);
+    _notify();
+    return true;
+  }
+
+  void _replaceDetail(SessionDetail detail) {
     _detail = detail.deepCopy();
     if (_detail!.hasHistory()) {
       _hasOlderHistory = _detail!.history.hasOlder;
       _oldestCursor = _detail!.history.oldestCursor;
     }
-    _notify();
-    return true;
   }
 
   void applyApproval(Approval approval) {
@@ -236,13 +240,7 @@ class SessionMirror extends ChangeNotifier {
 
     revokeBaseline();
     _outOfSync = false;
-    if (snap.hasDetail()) {
-      _detail = snap.detail.deepCopy();
-      if (_detail!.hasHistory()) {
-        _hasOlderHistory = _detail!.history.hasOlder;
-        _oldestCursor = _detail!.history.oldestCursor;
-      }
-    }
+    if (snap.hasDetail()) _replaceDetail(snap.detail);
     _queue = snap.hasQueue() ? snap.queue.deepCopy() : null;
     _draft = null;
     if (snap.hasDraft()) {
@@ -307,13 +305,16 @@ class SessionMirror extends ChangeNotifier {
     _notify();
   }
 
-  bool markReplayComplete(Int64 replayToSeq) {
+  bool markReplayComplete(Int64 replayToSeq, {SessionDetail? authoritative}) {
     if (_baseline != null || _outOfSync || replayToSeq < _lastAckedSeq) {
       return false;
     }
     if (replayToSeq > _lastAckedSeq) {
       _requireSnapshot();
       return false;
+    }
+    if (authoritative != null && !_isStale(authoritative)) {
+      _replaceDetail(authoritative);
     }
     _isReplaying = false;
     _completedReplay = true;
@@ -479,11 +480,7 @@ class SessionMirror extends ChangeNotifier {
 
   void _applyDetailPatch(SessionDetailPatch patch) {
     if (patch.hasDetail()) {
-      _detail = patch.detail.deepCopy();
-      if (_detail!.hasHistory()) {
-        _hasOlderHistory = _detail!.history.hasOlder;
-        _oldestCursor = _detail!.history.oldestCursor;
-      }
+      _replaceDetail(patch.detail);
     }
     if (patch.hasQueue()) {
       applyQueueState(patch.queue);

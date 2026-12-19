@@ -236,6 +236,7 @@ class LinkStore extends ChangeNotifier {
     final switchedHost = _activeHost?.hostId != host.hostId;
     _activeHost = host;
     if (switchedHost) {
+      _reconnectAttempt = 0;
       onHostClearedCallback?.call();
       final cursor = await store.loadHostCursor(host.hostId);
       if (epoch != _connectEpoch || _disposed) return;
@@ -257,7 +258,10 @@ class LinkStore extends ChangeNotifier {
         winner = await _runRace(host, overrideUrl);
       } catch (directErr) {
         if (epoch != _connectEpoch || _disposed) return;
-        if (_mode == AccessMode.relayOnly || _deterministic(directErr)) rethrow;
+        if (_mode == AccessMode.relayOnly ||
+            isTerminalHandshakeError(directErr)) {
+          rethrow;
+        }
         final healedUrl = await _attemptLanSelfHeal(
           host,
           allowTier3: allowImmediateTier3,
@@ -281,12 +285,14 @@ class LinkStore extends ChangeNotifier {
     } catch (e) {
       if (winner != null) unawaited(winner.connection.dispose());
       if (epoch == _connectEpoch && !_disposed) {
-        _status = ConnectionStatus.error;
+        _status = e is RelayAdmissionException
+            ? ConnectionStatus.reconnecting
+            : ConnectionStatus.error;
         _setError(e);
         _notify();
         // Do not auto-retry on deterministic upgrade/auth rejection.
         if (!_manualDisconnect &&
-            !_deterministic(e) &&
+            !isTerminalHandshakeError(e) &&
             !(e is ConduitRpcException &&
                 e.isNotFound &&
                 _mode == AccessMode.relayOnly)) {
@@ -368,8 +374,9 @@ class LinkStore extends ChangeNotifier {
       return;
     }
     _cancelReconnect();
-    final delaySec = (1 << _reconnectAttempt).clamp(1, 30);
-    _reconnectAttempt = (_reconnectAttempt + 1).clamp(0, 6);
+    const delays = [1, 2, 4, 8, 15, 30];
+    final delaySec = delays[_reconnectAttempt];
+    if (_reconnectAttempt < delays.length - 1) _reconnectAttempt++;
     _reconnectTimer = Timer(Duration(seconds: delaySec), () {
       final host = _activeHost;
       if (epoch == _connectEpoch &&

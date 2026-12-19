@@ -14,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Connection extends ConduitConnection {
+  AttachSessionResponse? response;
   final requests = <AttachSessionRequest>[];
   final resumes = <Int64>[];
   final deltas = StreamController<HostDelta>.broadcast(sync: true);
@@ -41,9 +42,11 @@ class _Connection extends ConduitConnection {
       requests.add(command.attachSession);
       return CommandResult(
         ok: true,
-        attachSession: AttachSessionResponse(
-          willSendSnapshot: command.attachSession.preferSnapshot,
-        ),
+        attachSession:
+            response ??
+            AttachSessionResponse(
+              willSendSnapshot: command.attachSession.preferSnapshot,
+            ),
       );
     }
     return CommandResult(ok: true);
@@ -98,6 +101,54 @@ void main() {
   tearDown(() {
     scope.dispose();
   });
+
+  for (final superseded in [false, true]) {
+    test(
+      'incremental replay restores only current pending inputs, superseded=$superseded',
+      () async {
+        hub.beginConnection('epoch', hostId: 'h', bootId: 'aa');
+        final m = hub.mirrorFor('s');
+        SessionDetail detail(int seq, String id) => SessionDetail(
+          row: SessionRow(sessionId: 's'),
+          headSeq: Int64(seq),
+          pendingInputs: [PendingInput(requestId: id)],
+        );
+        m.applySnapshot(
+          SessionSnapshot(snapshotSeq: Int64(8), detail: detail(8, 'before')),
+        );
+        m.markReplayComplete(Int64(8));
+        conn.response = AttachSessionResponse(
+          replayFromSeq: Int64(9),
+          replayToSeq: Int64(10),
+          detail: detail(10, 'current'),
+        );
+        await hub.attachSession('s', preferSnapshot: false);
+        expect(conn.requests.single.afterSeq, Int64(8));
+        m.applyEvent(
+          SessionEvent(
+            seq: Int64(9),
+            detailPatch: SessionDetailPatch(detail: detail(9, 'historical')),
+          ),
+        );
+        expect(hub.completeReplay('s', Int64(9)), false);
+        m.applyEvent(SessionEvent(seq: Int64(10)));
+        expect(m.detail!.pendingInputs.single.requestId, 'historical');
+        if (superseded) {
+          conn.response = null;
+          await hub.attachSession('s');
+          expect(hub.completeReplay('s', Int64(10)), false);
+          expect(m.detail!.pendingInputs.single.requestId, 'historical');
+          return;
+        }
+        final seen = <String>[];
+        m.addListener(() => seen.add(m.detail!.pendingInputs.single.requestId));
+        expect(hub.completeReplay('s', Int64(10)), true);
+        expect(seen, ['current']);
+        expect(m.canResume, true);
+        expect(hub.completeReplay('s', Int64(10)), false);
+      },
+    );
+  }
 
   for (final change in [
     'none',

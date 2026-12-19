@@ -15,6 +15,46 @@ import 'package:flutter_test/flutter_test.dart';
 import 'handshake_gateway.dart';
 
 void main() {
+  for (final body in ['', '<html>proxy</html>', '{invalid']) {
+    test(
+      'manual PIN uses UDP 18421 and handles HTTP 502 body "$body"',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((request) async {
+          await request.drain<void>();
+          request.response.statusCode = 502;
+          request.response.write(body);
+          await request.response.close();
+        });
+        int? probePort;
+        final link = LinkStore(
+          store: InMemoryDeviceStore(),
+          hostProber: (ip, {timeout = Duration.zero, port = 0}) async {
+            probePort = port;
+            return null;
+          },
+        );
+        addTearDown(link.dispose);
+        await expectLater(
+          link.pairWithManualIpAndPin(
+            ip: '127.0.0.1',
+            port: server.port,
+            pin: '123456',
+          ),
+          throwsA(
+            isA<ConduitRpcException>().having(
+              (e) => e.message,
+              'message',
+              contains('HTTP 502'),
+            ),
+          ),
+        );
+        expect(probePort, 18421);
+      },
+    );
+  }
+
   test('LAN v1 beacon, PIN POST and default WebSocket subprotocol negotiate end to end', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final host = await InMemoryDeviceStore(initialSeed: Uint8List(32)..[0] = 7)

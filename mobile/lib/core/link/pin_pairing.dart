@@ -44,7 +44,7 @@ Future<DiscoveredHost> probePairingTarget(
   int port,
   HostProber hostProber,
 ) async {
-  final probed = await hostProber(ip, port: port);
+  final probed = await hostProber(ip, port: LanDiscoveryClient.defaultPort);
   final target = DiscoveredHost(
     version: probed?.version ?? 1,
     hostId: probed?.hostId ?? '',
@@ -66,16 +66,23 @@ Future<String> defaultFetchPinTicket(DiscoveredHost target, String pin) async {
     req.write(jsonEncode({'pin': pin}));
     final resp = await req.close().timeout(const Duration(seconds: 6));
     final body = await resp.transform(utf8.decoder).join();
-    final decoded = jsonDecode(body);
-    if (resp.statusCode != 200) {
-      final msg = decoded is Map<String, dynamic>
-          ? (decoded['error'] as String? ?? '配对码无效或已过期')
-          : '配对码无效或已过期';
+    if (resp.statusCode != HttpStatus.ok) {
+      var message = '配对请求失败（HTTP ${resp.statusCode}）';
+      if (body.trimLeft().startsWith('{')) {
+        try {
+          if (jsonDecode(body) case {'error': final String error}) {
+            if (error.trim().isNotEmpty) message = error;
+          }
+        } on FormatException {
+          // Proxies can return truncated JSON. Keep the HTTP status.
+        }
+      }
       throw ConduitRpcException(
         code: ErrorCode.ERROR_CODE_UNAUTHORIZED,
-        message: msg,
+        message: message,
       );
     }
+    final decoded = jsonDecode(body);
     if (decoded is! Map<String, dynamic>) {
       throw const ConduitRpcException(
         code: ErrorCode.ERROR_CODE_INTERNAL,

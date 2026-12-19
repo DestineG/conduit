@@ -1,10 +1,6 @@
 part of 'link_store.dart';
 
 extension _LinkTransport on LinkStore {
-  bool _deterministic(Object error) =>
-      error is ConduitRpcException &&
-      (error.isUnauthorized || error.isForbidden || error.isUpgradeRequired);
-
   EndpointRacer _newRace() => EndpointRacer(
     hasWifi: hasWifi,
     createConnection:

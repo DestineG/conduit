@@ -96,6 +96,7 @@ mixin AttachmentStripController on State<SessionComposerPanel> {
       final ref = await widget.scope.vfs.uploadFileChunked(
         sessionId: widget.sessionId,
         file: att.file!,
+        attachmentId: att.id,
         filename: att.filename,
         mimeType: att.mimeType,
         onProgress: (p) {

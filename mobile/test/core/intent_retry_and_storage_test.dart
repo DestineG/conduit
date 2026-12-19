@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Connection extends ConduitConnection {
+  bool interrupt = false;
   final commands = <Command>[];
   @override
   bool get isConnected => true;
@@ -26,6 +27,19 @@ class _Connection extends ConduitConnection {
     Duration timeout = const Duration(seconds: 25),
   }) async {
     commands.add(command);
+    if (command.hasUploadBlobChunk()) {
+      final chunk = command.uploadBlobChunk;
+      if (interrupt && commands.length == 2) throw StateError('lost response');
+      return CommandResult(
+        ok: true,
+        uploadBlobChunk: UploadBlobChunkResponse(
+          uploadId: chunk.uploadId,
+          receivedBytes: chunk.offset + Int64(chunk.data.length),
+          completed: chunk.isLast,
+          blobId: chunk.isLast ? 'blob' : '',
+        ),
+      );
+    }
     if (command.hasSubmitInput() && commands.length == 1) {
       throw StateError('lost response');
     }
@@ -218,6 +232,39 @@ void main() {
     expect(
       PairedHost.normalizeWsUrl('172.32.0.1/path'),
       'wss://172.32.0.1/path',
+    );
+  });
+  test('interrupted upload reuses reservation and retries only unacknowledged offset', () async {
+    final dir = await Directory.systemTemp.createTemp('resume');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = await File('${dir.path}/file').writeAsBytes(Uint8List(131073));
+    final conn = _Connection()..interrupt = true;
+    addTearDown(conn.dispose);
+    final vfs = VfsClient(connectionGetter: () => conn);
+    Future<AttachmentRef> upload() => vfs.uploadFileChunked(
+      sessionId: 's',
+      file: file,
+      filename: 'file',
+      mimeType: 'text/plain',
+    );
+    await expectLater(upload(), throwsStateError);
+    expect((await upload()).blobId, 'blob');
+    final sent = conn.commands;
+    expect(sent.map((c) => c.uploadBlobChunk.offset.toInt()), [
+      0,
+      65536,
+      65536,
+      131072,
+    ]);
+    expect(sent.map((c) => c.uploadBlobChunk.uploadId).toSet(), hasLength(1));
+    expect(sent[1].cmdId, isNotEmpty);
+    expect(sent[1].cmdId, sent[2].cmdId);
+    expect(sent[0].cmdId, isNot(sent[1].cmdId));
+    expect(sent[1].uploadBlobChunk, sent[2].uploadBlobChunk);
+    await upload();
+    expect(
+      sent.last.uploadBlobChunk.uploadId,
+      isNot(sent.first.uploadBlobChunk.uploadId),
     );
   });
   test(

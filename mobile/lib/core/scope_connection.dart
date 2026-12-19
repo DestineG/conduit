@@ -97,7 +97,10 @@ extension _ScopeConnection on ConduitAppScope {
     mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
     final res = mirror.applyEvent(event);
     if (!res.changed) return;
-    if (event.hasDetailPatch() && event.detailPatch.hasDetail()) {
+    // Historical inputs must not dismiss a still-current notification.
+    if (!mirror.isReplaying &&
+        event.hasDetailPatch() &&
+        event.detailPatch.hasDetail()) {
       final detail = event.detailPatch.detail;
       notifications.reconcileSession(
         sid,
@@ -129,8 +132,15 @@ extension _ScopeConnection on ConduitAppScope {
   }
 
   void _handleReplayComplete(ReplayComplete done) {
-    final mirror = sessions.mirrorFor(done.sessionId);
-    if (!mirror.markReplayComplete(done.replayToSeq)) return;
-    sessions.scheduleAckAndPersist(done.sessionId, mirror.lastAckedSeq);
+    if (sessions.completeReplay(done.sessionId, done.replayToSeq)) {
+      final detail = sessions.existingFor(done.sessionId)?.detail;
+      if (detail != null) {
+        notifications.reconcileSession(
+          done.sessionId,
+          inputIds: detail.pendingInputs.map((q) => q.requestId).toSet(),
+        );
+      }
+      sessions.scheduleAckAndPersist(done.sessionId, done.replayToSeq);
+    }
   }
 }

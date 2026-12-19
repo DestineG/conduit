@@ -14,6 +14,25 @@ import '../platform/file_transfer_service.dart';
 import '../storage/download_cache.dart';
 import 'download_coordinator.dart';
 
+typedef _UploadKey = ({
+  String host,
+  String session,
+  String attachment,
+  String path,
+  String filename,
+  String mime,
+  int size,
+  DateTime modified,
+});
+
+class _PendingUpload {
+  final id = const Uuid().v4();
+  int offset = 0;
+  int? unconfirmedLength;
+  DateTime updated = DateTime.now();
+  bool active = false;
+}
+
 /// L3 VFS & binary transfer client for `UploadBlobChunk`,
 /// `PrepareFileAccess`, `ReadFileChunk`, `GetImageThumbnail` (raw bytes),
 /// and chunked `FetchBlob` downloads.
@@ -25,6 +44,7 @@ class VfsClient {
     Directory? downloadRoot,
     DownloadCache? cache,
   }) : _getConn = connectionGetter,
+       _hostId = hostIdGetter ?? (() => ''),
        fileTransferService = fileTransferService ?? FileTransferService() {
     downloads = DownloadCoordinator(
       this,
@@ -37,7 +57,7 @@ class VfsClient {
               return Directory(path);
             },
           ),
-      hostIdGetter ?? () => '',
+      _hostId,
     );
   }
 
@@ -81,7 +101,8 @@ class VfsClient {
     onProgress: onProgress,
   );
 
-  static const _uuid = Uuid();
+  final String Function() _hostId;
+  final _uploads = <_UploadKey, _PendingUpload>{};
   static const int _maxThumbnailCacheEntries = 64;
   static int _chunkBytes(ConduitConnection conn) =>
       conn.activeEndpointKind == EndpointKind.ENDPOINT_KIND_RELAY
@@ -294,26 +315,59 @@ class VfsClient {
     required File file,
     required String filename,
     required String mimeType,
+    String? attachmentId,
     void Function(double progress)? onProgress,
   }) => _transfer(() async {
     final conn = _requireConn();
-    final totalSize = await file.length();
-    final uploadId = _uuid.v4();
-    final raf = await file.open();
-    var offset = 0;
+    final host = _hostId();
+    final stat = await file.stat();
+    if (stat.type != FileSystemEntityType.file) throw StateError('无法读取附件');
+    final totalSize = stat.size;
+    final key = (
+      host: host,
+      session: sessionId,
+      attachment: attachmentId ?? '',
+      path: file.absolute.path,
+      filename: filename,
+      mime: mimeType,
+      size: totalSize,
+      modified: stat.modified,
+    );
+    final now = DateTime.now();
+    // Match the Gateway's idle reservation lifetime.
+    _uploads.removeWhere(
+      (_, upload) =>
+          !upload.active &&
+          now.difference(upload.updated) >= const Duration(minutes: 30),
+    );
+    final upload = _uploads.putIfAbsent(key, _PendingUpload.new);
+    if (upload.active) throw StateError('附件正在上传');
+    upload.active = true;
+    RandomAccessFile? raf;
     UploadBlobChunkResponse? lastResp;
     try {
+      raf = await file.open();
       while (true) {
+        final offset = upload.offset;
+        await raf.setPosition(offset);
         final remaining = totalSize - offset;
-        final chunkLen = remaining.clamp(0, _chunkBytes(conn));
+        // The gateway compares the entire payload on duplicate cmdId.
+        final chunkLen = upload.unconfirmedLength ??= remaining.clamp(
+          0,
+          _chunkBytes(conn),
+        );
+        if (chunkLen > _chunkBytes(conn)) {
+          throw StateError('请连接局域网后重试此附件');
+        }
         final data = chunkLen > 0 ? await raf.read(chunkLen) : Uint8List(0);
-        if (chunkLen > 0 && data.isEmpty) throw StateError("附件读取中断");
+        if (data.length != chunkLen) throw StateError("附件读取中断");
         final isLast = offset + data.length >= totalSize;
 
         final res = await conn.sendCommandOrThrow(
           Command(
+            cmdId: '${upload.id}:$offset',
             uploadBlobChunk: UploadBlobChunkRequest(
-              uploadId: uploadId,
+              uploadId: upload.id,
               sessionId: sessionId,
               filename: filename,
               mimeType: mimeType,
@@ -326,16 +380,24 @@ class VfsClient {
           fallbackError: '附件上传失败',
         );
         lastResp = res.uploadBlobChunk;
-        offset += data.length;
-        if (totalSize > 0) {
-          onProgress?.call((offset / totalSize).clamp(0.0, 1.0));
-        } else {
-          onProgress?.call(1.0);
+        final received = lastResp.receivedBytes.toInt();
+        if ((lastResp.uploadId.isNotEmpty && lastResp.uploadId != upload.id) ||
+            received < 0 ||
+            received > totalSize ||
+            (totalSize > 0 && received <= offset) ||
+            (received == totalSize) != lastResp.completed) {
+          throw StateError('附件上传进度异常');
         }
-        if (isLast) break;
+        upload.offset = received;
+        upload.unconfirmedLength = null;
+        upload.updated = DateTime.now();
+        if (lastResp.completed) _uploads.remove(key);
+        onProgress?.call(totalSize == 0 ? 1.0 : received / totalSize);
+        if (lastResp.completed) break;
       }
     } finally {
-      await raf.close();
+      upload.active = false;
+      await raf?.close();
     }
 
     if (lastResp.hasAttachment()) {

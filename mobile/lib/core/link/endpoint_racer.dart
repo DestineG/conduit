@@ -13,6 +13,10 @@ typedef EndpointWinner = ({
 });
 typedef ConnectionFactory = ConduitConnection Function();
 
+bool isTerminalHandshakeError(Object error) =>
+    error is ConduitRpcException &&
+    (error.isUnauthorized || error.isForbidden || error.isUpgradeRequired);
+
 const missingRelay = '尚未同步公网中继地址，请先在局域网连接一次桌面端';
 
 /// Never infer a direct transport for a relay, even if a preferred URL or
@@ -116,6 +120,7 @@ class EndpointRacer {
     const relay = EndpointKind.ENDPOINT_KIND_RELAY;
     final relays = endpoints.where((e) => e.kind == relay);
     final local = endpoints.where((e) => e.kind != relay);
+    (Object, StackTrace)? terminal;
     var remaining = endpoints.length;
     var startedRelay = false;
     late final void Function() startRelay;
@@ -147,9 +152,11 @@ class EndpointRacer {
       } catch (e, stack) {
         if (_active.remove(conn)) unawaited(conn.dispose());
         if (_winner.isCompleted) return;
+        if (isTerminalHandshakeError(e)) terminal ??= (e, stack);
         remaining--;
         if (remaining == 0) {
-          _winner.completeError(e, stack);
+          final (error, trace) = terminal ?? (e, stack);
+          _winner.completeError(error, trace);
         } else if (endpoint.kind != relay) {
           startRelay();
         }

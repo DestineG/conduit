@@ -4,10 +4,18 @@ import 'package:fixnum/fixnum.dart';
 
 import '../../gen/proto/conduit/v3/approval.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
+import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../link/link_store.dart';
 
 import 'session_mirror.dart';
+
+// The wire completion carries only session ID and sequence. The current
+// request object owns its response until that sequence is reached.
+class _AttachRequest {
+  Int64? replayTo;
+  SessionDetail? detail;
+}
 
 /// Manages up to 24 LRU [SessionMirror] instances, `AttachSession`/`DetachSession`
 /// subscriptions, upward history pagination, and debounced `EventAck`.
@@ -36,7 +44,7 @@ class SessionMirrorHub {
   String get connectedHostId => _connectedHostId;
   String get connectedHostEpoch => _connectedHostEpoch;
   String get connectedBootId => _connectedBootId;
-  final _requests = <String, Object>{};
+  final _requests = <String, _AttachRequest>{};
 
   void beginConnection(String epoch, {String hostId = '', String bootId = ''}) {
     final sameHost = hostId.isNotEmpty && hostId == _connectedHostId;
@@ -115,6 +123,7 @@ class SessionMirrorHub {
         orElse: () => _mirrors.keys.first,
       );
       _ackTimers.remove(oldestKey)?.cancel();
+      _requests.remove(oldestKey);
       _mirrors.remove(oldestKey)?.dispose();
     }
   }
@@ -123,6 +132,7 @@ class SessionMirrorHub {
     String sessionId, {
     bool preferSnapshot = true,
   }) async {
+    _requests.remove(sessionId);
     _attachedIds.add(sessionId);
     final mirror = mirrorFor(sessionId);
     final conn = linkStore.activeConnection;
@@ -130,7 +140,7 @@ class SessionMirrorHub {
 
     mirror.revokeBaseline();
     final generation = _generation;
-    final token = Object();
+    final token = _AttachRequest();
     _requests[sessionId] = token;
     bool current() =>
         !_disposed &&
@@ -166,26 +176,35 @@ class SessionMirrorHub {
       }
       final resp = res.attachSession;
       if (resp.willSendSnapshot) {
-        mirror.authorizeBaseline(
-          generation,
-          resp.hasHeadSeq()
-              ? resp.headSeq
-              : resp.detail.hasHeadSeq()
-              ? resp.detail.headSeq
-              : null,
-        );
+        final head = resp.hasHeadSeq()
+            ? resp.headSeq
+            : resp.detail.hasHeadSeq()
+            ? resp.detail.headSeq
+            : null;
+        token.replayTo = resp.hasReplayToSeq()
+            ? resp.replayToSeq
+            : head ?? Int64.ZERO;
+        mirror.authorizeBaseline(generation, head);
         return;
       }
-      if (resp.hasDetail() && resp.replayToSeq <= mirror.lastAckedSeq) {
-        mirror.applyDetail(resp.detail);
-      }
-      if (resp.replayToSeq == Int64.ZERO ||
-          resp.replayFromSeq > resp.replayToSeq) {
-        mirror.setReplaying(false);
-      }
+      token.replayTo = resp.hasReplayToSeq() ? resp.replayToSeq : afterSeq;
+      if (resp.hasDetail()) token.detail = resp.detail.deepCopy();
     } catch (_) {
       if (current()) mirror.setReplaying(false);
     }
+  }
+
+  bool completeReplay(String sessionId, Int64 replayToSeq) {
+    final request = _requests[sessionId];
+    final mirror = existingFor(sessionId);
+    if (request == null || mirror == null || request.replayTo != replayToSeq) {
+      return false;
+    }
+    _requests.remove(sessionId);
+    return mirror.markReplayComplete(
+      replayToSeq,
+      authoritative: request.detail,
+    );
   }
 
   Future<void> detachSession(String sessionId) async {
@@ -206,6 +225,7 @@ class SessionMirrorHub {
     final ids = List<String>.of(_attachedIds);
     for (final sid in ids) {
       if (_disposed || generation != _generation) return;
+      if (!_attachedIds.contains(sid)) continue;
       await attachSession(sid, preferSnapshot: false);
     }
   }

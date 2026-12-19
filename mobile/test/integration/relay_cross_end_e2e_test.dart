@@ -12,7 +12,7 @@ import 'package:conduit_mobile/core/intent/upload_and_vfs.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/link/endpoint_racer.dart';
 import 'package:conduit_mobile/core/link/relay_connector.dart';
-import 'package:conduit_mobile/core/link/rpc_exception.dart';
+import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
@@ -504,20 +504,17 @@ void main() {
     // A wildcard LAN listener would prevent a second bind on this port.
     final probe = await ServerSocket.bind('127.0.0.2', stack.lanPort);
     await probe.close();
-    // runtime.json can precede host_auth_ok after a restart. Only retry a
-    // missing route here, never a denied reconnect in the revocation test.
-    late ConduitConnection c;
-    late HandshakeResult hello;
-    for (var attempt = 0; ; attempt++) {
-      c = stack.connection();
-      try {
-        hello = await stack.connect(c);
-        break;
-      } on ConduitRpcException catch (e) {
-        if (e.code != ErrorCode.ERROR_CODE_FORBIDDEN || attempt >= 2) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 100 << attempt));
-      }
-    }
+    final store = InMemoryDeviceStore(initialSeed: stack.device.seed);
+    await store.saveAccessMode(AccessMode.relayOnly);
+    await store.savePairedHost(stack.host);
+    final link = LinkStore(store: store, connectionFactory: stack.connection);
+    addTearDown(link.dispose);
+    await link.loadStoredState();
+    final ready = Completer<HandshakeResult>();
+    link.onConnectedCallback = (_, result) => ready.complete(result);
+    await link.connectToHost(stack.host);
+    final hello = await ready.future.timeout(const Duration(seconds: 15));
+    final c = link.activeConnection!;
     expect(hello.activeEndpointKind, _relay);
     expect(hello.hostInfo.endpoints.single.kind, _relay);
     expect(hello.hostInfo.endpoints.single.url, stack.relayUrl);
@@ -545,9 +542,7 @@ void main() {
     await expectLater(
       stack.connect(stack.connection()),
       throwsA(
-        isA<ConduitRpcException>()
-            .having((e) => e.code, 'code', ErrorCode.ERROR_CODE_FORBIDDEN)
-            .having((e) => e.message, 'message', contains('denied')),
+        isA<RelayAdmissionException>().having((e) => e.code, 'code', 'denied'),
       ),
     );
   });

@@ -68,16 +68,89 @@ void main() {
           OutboundPriority.high,
         ),
       ];
-      await expectLater(
-        upload('overflow'),
-        throwsA(isA<ConduitRpcException>()),
-      );
       busy.complete();
       await Future.wait([first, ...rest]);
       expect(ids, ['a', 'decide', 'ping', 'b', 'c']);
       expect(counters, [1, 2, 3, 4, 5]);
     },
   );
+  test(
+    'detach precedes attach and approval preempts eight thumbnails',
+    () async {
+      final ids = <String>[];
+      final q = OutboundPriorityQueue((frame) async => ids.add(frame.traceId));
+      Future<void> send(String id, Command command) => q.enqueue(
+        WireEnvelope(traceId: id),
+        priorityFor(AppEnvelope(command: command)),
+      );
+      await Future.wait([
+        for (var i = 0; i < 8; i++)
+          send(
+            'thumb$i',
+            Command(getImageThumbnail: GetImageThumbnailRequest()),
+          ),
+        send(
+          'detach',
+          Command(detachSession: DetachSessionRequest(sessionId: 's')),
+        ),
+        send(
+          'attach',
+          Command(attachSession: AttachSessionRequest(sessionId: 's')),
+        ),
+        send('approve', Command(decideApproval: DecideApprovalRequest())),
+      ]);
+      expect(ids, [
+        'detach',
+        'attach',
+        'approve',
+        for (var i = 0; i < 8; i++) 'thumb$i',
+      ]);
+    },
+  );
+
+  test(
+    'bulk allows sixteen queued commands and rejects the seventeenth',
+    () async {
+      final q = OutboundPriorityQueue((_) async {});
+      Future<void> enqueue() =>
+          q.enqueue(WireEnvelope(), OutboundPriority.bulk);
+      final pending = List.generate(16, (_) => enqueue());
+      await expectLater(enqueue(), throwsA(same(queueFull)));
+      await Future.wait(pending);
+    },
+  );
+
+  test('subscription RPCs serialize independently per session', () async {
+    final c = _Connection();
+    addTearDown(c.dispose);
+    final detach = c.sendCommand(
+      Command(
+        cmdId: 'd',
+        detachSession: DetachSessionRequest(sessionId: 's'),
+      ),
+    );
+    final attach = c.sendCommand(
+      Command(
+        cmdId: 'a',
+        attachSession: AttachSessionRequest(sessionId: 's'),
+      ),
+    );
+    final other = c.sendCommand(
+      Command(
+        cmdId: 'b',
+        attachSession: AttachSessionRequest(sessionId: 'other'),
+      ),
+    );
+    expect(c.sent, ['d', 'b']);
+    c.ack('d');
+    await detach;
+    await Future<void>.delayed(Duration.zero);
+    expect(c.sent, ['d', 'b', 'a']);
+    c.ack('a');
+    c.ack('b');
+    await Future.wait([attach, other]);
+  });
+
   test('all tiers receive 8:4:1 service under pressure', () async {
     final ids = <String>[];
     final q = OutboundPriorityQueue((f) async {

@@ -200,10 +200,10 @@ void main() {
       final failure = expectLater(
         connect(),
         throwsA(
-          isA<ConduitRpcException>().having(
-            (e) => e.isForbidden,
-            'forbidden',
-            true,
+          isA<RelayAdmissionException>().having(
+            (e) => e.code,
+            'code',
+            'denied',
           ),
         ),
       );

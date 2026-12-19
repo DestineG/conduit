@@ -231,34 +231,20 @@ extension LinkPairing on LinkStore {
         now.difference(_lastTier3ScanAt!) < const Duration(seconds: 30)) {
       return null;
     }
-    final lastIp = _extractLastKnownLanIp(host);
+    final lastIp = LinkStore.extractLastPrivateIp(host);
     if (lastIp == null) return null;
     _lastTier3ScanAt = now;
     try {
       final fp = ConduitCrypto.bytesToHex(host.hostEd25519Pub);
       final found = await _subnet24Discoverer(
-        lastKnownIp: lastIp.ip,
+        lastKnownIp: lastIp,
         targetHostId: host.hostId,
         expectedFingerprint: fp.length >= 16 ? fp.substring(0, 16) : fp,
-        port: lastIp.port,
+        port: LanDiscoveryClient.defaultPort,
       );
       return found?.wsUrl;
     } catch (_) {
       return null;
     }
-  }
-
-  ({String ip, int port})? _extractLastKnownLanIp(PairedHost host) {
-    for (final ep in candidatesFor(host, AccessMode.lanOnly)) {
-      final raw = ep.url;
-      final uri = Uri.tryParse(raw);
-      if (uri == null) continue;
-      final h = uri.host;
-      if (h.isEmpty || h == '127.0.0.1' || h == 'localhost') continue;
-      if (isPrivateOrCgnatIpv4(h)) {
-        return (ip: h, port: uri.hasPort ? uri.port : 18420);
-      }
-    }
-    return null;
   }
 }
