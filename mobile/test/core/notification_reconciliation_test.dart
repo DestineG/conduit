@@ -124,6 +124,7 @@ void main() {
         HostDelta(
           directorySnapshot: DirectorySnapshot(
             hostEpoch: 'a',
+            rev: Int64.ONE,
             sessions: [SessionRow(sessionId: 's', pendingInputCount: 1)],
             unreadNotifications: [alert('a')],
           ),

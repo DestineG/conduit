@@ -171,6 +171,7 @@ class ConduitConnection with ConnectionCommands {
   }) async {
     // Leave room for relay dial, challenge and ready before the wire handshake.
     final budget =
+        (host.relayOverride ?? '').trim().isNotEmpty ||
         host.endpoints.any((e) => e.kind == EndpointKind.ENDPOINT_KIND_RELAY)
         ? kRelayDialTimeout +
               kRelayChallengeTimeout +

@@ -37,21 +37,6 @@ class _Notifications extends NotificationService {
   }) async {}
 }
 
-class _Store extends InMemoryDeviceStore {
-  final first = Completer<void>();
-  final writes = <int>[];
-  @override
-  Future<void> saveHostCursor(
-    String hostId,
-    String hostEpoch,
-    Int64 rev,
-  ) async {
-    writes.add(rev.toInt());
-    if (writes.length == 1) await first.future;
-    await super.saveHostCursor(hostId, hostEpoch, rev);
-  }
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _Store store;
@@ -169,6 +154,7 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
         expect(scope.directory.sessionById('past') != null, epoch == 'epoch');
+        expect(scope.directory.archiveCovered, epoch == 'epoch');
         expect(scope.link.lastHostRev, Int64(epoch == 'epoch' ? 6 : 5));
       },
     );
@@ -192,6 +178,12 @@ void main() {
         expect(scope.directory.loadError, contains('局域网直连'));
         expect(scope.directory.sessionById('base'), isNotNull);
         expect(conn.resumes, hasLength(1));
+        if (!push) {
+          expect(scope.link.directoryTooLarge, isFalse);
+          expect(scope.link.isConnected, isTrue);
+          scope.directory.setLoadError(null);
+          expect(scope.directory.loadError, isNull);
+        }
       },
     );
   }

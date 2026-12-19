@@ -69,3 +69,18 @@ class _Connection extends ConduitConnection {
     await super.dispose();
   }
 }
+
+class _Store extends InMemoryDeviceStore {
+  final first = Completer<void>();
+  final writes = <int>[];
+  @override
+  Future<void> saveHostCursor(
+    String hostId,
+    String hostEpoch,
+    Int64 rev,
+  ) async {
+    writes.add(rev.toInt());
+    if (writes.length == 1) await first.future;
+    await super.saveHostCursor(hostId, hostEpoch, rev);
+  }
+}

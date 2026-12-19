@@ -49,7 +49,7 @@ void main() {
     displayName: id,
     wsPort: 29100,
     lanIp: '192.168.1.10',
-    ed25519Fingerprint: '',
+    ed25519Fingerprint: 'abcd',
     pairingActive: active,
     seenAt: DateTime(2026),
   );
@@ -93,12 +93,14 @@ void main() {
     expect(LinkStore.extractLastPrivateEndpoint(host)?.port, 29101);
     var probe = true;
     final ports = <int>[];
+    final fingerprints = <String>[];
     final link = LinkStore(
       store: store,
       hostProber: (ip, {timeout = Duration.zero, port = 0}) async =>
           probe ? beacon('a', true) : null,
       pinTicketFetcher: (target, pin) async {
         ports.add(target.wsPort);
+        fingerprints.add(target.ed25519Fingerprint);
         throw StateError('captured');
       },
     );
@@ -106,6 +108,7 @@ void main() {
     await link.loadStoredState();
     for (final ip in [
       '192.168.1.10:18420',
+      '192.168.1.10:29100',
       '192.168.1.10',
       '192.168.1.10',
       '192.168.1.11',
@@ -114,8 +117,9 @@ void main() {
         link.pairWithUniversalInput('$ip 123456'),
         throwsStateError,
       );
-      if (ports.length == 2) probe = false;
+      if (ports.length == 3) probe = false;
     }
-    expect(ports, [18420, 29100, 29101, 18420]);
+    expect(ports, [18420, 29100, 29100, 29101, 18420]);
+    expect(fingerprints, ['', 'abcd', 'abcd', '', '']);
   });
 }

@@ -186,7 +186,10 @@ String? quotaGroupForModel(
       return label;
     }
   }
-  if (knownModel && thirdParty != null && groups.length == 2) {
+  if (knownModel &&
+      !id.startsWith('gpt-') &&
+      thirdParty != null &&
+      groups.length == 2) {
     return groups.firstWhere((label) => label != thirdParty);
   }
   return null;

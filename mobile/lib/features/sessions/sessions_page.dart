@@ -254,12 +254,22 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                     dir.loadError!,
                     style: const TextStyle(fontSize: 13),
                   ),
-                  trailing: dir.showArchived
-                      ? TextButton(
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (dir.showArchived)
+                        TextButton(
                           onPressed: () => dir.setShowArchived(false),
                           child: const Text('关闭归档筛选'),
-                        )
-                      : null,
+                        ),
+                      if (!link.directoryTooLarge)
+                        IconButton(
+                          tooltip: '关闭提示',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => dir.setLoadError(null),
+                        ),
+                    ],
+                  ),
                 ),
               if (link.isUpgradeRequired && link.error != null)
                 UpgradeBanner(message: link.error!),

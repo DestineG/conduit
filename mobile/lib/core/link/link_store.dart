@@ -59,7 +59,9 @@ class LinkStore extends ChangeNotifier {
   final bool? Function()? hasWifi;
   final Duration probeInterval;
   bool Function()? isAppIdle;
-  bool directoryTooLarge = false;
+  bool _fatalDirectoryTooLarge = false;
+  bool get directoryTooLarge => _fatalDirectoryTooLarge;
+  VoidCallback? onConnectionDisposed;
   Timer? _probeTimer;
   EndpointRacer? _race, _probe;
   AccessMode _mode = AccessMode.auto;
@@ -227,6 +229,7 @@ class LinkStore extends ChangeNotifier {
     bool allowImmediateTier3 = true,
   }) async {
     final epoch = ++_connectEpoch;
+    _fatalDirectoryTooLarge = false;
     _cancelRaces();
     _identity ??= await store.loadOrCreateIdentity();
     if (epoch != _connectEpoch || _disposed) return;
@@ -319,7 +322,7 @@ class LinkStore extends ChangeNotifier {
         retryable: true,
       );
     }
-    directoryTooLarge = false;
+    _fatalDirectoryTooLarge = false;
     _conn = conn;
     _activeHostInfo = result.hostInfo;
     _connectedUrl = result.connectedUrl;
@@ -348,7 +351,7 @@ class LinkStore extends ChangeNotifier {
       if (!current()) return;
       _errorCode = err.code;
       if (isDirectoryTooLarge(err.detailJson)) {
-        directoryTooLarge = true;
+        _fatalDirectoryTooLarge = true;
         _error = directoryTooLargeMessage;
       } else {
         _error = err.message;
@@ -358,7 +361,7 @@ class LinkStore extends ChangeNotifier {
     _disconnectSub = conn.disconnections.listen((reason) {
       if (!current()) return;
       unawaited(_disposeConnection());
-      if (conn.closeCode == 1013 && directoryTooLarge) {
+      if (_fatalDirectoryTooLarge) {
         _manualDisconnect = true;
         _error = directoryTooLargeMessage;
         _status = ConnectionStatus.disconnected;
@@ -434,12 +437,16 @@ class LinkStore extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> reconnectNow() async {
+    final host = _activeHost;
+    if (_disposed || host == null) return;
+    _reconnectAttempt = 0;
+    await connectToHost(host);
+  }
+
   Future<void> onAppResumed() async {
     if (_disposed || _manualDisconnect) return;
-    if (_activeHost != null && !isConnected) {
-      _reconnectAttempt = 0;
-      await connectToHost(_activeHost!, allowImmediateTier3: true);
-    }
+    if (!isConnected) await reconnectNow();
   }
 
   Future<void> _disposeConnection() {
@@ -452,6 +459,7 @@ class LinkStore extends ChangeNotifier {
     _protoErrSub = null;
     final old = _conn;
     _conn = null;
+    if (old != null) onConnectionDisposed?.call();
     _connectedUrl = null;
     return old?.dispose() ?? Future.value();
   }

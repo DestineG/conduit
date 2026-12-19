@@ -111,8 +111,16 @@ class ConduitAppScope {
         directory.totalPendingApprovals == 0;
     directory.onArchivedChanged = (show) {
       _refreshGeneration++;
-      if (show || directory.loadError != null) unawaited(refreshDirectory());
+      if (!show &&
+          link.activeHost != null &&
+          (!link.isConnected || link.directoryTooLarge)) {
+        directory.setLoadError(null);
+        unawaited(link.reconnectNow());
+      } else if ((show && !_awaitingSnapshot) || directory.loadError != null) {
+        unawaited(refreshDirectory());
+      }
     };
+    link.onConnectionDisposed = () => _stagedDirectorySnapshot = null;
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
     link.onHostRemoved = previewStore.remove;
@@ -213,6 +221,8 @@ class ConduitAppScope {
   /// persisted cursor from a previous app launch.
   ({String hostEpoch, Int64 afterRev}) computeResumeCursor() {
     final canIncremental =
+        !_awaitingSnapshot &&
+        (!directory.showArchived || directory.archiveCovered) &&
         directory.hasSnapshot &&
         directory.hostEpoch.isNotEmpty &&
         directory.hostEpoch == link.hostEpoch &&
@@ -227,6 +237,8 @@ class ConduitAppScope {
 
   Int64 _resumeThrough = Int64.ZERO;
   bool _awaitingSnapshot = false;
+  bool _resumeArchived = false;
+  DirectorySnapshot? _stagedDirectorySnapshot;
   int _projectionGeneration = 0;
 
   void _commitRevision(String epoch, Int64 rev) {
@@ -241,6 +253,7 @@ class ConduitAppScope {
     // following DirectorySnapshot arrives — otherwise a disconnect in between
     // would skip the snapshot on reconnect and leave the directory blank!
     if (delta.whichBody() == HostDelta_Body.resync) {
+      _stagedDirectorySnapshot = null;
       _projectionGeneration++;
       _resumeThrough = Int64.ZERO;
       _awaitingSnapshot = true;
@@ -255,42 +268,57 @@ class ConduitAppScope {
       return;
     }
 
-    if (!delta.hasDirectorySnapshot()) {
-      if (_awaitingSnapshot) return;
-      if (delta.rev > Int64.ZERO && delta.hostEpoch.isNotEmpty) {
-        if (delta.hostEpoch == link.hostEpoch &&
-            delta.rev <= link.lastHostRev) {
-          return;
-        }
-        if (delta.hostEpoch != link.hostEpoch ||
-            delta.rev != link.lastHostRev + Int64.ONE) {
-          _projectionGeneration++;
-          _awaitingSnapshot = true;
-          _hostAckTimer?.cancel();
-          unawaited(
-            link.activeConnection?.sendHostResume(
-              hostEpoch: '',
-              afterRev: Int64.ZERO,
-              includeArchived: directory.showArchived,
-            ),
-          );
-          return;
-        }
+    if (delta.hasDirectorySnapshot()) {
+      final snap = delta.directorySnapshot;
+      if (snap.rev == Int64.ZERO) {
+        _projectionGeneration++;
+        _awaitingSnapshot = true;
+        _stagedDirectorySnapshot = snap.deepCopy();
+      } else {
+        _completeResume(snap);
+      }
+      return;
+    }
+
+    // Split snapshots bypass incremental revision checks. The last page
+    // carries the revision for the entire baseline, which may jump ahead.
+    final staged = _stagedDirectorySnapshot;
+    if (staged != null && delta.hasDirectory()) {
+      if (delta.hostEpoch.isNotEmpty && delta.hostEpoch != staged.hostEpoch) {
+        return;
+      }
+      staged.sessions.addAll(delta.directory.upsertedSessions);
+      if (delta.rev > Int64.ZERO) {
+        staged.rev = delta.rev;
+        _completeResume(staged);
+      }
+      return;
+    }
+    if (_awaitingSnapshot) return;
+    if (delta.rev > Int64.ZERO && delta.hostEpoch.isNotEmpty) {
+      if (delta.hostEpoch == link.hostEpoch && delta.rev <= link.lastHostRev) {
+        return;
+      }
+      if (delta.hostEpoch != link.hostEpoch ||
+          delta.rev != link.lastHostRev + Int64.ONE) {
+        _projectionGeneration++;
+        _awaitingSnapshot = true;
+        _resumeArchived = directory.showArchived;
+        _hostAckTimer?.cancel();
+        unawaited(
+          link.activeConnection?.sendHostResume(
+            hostEpoch: '',
+            afterRev: Int64.ZERO,
+            includeArchived: _resumeArchived,
+          ),
+        );
+        return;
       }
     }
 
     switch (delta.whichBody()) {
       case HostDelta_Body.resync:
-        break;
       case HostDelta_Body.directorySnapshot:
-        final snap = delta.directorySnapshot;
-        if (directory.hasSnapshot &&
-            snap.hostEpoch == link.hostEpoch &&
-            snap.rev < link.lastHostRev) {
-          return;
-        }
-        _applyDirectorySnapshot(snap);
-        _awaitingSnapshot = false;
         return;
       case HostDelta_Body.directory:
         if (_previewTimer?.isActive != true) {
@@ -340,14 +368,33 @@ class ConduitAppScope {
     _commitRevision(delta.hostEpoch, delta.rev);
   }
 
-  void _applyDirectorySnapshot(DirectorySnapshot snap) {
+  void _completeResume(DirectorySnapshot snap) {
+    final wasStaged = _stagedDirectorySnapshot != null;
+    _stagedDirectorySnapshot = null;
+    if (directory.hasSnapshot &&
+        snap.hostEpoch == link.hostEpoch &&
+        snap.rev < link.lastHostRev) {
+      if (wasStaged) _awaitingSnapshot = false;
+      return;
+    }
+    _awaitingSnapshot = false;
+    _applyDirectorySnapshot(snap, includeArchived: _resumeArchived);
+    // The archive filter may have been enabled while the baseline arrived.
+    if (directory.showArchived && !directory.archiveCovered) {
+      unawaited(refreshDirectory());
+    }
+  }
+
+  void _applyDirectorySnapshot(
+    DirectorySnapshot snap, {
+    required bool includeArchived,
+  }) {
     _projectionGeneration++;
     if (sessions.observeEpoch(snap.hostEpoch)) {
       unawaited(sessions.reattachAll());
     }
-    link.directoryTooLarge = false;
     snapshotHost = link.activeHost?.hostId;
-    directory.applySnapshot(snap);
+    directory.applySnapshot(snap, includeArchived: includeArchived);
     _savePreview();
     accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
@@ -374,7 +421,6 @@ class ConduitAppScope {
 
   void _directoryTooLarge() {
     _refreshGeneration++;
-    link.directoryTooLarge = true;
     directory.setLoadError(directoryTooLargeMessage);
   }
 
@@ -382,6 +428,7 @@ class ConduitAppScope {
     final conn = link.activeConnection;
     if (conn == null || !conn.isConnected) return;
     final request = ++_refreshGeneration;
+    final includeArchived = directory.showArchived;
     final host = link.activeHost?.hostId;
     final generation = sessions.generation;
     final projection = _projectionGeneration;
@@ -400,20 +447,21 @@ class ConduitAppScope {
       final res = await conn.sendCommandOrThrow(
         Command(
           getDirectorySnapshot: GetDirectorySnapshotRequest(
-            includeArchived: directory.showArchived,
+            includeArchived: includeArchived,
           ),
         ),
         fallbackError: '刷新会话列表失败',
       );
       if (!current()) return;
       final snap = res.getDirectorySnapshot.snapshot;
-      if ((_awaitingSnapshot && directory.loadError == null) ||
+      if (_stagedDirectorySnapshot != null ||
+          (_awaitingSnapshot && directory.loadError == null) ||
           (epoch.isNotEmpty && snap.hostEpoch != epoch) ||
           snap.rev < link.lastHostRev) {
         return;
       }
       _awaitingSnapshot = false;
-      _applyDirectorySnapshot(snap);
+      _applyDirectorySnapshot(snap, includeArchived: includeArchived);
     } on ConduitRpcException catch (error) {
       if (!current()) return;
       if (isDirectoryTooLarge(error.detailJson)) {
@@ -440,6 +488,7 @@ class ConduitAppScope {
   }
 
   void _clearAllMirrors({bool preserveForeground = true}) {
+    _stagedDirectorySnapshot = null;
     snapshotHost = null;
     directory.clear();
     accounts.clear();

@@ -46,7 +46,13 @@ Future<DiscoveredHost> probePairingTarget(
   HostProber hostProber, {
   int? storedPort,
 }) async {
-  final probed = await hostProber(ip, port: LanDiscoveryClient.defaultPort);
+  final beacon = await hostProber(ip, port: LanDiscoveryClient.defaultPort);
+  final probed =
+      beacon != null &&
+          beacon.lanIp == ip &&
+          (port == null || beacon.wsPort == port)
+      ? beacon
+      : null;
   final target = DiscoveredHost(
     version: probed?.version ?? 1,
     hostId: probed?.hostId ?? '',

@@ -43,6 +43,8 @@ class DirectoryMirror extends ChangeNotifier {
   String? _selectedAgentFilter;
   String? _selectedAccountFilter;
   bool _showArchived = false;
+  bool _archiveCovered = false;
+  bool get archiveCovered => _archiveCovered;
   String? _loadError;
   String? get loadError => _loadError;
   void setLoadError(String? message) {
@@ -273,7 +275,8 @@ class DirectoryMirror extends ChangeNotifier {
   }
 
   /// Atomically replaces mirror state from a full `DirectorySnapshot`.
-  void applySnapshot(DirectorySnapshot snap) {
+  void applySnapshot(DirectorySnapshot snap, {bool includeArchived = false}) {
+    _archiveCovered = includeArchived;
     _loadError = null;
     _preview = const [];
     _sessions.clear();
@@ -357,6 +360,7 @@ class DirectoryMirror extends ChangeNotifier {
   }
 
   void clear() {
+    _archiveCovered = false;
     _loadError = null;
     _preview = const [];
     _sessions.clear();

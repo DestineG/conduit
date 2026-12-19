@@ -4,6 +4,15 @@ import 'package:conduit_mobile/features/accounts/account_presentation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('known GPT models never default to the complementary quota group', () {
+    for (final combined in ['Claude & GPT', '第三方模型（Claude）']) {
+      expect(
+        quotaGroupForModel(['Gemini', combined], 'gpt-5', knownModel: true),
+        isNull,
+      );
+    }
+  });
+
   final host = AccountRow(
     agentId: 'antigravity',
     kind: AccountKind.ACCOUNT_KIND_HOST_MANAGED,

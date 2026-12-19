@@ -64,7 +64,7 @@ jobs:
             if [[ -n "${LATEST_TAG}" ]]; then
               TAG="${LATEST_TAG}"
             else
-              TAG="v0.0.${GITHUB_RUN_NUMBER}"
+              TAG="v$((GITHUB_RUN_NUMBER / 10000)).$((GITHUB_RUN_NUMBER / 100 % 100)).$((GITHUB_RUN_NUMBER % 100))"
             fi
           fi
 

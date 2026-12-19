@@ -3,6 +3,7 @@ part of 'conduit_scope.dart';
 /// Binds only the winning transport and ignores frames from old generations.
 extension _ScopeConnection on ConduitAppScope {
   void _handleConnected(ConduitConnection conn, HandshakeResult result) {
+    _stagedDirectorySnapshot = null;
     for (final s in _connSubs) {
       unawaited(s.cancel());
     }
@@ -45,6 +46,7 @@ extension _ScopeConnection on ConduitAppScope {
     // Resume durable (host_epoch, after_rev) projection stream, forcing a full
     // baseline DirectorySnapshot whenever the in-memory mirror is empty.
     final resume = computeResumeCursor();
+    _resumeArchived = directory.showArchived;
     _awaitingSnapshot = resume.hostEpoch.isEmpty;
     _resumeThrough = Int64(result.currentHostRev);
     unawaited(
@@ -52,7 +54,7 @@ extension _ScopeConnection on ConduitAppScope {
           .sendHostResume(
             hostEpoch: resume.hostEpoch,
             afterRev: resume.afterRev,
-            includeArchived: directory.showArchived,
+            includeArchived: _resumeArchived,
           )
           .catchError((Object e) {
             // Disposal fails writes queued on the previous transport.

@@ -7,6 +7,7 @@ import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/link/relay_connector.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'package:fixnum/fixnum.dart';
@@ -17,12 +18,12 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'transport_fixture.dart';
 
 class _DirectoryRejected extends Trial {
-  _DirectoryRejected() : super(automatic: true);
+  _DirectoryRejected(this.closeCode) : super(automatic: true);
   final errors = StreamController<ProtocolError>.broadcast();
   @override
   Stream<ProtocolError> get protocolErrors => errors.stream;
   @override
-  int get closeCode => 1013;
+  final int closeCode;
 }
 
 class _Socket extends Fake implements WebSocketChannel {
@@ -81,32 +82,212 @@ void main() {
         afterHostRev: Int64.ZERO,
       );
 
-  testWidgets('directory_too_large followed by 1013 stops automatic retries', (
-    tester,
-  ) async {
-    final trial = _DirectoryRejected();
-    final link = LinkStore(
+  for (final code in [1001, 1013]) {
+    testWidgets(
+      'directory_too_large stops retries on $code until filter closes',
+      (tester) async {
+        final trial = _DirectoryRejected(code);
+        final scope = ConduitAppScope(
+          store: store,
+          connectionFactory: () {
+            final attempt = trials.isEmpty ? trial : Trial(automatic: true);
+            trials.add(attempt);
+            return attempt;
+          },
+        );
+        final link = scope.link;
+        scope.directory.setShowArchived(true);
+        await link.loadStoredState();
+        await link.connectToHost(paired);
+        expect(trial.sent.first.hostResume.includeArchived, isTrue);
+        trial.errors.add(
+          ProtocolError(detailJson: '{"reason":"directory_too_large"}'),
+        );
+        await tester.pump();
+        trial.dropped.add('closed');
+        await tester.pump();
+        await tester.pump(const Duration(minutes: 1));
+        expect(link.status, ConnectionStatus.disconnected);
+        expect(link.error, contains('局域网直连'));
+        expect(trials, hasLength(1));
+        expect(link.directoryTooLarge, isTrue);
+        expect(scope.directory.loadError, isNotNull);
+        scope.directory.setShowArchived(false);
+        await tester.pump();
+        expect(trials, hasLength(2));
+        expect(link.isConnected, isTrue);
+        expect(link.directoryTooLarge, isFalse);
+        expect(scope.directory.loadError, isNull);
+        expect(trials.last.sent.first.hostResume.includeArchived, isFalse);
+        scope.dispose();
+        await trial.errors.close();
+      },
+    );
+  }
+
+  Future<ConduitAppScope> openDirectory() async {
+    final scope = ConduitAppScope(
       store: store,
       connectionFactory: () {
+        final trial = Trial(automatic: true);
         trials.add(trial);
         return trial;
       },
     );
-    await link.loadStoredState();
-    await link.connectToHost(paired);
-    trial.errors.add(
-      ProtocolError(detailJson: '{"reason":"directory_too_large"}'),
+    await scope.link.loadStoredState();
+    await scope.link.connectToHost(paired);
+    return scope;
+  }
+
+  HostDelta page(String id, int revision) => HostDelta(
+    hostEpoch: 'epoch',
+    rev: Int64(revision),
+    directory: DirectoryPatch(
+      upsertedSessions: [SessionRow(sessionId: id, archived: id == 'archived')],
+    ),
+  );
+
+  void startPages(Trial conn) {
+    conn.deltas.add(
+      HostDelta(
+        directorySnapshot: DirectorySnapshot(
+          hostEpoch: 'epoch',
+          rev: Int64.ZERO,
+          sessions: [SessionRow(sessionId: 'first')],
+        ),
+      ),
     );
+    conn.deltas.add(page('second', 0));
+  }
+
+  testWidgets('split baseline publishes all pages only at the final revision', (
+    tester,
+  ) async {
+    final scope = await openDirectory();
+    final dir = scope.directory;
+    final revisions = <Int64>[];
+    dir.addListener(() => revisions.add(dir.rev));
+    startPages(trials.single);
     await tester.pump();
-    trial.dropped.add('closed');
+    expect(dir.hasSnapshot, isFalse);
+    expect(revisions, isEmpty);
+    expect(scope.link.lastHostRev, Int64.ZERO);
+    trials.single.deltas.add(page('last', 42));
     await tester.pump();
-    await tester.pump(const Duration(minutes: 1));
-    expect(link.status, ConnectionStatus.disconnected);
-    expect(link.error, contains('局域网直连'));
-    expect(trials, hasLength(1));
-    link.dispose();
-    await trial.errors.close();
+    expect(dir.allSessions.map((row) => row.sessionId), [
+      'first',
+      'second',
+      'last',
+    ]);
+    expect(revisions, [Int64(42)]);
+    expect(scope.link.lastHostRev, Int64(42));
+    scope.dispose();
   });
+
+  testWidgets('resync discards a staged baseline before its last page', (
+    tester,
+  ) async {
+    final scope = await openDirectory();
+    final conn = trials.single;
+    startPages(conn);
+    conn.deltas.add(HostDelta(resync: ResyncRequired(hostEpoch: 'epoch')));
+    conn.deltas.add(page('orphan', 42));
+    await tester.pump();
+    expect(scope.directory.hasSnapshot, isFalse);
+    expect(scope.link.lastHostRev, Int64.ZERO);
+    conn.publishSnapshot();
+    await tester.pump();
+    expect(scope.directory.rev, Int64(10));
+    expect(scope.directory.allSessions, isEmpty);
+    scope.dispose();
+  });
+
+  testWidgets(
+    'oversized archive RPC allows automatic reconnect on later drop',
+    (tester) async {
+      final scope = await openDirectory();
+      final conn = trials.single;
+      conn.publishSnapshot();
+      await tester.pump();
+      scope.directory.setShowArchived(true);
+      conn.download.completeError(
+        const ConduitRpcException(
+          code: ErrorCode.ERROR_CODE_INTERNAL,
+          message: 'too large',
+          detailJson: '{"reason":"directory_too_large"}',
+        ),
+      );
+      await tester.pump();
+      expect(scope.directory.loadError, isNotNull);
+      expect(scope.link.isConnected, isTrue);
+      expect(scope.link.directoryTooLarge, isFalse);
+      conn.dropped.add('network');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(trials, hasLength(2));
+      expect(scope.link.isConnected, isTrue);
+      scope.dispose();
+    },
+  );
+
+  testWidgets(
+    'disconnect after page two retains the old cursor and retries a full baseline',
+    (tester) async {
+      final scope = await openDirectory();
+      final old = trials.single;
+      old.publishSnapshot();
+      startPages(old);
+      await tester.pump();
+      old.dropped.add('offline');
+      await tester.pump();
+      expect(scope.directory.rev, Int64(10));
+      expect(scope.link.lastHostRev, Int64(10));
+      expect(scope.directory.allSessions, isEmpty);
+      await scope.link.reconnectNow();
+      expect(trials.last.sent.first.hostResume.afterRev, Int64.ZERO);
+      trials.last.deltas.add(page('orphan', 42));
+      await tester.pump();
+      expect(scope.directory.rev, Int64(10));
+      expect(scope.directory.allSessions, isEmpty);
+      scope.dispose();
+    },
+  );
+
+  testWidgets(
+    'interrupted archive fetch forces full resume until coverage commits for this host',
+    (tester) async {
+      final scope = await openDirectory();
+      final old = trials.single;
+      old.publishSnapshot();
+      await tester.pump();
+      scope.directory.setShowArchived(true);
+      old.dropped.add('offline');
+      await tester.pump();
+      await scope.link.reconnectNow();
+      final resume = trials.last.sent.first.hostResume;
+      expect(resume.afterRev, Int64.ZERO);
+      expect(resume.includeArchived, isTrue);
+      startPages(trials.last);
+      await tester.pump();
+      expect(scope.directory.archiveCovered, isFalse);
+      trials.last.deltas.add(page('archived', 42));
+      await tester.pump();
+      expect(scope.directory.archiveCovered, isTrue);
+      expect(scope.computeResumeCursor().afterRev, Int64(42));
+      await scope.link.connectToHost(
+        PairedHost(
+          hostId: 'other',
+          displayName: 'Other',
+          hostEd25519Pub: paired.hostEd25519Pub,
+          pairedAtMs: 2,
+          endpoints: paired.endpoints,
+        ),
+      );
+      expect(scope.directory.archiveCovered, isFalse);
+      expect(trials.last.sent.first.hostResume.afterRev, Int64.ZERO);
+      scope.dispose();
+    },
+  );
 
   test('strict direct list excludes relay preferred URL and unknown kinds', () {
     final mixed = paired.copyWith(
