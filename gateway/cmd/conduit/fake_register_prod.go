@@ -5,8 +5,11 @@ package main
 import (
 	"log"
 
+	"github.com/conduit-dev/conduit/gateway/internal/access"
 	"github.com/conduit-dev/conduit/gateway/internal/account"
 )
+
+func configureDevRelay(*access.RelayConfig) {}
 
 func registerFakeDriverIfEnabled(pool *account.RuntimePool, enabled map[string]bool, logger *log.Logger) {
 	if enabled["mock"] || enabled["fake"] {

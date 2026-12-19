@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io' show CompressionOptions, WebSocket;
 import 'dart:typed_data';
 
 import 'package:fixnum/fixnum.dart';
 import 'package:uuid/uuid.dart';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../gen/proto/conduit/v3/app.pb.dart';
@@ -75,12 +77,16 @@ class ConduitConnection with ConnectionCommands {
   ConduitConnection({
     this.connector,
     this.allowLocalRelay = false,
+    this.localRelayDomain,
     this.offerConfirmation = true,
     this.requireEncryptedConfirmation = false,
     this.clientVersion = 'conduit-mobile/3.0.0',
   });
 
   final bool allowLocalRelay;
+
+  /// Pinned signing domain for debug loopback ws tests. WSS always uses its host.
+  final String? localRelayDomain;
   RelayConnector? _relay;
   Completer<WebSocketChannel>? _dialing;
   static const _uuid = Uuid();

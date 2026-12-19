@@ -229,7 +229,9 @@ func runServe(args []string) error {
 	}, st, hostID, bridge)
 	var relay *access.RelayClient
 	if *relayURL != "" {
-		relay, err = access.NewRelayClient(access.RelayConfig{URL: *relayURL, Domain: *domain}, srv.SessionEngine)
+		cfg := access.RelayConfig{URL: *relayURL, Domain: *domain}
+		configureDevRelay(&cfg)
+		relay, err = access.NewRelayClient(cfg, srv.SessionEngine)
 		if err != nil {
 			return err
 		}

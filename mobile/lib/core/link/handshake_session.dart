@@ -15,6 +15,15 @@ extension _HandshakeSession on ConduitConnection {
       try {
         if (connector != null) {
           socket = await connector!(uri);
+        } else if (_kind == EndpointKind.ENDPOINT_KIND_RELAY) {
+          // The relay rejects upgrades offering any WebSocket extension.
+          socket = IOWebSocketChannel(
+            await WebSocket.connect(
+              uri.toString(),
+              compression: CompressionOptions.compressionOff,
+            ),
+          );
+          await socket.ready;
         } else {
           socket = WebSocketChannel.connect(
             uri,
@@ -104,7 +113,9 @@ extension _HandshakeSession on ConduitConnection {
         _socketSub!.pause();
         _relay = RelayConnector();
         await _relay!.authenticate(
-          domain: uri.host,
+          domain: allowLocalRelay && uri.scheme == 'ws'
+              ? localRelayDomain ?? uri.host
+              : uri.host,
           hostId: host!.hostId,
           identity: identity,
           send: channel.sink.add,
