@@ -9,7 +9,11 @@ import (
 )
 
 func openReadOnly(path string) (*sql.DB, error) {
-	path = filepath.ToSlash(path)
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	path = filepath.ToSlash(abs)
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
 	}
@@ -19,6 +23,9 @@ func openReadOnly(path string) (*sql.DB, error) {
 
 // ReadDevices lists a profile without creating or migrating its database.
 func ReadDevices(path string) ([]*Device, error) {
+	if err := ValidateDBPath(path); err != nil {
+		return nil, err
+	}
 	if path == ":memory:" {
 		return nil, nil
 	}
@@ -35,6 +42,12 @@ func ReadDevices(path string) ([]*Device, error) {
 
 // ReadHostID verifies a profile without creating or migrating its database.
 func ReadHostID(path string) (string, error) {
+	if path == ":memory:" {
+		return "", ErrNotFound
+	}
+	if err := ValidateDBPath(path); err != nil {
+		return "", err
+	}
 	db, err := openReadOnly(path)
 	if err != nil {
 		return "", err

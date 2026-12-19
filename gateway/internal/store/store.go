@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,6 +94,16 @@ func DeriveID(pub []byte) string {
 	return ids.DeriveKeyID(pub)
 }
 
+// ValidateDBPath keeps filesystem paths distinct from SQLite URI and DSN syntax.
+// In particular the driver strips query parameters even from ordinary filenames.
+func ValidateDBPath(path string) error {
+	scheme, _, hasScheme := strings.Cut(path, ":")
+	if strings.ContainsAny(path, "?#\x00") || (hasScheme && strings.EqualFold(scheme, "file")) {
+		return fmt.Errorf("expected a SQLite filesystem path without URI syntax, got %q", path)
+	}
+	return nil
+}
+
 // Open opens (or creates) the SQLite WAL database at dbPath, running v3 migration if needed.
 func Open(dbPath string) (*Store, error) {
 	return OpenWithResolver(dbPath, workspace.NewResolver())
@@ -100,6 +111,9 @@ func Open(dbPath string) (*Store, error) {
 
 // OpenWithResolver opens the database using an explicit workspace.Resolver (useful for tests).
 func OpenWithResolver(dbPath string, res *workspace.Resolver) (*Store, error) {
+	if err := ValidateDBPath(dbPath); err != nil {
+		return nil, err
+	}
 	if res == nil {
 		res = workspace.NewResolver()
 	}

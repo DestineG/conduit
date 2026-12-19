@@ -213,7 +213,8 @@ func (a *commandAttempt) noEffect(e *w.ProtocolError) bool {
 		w.ErrorCode_ERROR_CODE_RATE_LIMITED,
 		w.ErrorCode_ERROR_CODE_QUOTA_EXHAUSTED, w.ErrorCode_ERROR_CODE_ACCOUNT_AUTH_REQUIRED:
 		return true
-	case w.ErrorCode_ERROR_CODE_CONFLICT, w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE:
+	case w.ErrorCode_ERROR_CODE_CONFLICT, w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE,
+		w.ErrorCode_ERROR_CODE_TIMEOUT, w.ErrorCode_ERROR_CODE_INTERNAL:
 		return a.preEffect == e
 	}
 	return false

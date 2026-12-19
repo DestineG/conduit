@@ -43,6 +43,18 @@ func profilePaths(dataDir, resolvedDB string) (string, string) {
 }
 
 func canonicalDBPath(path string) (string, error) {
+	if err := store.ValidateDBPath(path); err != nil {
+		return "", err
+	}
+	resolved, err := resolveDBPath(path)
+	if err != nil {
+		return "", err
+	}
+	// A directory or file symlink can introduce DSN syntax.
+	return resolved, store.ValidateDBPath(resolved)
+}
+
+func resolveDBPath(path string) (string, error) {
 	if path == ":memory:" {
 		return path, nil
 	}
@@ -73,6 +85,9 @@ func canonicalDBPath(path string) (string, error) {
 func lockDB(path string) (string, func(), error) {
 	if path == ":memory:" {
 		return path, func() {}, nil
+	}
+	if err := store.ValidateDBPath(path); err != nil {
+		return "", nil, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", nil, err

@@ -15,6 +15,45 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestRejectSQLiteDSNPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, path := range []string{"foo.db?mode=ro", "foo.db?b.db", "foo.db#fragment", "file:foo.db", "FILE:foo.db"} {
+		if st, err := Open(path); err == nil {
+			st.Close()
+			t.Fatalf("opened %q", path)
+		}
+		if _, err := ReadHostID(path); err == nil {
+			t.Fatalf("read host from %q", path)
+		}
+		if _, err := ReadDevices(path); err == nil {
+			t.Fatalf("accepted devices path %q", path)
+		}
+	}
+	if _, err := os.Stat("foo.db"); !os.IsNotExist(err) {
+		t.Fatalf("unexpected truncated database, stat returned %v", err)
+	}
+}
+
+func TestReadRelativeDBPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "profile %3F.db"
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	host, err := st.GetOrCreateHostIdentity("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := ReadHostID(path); err != nil || id != host.HostID {
+		t.Fatal(id, err)
+	}
+	if _, err := ReadDevices(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStoreV3FreshAndCRUD(t *testing.T) {
 	s, err := Open(":memory:")
 	if err != nil {

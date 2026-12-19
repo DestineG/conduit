@@ -17,6 +17,38 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestRejectAmbiguousDBLock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, release, err := lockDB("foo.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, path := range []string{"foo.db?mode=ro", "foo.db#alias", "file:foo.db"} {
+		if _, err := canonicalDBPath(path); err == nil {
+			t.Fatalf("accepted %q", path)
+		}
+		if _, unlock, err := lockDB(path); err == nil {
+			unlock()
+			t.Fatalf("acquired second lock via %q", path)
+		}
+	}
+}
+
+func TestRejectAmbiguousResolvedDBPath(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "db#alias"), filepath.Join(dir, "db")
+	if err := os.WriteFile(target, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	if _, err := canonicalDBPath(link); err == nil {
+		t.Fatal("accepted ambiguous symlink target")
+	}
+}
+
 func TestLiveRevoke(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "gateway.db")

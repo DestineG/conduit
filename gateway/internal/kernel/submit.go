@@ -46,31 +46,30 @@ type SubmitInputResult struct {
 }
 
 func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *createCall) (*SubmitInputResult, error) {
-	var actor *SessionActor
-	var dispatched bool
-	var err error
-
 	if p.NewSession != nil {
 		if len(p.BlobIDs) > 0 {
-			return nil, model.NewError(model.ErrorCodeInvalidArgument, "请先创建会话，再上传附件")
+			return nil, createError(model.NewError(model.ErrorCodeInvalidArgument, "请先创建会话，再上传附件"), true)
 		}
 		if p.Mode == model.SubmitInputModeSteer {
 			if drv, ok := k.accounts.Pool().Driver(p.NewSession.AgentID); ok && !drv.Capabilities().Steer {
-				return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
+				return nil, createError(model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer"), true)
 			}
 		}
-		actor, dispatched, err = k.createManagedSession(ctx, *p.NewSession, p.Text, call)
+		actor, dispatched, err := k.createManagedSession(ctx, *p.NewSession, p.Text, call)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		var ok bool
-		actor, ok = k.getActor(p.SessionID)
-		if !ok {
-			return nil, model.NewError(model.ErrorCodeNotFound, "session not found: "+p.SessionID)
-		}
+		result, err := k.submitToActor(ctx, actor, p, dispatched)
+		return result, createError(err, false)
 	}
+	actor, ok := k.getActor(p.SessionID)
+	if !ok {
+		return nil, model.NewError(model.ErrorCodeNotFound, "session not found: "+p.SessionID)
+	}
+	return k.submitToActor(ctx, actor, p, false)
+}
 
+func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p SubmitInputParams, dispatched bool) (*SubmitInputResult, error) {
 	now := k.clk.NowMs()
 	if dispatched {
 		return k.recordInitialTurn(actor, p.Text)
@@ -394,7 +393,9 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	}, nil
 }
 
-func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string, call *createCall) (*SessionActor, bool, error) {
+func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, prompt string, call *createCall) (_ *SessionActor, _ bool, err error) {
+	preEffect := true
+	defer func() { err = createError(err, preEffect) }()
 	if strings.TrimSpace(prompt) == "" {
 		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "首条指令不能为空")
 	}
@@ -421,7 +422,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	}
 	drv, ok := k.accounts.Pool().Driver(p.AgentID)
 	if !ok {
-		return nil, false, &model.DomainError{Code: model.ErrorCodeAgentUnavailable, Message: "智能体不可用", PreEffect: true}
+		return nil, false, model.NewError(model.ErrorCodeAgentUnavailable, "智能体不可用")
 	}
 	if caps := drv.Capabilities(); !caps.CreateSession || !caps.SendMessage {
 		return nil, false, model.NewError(model.ErrorCodeUnsupported, "该智能体不支持创建并发送消息")
@@ -437,6 +438,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	if title == "" {
 		title = truncateTitle(prompt, 48)
 	}
+	preEffect = false
 	if call != nil {
 		if err := k.claimCreate(call); err != nil {
 			return nil, false, err

@@ -21,6 +21,25 @@ type workspaceSelection struct {
 	execRoot string
 }
 
+// A driver's proof applies only to its own operation. Certify the entire
+// create command only until we attempt the claim or the first native write.
+func createError(err error, preEffect bool) error {
+	if err == nil {
+		return nil
+	}
+	de, ok := err.(*model.DomainError)
+	if preEffect {
+		if !errors.As(err, &de) {
+			return &model.DomainError{Code: model.ErrorCodeInternal, Message: err.Error(), PreEffect: true}
+		}
+	} else if !ok || !de.PreEffect {
+		return err
+	}
+	copied := *de
+	copied.PreEffect = preEffect
+	return &copied
+}
+
 func (k *Kernel) resolveSelection(id, root string) (workspaceSelection, error) {
 	invalid := model.NewError(model.ErrorCodeInvalidArgument, "所选项目目录已失效，请重新选择")
 	if id != "" {

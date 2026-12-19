@@ -13,6 +13,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
 	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	v3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	w "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
@@ -199,7 +200,7 @@ func TestReceiptFinalization(t *testing.T) {
 
 func TestCommandEffectProof(t *testing.T) {
 	b, st := commandFixture(t, ":memory:")
-	for _, code := range []model.ErrorCode{model.ErrorCodeConflict, model.ErrorCodeAgentUnavailable} {
+	for _, code := range []model.ErrorCode{model.ErrorCodeConflict, model.ErrorCodeAgentUnavailable, model.ErrorCodeInternal, model.ErrorCodeTimeout} {
 		for _, pre := range []bool{false, true} {
 			id := w.ErrorCode(code).String()
 			if pre {
@@ -232,6 +233,89 @@ func TestCommandEffectProof(t *testing.T) {
 				t.Fatal(id, writes, retry)
 			}
 		}
+	}
+}
+
+type disconnectDriver struct {
+	driver.Driver
+	rt *disconnectRuntime
+}
+
+func (d disconnectDriver) ID() string { return "codex" }
+func (d disconnectDriver) Capabilities() model.Capabilities {
+	return model.Capabilities{CreateSession: true, SendMessage: true}
+}
+func (d disconnectDriver) OpenRuntime(context.Context, driver.AccountEnv) (driver.Runtime, error) {
+	if d.rt.failAt == "open" {
+		return nil, d.rt.disconnect
+	}
+	return d.rt, nil
+}
+
+type disconnectRuntime struct {
+	driver.Runtime
+	failAt     string
+	disconnect *model.DomainError
+	writes     int
+}
+
+func (r *disconnectRuntime) Start(context.Context, driver.FactSink) error { return nil }
+func (r *disconnectRuntime) Stop() error                                  { return nil }
+func (r *disconnectRuntime) GetControlCatalog(context.Context, string, string) (*model.ControlCatalog, error) {
+	if r.failAt == "catalog" {
+		return nil, r.disconnect
+	}
+	return &model.ControlCatalog{}, nil
+}
+func (r *disconnectRuntime) CreateSession(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+	r.writes++
+	if r.failAt == "write" {
+		return driver.CreateSessionResult{}, r.disconnect
+	}
+	return driver.CreateSessionResult{NativeID: "one", InitialPromptDispatched: true, Capabilities: model.Capabilities{SendMessage: true}}, nil
+}
+
+func TestCreateDisconnectRetry(t *testing.T) {
+	for _, stage := range []string{"open", "catalog", "write"} {
+		t.Run(stage, func(t *testing.T) {
+			b, st := commandFixture(t, ":memory:")
+			rt := &disconnectRuntime{failAt: stage, disconnect: model.NewRetryableError(model.ErrorCodeAgentUnavailable, "disconnected")}
+			b.kernel.Accounts().Pool().RegisterDriver(disconnectDriver{rt: rt})
+			acc := &model.Account{AccountID: "codex/a", AgentID: "codex", HomeDir: t.TempDir(), Kind: model.AccountKindAPIKey, State: model.AccountStateReady}
+			if err := st.UpsertAccount(acc); err != nil {
+				t.Fatal(err)
+			}
+			target := &v3.NewSessionTarget{AgentId: acc.AgentID, AccountId: acc.AccountID, InitialConfig: &v3.SessionConfig{Model: &v3.ModelSelection{ModelId: "test"}}}
+			cmd := &v3.Command{CmdId: "new", Body: &v3.Command_SubmitInput{SubmitInput: &v3.SubmitInputRequest{
+				Text: "hello", Target: &v3.SubmitInputRequest_NewSession{NewSession: target},
+			}}}
+			submit := func() *v3.CommandResult {
+				return b.once(t.Context(), "A", cmd, func(a *commandAttempt) *v3.CommandResult {
+					return a.submitCommand(t.Context(), "A", cmd, false)
+				})
+			}
+			if r := submit(); r.GetError().GetCode() != w.ErrorCode_ERROR_CODE_AGENT_UNAVAILABLE || !r.Error.Retryable || rt.disconnect.PreEffect {
+				t.Fatal("expected unchanged adapter error", r, rt.disconnect.PreEffect)
+			}
+			key := commandKey("A", cmd.CmdId)
+			for _, id := range []string{key, "create:" + strings.TrimPrefix(key, "cmd:")} {
+				if _, found, err := st.GetIdempotency(id); err != nil || found != (stage == "write") {
+					t.Fatalf("%s found=%v err=%v", id, found, err)
+				}
+			}
+			rt.failAt = ""
+			r := submit()
+			if stage == "write" {
+				if _, pending, err := st.CommandReceipt(key); err != nil || !pending || r.GetError().GetCode() != w.ErrorCode_ERROR_CODE_CONFLICT {
+					t.Fatal("lost pending command after ambiguous write", pending, err, r)
+				}
+			} else if !r.Ok || r.GetSubmitInput().GetSessionId() != "codex:one" {
+				t.Fatal("unchanged retry failed", r)
+			}
+			if rt.writes != 1 {
+				t.Fatal("native creates", rt.writes)
+			}
+		})
 	}
 }
 

@@ -86,8 +86,9 @@ func TestCreateValidationBeforeMutation(t *testing.T) {
 	}
 	reject := func(ns NewSessionParams, text string) {
 		t.Helper()
-		if _, err := k.SubmitInput(t.Context(), SubmitInputParams{Text: text, NewSession: &ns}); err == nil {
-			t.Fatal(ns)
+		_, err := k.SubmitInput(t.Context(), SubmitInputParams{Text: text, NewSession: &ns})
+		if de, ok := err.(*model.DomainError); !ok || !de.PreEffect {
+			t.Fatal(ns, err)
 		}
 	}
 	reject(NewSessionParams{AgentID: "inv"}, "  ")
@@ -324,6 +325,18 @@ func TestCreateFailureClaims(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatal(calls)
+	}
+}
+
+func TestCreateDoesNotPropagateDriverEffectProof(t *testing.T) {
+	k, rt, _, _ := newInvariantKernel(t, model.Capabilities{SendMessage: true, CreateSession: true})
+	shared := &model.DomainError{Code: model.ErrorCodeAgentUnavailable, PreEffect: true}
+	rt.createRPC = func(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
+		return driver.CreateSessionResult{}, shared
+	}
+	_, err := k.SubmitInput(t.Context(), SubmitInputParams{CmdID: "claimed", Text: "hello", NewSession: &NewSessionParams{AgentID: "inv"}})
+	if de, ok := err.(*model.DomainError); !ok || de.Code != shared.Code || de.PreEffect || !shared.PreEffect {
+		t.Fatal(err, shared.PreEffect)
 	}
 }
 
