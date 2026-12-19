@@ -72,7 +72,7 @@ func NewDevice(domain, host string, pub ed25519.PublicKey) Device {
 }
 
 func ValidDevices(domain, host string, list []Device) bool {
-	if list == nil || len(list) > 64 {
+	if list == nil || len(list) > MaxDevicesPerHost {
 		return false
 	}
 	prev := ""

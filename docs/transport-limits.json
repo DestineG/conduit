@@ -1,0 +1,16 @@
+{
+  "lan_frame_limit_bytes": 16777216,
+  "relay_frame_limit_bytes": 4194304,
+  "wire_overhead_reserve_bytes": 256,
+  "lan_chunk_limit_bytes": 262144,
+  "relay_chunk_limit_bytes": 65536,
+  "upload_idle_ttl_ms": 1800000,
+  "max_hook_payload_bytes": 2097152,
+  "max_devices_per_host": 64,
+  "max_challenge_window_ms": 60000,
+  "max_open_data_window_ms": 60000,
+  "priority_queue_slots": [32, 64, 16],
+  "priority_queue_weights": [8, 4, 1],
+  "default_ws_port": 18420,
+  "default_discovery_port": 18421
+}

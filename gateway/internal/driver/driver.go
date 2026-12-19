@@ -11,10 +11,25 @@ import (
 // Drivers NEVER mutate SessionPhase or store state directly.
 type FactSink func(model.Fact)
 
+const (
+	HookDeadlineHeader = "X-Conduit-Hook-Deadline-Ms"
+	HookEventHeader    = "X-Conduit-Hook-Event"
+)
+
 // HTTPRegistrar allows a driver to register loopback-only HTTP hook endpoints
 // (e.g. /internal/hooks/antigravity) without importing transport/access.
 type HTTPRegistrar interface {
 	HandleHTTP(pattern string, h http.Handler)
+}
+
+// DefaultHomeProvider resolves a driver's default account home.
+type DefaultHomeProvider interface {
+	DefaultHomeDir() (string, error)
+}
+
+// SessionIDNormalizer converts a driver-specific session ID to its canonical form.
+type SessionIDNormalizer interface {
+	NormalizeSessionID(rawID string) string
 }
 
 // HotSessionHintSetter is optionally implemented by driver runtimes (e.g. Antigravity)
@@ -87,6 +102,7 @@ type AccountEnv struct {
 	Label     string
 	Kind      model.AccountKind
 	HomeDir   string
+	CacheDir  string // per-account driver cache, including the model catalog
 	APIKey    string // decrypted in-memory only; never persisted by driver
 	BaseURL   string
 	Resident  bool // #432 P0-1: non-evictable host-managed or default account runtime

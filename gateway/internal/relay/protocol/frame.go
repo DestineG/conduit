@@ -68,7 +68,7 @@ func object(raw []byte, names string) bool {
 		}
 		if k == "allowed_devices" {
 			var entries []json.RawMessage
-			if json.Unmarshal(val, &entries) != nil || len(entries) > 64 {
+			if json.Unmarshal(val, &entries) != nil || len(entries) > MaxDevicesPerHost {
 				return false
 			}
 			for _, entry := range entries {
@@ -129,7 +129,7 @@ func (m Frame) valid(k string) bool {
 
 func Parse(raw []byte) (Frame, error) {
 	var m Frame
-	if json.Unmarshal(raw, &m) != nil || m.V != 1 {
+	if len(raw) > MaxControlBytes || json.Unmarshal(raw, &m) != nil || m.V != 1 {
 		return Frame{}, ErrInvalid
 	}
 	schema, ok := fields[m.Type]
@@ -156,16 +156,16 @@ func Read(c *websocket.Conn) (Frame, error) {
 }
 
 func Write(c *websocket.Conn, m Frame) error {
-	c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	c.SetWriteDeadline(time.Now().Add(DefaultWriteTimeout))
 	return c.WriteJSON(m)
 }
 
 func Liveness(c *websocket.Conn) {
-	refresh := func(string) error { return c.SetReadDeadline(time.Now().Add(45 * time.Second)) }
+	refresh := func(string) error { return c.SetReadDeadline(time.Now().Add(DefaultPongTimeout)) }
 	_ = refresh("")
 	c.SetPongHandler(refresh)
 }
 
 func Ping(c *websocket.Conn) error {
-	return c.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+	return c.WriteControl(websocket.PingMessage, nil, time.Now().Add(DefaultWriteTimeout))
 }
