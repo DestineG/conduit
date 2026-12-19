@@ -37,8 +37,8 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
     final title = local
         ? '本机统计 · 无官方余量'
         : group ??
-              (windows.map((w) => w.groupLabel).toSet().length == 1
-                  ? quotaGroupTitle(windows.first.groupLabel)
+              (windows.map(quotaGroupTitle).toSet().length == 1
+                  ? quotaGroupTitle(windows.first)
                   : '额度');
     final style = TextStyle(fontSize: 11, height: 1.2, color: p.textSecondary);
     TextSpan badge(QuotaWindow w) {
@@ -127,12 +127,12 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
     final s = widget.snapshot;
     final p = context.palette;
     final group = quotaGroupForModel(
-      widget.official.map((w) => w.groupLabel),
+      widget.official.map(quotaGroupTitle),
       widget.draftModelId,
       knownModel: widget.knownModel,
     );
     final matches = widget.official
-        .where((w) => quotaGroupTitle(w.groupLabel) == group)
+        .where((w) => quotaGroupTitle(w) == group)
         .toList();
     final pct = s?.usedPercent.clamp(0.0, 100.0) ?? 0;
     final quotas = widget.official.isNotEmpty || widget.local.isNotEmpty;
@@ -157,7 +157,7 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          '上下文 ${formatCompactTokens(s.usedTokens.toInt())} / ${formatCompactTokens(s.contextWindowTokens.toInt())} · ${pct.round()}%',
+                          '上下文 ${formatCompactTokens(s.usedTokens.toInt())} / ${formatCompactTokens(s.contextWindowTokens.toInt())} · ${s.isWindowEstimated ? '~' : ''}${pct.round()}%',
                           style: ConduitTheme.tabularMonoStyle.copyWith(
                             fontSize: 12,
                           ),

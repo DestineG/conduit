@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/crypto/short_code.dart';
 import '../../core/link/link_store.dart';
+import '../../core/link/transport_limits.dart';
 import '../../core/storage/device_store.dart';
 import '../../theme/conduit_theme.dart';
 
@@ -35,7 +36,7 @@ class MinimalPairedHostCard extends StatelessWidget {
             : (host.endpoints.isNotEmpty ? host.endpoints.first.url : ''));
     final uri = Uri.tryParse(raw);
     if (uri != null && uri.host.isNotEmpty) {
-      return uri.hasPort && uri.port != 18420
+      return uri.hasPort && uri.port != kDefaultWsPort
           ? '${uri.host}:${uri.port}'
           : uri.host;
     }
@@ -309,7 +310,7 @@ class _EditHostAddressDialogState extends State<EditHostAddressDialog> {
         autofocus: true,
         style: ConduitTheme.monoStyle.copyWith(fontSize: 13),
         decoration: const InputDecoration(
-          hintText: '例如 172.27.0.80:18420',
+          hintText: '例如 192.168.1.10:$kDefaultWsPort',
           isDense: true,
         ),
       ),

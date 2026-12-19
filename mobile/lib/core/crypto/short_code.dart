@@ -1,3 +1,5 @@
+import '../link/transport_limits.dart';
+
 /// Decoded result of a 10-character Crockford Base32 Conduit connection short code.
 class DecodedShortCode {
   const DecodedShortCode({
@@ -33,7 +35,7 @@ class ShortCodeException implements Exception {
 class ShortCodeCodec {
   ShortCodeCodec._();
 
-  static const int defaultPort = 18420;
+  static const int defaultPort = kDefaultWsPort;
   static const String alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
   static final Map<int, int> _decodeMap = _buildDecodeMap();
@@ -106,7 +108,9 @@ class ShortCodeCodec {
       prefix = 3;
       hostBits = ((b - 64) << 16) | (c << 8) | d;
     } else {
-      throw const ShortCodeException('仅支持 192.168/16、172.16/12、10/8、100.64/10 私网段');
+      throw const ShortCodeException(
+        '仅支持 192.168/16、172.16/12、10/8、100.64/10 私网段',
+      );
     }
 
     final payload46 = (prefix << 44) | (hostBits << 20) | pinVal;
@@ -119,7 +123,8 @@ class ShortCodeCodec {
       chars[i] = alphabet[tmp & 0x1F];
       tmp >>= 5;
     }
-    final formatted = '${chars.sublist(0, 5).join()}-${chars.sublist(5).join()}';
+    final formatted =
+        '${chars.sublist(0, 5).join()}-${chars.sublist(5).join()}';
     return port == defaultPort ? formatted : '$formatted:$port';
   }
 
@@ -202,12 +207,7 @@ class ShortCodeCodec {
   }
 }
 
-enum UniversalPairKind {
-  pairingUri,
-  shortCode,
-  pinOnly,
-  ipAndPin,
-}
+enum UniversalPairKind { pairingUri, shortCode, pinOnly, ipAndPin }
 
 /// Unified parser for the single smart input box on the minimal pairing page.
 class UniversalPairInput {
@@ -215,14 +215,14 @@ class UniversalPairInput {
     required this.kind,
     this.uri,
     this.ip,
-    this.port = ShortCodeCodec.defaultPort,
+    this.port,
     this.pin,
   });
 
   final UniversalPairKind kind;
   final String? uri;
   final String? ip;
-  final int port;
+  final int? port;
   final String? pin;
 
   static final RegExp _ipv4PinRegex = RegExp(
@@ -231,7 +231,7 @@ class UniversalPairInput {
 
   /// Parses any of the 4 supported formats:
   /// 1. `conduit://pair?...`
-  /// 2. `IP[:port] 6-digit-PIN` (e.g. `172.27.0.80 482915`)
+  /// 2. `IP[:port] 6-digit-PIN` (e.g. `192.168.1.10 482915`)
   /// 3. 6-digit PIN only (e.g. `482915` or `482-915`)
   /// 4. 10-char Crockford Base32 short code (e.g. `7K3M9-P4Q2W` or `7K3M9-P4Q2W:18421`)
   static UniversalPairInput parse(String raw) {
@@ -267,7 +267,7 @@ class UniversalPairInput {
       return UniversalPairInput._(
         kind: UniversalPairKind.ipAndPin,
         ip: ip,
-        port: port,
+        port: portStr == null ? null : port,
         pin: pin,
       );
     }
@@ -286,7 +286,7 @@ class UniversalPairInput {
     return UniversalPairInput._(
       kind: UniversalPairKind.shortCode,
       ip: decoded.ip,
-      port: decoded.port,
+      port: trimmed.contains(':') ? decoded.port : null,
       pin: decoded.pin,
     );
   }

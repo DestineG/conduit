@@ -120,7 +120,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
       } else {
         showConduitSnackBar(
           ScaffoldMessenger.of(context),
-          '未识别到清晰二维码，建议使用白底二维码截图或直接输入 10 位短码',
+          '未识别到清晰二维码，建议使用白底二维码截图或输入主机 IP[:端口] + 6 位配对码或扫码',
         );
       }
     } on UnsupportedError {
@@ -134,7 +134,7 @@ class _QrScannerPageState extends State<QrScannerPage> {
       if (mounted) {
         showConduitSnackBar(
           ScaffoldMessenger.of(context),
-          '未能读取所选图片，建议使用白底二维码截图或直接输入 10 位短码',
+          '未能读取所选图片，建议使用白底二维码截图或输入主机 IP[:端口] + 6 位配对码或扫码',
         );
       }
     } finally {

@@ -56,38 +56,8 @@ mixin ComposerToolbar
     return '';
   }
 
-  Color _primaryPermissionColor(
-    List<SettingDescriptor> visibleSettings,
-    List<SettingValue> activeSettings,
-  ) {
-    if (visibleSettings.isEmpty) return context.palette.textSecondary;
-    SettingDescriptor primary = visibleSettings.first;
-    for (final s in visibleSettings) {
-      if (s.category == SettingCategory.SETTING_CATEGORY_PERMISSION) {
-        primary = s;
-        break;
-      }
-    }
-    SettingValue? val;
-    for (final v in activeSettings) {
-      if (v.key == primary.key) {
-        val = v;
-        break;
-      }
-    }
-    if (val == null && primary.defaultValue.isNotEmpty) {
-      for (final o in primary.options) {
-        if (o.value == primary.defaultValue) {
-          val = SettingValue(
-            key: primary.key,
-            value: o.value,
-            riskLevel: o.riskLevel,
-          );
-          break;
-        }
-      }
-    }
-    if (val == null) return context.palette.textSecondary;
+  Color _permissionColor(SettingOption? val) {
+    if (val == null || val.value.isEmpty) return context.palette.textSecondary;
     switch (val.riskLevel) {
       case RiskLevel.RISK_LEVEL_CRITICAL:
       case RiskLevel.RISK_LEVEL_HIGH:
@@ -225,10 +195,22 @@ mixin ComposerToolbar
     final anySettingEditable = visibleSettings.any(
       (s) => _isSessionEditableScope(s.scope),
     );
-    final permIconColor = _primaryPermissionColor(
-      visibleSettings,
-      activeSettings,
-    );
+    final primary =
+        visibleSettings.where(isDesktopPolicy).firstOrNull ??
+        visibleSettings
+            .where(
+              (s) => s.category == SettingCategory.SETTING_CATEGORY_PERMISSION,
+            )
+            .firstOrNull ??
+        visibleSettings.firstOrNull;
+    final selected = primary == null
+        ? null
+        : selectedSettingOption(primary, activeSettings);
+    final inherited =
+        primary != null &&
+        isDesktopPolicy(primary) &&
+        (selected == null || selected.value.isEmpty);
+    final permIconColor = _permissionColor(selected);
     String readOnlyPermFooterNote = '';
     if (!anySettingEditable && visibleSettings.isNotEmpty) {
       for (final s in visibleSettings) {
@@ -375,17 +357,22 @@ mixin ComposerToolbar
               ),
             if (anySettingEditable)
               SizedBox(
-                width: 36,
+                width: inherited ? 72 : 36,
                 height: 36,
                 child: IconButton(
                   key: const Key('control_permission_pill'),
                   padding: EdgeInsets.zero,
                   tooltip: '权限与运行策略',
-                  icon: Icon(
-                    Icons.shield_outlined,
-                    size: 18,
-                    color: permIconColor,
-                  ),
+                  icon: inherited
+                      ? Text(
+                          '继承桌面',
+                          style: TextStyle(fontSize: 12, color: permIconColor),
+                        )
+                      : Icon(
+                          Icons.shield_outlined,
+                          size: 18,
+                          color: permIconColor,
+                        ),
                   onPressed: () async {
                     FocusManager.instance.primaryFocus?.unfocus();
                     await showPermissionSettingsSheet(

@@ -14,65 +14,7 @@ import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _Connection extends ConduitConnection {
-  AttachSessionResponse? response;
-  ProtocolError? rejection;
-  final completions = StreamController<ReplayComplete>.broadcast(sync: true);
-  final snapshots = StreamController<SessionSnapshot>.broadcast(sync: true);
-  final events = StreamController<SessionEvent>.broadcast(sync: true);
-  @override
-  Stream<SessionEvent> get sessionEvents => events.stream;
-  @override
-  Stream<ReplayComplete> get replayCompletes => completions.stream;
-  @override
-  Stream<SessionSnapshot> get sessionSnapshots => snapshots.stream;
-  final requests = <AttachSessionRequest>[];
-  final resumes = <Int64>[];
-  final deltas = StreamController<HostDelta>.broadcast(sync: true);
-  final refresh = Completer<CommandResult>();
-  @override
-  Stream<HostDelta> get hostDeltas => deltas.stream;
-  @override
-  bool get isConnected => true;
-  @override
-  Future<void> sendHostResume({
-    required String hostEpoch,
-    required Int64 afterRev,
-    bool includeArchived = true,
-  }) async {
-    resumes.add(afterRev);
-  }
-
-  @override
-  Future<CommandResult> sendCommand(
-    Command command, {
-    Duration timeout = const Duration(seconds: 25),
-  }) async {
-    if (command.hasGetDirectorySnapshot()) return refresh.future;
-    if (command.hasAttachSession()) {
-      requests.add(command.attachSession);
-      if (rejection != null) return CommandResult(ok: false, error: rejection);
-      return CommandResult(
-        ok: true,
-        attachSession:
-            response ??
-            AttachSessionResponse(
-              willSendSnapshot: command.attachSession.preferSnapshot,
-            ),
-      );
-    }
-    return CommandResult(ok: true);
-  }
-
-  @override
-  Future<void> dispose() async {
-    await deltas.close();
-    await completions.close();
-    await snapshots.close();
-    await events.close();
-    await super.dispose();
-  }
-}
+part 'incremental_attach_fixture.dart';
 
 class _Notifications extends NotificationService {
   final cancelled = <String>{};
@@ -139,6 +81,120 @@ void main() {
   tearDown(() {
     scope.dispose();
   });
+
+  void connectDirectory() {
+    scope.link.onConnectedCallback!(
+      conn,
+      HandshakeResult(
+        hostInfo: HostInfo(hostId: 'h'),
+        hostEpoch: 'epoch',
+        bootId: 'aa',
+        connectedUrl: 'ws://localhost',
+        heartbeatIntervalMs: 5000,
+        currentHostRev: 5,
+      ),
+    );
+    conn.deltas.add(
+      HostDelta(
+        directorySnapshot: DirectorySnapshot(
+          hostEpoch: 'epoch',
+          rev: Int64(5),
+          sessions: [SessionRow(sessionId: 'base')],
+        ),
+      ),
+    );
+  }
+
+  test('revision zero pages extend a snapshot without moving its cursor', () {
+    connectDirectory();
+    for (final id in ['page2', 'page3']) {
+      conn.deltas.add(
+        HostDelta(
+          hostEpoch: 'epoch',
+          rev: Int64.ZERO,
+          directory: DirectoryPatch(
+            upsertedSessions: [SessionRow(sessionId: id)],
+          ),
+        ),
+      );
+    }
+    for (final id in ['base', 'page2', 'page3']) {
+      expect(scope.directory.sessionById(id), isNotNull);
+    }
+    expect(scope.link.lastHostRev, Int64(5));
+    expect(conn.resumeArchived, [false]);
+  });
+
+  test(
+    'archive request cannot overwrite state after leaving the filter',
+    () async {
+      connectDirectory();
+      scope.directory.setShowArchived(true);
+      expect(conn.refreshArchived, [true]);
+      scope.directory.setShowArchived(false);
+      conn.refresh.complete(
+        CommandResult(
+          ok: true,
+          getDirectorySnapshot: GetDirectorySnapshotResponse(
+            snapshot: DirectorySnapshot(hostEpoch: 'epoch', rev: Int64(6)),
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(scope.directory.sessionById('base'), isNotNull);
+      expect(scope.link.lastHostRev, Int64(5));
+    },
+  );
+
+  for (final epoch in ['epoch', 'obsolete']) {
+    test(
+      'archive snapshot is applied only for the active epoch ($epoch)',
+      () async {
+        connectDirectory();
+        scope.directory.setShowArchived(true);
+        conn.refresh.complete(
+          CommandResult(
+            ok: true,
+            getDirectorySnapshot: GetDirectorySnapshotResponse(
+              snapshot: DirectorySnapshot(
+                hostEpoch: epoch,
+                rev: Int64(6),
+                sessions: [
+                  SessionRow(sessionId: 'base'),
+                  SessionRow(sessionId: 'past', archived: true),
+                ],
+              ),
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(scope.directory.sessionById('past') != null, epoch == 'epoch');
+        expect(scope.link.lastHostRev, Int64(epoch == 'epoch' ? 6 : 5));
+      },
+    );
+  }
+
+  for (final push in [false, true]) {
+    test(
+      'oversized directory preserves the last snapshot (push=$push)',
+      () async {
+        connectDirectory();
+        final error = ProtocolError(
+          detailJson: '{"reason":"directory_too_large"}',
+        );
+        if (push) {
+          conn.errors.add(error);
+        } else {
+          scope.directory.setShowArchived(true);
+          conn.refresh.complete(CommandResult(ok: false, error: error));
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(scope.directory.loadError, contains('局域网直连'));
+        expect(scope.directory.sessionById('base'), isNotNull);
+        expect(conn.resumes, hasLength(1));
+      },
+    );
+  }
 
   SessionDetail detailAt(int seq, {String? cursor}) => SessionDetail(
     row: SessionRow(sessionId: 's'),
@@ -619,6 +675,8 @@ void main() {
       patch(8);
       expect(scope.link.lastHostRev, Int64(6));
       expect(conn.resumes.last, Int64.ZERO);
+      expect(conn.resumeArchived, [false, false]);
+      expect(conn.refreshArchived, [false]);
       conn.deltas.add(
         HostDelta(
           hostEpoch: 'epoch',

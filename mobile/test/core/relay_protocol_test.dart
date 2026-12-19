@@ -78,6 +78,7 @@ void main() {
     };
     for (final m in [
       challenge,
+      {...challenge, 'ts_ms': 1, 'exp_ms': 60001},
       auth,
       {'v': 1, 'type': 'ready', 'conn_id': 'AAAAAAAAAAAAAAAAAAAAAA'},
       for (final code in ['denied', 'busy', 'timeout', 'protocol'])
@@ -118,6 +119,8 @@ void main() {
       {...challenge, 'nonce': 'abc'},
       {...challenge, 'nonce': "${i['nonce_b64url']}="},
       {...challenge, 'exp_ms': 1 << 53},
+      {...challenge, 'ts_ms': 1, 'exp_ms': 60002},
+      {...challenge, 'ts_ms': 0, 'exp_ms': 1},
       {...challenge, 'ts_ms': '1'},
       {...challenge, 'exp_ms': i['ts_ms']},
       {...auth, 'route_id': expected['route_id'].toString().toUpperCase()},

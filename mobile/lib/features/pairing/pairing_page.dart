@@ -183,62 +183,13 @@ class _PairingPageState extends State<PairingPage> {
       return;
     }
 
-    UniversalPairInput parsed;
-    try {
-      parsed = UniversalPairInput.parse(raw);
-    } on ShortCodeException catch (e) {
-      setState(() => _localError = e.message);
-      return;
-    }
-
     setState(() {
       _isPairing = true;
       _localError = null;
     });
 
     try {
-      final ctrl = widget.scope.link;
-      PairedHost host;
-      switch (parsed.kind) {
-        case UniversalPairKind.pairingUri:
-          host = await ctrl.pairWithUri(parsed.uri!);
-        case UniversalPairKind.shortCode:
-        case UniversalPairKind.ipAndPin:
-          host = await ctrl.pairWithManualIpAndPin(
-            ip: parsed.ip!,
-            port: parsed.port,
-            pin: parsed.pin!,
-          );
-        case UniversalPairKind.pinOnly:
-          final pairedIds = ctrl.pairedHosts.map((h) => h.hostId).toSet();
-          DiscoveredHost? target;
-          for (final d in ctrl.discoveredHosts) {
-            if (!pairedIds.contains(d.hostId)) {
-              target = d;
-              break;
-            }
-          }
-          target ??= ctrl.discoveredHosts.isNotEmpty
-              ? ctrl.discoveredHosts.first
-              : null;
-          if (target != null) {
-            host = await ctrl.pairWithPin(target: target, pin: parsed.pin!);
-          } else {
-            final lastIp = ctrl.activeHost != null
-                ? LinkStore.extractLastPrivateIp(ctrl.activeHost!)
-                : (ctrl.pairedHosts.isNotEmpty
-                      ? LinkStore.extractLastPrivateIp(ctrl.pairedHosts.first)
-                      : null);
-            if (lastIp == null) {
-              throw StateError('未发现附近电脑，请输入 10 位连接短码或 IP + 6 位码');
-            }
-            host = await ctrl.pairWithManualIpAndPin(
-              ip: lastIp,
-              pin: parsed.pin!,
-            );
-          }
-      }
-
+      final host = await widget.scope.link.pairWithUniversalInput(raw);
       if (!mounted) return;
       _inputController.clear();
       showConduitSnackBar(

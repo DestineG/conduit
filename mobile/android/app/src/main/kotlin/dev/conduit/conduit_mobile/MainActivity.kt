@@ -194,14 +194,14 @@ class MainActivity : FlutterActivity() {
 
     private fun notificationStatus(): String {
         val manager = NotificationManagerCompat.from(this)
-        if (!manager.areNotificationsEnabled()) return "未授权"
+        if (!manager.areNotificationsEnabled()) return "denied"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val disabled = listOf(CHANNEL_APPROVALS, CHANNEL_TASKS).filter {
                 manager.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE
             }
-            if (disabled.isNotEmpty()) return "部分通知渠道已关闭"
+            if (disabled.isNotEmpty()) return "channels_disabled"
         }
-        return "已授权"
+        return "granted"
     }
 
     private fun showNativeNotification(

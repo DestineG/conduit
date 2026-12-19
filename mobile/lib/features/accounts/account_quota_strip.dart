@@ -31,7 +31,7 @@ class AccountQuotaStrip extends StatelessWidget {
     final official = officialWindows.isNotEmpty;
     final groups = <String, List<QuotaWindow>>{};
     for (final w in official ? officialWindows : localWindows) {
-      (groups[quotaGroupTitle(w.groupLabel)] ??= []).add(w);
+      (groups[quotaGroupTitle(w)] ??= []).add(w);
     }
     return LayoutBuilder(
       builder: (context, bounds) {

@@ -34,10 +34,10 @@ void main() {
       equals(['goal', 'plan']),
     );
     final link = ParsedTimelineLink.parse(
-      'file:///D:/Projects/tools/conduit/README.md#L12-L20',
+      'file:///D:/workspace/sample/README.md#L12-L20',
     );
     expect(link.isFile, isTrue);
-    expect(link.filePath, equals('D:/Projects/tools/conduit/README.md'));
+    expect(link.filePath, equals('D:/workspace/sample/README.md'));
     expect(link.startLine, equals(12));
     expect(link.endLine, equals(20));
     expect(link.lineSuffix, equals('#L12-L20'));

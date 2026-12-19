@@ -16,6 +16,15 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'transport_fixture.dart';
 
+class _DirectoryRejected extends Trial {
+  _DirectoryRejected() : super(automatic: true);
+  final errors = StreamController<ProtocolError>.broadcast();
+  @override
+  Stream<ProtocolError> get protocolErrors => errors.stream;
+  @override
+  int get closeCode => 1013;
+}
+
 class _Socket extends Fake implements WebSocketChannel {
   @override
   final _Sink sink = _Sink();
@@ -71,6 +80,33 @@ void main() {
         hostEpoch: '',
         afterHostRev: Int64.ZERO,
       );
+
+  testWidgets('directory_too_large followed by 1013 stops automatic retries', (
+    tester,
+  ) async {
+    final trial = _DirectoryRejected();
+    final link = LinkStore(
+      store: store,
+      connectionFactory: () {
+        trials.add(trial);
+        return trial;
+      },
+    );
+    await link.loadStoredState();
+    await link.connectToHost(paired);
+    trial.errors.add(
+      ProtocolError(detailJson: '{"reason":"directory_too_large"}'),
+    );
+    await tester.pump();
+    trial.dropped.add('closed');
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 1));
+    expect(link.status, ConnectionStatus.disconnected);
+    expect(link.error, contains('局域网直连'));
+    expect(trials, hasLength(1));
+    link.dispose();
+    await trial.errors.close();
+  });
 
   test('strict direct list excludes relay preferred URL and unknown kinds', () {
     final mixed = paired.copyWith(

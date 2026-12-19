@@ -144,7 +144,14 @@ String accountQuotaHint(AccountRow a) {
 
 // Older hosts use a family name, optionally followed by "Models", or
 // a combined third-party label such as "Family & GPT".
-String quotaGroupTitle(String label) {
+String quotaGroupTitle(QuotaWindow window) {
+  final label = window.groupLabel.trim();
+  if (label.isNotEmpty) return label;
+  final legacy = window.windowId.split(':').first;
+  return _legacyGroup(legacy) ?? '';
+}
+
+String? _legacyGroup(String label) {
   final name = label.trim();
   final combined = RegExp(
     r'^([A-Za-z]+) (?:&|and) GPT(?: models)?$',
@@ -152,7 +159,7 @@ String quotaGroupTitle(String label) {
   ).firstMatch(name);
   if (combined != null) return '第三方模型（${combined[1]}）';
   final family = RegExp(r'^([A-Z][a-z]+)(?: Models)?$').firstMatch(name);
-  return family == null ? name : '${family[1]} 模型';
+  return family == null ? null : '${family[1]} 模型';
 }
 
 String? quotaGroupForModel(
@@ -162,22 +169,27 @@ String? quotaGroupForModel(
 }) {
   final id = modelId.toLowerCase();
   if (id.isEmpty) return null;
-  final groups = labels.map(quotaGroupTitle).toSet();
-  final thirdParty = groups.where((s) => s.startsWith('第三方模型（')).firstOrNull;
-  if (thirdParty != null) {
-    final family = RegExp(r'（(.+)）').firstMatch(thirdParty)?[1];
-    if (id.contains('3p') ||
-        (family != null && id.contains(family.toLowerCase()))) {
-      return thirdParty;
+  final groups = labels.where((label) => label.isNotEmpty).toSet();
+  String? thirdParty;
+  for (final label in groups) {
+    final lower = label.toLowerCase();
+    final combined =
+        lower.startsWith('第三方模型（') ||
+        lower.contains(' & gpt') ||
+        lower.contains(' and gpt');
+    if (combined) thirdParty = label;
+    final family = lower.startsWith('第三方模型（')
+        ? lower.split('（').last.split('）').first
+        : lower.split(' ').first;
+    if ((combined && id.contains('3p')) ||
+        (family.isNotEmpty && id.contains(family))) {
+      return label;
     }
   }
-  final families = groups.where((s) => s.endsWith(' 模型'));
-  for (final family in families) {
-    if (id.contains(family.split(' ').first.toLowerCase())) return family;
+  if (knownModel && thirdParty != null && groups.length == 2) {
+    return groups.firstWhere((label) => label != thirdParty);
   }
-  return knownModel && thirdParty != null && families.length == 1
-      ? families.single
-      : null;
+  return null;
 }
 
 String quotaUpdated(int asOfMs) {

@@ -1,4 +1,18 @@
+import 'dart:convert';
+
 import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
+
+bool isDirectoryTooLarge(String detailJson) {
+  if (detailJson.isEmpty) return false;
+  try {
+    final details = jsonDecode(detailJson);
+    return details is Map && details['reason'] == 'directory_too_large';
+  } on FormatException {
+    return false;
+  }
+}
+
+const directoryTooLargeMessage = '会话目录过大，请改用局域网直连或关闭已归档会话筛选后刷新。';
 
 /// Strongly-typed RPC / handshake error thrown by L1 Link.
 /// UI and callers MUST switch on [code] instead of matching substrings.

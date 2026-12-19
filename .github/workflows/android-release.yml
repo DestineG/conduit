@@ -50,13 +50,15 @@ jobs:
 
       - name: Resolve version & release tag
         id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
-            TAG="${{ github.event.inputs.release_tag }}"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
           else
             LATEST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
             if [[ -n "${LATEST_TAG}" ]]; then
@@ -67,16 +69,23 @@ jobs:
           fi
 
           CLEAN="${TAG#v}"
-          if [[ "${CLEAN}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-            MAJOR="${BASH_REMATCH[1]}"
-            MINOR="${BASH_REMATCH[2]}"
-            PATCH="${BASH_REMATCH[3]}"
-            BUILD_NAME="${MAJOR}.${MINOR}.${PATCH}"
-            BUILD_NUMBER="$((10#${MAJOR} * 10000 + 10#${MINOR} * 100 + 10#${PATCH}))"
-          else
-            BUILD_NAME="1.0.${GITHUB_RUN_NUMBER}"
-            BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          if [[ ! "$CLEAN" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(-(alpha|beta|rc)\.([1-9][0-9]?))?$ ]]; then
+            echo "::error::Invalid release tag (minor and patch must be below 100)"
+            exit 1
           fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          N="${BASH_REMATCH[6]:-0}"
+          case "${BASH_REMATCH[5]:-}" in
+            alpha) (( N <= 29 )) || exit 1; STAGE=$N ;;
+            beta)  (( N <= 30 )) || exit 1; STAGE=$((29 + N)) ;;
+            rc)    (( N <= 39 )) || exit 1; STAGE=$((59 + N)) ;;
+            '')    STAGE=99 ;;
+          esac
+          BUILD_NAME="$CLEAN"
+          BUILD_NUMBER=$((MAJOR * 1000000 + MINOR * 10000 + PATCH * 100 + STAGE))
+          (( BUILD_NUMBER <= 2100000000 )) || exit 1
 
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "build_name=${BUILD_NAME}" >> "${GITHUB_OUTPUT}"
@@ -86,6 +95,11 @@ jobs:
       - name: Install Flutter dependencies
         working-directory: mobile
         run: flutter pub get
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
 
       - name: Run Flutter static checks & tests
         working-directory: mobile
@@ -118,9 +132,12 @@ jobs:
 
       - name: Build Android Release APK
         working-directory: mobile
+        env:
+          BUILD_NAME: ${{ steps.version.outputs.build_name }}
         run: |
           flutter build apk --release \
-            --build-name="${{ steps.version.outputs.build_name }}" \
+            --dart-define=APP_VERSION="$BUILD_NAME" \
+            --build-name="$BUILD_NAME" \
             --build-number="${{ steps.version.outputs.build_number }}"
 
       - name: Prepare release assets

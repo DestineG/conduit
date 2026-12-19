@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'transport_limits.dart';
+
 /// Public, secret-free host beacon broadcast by Conduit Gateway on UDP 18421.
 class DiscoveredHost {
   const DiscoveredHost({
@@ -52,7 +54,7 @@ class DiscoveredHost {
       final portRaw = decoded['ws_port'];
       final wsPort = portRaw is int
           ? portRaw
-          : (portRaw is num ? portRaw.toInt() : 18420);
+          : (portRaw is num ? portRaw.toInt() : kDefaultWsPort);
       if (wsPort <= 0 || wsPort > 65535) return null;
       final versionRaw = decoded['v'];
       final version = versionRaw is int
@@ -65,8 +67,8 @@ class DiscoveredHost {
         displayName: displayName.isNotEmpty ? displayName : 'Conduit Host',
         wsPort: wsPort,
         lanIp: ip,
-        ed25519Fingerprint:
-            (decoded['ed25519_fingerprint'] as String? ?? '').trim(),
+        ed25519Fingerprint: (decoded['ed25519_fingerprint'] as String? ?? '')
+            .trim(),
         pairingActive: decoded['pairing_active'] == true,
         seenAt: now ?? DateTime.now(),
       );
@@ -110,7 +112,7 @@ bool isPrivateOrCgnatIpv4(String ip) {
 class LanDiscoveryClient {
   const LanDiscoveryClient();
 
-  static const int defaultPort = 18421;
+  static const int defaultPort = kDefaultDiscoveryPort;
   static const String probeMagic = 'CONDUIT_DISCOVER_V1';
 
   /// Broadcasts `CONDUIT_DISCOVER_V1` on UDP [port] and collects beacons until [timeout].
@@ -180,9 +182,9 @@ class LanDiscoveryClient {
         if (a.pairingActive != b.pairingActive) {
           return a.pairingActive ? -1 : 1;
         }
-        return a.displayName
-            .toLowerCase()
-            .compareTo(b.displayName.toLowerCase());
+        return a.displayName.toLowerCase().compareTo(
+          b.displayName.toLowerCase(),
+        );
       });
     return list;
   }

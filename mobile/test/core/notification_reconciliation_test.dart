@@ -171,7 +171,7 @@ void main() {
         notifId: 'legacy',
         sessionId: 's',
         kind: NotificationKind.NOTIFICATION_KIND_TURN_ERROR,
-        body: r'HTTP 401 at C:\Users\six\secret\token.json',
+        body: r'HTTP 401 at C:\Users\example\secret\token.json',
       ),
     );
     await Future<void>.delayed(Duration.zero);

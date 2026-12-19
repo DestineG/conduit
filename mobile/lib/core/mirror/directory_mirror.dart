@@ -43,6 +43,15 @@ class DirectoryMirror extends ChangeNotifier {
   String? _selectedAgentFilter;
   String? _selectedAccountFilter;
   bool _showArchived = false;
+  String? _loadError;
+  String? get loadError => _loadError;
+  void setLoadError(String? message) {
+    if (_loadError == message) return;
+    _loadError = message;
+    _notify();
+  }
+
+  void Function(bool show)? onArchivedChanged;
 
   String get hostEpoch => _hostEpoch;
   Int64 get rev => _rev;
@@ -92,6 +101,7 @@ class DirectoryMirror extends ChangeNotifier {
   void setShowArchived(bool show) {
     if (_showArchived == show) return;
     _showArchived = show;
+    onArchivedChanged?.call(show);
     _notify();
   }
 
@@ -264,6 +274,7 @@ class DirectoryMirror extends ChangeNotifier {
 
   /// Atomically replaces mirror state from a full `DirectorySnapshot`.
   void applySnapshot(DirectorySnapshot snap) {
+    _loadError = null;
     _preview = const [];
     _sessions.clear();
     for (final s in snap.sessions) {
@@ -346,6 +357,7 @@ class DirectoryMirror extends ChangeNotifier {
   }
 
   void clear() {
+    _loadError = null;
     _preview = const [];
     _sessions.clear();
     _workspaces.clear();

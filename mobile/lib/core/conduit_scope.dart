@@ -16,6 +16,7 @@ import 'intent/upload_and_vfs.dart';
 import 'link/conduit_connection.dart';
 import 'link/endpoint_racer.dart';
 import 'link/link_store.dart';
+import 'link/rpc_exception.dart';
 import 'mirror/accounts_and_agents_mirror.dart';
 import 'mirror/control_cache.dart';
 import 'mirror/directory_mirror.dart';
@@ -108,6 +109,10 @@ class ConduitAppScope {
         !sessions.isReplaying &&
         !sessions.hasPendingApprovals &&
         directory.totalPendingApprovals == 0;
+    directory.onArchivedChanged = (show) {
+      _refreshGeneration++;
+      if (show || directory.loadError != null) unawaited(refreshDirectory());
+    };
     link.onConnectedCallback = _handleConnected;
     link.onHostClearedCallback = _handleHostCleared;
     link.onHostRemoved = previewStore.remove;
@@ -240,11 +245,12 @@ class ConduitAppScope {
       _resumeThrough = Int64.ZERO;
       _awaitingSnapshot = true;
       _hostAckTimer?.cancel();
-      _clearAllMirrors();
       link.resetHostCursorInMemory();
       final epoch = delta.resync.hostEpoch.isEmpty
           ? delta.hostEpoch
           : delta.resync.hostEpoch;
+      // Keep the last valid projection until its replacement arrives.
+      if (epoch.isNotEmpty && epoch != directory.hostEpoch) _clearAllMirrors();
       if (sessions.observeEpoch(epoch)) unawaited(sessions.reattachAll());
       return;
     }
@@ -265,6 +271,7 @@ class ConduitAppScope {
             link.activeConnection?.sendHostResume(
               hostEpoch: '',
               afterRev: Int64.ZERO,
+              includeArchived: directory.showArchived,
             ),
           );
           return;
@@ -288,6 +295,11 @@ class ConduitAppScope {
       case HostDelta_Body.directory:
         if (_previewTimer?.isActive != true) {
           _previewTimer = Timer(const Duration(seconds: 2), _savePreview);
+        }
+        if (delta.rev == Int64.ZERO &&
+            delta.hostEpoch.isNotEmpty &&
+            delta.hostEpoch != directory.hostEpoch) {
+          return;
         }
         final patch = delta.directory;
         directory.applyPatch(patch, hostEpoch: delta.hostEpoch, rev: delta.rev);
@@ -329,9 +341,11 @@ class ConduitAppScope {
   }
 
   void _applyDirectorySnapshot(DirectorySnapshot snap) {
+    _projectionGeneration++;
     if (sessions.observeEpoch(snap.hostEpoch)) {
       unawaited(sessions.reattachAll());
     }
+    link.directoryTooLarge = false;
     snapshotHost = link.activeHost?.hostId;
     directory.applySnapshot(snap);
     _savePreview();
@@ -356,32 +370,59 @@ class ConduitAppScope {
     }
   }
 
-  /// Explicit pull-to-refresh fallback calling `GetDirectorySnapshot`.
+  int _refreshGeneration = 0;
+
+  void _directoryTooLarge() {
+    _refreshGeneration++;
+    link.directoryTooLarge = true;
+    directory.setLoadError(directoryTooLargeMessage);
+  }
+
   Future<void> refreshDirectory() async {
     final conn = link.activeConnection;
     if (conn == null || !conn.isConnected) return;
+    final request = ++_refreshGeneration;
+    final host = link.activeHost?.hostId;
     final generation = sessions.generation;
     final projection = _projectionGeneration;
-    final res = await conn.sendCommandOrThrow(
-      Command(
-        getDirectorySnapshot: GetDirectorySnapshotRequest(
-          includeArchived: true,
-        ),
-      ),
-      fallbackError: '刷新会话列表失败',
-    );
-    if (!_disposed &&
+    final epoch = sessions.connectedHostEpoch.isNotEmpty
+        ? sessions.connectedHostEpoch
+        : link.hostEpoch;
+    bool current() =>
+        !_disposed &&
+        request == _refreshGeneration &&
+        host == link.activeHost?.hostId &&
         generation == sessions.generation &&
-        identical(conn, link.activeConnection)) {
+        projection == _projectionGeneration &&
+        identical(conn, link.activeConnection) &&
+        conn.isConnected;
+    try {
+      final res = await conn.sendCommandOrThrow(
+        Command(
+          getDirectorySnapshot: GetDirectorySnapshotRequest(
+            includeArchived: directory.showArchived,
+          ),
+        ),
+        fallbackError: '刷新会话列表失败',
+      );
+      if (!current()) return;
       final snap = res.getDirectorySnapshot.snapshot;
-      if (_awaitingSnapshot ||
-          projection != _projectionGeneration ||
-          (link.hostEpoch.isNotEmpty &&
-              (snap.hostEpoch != link.hostEpoch ||
-                  snap.rev < link.lastHostRev))) {
+      if ((_awaitingSnapshot && directory.loadError == null) ||
+          (epoch.isNotEmpty && snap.hostEpoch != epoch) ||
+          snap.rev < link.lastHostRev) {
         return;
       }
+      _awaitingSnapshot = false;
       _applyDirectorySnapshot(snap);
+    } on ConduitRpcException catch (error) {
+      if (!current()) return;
+      if (isDirectoryTooLarge(error.detailJson)) {
+        _directoryTooLarge();
+      } else {
+        directory.setLoadError(error.message);
+      }
+    } catch (_) {
+      if (current()) directory.setLoadError('刷新会话列表失败，请下拉重试');
     }
   }
 

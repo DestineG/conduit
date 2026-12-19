@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../storage/device_store.dart';
 import 'relay_protocol.dart';
+import 'transport_limits.dart';
 
 class RelayAdmissionException implements Exception {
   const RelayAdmissionException(this.code);
@@ -58,13 +59,13 @@ class RelayConnector {
 
   Future<RelayControl> _read(
     RelayType type,
-    int seconds,
+    Duration timeout,
     VoidCallback resume,
   ) async {
     if (_closed) throw StateError('中继连接已关闭');
     final waiting = _waiting = Completer<RelayControl>();
     resume();
-    final control = await waiting.future.timeout(Duration(seconds: seconds));
+    final control = await waiting.future.timeout(timeout);
     if (control.type == RelayType.error) {
       throw RelayAdmissionException(control.fields['code'] as String);
     }
@@ -79,7 +80,11 @@ class RelayConnector {
     required void Function(String) send,
     required VoidCallback resume,
   }) async {
-    final challenge = (await _read(RelayType.challenge, 5, resume)).fields;
+    final challenge = (await _read(
+      RelayType.challenge,
+      kRelayChallengeTimeout,
+      resume,
+    )).fields;
     // RelayControl has already checked the exact path and timestamp ordering.
     if (challenge['domain'] != domain) {
       throw const FormatException('公网中继域名不匹配');
@@ -105,6 +110,6 @@ class RelayConnector {
         'signature': signature,
       }).encode(),
     );
-    await _read(RelayType.ready, 11, resume);
+    await _read(RelayType.ready, kRelayReadyTimeout, resume);
   }
 }

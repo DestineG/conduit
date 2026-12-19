@@ -9,15 +9,33 @@ plugins {
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
-val hasReleaseKeystore = keystorePropertiesFile.exists()
-if (hasReleaseKeystore) {
+if (keystorePropertiesFile.isFile) {
     FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+val missingKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+val hasReleaseKeystore = missingKeys.isEmpty() && file(keystoreProperties.getProperty("storeFile")).isFile
+
+fun requireReleaseSigning() {
+    if (!hasReleaseKeystore) {
+        throw GradleException("Release requires android/key.properties with storeFile, storePassword, keyAlias, keyPassword and an existing keystore.")
+    }
+}
+
+if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }) {
+    requireReleaseSigning()
+}
+// Aggregate and abbreviated tasks can also resolve to a release build.
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.project == project && it.name.startsWith("packageRelease") }) {
+        requireReleaseSigning()
+    }
 }
 
 android {
     namespace = "dev.conduit.conduit_mobile"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.2.12479018"
+    ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -52,11 +70,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            if (hasReleaseKeystore) signingConfig = signingConfigs.getByName("release")
         }
     }
 }

@@ -59,6 +59,7 @@ class LinkStore extends ChangeNotifier {
   final bool? Function()? hasWifi;
   final Duration probeInterval;
   bool Function()? isAppIdle;
+  bool directoryTooLarge = false;
   Timer? _probeTimer;
   EndpointRacer? _race, _probe;
   AccessMode _mode = AccessMode.auto;
@@ -302,10 +303,10 @@ class LinkStore extends ChangeNotifier {
     }
   }
 
-  static String? extractLastPrivateIp(PairedHost host) {
+  static Uri? extractLastPrivateEndpoint(PairedHost host) {
     for (final ep in candidatesFor(host, AccessMode.lanOnly)) {
-      final h = Uri.tryParse(ep.url)?.host;
-      if (h != null && isPrivateOrCgnatIpv4(h)) return h;
+      final uri = Uri.tryParse(ep.url);
+      if (uri != null && isPrivateOrCgnatIpv4(uri.host)) return uri;
     }
     return null;
   }
@@ -318,6 +319,7 @@ class LinkStore extends ChangeNotifier {
         retryable: true,
       );
     }
+    directoryTooLarge = false;
     _conn = conn;
     _activeHostInfo = result.hostInfo;
     _connectedUrl = result.connectedUrl;
@@ -345,13 +347,23 @@ class LinkStore extends ChangeNotifier {
     _protoErrSub = conn.protocolErrors.listen((err) {
       if (!current()) return;
       _errorCode = err.code;
-      _error = err.message;
+      if (isDirectoryTooLarge(err.detailJson)) {
+        directoryTooLarge = true;
+        _error = directoryTooLargeMessage;
+      } else {
+        _error = err.message;
+      }
       _notify();
     });
     _disconnectSub = conn.disconnections.listen((reason) {
       if (!current()) return;
       unawaited(_disposeConnection());
-      if (_manualDisconnect) {
+      if (conn.closeCode == 1013 && directoryTooLarge) {
+        _manualDisconnect = true;
+        _error = directoryTooLargeMessage;
+        _status = ConnectionStatus.disconnected;
+        _notify();
+      } else if (_manualDisconnect) {
         _status = ConnectionStatus.disconnected;
         _notify();
       } else {

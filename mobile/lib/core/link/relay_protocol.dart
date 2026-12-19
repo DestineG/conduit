@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import '../crypto/conduit_crypto.dart';
+import 'transport_limits.dart';
 
 Uint8List _transcript(String type, String domain, List<String> args) {
   // The frozen Go/Dart vector length-prefixes the protocol prefix too.
@@ -135,7 +136,8 @@ class RelayControl {
       case RelayType.challenge:
         allowed.addAll(['nonce', 'ts_ms', 'exp_ms', 'domain', 'path']);
         binary('nonce', 32);
-        if (timestamp('exp_ms') <= timestamp('ts_ms')) invalid('expiry');
+        final window = timestamp('exp_ms') - timestamp('ts_ms');
+        if (window <= 0 || window > kMaxChallengeWindowMs) invalid('expiry');
         if (!validRelayDomain(string('domain'))) invalid('domain');
         if (string('path') != '/relay/client') invalid('path');
       case RelayType.clientAuth:

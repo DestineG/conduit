@@ -99,9 +99,9 @@ void main() {
       'StateError: secret',
       'Exception: a@b.com',
       'oops\n#0 foo.dart:12',
-      r'HTTP 401 at C:\Users\six\secret\token.json',
-      r'C:\Users\six\secret\token.json',
-      'failed at /home/six/secret',
+      r'HTTP 401 at C:\Users\example\secret\token.json',
+      r'C:\Users\example\secret\token.json',
+      'failed at /home/example/secret',
       'https://relay.example.org/private',
       '503 Service Unavailable',
     ]) {

@@ -34,6 +34,9 @@ extension _ScopeConnection on ConduitAppScope {
       );
     }
 
+    bind(conn.protocolErrors, (error) {
+      if (isDirectoryTooLarge(error.detailJson)) _directoryTooLarge();
+    });
     bind(conn.hostDeltas, _handleHostDelta);
     bind(conn.sessionSnapshots, _handleSessionSnapshot);
     bind(conn.sessionEvents, _handleSessionEvent);
@@ -49,7 +52,7 @@ extension _ScopeConnection on ConduitAppScope {
           .sendHostResume(
             hostEpoch: resume.hostEpoch,
             afterRev: resume.afterRev,
-            includeArchived: true,
+            includeArchived: directory.showArchived,
           )
           .catchError((Object e) {
             // Disposal fails writes queued on the previous transport.

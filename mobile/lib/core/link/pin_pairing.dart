@@ -7,6 +7,7 @@ import '../crypto/conduit_crypto.dart';
 import '../crypto/pairing_uri.dart';
 import 'lan_discovery.dart';
 import 'rpc_exception.dart';
+import 'transport_limits.dart';
 
 typedef PinTicketFetcher = Future<String> Function(
   DiscoveredHost target,
@@ -41,15 +42,16 @@ Future<PairingTicket> resolvePinTicket(
 
 Future<DiscoveredHost> probePairingTarget(
   String ip,
-  int port,
-  HostProber hostProber,
-) async {
+  int? port,
+  HostProber hostProber, {
+  int? storedPort,
+}) async {
   final probed = await hostProber(ip, port: LanDiscoveryClient.defaultPort);
   final target = DiscoveredHost(
     version: probed?.version ?? 1,
     hostId: probed?.hostId ?? '',
     displayName: probed?.displayName ?? ip,
-    wsPort: port,
+    wsPort: port ?? probed?.wsPort ?? storedPort ?? kDefaultWsPort,
     lanIp: ip,
     ed25519Fingerprint: probed?.ed25519Fingerprint ?? '',
     pairingActive: true,

@@ -96,28 +96,35 @@ extension LinkPairing on LinkStore {
         if (hosts.isEmpty) {
           throw const ConduitRpcException(
             code: ErrorCode.ERROR_CODE_NOT_FOUND,
-            message: '未在局域网发现电脑端，请输入电脑显示的 10 位短码（如 X7K9-M2P4-Q8）或扫码配对',
+            message: '未在局域网发现电脑端，请输入主机 IP[:端口] + 6 位配对码或扫码',
           );
         }
-        final active = hosts.where((h) => h.pairingActive).toList();
-        final target = active.length == 1
-            ? active.first
-            : (hosts.length == 1
-                  ? hosts.first
-                  : throw const ConduitRpcException(
-                      code: ErrorCode.ERROR_CODE_CONFLICT,
-                      message: '发现多台电脑，请先在下方点选目标电脑后再输入配对码',
-                    ));
-        return pairWithPin(target: target, pin: parsed.pin!);
+        if (hosts.length != 1) {
+          throw const ConduitRpcException(
+            code: ErrorCode.ERROR_CODE_CONFLICT,
+            message: '发现多台电脑，请先在下方点选目标电脑后再输入配对码',
+          );
+        }
+        return pairWithPin(target: hosts.single, pin: parsed.pin!);
     }
   }
 
   Future<PairedHost> pairWithManualIpAndPin({
     required String ip,
     required String pin,
-    int port = 18420,
+    int? port,
   }) async => pairWithPin(
-    target: await probePairingTarget(ip, port, _hostProber),
+    target: await probePairingTarget(
+      ip,
+      port,
+      _hostProber,
+      storedPort: _pairedHosts
+          .map(LinkStore.extractLastPrivateEndpoint)
+          .whereType<Uri>()
+          .where((uri) => uri.host == ip && uri.hasPort)
+          .firstOrNull
+          ?.port,
+    ),
     pin: pin,
   );
   Future<PairedHost> _pairWithTicket(
@@ -231,7 +238,7 @@ extension LinkPairing on LinkStore {
         now.difference(_lastTier3ScanAt!) < const Duration(seconds: 30)) {
       return null;
     }
-    final lastIp = LinkStore.extractLastPrivateIp(host);
+    final lastIp = LinkStore.extractLastPrivateEndpoint(host)?.host;
     if (lastIp == null) return null;
     _lastTier3ScanAt = now;
     try {

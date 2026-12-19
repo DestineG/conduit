@@ -11,6 +11,7 @@ import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../link/conduit_connection.dart';
 import '../link/rpc_exception.dart';
+import '../link/transport_limits.dart';
 import '../platform/file_transfer_service.dart';
 import '../storage/download_cache.dart';
 import 'download_coordinator.dart';
@@ -122,8 +123,8 @@ class VfsClient {
   static const int _maxThumbnailCacheEntries = 64;
   static int _chunkBytes(ConduitConnection conn) =>
       conn.activeEndpointKind == EndpointKind.ENDPOINT_KIND_RELAY
-      ? 64 * 1024
-      : 256 * 1024;
+      ? kRelayChunkLimitBytes
+      : kLanChunkLimitBytes;
 
   final ConduitConnection? Function() _getConn;
   final FileTransferService fileTransferService;
@@ -159,7 +160,7 @@ class VfsClient {
     String sessionId,
     String filePath, {
     int offset = 0,
-    int maxBytes = 256 * 1024,
+    int maxBytes = kLanChunkLimitBytes,
   }) async {
     final conn = _requireConn();
     final res = await conn.sendCommandOrThrow(
@@ -353,8 +354,7 @@ class VfsClient {
     // Bound local retry state. The gateway may reclaim staging sooner.
     _uploads.removeWhere(
       (_, upload) =>
-          !upload.active &&
-          now.difference(upload.updated) >= const Duration(minutes: 30),
+          !upload.active && now.difference(upload.updated) >= kUploadIdleTtl,
     );
     var upload = _uploads.putIfAbsent(key, _PendingUpload.new);
     if (upload.active) throw StateError('附件正在上传');

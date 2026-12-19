@@ -108,6 +108,19 @@ class ComposerControlBar extends StatelessWidget {
   }
 
   SettingValue? _currentValueFor(SettingDescriptor desc) {
+    if (isDesktopPolicy(desc)) {
+      final option = selectedSettingOption(desc, [
+        ...activeSettings,
+        ...pendingSettings,
+      ]);
+      if (option == null || option.value.isEmpty) return null;
+      return SettingValue(
+        key: desc.key,
+        value: option.value,
+        displayLabel: option.label.isEmpty ? option.value : option.label,
+        riskLevel: option.riskLevel,
+      );
+    }
     for (final v in pendingSettings) {
       if (v.key == desc.key) return v;
     }
@@ -181,6 +194,8 @@ class ComposerControlBar extends StatelessWidget {
       final val = _currentValueFor(primary);
       permPillLabel = val != null && val.displayLabel.isNotEmpty
           ? val.displayLabel
+          : isDesktopPolicy(primary)
+          ? '继承桌面'
           : primary.label;
       if (val != null) {
         switch (val.riskLevel) {

@@ -17,6 +17,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'handshake_gateway.dart';
 
 void main() {
+  test('production relay validation rejects cleartext even on loopback', () {
+    for (final domain in ['localhost', '127.0.0.1', 'relay.example']) {
+      expect(
+        () => RelayConnector.validateUrl(
+          'ws://$domain/relay/client',
+          allowLocalDebug: false,
+        ),
+        throwsFormatException,
+      );
+    }
+  });
   test('strict wss address and explicit loopback debug opt-in', () {
     expect(
       RelayConnector.validateUrl('wss://Relay.Example/relay/client').host,

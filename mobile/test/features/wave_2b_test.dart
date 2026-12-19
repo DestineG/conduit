@@ -183,8 +183,8 @@ void main() {
               ),
             ),
           );
-          expect(find.text('Gemini 模型'), findsOneWidget);
-          expect(find.text('第三方模型（Claude）'), findsOneWidget);
+          expect(find.text('Gemini Models'), findsOneWidget);
+          expect(find.text('Claude and GPT models'), findsOneWidget);
           Rect tile(String label) => t.getRect(
             find
                 .ancestor(
@@ -253,11 +253,13 @@ void main() {
               usedTokens: Int64(422000),
               contextWindowTokens: Int64(500000),
               usedPercent: 84,
+              isWindowEstimated: true,
             ),
           );
           await t.pumpAndSettle();
-          expect(find.text('第三方模型（Claude）'), findsOneWidget);
-          expect(find.text('Gemini 模型'), findsNothing);
+          expect(find.text('Claude and GPT models'), findsOneWidget);
+          expect(find.text('Gemini Models'), findsNothing);
+          expect(find.textContaining('~84%'), findsOneWidget);
           void checkCompact() {
             expect(
               t.getSize(find.byType(ContextQuotaCard)).height,
@@ -276,7 +278,7 @@ void main() {
           );
           await t.tap(find.text('全部额度 ▾'));
           await t.pumpAndSettle();
-          expect(find.text('Gemini 模型'), findsOneWidget);
+          expect(find.text('Gemini Models'), findsOneWidget);
           expect(t.takeException(), isNull);
           final strip = t.widget<AccountQuotaStrip>(
             find.byType(AccountQuotaStrip),
@@ -289,8 +291,8 @@ void main() {
           await t.ensureVisible(other);
           await t.tap(other);
           await t.pumpAndSettle();
-          expect(find.text('Gemini 模型'), findsOneWidget);
-          expect(find.text('第三方模型（Claude）'), findsNothing);
+          expect(find.text('Gemini Models'), findsOneWidget);
+          expect(find.text('Claude and GPT models'), findsNothing);
           checkCompact();
           expect(
             find.textContaining('7d 92%', findRichText: true),

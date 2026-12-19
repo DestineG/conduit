@@ -27,7 +27,7 @@ mixin ConnectionCommands {
   Future<void> sendHostResume({
     required String hostEpoch,
     required Int64 afterRev,
-    bool includeArchived = true,
+    bool includeArchived = false,
   }) async {
     if (!isConnected) return;
     await sendAppEnvelope(

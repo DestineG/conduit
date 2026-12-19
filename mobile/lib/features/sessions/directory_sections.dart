@@ -44,6 +44,7 @@ mixin DirectorySections on State<SessionsPage> {
       );
     }
     final isSyncingInitial =
+        dir.loadError == null &&
         !dir.hasSnapshot &&
         link.activeHost != null &&
         (link.isConnected ||
@@ -204,6 +205,14 @@ mixin DirectorySections on State<SessionsPage> {
         unscoped.isEmpty &&
         background.isEmpty;
 
+    final archivedToggle = Center(
+      child: TextButton.icon(
+        onPressed: () => dir.setShowArchived(true),
+        icon: const Icon(Icons.archive_outlined, size: 15),
+        label: const Text('查看已归档会话', style: TextStyle(fontSize: 12)),
+        style: TextButton.styleFrom(foregroundColor: context.palette.textMuted),
+      ),
+    );
     if (allEmpty) {
       return ListView(
         padding: const EdgeInsets.all(28),
@@ -231,6 +240,7 @@ mixin DirectorySections on State<SessionsPage> {
               label: const Text('新建会话'),
             ),
           ),
+          archivedToggle,
         ],
       );
     }
@@ -450,17 +460,7 @@ mixin DirectorySections on State<SessionsPage> {
             ],
           ],
 
-          // Archived toggle footer
-          Center(
-            child: TextButton.icon(
-              onPressed: () => dir.setShowArchived(true),
-              icon: const Icon(Icons.archive_outlined, size: 15),
-              label: const Text('查看已归档会话', style: TextStyle(fontSize: 12)),
-              style: TextButton.styleFrom(
-                foregroundColor: context.palette.textMuted,
-              ),
-            ),
-          ),
+          archivedToggle,
         ],
       ),
     );

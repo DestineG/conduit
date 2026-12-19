@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/intent/upload_and_vfs.dart';
 import '../../../core/link/rpc_exception.dart';
+import '../../../core/link/transport_limits.dart';
 import '../../../gen/proto/conduit/v3/command.pb.dart';
 import '../../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
 import '../../../theme/conduit_theme.dart';
@@ -213,7 +214,7 @@ class _FilePreviewPageState extends State<FilePreviewPage> {
       if (meta.isImage &&
           meta.canPreview &&
           meta.blobId.isNotEmpty &&
-          meta.sizeBytes.toInt() <= 16 * 1024 * 1024) {
+          meta.sizeBytes.toInt() <= kLanFrameLimitBytes) {
         imgBytes = await widget.media.fetchBlob(widget.sessionId, meta.blobId);
       }
       if (!mounted) return;

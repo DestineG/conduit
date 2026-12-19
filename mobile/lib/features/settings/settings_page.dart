@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/app_version.dart';
 import '../../core/conduit_scope.dart';
 import '../../core/intent/device_prefs.dart';
 import '../../theme/conduit_theme.dart';
@@ -28,6 +29,15 @@ class SettingsPage extends StatelessWidget {
       listenable: Listenable.merge([scope.prefs, scope.link, scope.accounts]),
       builder: (context, _) {
         final prefs = scope.prefs;
+        final permissionLabel = switch (prefs.permissionStatus) {
+          NotificationPermissionState.granted => '已授权',
+          NotificationPermissionState.denied => '未授权',
+          NotificationPermissionState.channelsDisabled => '部分通知渠道已关闭',
+          NotificationPermissionState.unknown => '未知',
+        };
+        final gateway = scope.link.isConnected
+            ? scope.link.activeHostInfo?.gatewayVersion
+            : null;
         final statusMeta = connectionStatusMeta(
           scope.link.status,
           context.palette,
@@ -138,7 +148,7 @@ class SettingsPage extends StatelessWidget {
                         ),
                       ),
                       subtitle: Text(
-                        '任务完成、等待审批或选择 · 系统权限：${prefs.permissionStatus}',
+                        '任务完成、等待审批或选择 · 系统权限：$permissionLabel',
                         style: TextStyle(
                           fontSize: 12,
                           color: context.palette.textSecondary,
@@ -148,19 +158,24 @@ class SettingsPage extends StatelessWidget {
                       onChanged: (val) => prefs.setNotificationsEnabled(val),
                     ),
                     if (prefs.notificationsEnabled &&
-                        prefs.permissionStatus != '已授权')
+                        prefs.permissionStatus !=
+                            NotificationPermissionState.granted)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (prefs.permissionRequested ||
-                                prefs.permissionStatus == '部分通知渠道已关闭')
+                                prefs.permissionStatus ==
+                                    NotificationPermissionState
+                                        .channelsDisabled)
                               const Text('如未弹出授权窗口，请在系统设置中打开 Conduit 通知和所需渠道。'),
                             Wrap(
                               spacing: 8,
                               children: [
-                                if (prefs.permissionStatus != '部分通知渠道已关闭')
+                                if (prefs.permissionStatus !=
+                                    NotificationPermissionState
+                                        .channelsDisabled)
                                   TextButton(
                                     onPressed: prefs.requestingPermission
                                         ? null
@@ -197,7 +212,8 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                   subtitle: Text(
-                    '${statusMeta.label} · Conduit v3.4.1',
+                    '${statusMeta.label} · Conduit v$kAppVersion'
+                    '${gateway == null || gateway.isEmpty ? '' : ' · 网关 $gateway'}',
                     style: TextStyle(
                       fontSize: 12,
                       color: context.palette.textSecondary,

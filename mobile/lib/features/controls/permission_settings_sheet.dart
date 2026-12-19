@@ -5,6 +5,19 @@ import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_snackbar.dart';
 
+bool isDesktopPolicy(SettingDescriptor desc) =>
+    desc.key == 'approval_policy' || desc.key == 'sandbox_mode';
+
+SettingOption? selectedSettingOption(
+  SettingDescriptor desc,
+  List<SettingValue> values,
+) {
+  final value =
+      values.reversed.where((v) => v.key == desc.key).firstOrNull?.value ??
+      desc.defaultValue;
+  return desc.options.where((option) => option.value == value).firstOrNull;
+}
+
 /// Opens a schema-driven Permission / Sandbox settings BottomSheet.
 /// If a selected option has `requiresConfirmation == true`, closes the sheet
 /// cleanly first and then displays a high-risk confirmation dialog.
@@ -18,13 +31,6 @@ Future<void> showPermissionSettingsSheet({
 }) async {
   if (settings.isEmpty) return;
   final messenger = ScaffoldMessenger.of(context);
-
-  String valueOf(SettingDescriptor desc) {
-    for (final v in currentValues.reversed) {
-      if (v.key == desc.key) return v.value;
-    }
-    return desc.defaultValue;
-  }
 
   bool isEditable(ControlScope scope) {
     switch (scope) {
@@ -78,6 +84,19 @@ Future<void> showPermissionSettingsSheet({
                               ),
                             ),
                           ),
+                          if (isDesktopPolicy(desc) &&
+                              (selectedSettingOption(
+                                    desc,
+                                    currentValues,
+                                  )?.value.isEmpty ??
+                                  true))
+                            Text(
+                              '继承桌面',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: sheetCtx.palette.textSecondary,
+                              ),
+                            ),
                           if (!isEditable(desc.scope))
                             Row(
                               mainAxisSize: MainAxisSize.min,
@@ -124,10 +143,14 @@ Future<void> showPermissionSettingsSheet({
                         Builder(
                           builder: (_) {
                             final editable = isEditable(desc.scope);
-                            final selected = valueOf(desc) == opt.value;
+                            final selected =
+                                selectedSettingOption(desc, currentValues) ==
+                                opt;
                             final isHighRisk =
-                                opt.riskLevel == RiskLevel.RISK_LEVEL_HIGH ||
-                                opt.riskLevel == RiskLevel.RISK_LEVEL_CRITICAL;
+                                opt.value.isNotEmpty &&
+                                (opt.riskLevel == RiskLevel.RISK_LEVEL_HIGH ||
+                                    opt.riskLevel ==
+                                        RiskLevel.RISK_LEVEL_CRITICAL);
                             final borderColor = selected
                                 ? (isHighRisk
                                       ? sheetCtx.palette.rose
@@ -183,7 +206,10 @@ Future<void> showPermissionSettingsSheet({
                                               children: [
                                                 Flexible(
                                                   child: Text(
-                                                    opt.label.isNotEmpty
+                                                    isDesktopPolicy(desc) &&
+                                                            opt.value.isEmpty
+                                                        ? '继承桌面默认'
+                                                        : opt.label.isNotEmpty
                                                         ? opt.label
                                                         : opt.value,
                                                     style: TextStyle(

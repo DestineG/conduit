@@ -10,12 +10,14 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../../gen/proto/conduit/v3/app.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
+import '../app_version.dart';
 import '../crypto/conduit_crypto.dart';
 import '../storage/device_store.dart';
 import 'outbound_priority_queue.dart';
 import 'rpc_exception.dart';
 import 'relay_connector.dart';
 import 'connection_commands.dart';
+import 'transport_limits.dart';
 
 part 'handshake_session.dart';
 
@@ -80,7 +82,7 @@ class ConduitConnection with ConnectionCommands {
     this.localRelayDomain,
     this.offerConfirmation = true,
     this.requireEncryptedConfirmation = false,
-    this.clientVersion = 'conduit-mobile/3.0.0',
+    this.clientVersion = 'conduit-mobile/$kAppVersion',
   });
 
   final bool allowLocalRelay;
@@ -165,22 +167,26 @@ class ConduitConnection with ConnectionCommands {
     String? overrideUrl,
     String hostEpoch = '',
     Int64? afterHostRev,
-    Duration timeout = const Duration(seconds: 32),
+    Duration timeout = const Duration(seconds: 47),
   }) async {
+    // Leave room for relay dial, challenge and ready before the wire handshake.
+    final budget =
+        host.endpoints.any((e) => e.kind == EndpointKind.ENDPOINT_KIND_RELAY)
+        ? kRelayDialTimeout +
+              kRelayChallengeTimeout +
+              kRelayReadyTimeout +
+              const Duration(seconds: 12)
+        : const Duration(seconds: 32);
+    final deadline = timeout < budget ? timeout : budget;
     return _runHandshake(
-      () =>
-          _connectPaired(
-            host: host,
-            identity: identity,
-            overrideUrl: overrideUrl,
-            hostEpoch: hostEpoch,
-            afterHostRev: afterHostRev,
-            timeout: timeout,
-          ).timeout(
-            timeout > const Duration(seconds: 32)
-                ? const Duration(seconds: 32)
-                : timeout,
-          ),
+      () => _connectPaired(
+        host: host,
+        identity: identity,
+        overrideUrl: overrideUrl,
+        hostEpoch: hostEpoch,
+        afterHostRev: afterHostRev,
+        timeout: deadline,
+      ).timeout(deadline),
     );
   }
 
@@ -194,6 +200,10 @@ class ConduitConnection with ConnectionCommands {
       rethrow;
     }
   }
+
+  bool get _viaRelay => _kind == EndpointKind.ENDPOINT_KIND_RELAY;
+  int get _frameLimit =>
+      _viaRelay ? kRelayFrameLimitBytes : kLanFrameLimitBytes;
 
   void _sendRawEnvelope(WireEnvelope env) {
     if (_isClosed || _channel == null) {
@@ -209,10 +219,14 @@ class ConduitConnection with ConnectionCommands {
   @override
   Future<void> sendAppEnvelope(AppEnvelope appEnv) {
     if (!isConnected) return Future.error(StateError('加密通道尚未就绪'));
+    final payload = appEnv.writeToBuffer();
+    if (payload.length > _frameLimit - kWireOverheadReserveBytes) {
+      return Future.error(StateError('消息过大，请缩小内容后重试'));
+    }
     final inner = WireEnvelope(
       v: ConduitCrypto.protocolVersion,
       traceId: _uuid.v4(),
-      appPayload: appEnv.writeToBuffer(),
+      appPayload: payload,
     );
     return _sendEncryptedWireEnvelope(inner, priorityFor(appEnv));
   }
@@ -269,6 +283,9 @@ class ConduitConnection with ConnectionCommands {
 
   Future<void> _handleIncomingFrame(dynamic raw) async {
     if (_isClosed) return;
+    if (raw is List<int> && raw.length > _frameLimit) {
+      throw const FormatException('接收帧过大');
+    }
     final Uint8List bytes;
     if (raw is Uint8List) {
       bytes = raw;
@@ -399,7 +416,9 @@ class ConduitConnection with ConnectionCommands {
           ),
         ),
       );
-      await completer.future.timeout(const Duration(seconds: 6));
+      await completer.future.timeout(
+        _viaRelay ? kRelayPongTimeout : kLanPongTimeout,
+      );
     } catch (_) {
       _pendingPongs.remove(nonce);
       _missedHeartbeats++;
@@ -409,6 +428,8 @@ class ConduitConnection with ConnectionCommands {
     }
   }
 
+  int? _closeCode;
+  int? get closeCode => _closeCode;
   Future<void>? _closing;
   Future<void> _closeTransport() async {
     final sub = _socketSub;

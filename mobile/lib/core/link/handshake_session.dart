@@ -44,7 +44,7 @@ extension _HandshakeSession on ConduitConnection {
       } catch (_) {}
     }
 
-    final timer = Timer(const Duration(seconds: 6), () {
+    final timer = Timer(_viaRelay ? kRelayDialTimeout : kLanDialTimeout, () {
       if (!pending.isCompleted) {
         pending.completeError(TimeoutException('连接主机超时'));
       }
@@ -107,7 +107,10 @@ extension _HandshakeSession on ConduitConnection {
       _socketSub = channel.stream.listen(
         _receive,
         onError: (Object err) => _handleDisconnect('连接异常: $err'),
-        onDone: () => _handleDisconnect('连接已关闭'),
+        onDone: () {
+          _closeCode = channel.closeCode;
+          _handleDisconnect('连接已关闭');
+        },
       );
       if (relay != null) {
         _socketSub!.pause();

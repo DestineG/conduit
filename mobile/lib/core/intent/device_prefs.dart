@@ -5,6 +5,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../platform/notification_service.dart';
 
+enum NotificationPermissionState {
+  granted,
+  denied,
+  channelsDisabled,
+  unknown;
+
+  static NotificationPermissionState parse(String raw) => switch (raw) {
+    'granted' || '已授权' => granted,
+    'denied' || '未授权' => denied,
+    'channels_disabled' || '部分通知渠道已关闭' => channelsDisabled,
+    _ => unknown,
+  };
+}
+
 /// Pure device-local UI & OS preferences (no server business state).
 /// Workspace folders default to COLLAPSED on first open (`_expandedWorkspaces`).
 class DevicePrefs extends ChangeNotifier {
@@ -76,7 +90,8 @@ class DevicePrefs extends ChangeNotifier {
   }
 
   static const _askedKey = 'conduit.pref.notificationPermissionAsked.v1';
-  String permissionStatus = '未知';
+  NotificationPermissionState permissionStatus =
+      NotificationPermissionState.unknown;
   bool requestingPermission = false;
   bool permissionRequested = false;
 
@@ -104,7 +119,9 @@ class DevicePrefs extends ChangeNotifier {
       _notificationService.openNotificationSettings();
 
   Future<void> refreshPermission() async {
-    permissionStatus = await _notificationService.permissionStatus();
+    permissionStatus = NotificationPermissionState.parse(
+      await _notificationService.permissionStatus(),
+    );
     _notify();
   }
 
@@ -153,7 +170,7 @@ class DevicePrefs extends ChangeNotifier {
       _notificationsEnabled = prefs.getBool(_notificationsKey) ?? true;
       permissionRequested = prefs.getBool(_askedKey) ?? false;
       if (_notificationsEnabled &&
-          permissionStatus == '未授权' &&
+          permissionStatus == NotificationPermissionState.denied &&
           !permissionRequested) {
         unawaited(requestNotifications());
       }
@@ -168,7 +185,7 @@ class DevicePrefs extends ChangeNotifier {
     if (_notificationsEnabled == enabled) return;
     _notificationsEnabled = enabled;
     _notify();
-    if (enabled && permissionStatus != '已授权') {
+    if (enabled && permissionStatus != NotificationPermissionState.granted) {
       unawaited(requestNotifications());
     }
     try {

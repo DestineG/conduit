@@ -132,6 +132,7 @@ class CommandIntents {
           mode: SubmitInputMode.SUBMIT_INPUT_MODE_AUTO,
         ),
       ),
+      timeout: const Duration(seconds: 55),
       fallbackError: '创建会话失败',
     );
     return res.submitInput;

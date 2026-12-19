@@ -127,9 +127,10 @@ class NotificationService {
 
   Future<String> permissionStatus() async {
     try {
-      return await _channel.invokeMethod<String>('permissionStatus') ?? '未知';
+      return await _channel.invokeMethod<String>('permissionStatus') ??
+          'unknown';
     } catch (_) {
-      return '未知';
+      return 'unknown';
     }
   }
 

@@ -31,6 +31,8 @@ class _Sink extends Fake implements WebSocketSink {
 }
 
 class TestGateway extends Fake implements WebSocketChannel {
+  @override
+  int? get closeCode => null;
   TestGateway(this.host, this.scenario);
   late SessionKeys sessionKeys;
   final DeviceIdentity host;
