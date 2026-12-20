@@ -4,6 +4,7 @@ package store
 // pre-release v7 databases without changing the historical v6 schema.
 var v7Columns = []struct{ table, name, definition string }{
 	{"queue_meta", "blocked_model", "TEXT NOT NULL DEFAULT ''"},
+	{"queue_meta", "quota_blocked", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_meta", "needs_review", "INTEGER NOT NULL DEFAULT 0"},
 	{"usage_ledger", "counter_flags", "INTEGER NOT NULL DEFAULT 0"},
 }

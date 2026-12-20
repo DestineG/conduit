@@ -238,7 +238,12 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	}
 	cur := model.UsageScanCursor{SourceID: d.SourceID, SourceGen: gen, FileKey: key, Purpose: purpose, FileIdentity: id, RelPath: path, ParserVersion: 1, ScanGeneration: 1, ActiveGeneration: 1}
 	if l.Transcript {
-		cur.ParserVersion = 2
+		cur.ParserVersion = 3
+		// Preserve the v1 -> v2 cursor transition for legacy transcripts.
+		// Both rebuilds use the current parser, including late step fills.
+		if prev != nil && prev.ParserVersion == 1 {
+			cur.ParserVersion = 2
+		}
 	}
 	var state parser
 	if prev != nil {

@@ -13,6 +13,15 @@ func preemptUnsent(s *SessionState, now int64, res *ReduceResult) bool {
 	if fg.Kind != FGDispatching || fg.SendStarted {
 		return false
 	}
+	restoreUnsent(s, now, res)
+	s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceObserved, StartedAtMs: now, LastEvidenceMs: now}
+	res.DirectoryDirty = true
+	res.DirectoryImmediate = true
+	return true
+}
+
+func restoreUnsent(s *SessionState, now int64, res *ReduceResult) {
+	fg := s.Foreground
 	if fg.Unsent != nil {
 		it := *fg.Unsent
 		it.UpdatedAtMs = now
@@ -30,10 +39,6 @@ func preemptUnsent(s *SessionState, now int64, res *ReduceResult) bool {
 		q.Items = append([]model.QueueItem(nil), q.Items...)
 		res.Events = append(res.Events, model.SessionEvent{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}})
 	}
-	s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceObserved, StartedAtMs: now, LastEvidenceMs: now}
-	res.DirectoryDirty = true
-	res.DirectoryImmediate = true
-	return true
 }
 
 func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool {
@@ -167,6 +172,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AttentionFlags |= model.AttentionQuota
 		s.AttentionSummary = s.RuntimeBlockReason
 		// Persist the failed turn even when the first queued item arrives later.
+		s.Queue.QuotaBlocked = true
 		s.Queue.BlockedModel = fg.ModelID
 		if !s.Queue.Paused {
 			s.Queue.Paused = true
@@ -212,7 +218,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AttentionFlags |= model.AttentionError
 		s.AttentionSummary = firstNonEmpty(errMsg, "本轮执行出错")
-		if len(s.Queue.Items) > 0 {
+		if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview {
 			s.Queue.Paused = true
 			s.setQueuePauseSource(true, false)
 			s.Queue.PausedReason = "上一轮出错，队列已自动暂停"
@@ -476,7 +482,7 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = "启动超时，请确认状态后重试"
-	if len(s.Queue.Items) > 0 {
+	if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview {
 		s.Queue.Paused = true
 		s.setQueuePauseSource(true, false)
 		s.Queue.PausedReason = "启动超时，队列已暂停"

@@ -51,10 +51,11 @@ var nextActorGeneration atomic.Uint64
 // SessionActor is the single-writer owner of one SessionState, its monotonic seq allocator,
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
-	generation uint64
-	mu         sync.Mutex
-	retired    bool
-	superseded atomic.Bool // Set under the registry lock when hydration replaces this actor.
+	generation        uint64
+	desktopGeneration uint64 // Guarded by mu. Invalidates pre-review reservations.
+	mu                sync.Mutex
+	retired           bool
+	superseded        atomic.Bool // Set under the registry lock when hydration replaces this actor.
 
 	inFlightApprovals int
 	approvalsDone     chan struct{}

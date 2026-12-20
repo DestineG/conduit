@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/agent"
@@ -13,6 +14,7 @@ import (
 )
 
 type flight struct {
+	evidence     *atomic.Uint64 // Shared by snapshots, advanced under Service.mu.
 	done         chan struct{}
 	last         time.Time
 	generation   uint64
@@ -38,9 +40,16 @@ func New(db *store.Store, r *agent.Registry, publish func(string), recover func(
 
 func (s *Service) get(id string) *flight {
 	if s.agents[id] == nil {
-		s.agents[id] = &flight{}
+		s.agents[id] = &flight{evidence: new(atomic.Uint64)}
 	}
 	return s.agents[id]
+}
+
+// EvidenceReader binds a lock-free revision read before taking any actor lock.
+func (s *Service) EvidenceReader(id string) func() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.get(id).evidence.Load
 }
 
 func (s *Service) Current(state model.AgentSources) *model.AgentQuota {
@@ -69,6 +78,7 @@ func (s *Service) Activity(id string, at int64, reset bool) {
 	f.activity = max(f.activity, at)
 	if reset {
 		f.generation++
+		f.evidence.Add(1)
 		f.latest = model.QuotaSample{}
 		f.authRequired = false
 		f.failed = true
@@ -101,12 +111,13 @@ func (s *Service) Push(id string, w []model.QuotaWindow, at int64) {
 	}
 	f.generation++
 	s.accept(id, f, w, at)
-	gen := f.generation
+	rev := f.evidence.Load()
 	s.mu.Unlock()
-	s.notify(id, gen)
+	s.notify(id, rev)
 }
 
 func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) {
+	f.evidence.Add(1) // A failed refresh also supersedes earlier recovery.
 	f.authRequired = false
 	f.failed = len(w) == 0
 	if f.failed {
@@ -120,14 +131,14 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) 
 	_ = s.db.UpsertQuotaSample(f.latest)
 }
 
-func (s *Service) notify(id string, generation uint64) {
+func (s *Service) notify(id string, rev uint64) {
 	s.publish(id)
 	// Display election may favor an external rollout. Recovery uses only
 	// the accepted desktop observation, unless superseded during publication.
 	s.mu.Lock()
 	f := *s.get(id)
 	s.mu.Unlock()
-	if f.generation != generation || f.failed {
+	if f.evidence.Load() != rev || f.failed {
 		return
 	}
 	sample := f.latest
@@ -135,7 +146,7 @@ func (s *Service) notify(id string, generation uint64) {
 	if sample.Origin == "cli" {
 		signal = model.QuotaSignalDesktopCLI
 	}
-	s.recover(id, &model.AgentQuota{Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
+	s.recover(id, &model.AgentQuota{EvidenceRev: rev, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
 }
 
 func (s *Service) Refresh(ctx context.Context, id string, post bool) {
@@ -183,8 +194,9 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 		var de *model.DomainError
 		f.authRequired = errors.As(err, &de) && de.Code == model.ErrorCodeDesktopAuthRequired
 	}
+	rev := f.evidence.Load()
 	s.mu.Unlock()
 	if valid {
-		s.notify(id, gen)
+		s.notify(id, rev)
 	}
 }

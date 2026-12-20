@@ -125,6 +125,28 @@ func (k *Kernel) VFS() *vfs.Service              { return k.vfsSvc }
 // Bootstrap loads persisted workspaces, sources, sessions, queues, drafts, and annotations
 // into memory, marks crashed DISPATCHING queue items NEEDS_CONFIRM, and starts background lease reaping.
 func (k *Kernel) Bootstrap(ctx context.Context) error {
+	// Approval replies belong to the issuing RPC connection. No request
+	// handle survives a restart, even if its lease has time remaining.
+	pending, err := k.st.ListPendingApprovals("")
+	if err != nil {
+		return err
+	}
+	for _, ap := range pending {
+		if a, ok := k.getActor(ap.SessionID); ok {
+			a.mu.Lock()
+			_, live := a.state.PendingApprovals[ap.ApprovalID]
+			a.mu.Unlock()
+			if live {
+				continue
+			}
+		}
+		ap.State = model.ApprovalStateExpired
+		ap.Version++
+		ap.ResolvedAtMs = k.clk.NowMs()
+		if err := k.st.UpsertApproval(&ap); err != nil {
+			return err
+		}
+	}
 	// 1. Load workspaces (filtering out any newly denied workspaces such as Documents/Codex/**; #419)
 	if wsList, err := k.st.ListWorkspaces(true); err == nil {
 		for _, w := range wsList {
@@ -441,11 +463,12 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	if qs, err := k.st.LoadQueueState(rec.SessionID); !rec.SourceReadOnly && err == nil {
 		st.Queue = qs
 		st.QueuePausedBySystem = qs.PausedBySystem
-		if qs.BlockedModel != "" || qs.Paused && qs.PausedBySystem && qs.PausedForQuota {
+		if qs.QuotaBlocked {
+			st.AttentionFlags |= model.AttentionQuota
 			st.BlockedModel = qs.BlockedModel
 			st.RuntimeBlocked = true
 			st.RuntimeBlockKind = "quota"
-			st.RuntimeBlockReason = qs.PausedReason
+			st.RuntimeBlockReason = "桌面额度已耗尽"
 			st.Phase = model.SessionPhaseBlocked
 		}
 	}

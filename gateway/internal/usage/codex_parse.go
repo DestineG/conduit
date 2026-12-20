@@ -85,7 +85,9 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 	// Its final copy key includes the reconciled counters in selectedUsage.
 	var copyKey string
 	if strings.HasPrefix(disc, "step/") {
-		copyKey = "step/" + sources.Hash("copy-v2", d.AgentID, p.Native, fmt.Sprint(ts), disc)
+		// Indexed steps have stable identities even when compact and full
+		// timestamps differ. Unindexed discriminators already include time.
+		copyKey = "step/" + sources.Hash("copy-v3", d.AgentID, p.Native, disc)
 	} else {
 		if v.Input+v.Cache+v.Output == 0 {
 			return nil

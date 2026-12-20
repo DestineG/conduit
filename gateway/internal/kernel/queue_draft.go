@@ -305,6 +305,10 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		actor.mu.Unlock()
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
+	if actor.state.Queue.NeedsReview {
+		actor.mu.Unlock()
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "请先确认并恢复队列")
+	}
 	// #520 N4: Strictly require State == QUEUED to prevent double-dispatch of DISPATCHING/NEEDS_CONFIRM items!
 	if actor.state.Queue.Items[idx].State != model.QueueItemStateQueued {
 		actor.mu.Unlock()
@@ -512,9 +516,8 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 
 	// #520 N5 (RESEND): Lift system pause, clear AttentionError, move item to head, and dispatch immediately
 	// if CanAcceptForegroundTurn is true (otherwise leave QUEUED at head and schedule dequeue).
-	if actor.state.QueuePausedBySystem {
+	if actor.state.QueuePausedBySystem && !actor.state.Queue.NeedsReview {
 		actor.state.Queue.Paused = false
-		actor.state.Queue.NeedsReview = false
 		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
 	}
@@ -534,7 +537,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	actor.state.Queue.Version++
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
-	if CanAcceptForegroundTurn(actor.state) {
+	if !actor.state.Queue.NeedsReview && CanAcceptForegroundTurn(actor.state) {
 		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID, Attachments: atts}, now)
 		if err != nil {
 			actor.mu.Unlock()

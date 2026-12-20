@@ -71,6 +71,7 @@ type CustomSource struct {
 }
 
 type AgentQuota struct {
+	EvidenceRev            uint64 // Process-local revision of standard desktop evidence.
 	Windows                []QuotaWindow
 	Signal                 QuotaSignal
 	SourceID, SourceLabel  string

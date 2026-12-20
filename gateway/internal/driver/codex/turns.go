@@ -282,6 +282,8 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeConflict, "审批已失效")
 	}
+	r.approvalWG.Add(1)
+	defer r.approvalWG.Done()
 	expires := p.fact.Approval.ExpiresAtMs
 	if expires > 0 && time.Now().UnixMilli() >= expires {
 		r.startExpiryLocked(p)

@@ -40,6 +40,7 @@ func (k *Kernel) scheduleQuota(id string, post bool) {
 
 func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 	sourceID := k.agents.Standard(agentID)
+	currentEvidence := k.quotas.EvidenceReader(agentID)
 	k.mu.RLock()
 	actors := make([]*SessionActor, 0, len(k.actors))
 	for _, a := range k.actors {
@@ -50,7 +51,7 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 	for _, a := range actors {
 		a.mu.Lock()
 		s := a.state
-		quotaBlocked := s.RuntimeBlockKind == "quota" || (s.RuntimeBlockKind == "" && s.AttentionFlags&model.AttentionAuthRequired == 0)
+		quotaBlocked := s.Queue.QuotaBlocked || s.RuntimeBlockKind == "quota" || (s.RuntimeBlockKind == "" && s.AttentionFlags&model.AttentionAuthRequired == 0)
 		if !k.currentActorLocked(a) || s.Record.AgentID != agentID || s.Record.SourceID != sourceID || !s.RuntimeBlocked || (!quotaBlocked && s.RuntimeBlockKind != "auth") {
 			a.mu.Unlock()
 			continue
@@ -59,13 +60,11 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		if !quotaBlocked && id == "" && s.Record.ActiveConfig.Model != nil {
 			id = s.Record.ActiveConfig.Model.ModelID
 		}
-		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) {
+		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) || q.EvidenceRev != currentEvidence() {
 			a.mu.Unlock()
 			continue
 		}
-		if !quotaBlocked {
-			s.AttentionFlags &^= model.AttentionAuthRequired
-		}
+		s.AttentionFlags &^= model.AttentionAuthRequired
 		s.RuntimeBlocked = false
 		s.RuntimeBlockKind = ""
 		s.BlockedModel = ""
@@ -74,7 +73,8 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		}
 		s.RuntimeBlockReason = ""
 		s.AttentionFlags &^= model.AttentionQuota
-		dirty := s.Queue.BlockedModel != ""
+		dirty := s.Queue.QuotaBlocked || s.Queue.BlockedModel != "" || s.Queue.PausedForQuota
+		s.Queue.QuotaBlocked = false
 		s.Queue.BlockedModel = ""
 		if quotaBlocked && !s.Queue.NeedsReview && s.Queue.Paused && s.QueuePausedBySystem && s.Queue.PausedForQuota && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
 			s.Queue.Paused = false
@@ -82,6 +82,7 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 			s.Queue.PausedReason = ""
 			dirty = true
 		}
+		s.Queue.PausedForQuota = false
 		if dirty {
 			s.Queue.Version++
 			_ = k.st.SaveQueueState(s.Queue)
@@ -115,13 +116,26 @@ func (k *Kernel) reviewDesktopQueues(agent string, now int64) {
 	for _, a := range actors {
 		a.mu.Lock()
 		s := a.state
-		if k.currentActorLocked(a) && s.Record.SourceID == source && len(s.Queue.Items) > 0 {
+		unsent := s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
+		if k.currentActorLocked(a) && s.Record.SourceID == source && (len(s.Queue.Items) > 0 || unsent) {
+			a.desktopGeneration++
 			if !s.Queue.Paused || s.QueuePausedBySystem {
 				s.Queue.PausedReason = "桌面登录状态已变化，请确认后继续"
 			}
 			s.Queue.Paused = true
 			s.Queue.NeedsReview = true
 			s.setQueuePauseSource(false, false)
+			// Revoke immediately so a crash or starting deadline during
+			// acquisition cannot turn an unsent item into NEEDS_CONFIRM.
+			if unsent {
+				sid := s.Record.SessionID
+				changed := k.releaseUnsentDispatchLocked(a, true)
+				a.mu.Unlock()
+				if changed {
+					k.propagateChildBusy(sid)
+				}
+				continue
+			}
 			if !clearFlushOnIdle(&s.Queue, now) {
 				s.Queue.Version++
 			}

@@ -21,6 +21,10 @@ func mustOK(t *testing.T, err error) {
 }
 func execute(t *testing.T, db *sql.DB, query string, args ...any) {
 	t.Helper()
+	// Positional queue fixtures describe the six v6 columns. Name them
+	// explicitly so later additive v7 columns receive their defaults.
+	query = strings.ReplaceAll(query, "INSERT INTO queue_meta VALUES",
+		"INSERT INTO queue_meta(session_id,paused,paused_reason,paused_by_system,paused_for_quota,version) VALUES")
 	_, err := db.Exec(query, args...)
 	mustOK(t, err)
 }

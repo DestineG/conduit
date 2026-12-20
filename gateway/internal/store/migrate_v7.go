@@ -32,6 +32,11 @@ func ensureV7Columns(tx *sql.Tx) error {
 			if _, err := tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.definition); err != nil {
 				return err
 			}
+			if col.name == "quota_blocked" {
+				if _, err := tx.Exec(`UPDATE queue_meta SET quota_blocked=1 WHERE paused_for_quota=1 OR blocked_model<>''`); err != nil {
+					return err
+				}
+			}
 			if col.name == "needs_review" {
 				// Pre-release v7 represented these review pauses by reason alone.
 				if _, err := tx.Exec(`UPDATE queue_meta SET needs_review=1 WHERE paused AND

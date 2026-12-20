@@ -32,7 +32,7 @@ func CanAcceptForegroundTurn(s *SessionState) bool {
 // explicit queued items still wait for ChildrenBusy == 0 via ShouldScheduleDequeue / DequeuePredicate!
 func CanAutoDispatch(s *SessionState) bool {
 	return CanAcceptForegroundTurn(s) &&
-		!s.Queue.Paused &&
+		!s.Queue.Paused && !s.Queue.NeedsReview &&
 		len(s.Queue.Items) == 0
 }
 
@@ -151,7 +151,7 @@ func ShouldScheduleDequeue(s *SessionState) bool {
 	if !CanDispatchNow(s) {
 		return false
 	}
-	return !s.Queue.Paused &&
+	return !s.Queue.Paused && !s.Queue.NeedsReview &&
 		len(s.Queue.Items) > 0 &&
 		s.Queue.Items[0].State == model.QueueItemStateQueued
 }

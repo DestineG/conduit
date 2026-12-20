@@ -23,6 +23,7 @@ type dispatchSpec struct {
 type dispatchResult struct {
 	DeadlineMs             int64
 	Generation             uint64
+	DesktopGeneration      uint64
 	AgentID, OwnerSourceID string
 	TurnID                 string
 	SourceID               string
@@ -169,12 +170,13 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	actor.state.Record.UpdatedAtMs = now
 
 	return dispatchResult{
-		DeadlineMs:    actor.state.Foreground.DeadlineMs,
-		Generation:    actor.generation,
-		AgentID:       actor.state.Record.AgentID,
-		OwnerSourceID: actor.state.Record.SourceID,
-		TurnID:        turnID,
-		SourceID:      sourceID,
+		DeadlineMs:        actor.state.Foreground.DeadlineMs,
+		Generation:        actor.generation,
+		DesktopGeneration: actor.desktopGeneration,
+		AgentID:           actor.state.Record.AgentID,
+		OwnerSourceID:     actor.state.Record.SourceID,
+		TurnID:            turnID,
+		SourceID:          sourceID,
 		SendReq: driver.SendTurnReq{
 			SessionID:       actor.state.Record.SessionID,
 			NativeID:        actor.state.Record.NativeID,
@@ -252,7 +254,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		actor.mu.Lock()
 		s := actor.state
 
-		valid := k.currentActorLocked(actor) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
+		valid := k.currentActorLocked(actor) && (queueItemID == "" || !s.Queue.NeedsReview) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
 			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
 		actor.mu.Unlock()
 		if !valid {
@@ -414,8 +416,11 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	// Only a live reservation may initiate a send. Wrappers can still receive
 	// the result of a send that was already committed under this lock.
 	valid := matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
-	if valid && (ctx.Err() != nil || k.clk.NowMs() >= dr.DeadlineMs) {
-		changed := k.releaseUnsentDispatchLocked(actor)
+	// Queue edits may append unrelated work. Only a change of desktop
+	// generation or a review invalidates this live reservation.
+	review := actor.desktopGeneration != dr.DesktopGeneration || s.Queue.NeedsReview
+	if valid && (review || ctx.Err() != nil || k.clk.NowMs() >= dr.DeadlineMs) {
+		changed := k.releaseUnsentDispatchLocked(actor, review)
 
 		actor.mu.Unlock()
 		if changed {
@@ -548,18 +553,27 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 }
 
 // releaseUnsentDispatchLocked returns whether child busy propagation is needed.
-func (k *Kernel) releaseUnsentDispatchLocked(actor *SessionActor) bool {
+func (k *Kernel) releaseUnsentDispatchLocked(actor *SessionActor, review bool) bool {
 	s := actor.state
 	now := k.clk.NowMs()
 	wasBusy := s.IsExternallyBusy()
 	var res ReduceResult
-	if preserveDispatchForConfirmation(s, now) {
+	if review {
+		clearFlushOnIdle(&s.Queue, now)
+		restoreUnsent(s, now, &res)
+	} else if preserveDispatchForConfirmation(s, now) {
+		res.QueueDirty = true
+		res.Events = append(res.Events, confirmationPatch(s.Queue, now))
+	}
+	if res.QueueDirty {
 		if saveErr := k.st.SaveQueueState(s.Queue); saveErr != nil {
 			k.logger.Printf("save interrupted dispatch: %v", saveErr)
 		}
-		res.Events = append(res.Events, confirmationPatch(s.Queue, now))
 	}
 	s.Foreground = ForegroundSlot{Kind: FGNone}
+	if review {
+		actor.ensureDequeueScheduledLocked(now)
+	}
 	updatePhase(s, now, &res)
 	actor.appendEventsLocked(res.Events)
 	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)

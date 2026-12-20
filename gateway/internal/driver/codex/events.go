@@ -110,9 +110,11 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			r.mu.Lock()
 			delete(r.activeRPCTurns, p.ThreadID)
 			expired := r.retireRequestsLocked(p.ThreadID, p.Turn.ID)
+			r.approvalWG.Add(len(expired))
 			r.mu.Unlock()
 			for _, ap := range expired {
 				r.emitExpiredApproval(ap)
+				r.approvalWG.Done()
 			}
 			outcome := "completed"
 			errMsg := ""

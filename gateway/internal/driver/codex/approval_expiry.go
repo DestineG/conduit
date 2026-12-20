@@ -51,6 +51,8 @@ func (r *Runtime) expireApproval(p *pendingApproval) {
 		r.mu.Unlock()
 		return
 	}
+	r.approvalWG.Add(1)
+	defer r.approvalWG.Done()
 	r.startExpiryLocked(p)
 	r.mu.Unlock()
 	r.emitExpiredApproval(p)

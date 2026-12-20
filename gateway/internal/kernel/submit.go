@@ -158,7 +158,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		actor.state.AttentionSummary = ""
 	}
 	// #373 P1-8: Resume auto-paused queue on AUTO submit when the runtime is healthy.
-	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.RuntimeBlocked {
+	if mode == model.SubmitInputModeAuto && !actor.state.Queue.NeedsReview && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.RuntimeBlocked {
 		actor.state.Queue.Paused = false
 		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
@@ -171,7 +171,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	// #534/#535: Handle explicit STEER OR AUTO direct steer (when queue is empty & unpaused & CanSteer)!
 	// Draft is cleared ONLY AFTER steerSync succeeds so timeouts/errors NEVER lose draft text!
 	tryDirectSteer := mode == model.SubmitInputModeSteer ||
-		(mode == model.SubmitInputModeAuto && !CanAutoDispatch(actor.state) && CanSteer(actor.state) && !actor.state.Queue.Paused && len(actor.state.Queue.Items) == 0)
+		(mode == model.SubmitInputModeAuto && !CanAutoDispatch(actor.state) && CanSteer(actor.state) && !actor.state.Queue.NeedsReview && !actor.state.Queue.Paused && len(actor.state.Queue.Items) == 0)
 	if tryDirectSteer {
 		if !CanSteer(actor.state) {
 			mode = model.SubmitInputModeAuto

@@ -255,8 +255,8 @@ func (s *Store) ListNonEmptyDraftSessions() (map[string]bool, error) {
 func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	qs := model.QueueState{SessionID: sessionID}
 	var paused int
-	err := s.readDB.QueryRow(`SELECT paused, paused_reason, paused_by_system, paused_for_quota, blocked_model, needs_review, version FROM queue_meta WHERE session_id = ?`, sessionID).
-		Scan(&paused, &qs.PausedReason, &qs.PausedBySystem, &qs.PausedForQuota, &qs.BlockedModel, &qs.NeedsReview, &qs.Version)
+	err := s.readDB.QueryRow(`SELECT paused, paused_reason, paused_by_system, paused_for_quota, quota_blocked, blocked_model, needs_review, version FROM queue_meta WHERE session_id = ?`, sessionID).
+		Scan(&paused, &qs.PausedReason, &qs.PausedBySystem, &qs.PausedForQuota, &qs.QuotaBlocked, &qs.BlockedModel, &qs.NeedsReview, &qs.Version)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return qs, err
 	}
@@ -307,17 +307,19 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 		paused = 1
 	}
 	if _, err := tx.Exec(`
-		INSERT INTO queue_meta (session_id, paused, paused_reason, paused_by_system, paused_for_quota, blocked_model, needs_review, version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO queue_meta (session_id, paused, paused_reason, paused_by_system, paused_for_quota, quota_blocked, blocked_model, needs_review, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			paused = excluded.paused,
 			paused_reason = excluded.paused_reason,
 			paused_by_system = excluded.paused_by_system,
 			paused_for_quota = excluded.paused_for_quota,
+			quota_blocked = excluded.quota_blocked,
 			blocked_model = excluded.blocked_model,
 			needs_review = excluded.needs_review,
 			version = excluded.version`,
-		qs.SessionID, paused, qs.PausedReason, qs.PausedBySystem, qs.PausedForQuota, qs.BlockedModel, qs.NeedsReview, qs.Version,
+		qs.SessionID, paused, qs.PausedReason, qs.PausedBySystem, qs.PausedForQuota,
+		qs.QuotaBlocked || qs.PausedForQuota || qs.BlockedModel != "", qs.BlockedModel, qs.NeedsReview, qs.Version,
 	); err != nil {
 		_ = tx.Rollback()
 		return err

@@ -25,10 +25,10 @@ const selectedUsage = `WITH RECURSIVE streams AS (
  ROW_NUMBER() OVER step AS stream_rank
  FROM usage_ledger l ` + activeFile + `
  JOIN data_sources d ON d.source_id=l.source_id AND d.usage_enabled=1
- WHERE l.ts_ms BETWEEN ?1 AND ?2 AND (?3='' OR l.agent_id=?3)
- -- Compact sorts before full. Only active generations participate, so a
- -- late append or replacement updates the result without rewriting its sibling.
- WINDOW step AS (PARTITION BY l.source_id,l.event_id ORDER BY c.rel_path,l.file_key)
+ WHERE (?3='' OR l.agent_id=?3) AND (l.ts_ms BETWEEN ?1 AND ?2 OR l.copy_key GLOB 'step/*')
+ -- Compact sorts first and owns the step timestamp. Include its full
+ -- sibling even across a day boundary, then filter the elected copy.
+ WINDOW step AS (PARTITION BY l.source_id,l.native_id,l.event_id ORDER BY c.rel_path,l.file_key)
 ), merged AS (
  SELECT *,CASE WHEN deducted_cache IS NULL THEN base_input
     ELSE max(0,base_input+deducted_cache-cache_read_tokens) END AS input_tokens
@@ -42,7 +42,7 @@ const selectedUsage = `WITH RECURSIVE streams AS (
  SELECT *,ROW_NUMBER() OVER (PARTITION BY copy_key ORDER BY CASE WHEN kind='standard' THEN 0 ELSE 1 END,
  source_id,file_key,event_id) AS n FROM reconciled
 ), chosen AS (
- SELECT * FROM ranked WHERE n=1 AND (?4='' OR source_id=?4)
+ SELECT * FROM ranked WHERE n=1 AND ts_ms BETWEEN ?1 AND ?2 AND (?4='' OR source_id=?4)
 ), owners AS (
  SELECT DISTINCT source_id,native_id FROM chosen WHERE sessions_enabled=1
 ), ancestry(source_id,native_id,sid,depth,seen) AS (

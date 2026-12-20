@@ -188,8 +188,10 @@ type Runtime struct {
 	hotSessions         map[string]bool
 	rolloutOffsets      map[string]int64
 	wg                  sync.WaitGroup
+	approvalWG          sync.WaitGroup
 	stopCh              chan struct{}
 	stopped             bool
+	callbacksClosed     bool
 	authGen             uint64
 	reconciledAuthGen   uint64
 	evidenceEpoch       uint64
@@ -235,7 +237,10 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	if sink != nil {
 		r.sink = func(f model.Fact) {
 			r.mu.Lock()
-			if r.stopped || ctx.Err() != nil {
+			// Disconnect retires approvals synchronously, after lifetime
+			// cancellation but before Stop closes callback admission.
+			_, terminal := f.(model.FactApprovalResolved)
+			if r.callbacksClosed || !terminal && (r.stopped || ctx.Err() != nil) {
 				r.mu.Unlock()
 				return
 			}
@@ -397,10 +402,17 @@ func (r *Runtime) Stop() error {
 	rpc := r.rpc
 	r.mu.Unlock()
 	r.disconnect(rpc, false)
+	var err error
 	if rpc != nil {
-		return rpc.Close()
+		err = rpc.Close()
 	}
-	return nil
+	// All pending approvals have been retired. Timers, turn completion
+	// and writes that already took ownership may still be publishing.
+	r.approvalWG.Wait()
+	r.mu.Lock()
+	r.callbacksClosed = true // No further wg.Add can race the final Wait.
+	r.mu.Unlock()
+	return err
 }
 
 // rpcSnapshot pins one generation across all calls in a logical operation.

@@ -82,10 +82,12 @@ func Elect(state model.AgentSources, samples []model.QuotaSample, activity, now 
 
 func quotaFamily(label string) string {
 	label = strings.ToLower(label)
+	gemini := strings.Contains(label, "gemini")
+	thirdParty := strings.Contains(label, "claude") || strings.Contains(label, "3p") || strings.Contains(label, "第三方") || strings.Contains(label, "gpt")
 	switch {
-	case strings.Contains(label, "gemini"):
+	case gemini && !thirdParty:
 		return "gemini"
-	case strings.Contains(label, "claude"), strings.Contains(label, "3p"), strings.Contains(label, "第三方"), strings.Contains(label, "gpt"):
+	case thirdParty && !gemini:
 		return "3p"
 	}
 	return ""
@@ -96,27 +98,31 @@ func Recovery(q *model.AgentQuota, standard, id string, now int64) bool {
 		return false
 	}
 	ok := false
+	want := quotaFamily(id)
 	var grouped, gemini, thirdParty bool
 	for _, w := range q.Windows {
-		if w.GroupLabel != "" && id == "" {
-			// Without the original model, require every supported family.
-			grouped = true
-			switch quotaFamily(w.GroupLabel) {
-			case "gemini":
-				gemini = true
-			case "3p":
-				thirdParty = true
-			default:
+		family := quotaFamily(w.GroupLabel)
+		if q.Signal == model.QuotaSignalDesktopCLI {
+			// An unlabeled or contradictory CLI bucket is not global quota.
+			if family == "" || quotaFamily(w.GroupLabel+" "+w.WindowID) != family {
 				return false
 			}
 		}
-		if w.GroupLabel != "" && id != "" && !strings.EqualFold(w.GroupLabel, id) && (quotaFamily(id) == "" || quotaFamily(w.GroupLabel) != quotaFamily(id)) {
-			continue
+		if w.GroupLabel != "" {
+			if family == "" {
+				return false
+			}
+			if want != "" && family != want {
+				continue
+			}
+			grouped = true
+			gemini = gemini || family == "gemini"
+			thirdParty = thirdParty || family == "3p"
 		}
 		if w.Stale || w.Disabled || w.Blocked || !w.HasOfficialQuota || w.Source != model.QuotaSourceOfficialQuota || w.RemainingPercent <= 0 || w.RemainingPercent > 100 || w.ResetAtMs > 0 && w.ResetAtMs <= now || w.AsOfMs > now+60000 || w.AsOfMs > 0 && w.AsOfMs < now-600000 {
 			return false
 		}
 		ok = true
 	}
-	return ok && (!grouped || gemini && thirdParty)
+	return ok && (want != "" || !grouped || gemini && thirdParty)
 }

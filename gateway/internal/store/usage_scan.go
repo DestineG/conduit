@@ -86,7 +86,26 @@ func verifyCursor(tx *sql.Tx, b UsageBatch) error {
 const activeFile = ` JOIN usage_scan_cursors c ON c.source_id=l.source_id AND c.file_key=l.file_key
 AND c.purpose='usage' AND c.active_generation=l.generation `
 
-// CommitUsageBatch returns the number of new observations stored. A late
+// Only fill absent counters (bits 1/2/4/8). NestedPrompt (16) follows
+// the input provider. Restore its gross prompt before deducting a cache
+// value supplied by a different row. SQLite evaluates all RHSs on the old row.
+const fillStepCounters = `
+ON CONFLICT(source_id,file_key,generation,event_id) DO UPDATE SET
+ input_tokens=CASE
+   WHEN counter_flags & 1 THEN
+     CASE WHEN excluded.counter_flags & 16 AND NOT (counter_flags & 2)
+          THEN max(0,excluded.input_tokens+excluded.cache_read_tokens-cache_read_tokens)
+          ELSE excluded.input_tokens END
+   WHEN counter_flags & 16 AND counter_flags & 2 THEN max(0,input_tokens-excluded.cache_read_tokens)
+   ELSE input_tokens END,
+ cache_read_tokens=CASE WHEN counter_flags & 2 THEN excluded.cache_read_tokens ELSE cache_read_tokens END,
+ output_tokens=CASE WHEN counter_flags & 4 THEN excluded.output_tokens ELSE output_tokens END,
+ reasoning_tokens=CASE WHEN counter_flags & 8 THEN excluded.reasoning_tokens ELSE reasoning_tokens END,
+ counter_flags=(counter_flags & excluded.counter_flags & 15) |
+               (CASE WHEN counter_flags & 1 THEN excluded.counter_flags ELSE counter_flags END & 16)
+WHERE copy_key GLOB 'step/*' AND (counter_flags & ~excluded.counter_flags & 15) != 0`
+
+// CommitUsageBatch returns the number of inserted or enriched observations. A late
 // provisional sample is a successful no-op when disk already owns its stream.
 func (s *Store) CommitUsageBatch(b UsageBatch) (int64, error) {
 	var count int64
@@ -162,7 +181,7 @@ WHERE l.agent_id=? AND l.native_id=? AND l.file_key NOT GLOB '@rpc/*')`, agent, 
 			}
 			res, err := tx.Exec(`INSERT INTO usage_ledger(source_id,file_key,generation,event_id,copy_key,agent_id,native_id,
 parent_native_id,session_id,turn_id,ts_ms,model_id,model_label,model_group,input_tokens,cache_read_tokens,
-output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`+fillStepCounters,
 				c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, e.CopyKey, agent, e.NativeID, e.ParentNativeID, e.SessionID, e.TurnID,
 				e.TsMs, e.ModelID, e.ModelLabel, e.ModelGroup, e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls, e.CounterFlags)
 			if err != nil {

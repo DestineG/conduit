@@ -103,6 +103,14 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 				return errUsage
 			}
 			low := strings.ToLower(id)
+			if strings.TrimSpace(group) == "" {
+				switch {
+				case strings.HasPrefix(low, "gemini-"):
+					group = "Gemini Models"
+				case strings.HasPrefix(low, "3p-"):
+					group = "Claude and GPT models"
+				}
+			}
 
 			w := model.QuotaWindow{WindowID: id, Label: id, GroupLabel: group, Source: model.QuotaSourceOfficialQuota, HasOfficialQuota: true, AsOfMs: now}
 			switch {
