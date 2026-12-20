@@ -447,3 +447,17 @@ func (s *Store) ListOpenRuns(sessionID string) ([]model.RunInfo, error) {
 	}
 	return out, rows.Err()
 }
+
+// PublishHistoryWindow publishes a snapshot at a reserved non-event sequence.
+func (s *Store) PublishHistoryWindow(snap *model.SessionSnapshot) error {
+	return s.write(func(tx *sql.Tx) error {
+		res, err := tx.Exec("UPDATE sessions SET head_seq=? WHERE session_id=? AND head_seq<?", snap.SnapshotSeq, snap.Detail.Row.SessionID, snap.SnapshotSeq)
+		if err != nil {
+			return err
+		}
+		if err = requireChanged(res); err != nil {
+			return err
+		}
+		return saveSessionSnapshot(tx, snap)
+	})
+}

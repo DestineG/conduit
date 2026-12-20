@@ -33,7 +33,7 @@ func DerivePhase(s *SessionState) model.SessionPhase {
 	case FGActive:
 		return model.SessionPhaseRunning
 	}
-	if len(s.ChildrenBusy) > 0 {
+	if len(s.liveNative) > 0 || len(s.ChildrenBusy) > 0 {
 		return model.SessionPhaseRunning
 	}
 	if hasDisplayTasks(s) {
@@ -85,6 +85,14 @@ func failLostForeground(s *SessionState, reason string, nowMs int64, res *Reduce
 // Reduce applies one immutable model.Fact to SessionState purely (no IO, no locks).
 func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	var res ReduceResult
+	replay, replaying := fact.(replayedNative)
+	if replaying {
+		fact = replay.Fact
+	}
+	rejection, rejected := fact.(localRejection)
+	if rejected {
+		fact = rejection.FactTurnCompleted
+	}
 	var before map[string]model.PendingInput
 	if len(s.PendingInputs) > 0 {
 		before = maps.Clone(s.PendingInputs)
@@ -109,7 +117,8 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		applyTasksObserved(s, f, nowMs, &res)
 
 	case model.FactRuntimeLost:
-		s.independentTurns = nil
+		s.liveNative = nil
+		s.streamFloor = s.Record.HeadSeq
 		clearInputs(s, model.InputSourceLiveRPC)
 		// #459 M4: Only fail Dispatching / Active(Ours) / Cancelling(Ours); NEVER touch Active(Observed)!
 		failOurs := false
@@ -131,6 +140,10 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 
 	case model.FactTurnStarted:
+		if !replaying && f.NativeTurnID != "" {
+			s.retireNative(f.NativeTurnID)
+			s.liveNative = append(s.liveNative, f)
+		}
 		if s.Foreground.underlyingTurn().deferNative(f.TurnID, f.NativeTurnID, f) {
 			return res
 		}
@@ -163,14 +176,12 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		applyTurnStart(s, f, nowMs, &res)
 
 	case model.FactTurnCompleted:
-		if s.Foreground.underlyingTurn().deferNative(f.TurnID, f.NativeTurnID, f) {
-			return res
+		if !replaying {
+			s.retireNative(f.NativeTurnID)
 		}
-		for i, start := range s.independentTurns {
-			if start.NativeTurnID == f.NativeTurnID {
-				s.independentTurns = append(s.independentTurns[:i], s.independentTurns[i+1:]...)
-				return res
-			}
+		turn := s.Foreground.underlyingTurn()
+		if turn.deferEvent(f.TurnID, f.NativeTurnID, f, s.PendingInputs) {
+			return res
 		}
 		fg := s.Foreground.unwrapUnknown()
 		if fg.predatesSend(f.TsMs) {
@@ -189,13 +200,14 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Foreground = *fg
 		}
 		s.DriverUnhealthy = false
-		completeForeground(s, f.TurnID, f.Outcome, f.ErrorClass, f.ErrorMessage, f.Usage, nowMs, &res)
-		if n := len(s.independentTurns); n > 0 {
-			start := s.independentTurns[n-1]
-			s.independentTurns = s.independentTurns[:n-1]
-			applyTurnStart(s, start, nowMs, &res)
-			res.TriggerFlushOnIdle = false
+		if !rejected {
+			if f.NativeTurnID == "" && f.TurnID != "" && f.TurnID == s.Foreground.TurnID {
+				// Providers can report the matching local ID alone.
+				s.retireNative(s.Foreground.NativeTurnID)
+			}
+			s.retireCoveredInputs(f, replay.covered)
 		}
+		completeForeground(s, f.TurnID, f.Outcome, f.ErrorClass, f.ErrorMessage, f.Usage, nowMs, &res)
 
 	case model.FactItemUpsert:
 		if !deferUserEcho(s, f) {
@@ -245,15 +257,13 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		if in.RequestID == "" {
 			in = model.PendingInput{RequestID: f.RequestID, TurnID: f.TurnID, Summary: f.Prompt, ReplyMode: model.InputReplyModeDesktopOnly, CreatedAtMs: nowMs}
 		}
-		if in.TurnID == "" {
+		if in.TurnID == "" && !in.ExactResolution {
 			in.TurnID = f.TurnID
 			if in.TurnID == "" {
 				fg := s.Foreground.underlyingTurn()
 				in.TurnID = fg.NativeTurnID
-				if pending := fg.pendingNative; pending != nil {
-					if live := liveNativeStarts(pending.events); len(live) > 0 {
-						in.TurnID = live[len(live)-1].TurnID
-					}
+				if n := len(s.liveNative); n > 0 {
+					in.TurnID = s.liveNative[n-1].NativeTurnID
 				}
 			}
 		}

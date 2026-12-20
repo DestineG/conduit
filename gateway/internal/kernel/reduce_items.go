@@ -117,18 +117,18 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 	return -1
 }
 
-// A display match may include a formatted attachment trailer. Only an
-// unseen, fresh echo of the actual dispatch can release its queue entry.
+// A display match may include a formatted attachment trailer. Only a
+// fresh echo can release its queue entry. A blank start reserves the
+// provider ID for exactly one filled observation on this dispatch.
 func confirmsUserDispatch(s *SessionState, item model.Item, observed int64) bool {
 	fg := s.Foreground.evidenceTurn()
 	if fg.Kind != FGDispatching || !fg.SendStarted || item.Kind != model.ItemKindUserMessage || item.ItemID == "" || strings.HasPrefix(item.ItemID, "usr_") {
 		return false
 	}
-	if _, seen := s.ItemIndex[item.ItemID]; seen {
+	if idx, seen := s.ItemIndex[item.ItemID]; seen && (fg.tentativeEcho != item.ItemID || item.TurnID == "" || item.TurnID != fg.NativeTurnID || s.Items[idx].ItemID != fg.UserItemID) {
 		return false
 	}
-	start := max(fg.StartedAtMs, fg.SendStartedAtMs)
-	if item.StartedAtMs > 0 && item.StartedAtMs < start || item.UpdatedAtMs > 0 && item.UpdatedAtMs < start || observed > 0 && observed < start {
+	if !fg.freshEcho(item, observed) {
 		return false
 	}
 	if item.TurnID == "" && item.StartedAtMs <= 0 && item.UpdatedAtMs <= 0 {
@@ -156,6 +156,11 @@ func confirmsUserDispatch(s *SessionState, item model.Item, observed int64) bool
 		}
 	}
 	return true
+}
+
+func (fg *ForegroundSlot) freshEcho(item model.Item, observed int64) bool {
+	start := max(fg.StartedAtMs, fg.SendStartedAtMs)
+	return (item.StartedAtMs <= 0 || item.StartedAtMs >= start) && (item.UpdatedAtMs <= 0 || item.UpdatedAtMs >= start) && (observed <= 0 || observed >= start)
 }
 
 func recordReferencedFile(s *SessionState, raw string) bool {
@@ -268,7 +273,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 	case model.FactItemUpsert:
 		item := f.Item.Clone()
 		// Display defaults below are read time, never delivery evidence.
-		confirmed := confirmsUserDispatch(s, item, f.TsMs)
+		confirmed := !f.Historical && confirmsUserDispatch(s, item, f.TsMs)
 		if isAgentOutputItemKind(item.Kind) {
 			observeOutput(s, item, f.TsMs, nowMs, res)
 		} else {
@@ -278,6 +283,9 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			if item.StartedAtMs == 0 {
 				item.StartedAtMs = nowMs
 			}
+		}
+		if fg := s.Foreground.evidenceTurn(); fg.tentativeEcho == item.ItemID && strings.TrimSpace(item.Text) != "" {
+			fg.tentativeEcho = ""
 		}
 		if confirmed {
 			fg := s.Foreground.evidenceTurn()
@@ -310,6 +318,11 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			}
 			s.AbsorbedUserItems[prev.ItemID] = true
 			s.ItemIndex[item.ItemID] = absorbedIdx
+			fg := s.Foreground.evidenceTurn()
+			blank := item.Status == model.ItemStatusInProgress && strings.TrimSpace(item.Text) == ""
+			if fg.Kind == FGDispatching && fg.UserItemID == prev.ItemID && item.TurnID != "" && item.TurnID == fg.NativeTurnID && (blank || f.Historical) && fg.freshEcho(f.Item, f.TsMs) {
+				fg.tentativeEcho = item.ItemID
+			}
 			prev.ProviderItemID = item.ItemID
 			if item.TurnID != "" {
 				prev.TurnID = item.TurnID

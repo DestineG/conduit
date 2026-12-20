@@ -12,6 +12,16 @@ import (
 func (r *Runtime) emitFact(f model.Fact) {
 	r.mu.Lock()
 	sink := r.sink
+	if sink != nil {
+		switch v := f.(type) {
+		case model.FactItemUpsert:
+			r.ownersLocked(v.NativeID).observeMessage(v.Item, false)
+		case model.FactItemDelta:
+			if v.Kind == model.ItemKindMarkdown {
+				r.ownersLocked(v.NativeID).observeMessage(model.Item{ItemID: v.ItemID, TurnID: v.TurnID, Kind: v.Kind, Text: v.TextDelta}, true)
+			}
+		}
+	}
 	r.mu.Unlock()
 	if sink != nil {
 		sink(f)
@@ -90,9 +100,10 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, true)
 			r.mu.Unlock()
 			r.emitFact(model.FactTurnStarted{
-				FactMeta:     r.sessionMeta(p.ThreadID, now),
-				TurnID:       p.Turn.ID,
-				NativeTurnID: p.Turn.ID,
+				KeyedCompletion: true,
+				FactMeta:        r.sessionMeta(p.ThreadID, now),
+				TurnID:          p.Turn.ID,
+				NativeTurnID:    p.Turn.ID,
 			})
 		}
 	case "turn/completed":

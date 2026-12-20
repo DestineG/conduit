@@ -13,9 +13,9 @@ func HardGate(s *SessionState) bool {
 	return CanEnqueue(s) && !s.AwaitingInputScan && !s.DriverUnhealthy && !s.RuntimeBlocked
 }
 
-// SlotFree reports whether the single foreground slot is empty (FGNone).
+// A local lease may expire while an independent native turn still owns the session.
 func SlotFree(s *SessionState) bool {
-	return s.Foreground.Kind == FGNone
+	return s.Foreground.Kind == FGNone && len(s.liveNative) == 0
 }
 
 // CanAcceptForegroundTurn (ActionDispatchNow = 8): explicit user dispatch ("立即发送" / queue flush).

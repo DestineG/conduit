@@ -369,7 +369,14 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	clear(r.policies)
 	approvals, _ := r.retireRequestsLocked("", "")
 	clear(r.activeRPCTurns)
-	clear(r.turnOwners)
+	// The file cursor and represented messages outlive the RPC connection.
+	for _, o := range r.turnOwners {
+		o.epoch++
+		clear(o.sends)
+		clear(o.native)
+		o.order = nil
+		o.latest = ""
+	}
 	r.mu.Unlock()
 	if unexpected || pending || len(approvals) > 0 {
 		r.emitFact(model.FactRuntimeLost{FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli(), AgentID: AgentID, SourceID: r.env.StandardSourceID}, Reason: "Codex 进程已断开"})

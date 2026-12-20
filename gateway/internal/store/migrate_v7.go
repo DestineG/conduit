@@ -40,6 +40,17 @@ func ensureV7Columns(tx *sql.Tx) error {
 			if _, err := tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.definition); err != nil {
 				return err
 			}
+			// Earlier v7 cursors only describe the published ledger when
+			// they are not in the middle of scanning its replacement.
+			if col.table == "usage_scan_cursors" {
+				src := "parser_state_json"
+				if col.name == "active_line_no" {
+					src = "line_no"
+				}
+				if _, err := tx.Exec("UPDATE usage_scan_cursors SET " + col.name + "=" + src + " WHERE active_generation=scan_generation"); err != nil {
+					return err
+				}
+			}
 			if col.name == "legacy_copy_key" {
 				aliasesExist = false
 			}

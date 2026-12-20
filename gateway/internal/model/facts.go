@@ -110,6 +110,7 @@ type FactRuntimeLost struct {
 func (FactRuntimeLost) factMarker() {}
 
 type FactTurnStarted struct {
+	KeyedCompletion bool // Only a matching end can retire this runtime turn.
 	FactMeta
 	TurnID          string
 	NativeTurnID    string
@@ -133,6 +134,7 @@ type FactTurnCompleted struct {
 func (FactTurnCompleted) factMarker() {}
 
 type FactItemUpsert struct {
+	Historical bool // Hydration is not dispatch evidence.
 	FactMeta
 	Item Item
 }

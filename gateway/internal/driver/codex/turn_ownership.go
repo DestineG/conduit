@@ -1,5 +1,12 @@
 package codex
 
+import (
+	"slices"
+	"strings"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
 // Resume can publish lifecycle events before start returns an identity.
 // Each send retains its own exclusion and observes early completions.
 type sendToken struct {
@@ -11,6 +18,8 @@ type turnOwnership struct {
 	native      map[string]bool
 	epoch       uint64
 	latest      string
+	order       []string
+	messages    []rpcMessage
 	recent      []string
 	rolloutTurn string
 }
@@ -60,8 +69,7 @@ func (r *Runtime) finishSend(id string, token *sendToken, accepted string) {
 		if token.completed[accepted] {
 			o.remember(accepted)
 		} else if !o.native[accepted] {
-			o.native[accepted] = true
-			o.latest = accepted
+			o.start(accepted)
 		}
 	}
 	r.updateExclusionLocked(id, o)
@@ -70,21 +78,17 @@ func (r *Runtime) finishSend(id string, token *sendToken, accepted string) {
 func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 	o := r.ownersLocked(id)
 	if started {
-		o.native[turn] = true
-		o.latest = turn
+		o.start(turn)
 	} else {
 		if turn != "" && o.native[turn] {
 			// The rollout can lag behind both RPC lifecycle notifications.
 			o.remember(turn)
 		}
 		delete(o.native, turn)
-		if o.latest == turn {
-			o.latest = ""
-			if len(o.native) == 1 {
-				for remaining := range o.native {
-					o.latest = remaining
-				}
-			}
+		o.order = slices.DeleteFunc(o.order, func(id string) bool { return id == turn })
+		o.latest = ""
+		if n := len(o.order); n > 0 {
+			o.latest = o.order[n-1]
 		}
 		for token := range o.sends {
 			token.completed[turn] = true
@@ -102,4 +106,50 @@ func (o *turnOwnership) remember(turn string) {
 	if len(o.recent) > 256 {
 		o.recent = o.recent[1:]
 	}
+}
+
+func (o *turnOwnership) start(id string) {
+	o.native[id] = true
+	o.order = slices.DeleteFunc(o.order, func(old string) bool { return old == id })
+	o.order = append(o.order, id)
+	o.latest = id
+}
+
+// Track one occurrence per RPC item. Lifecycle coverage alone says
+// nothing about whether an answer reached the transcript.
+type rpcMessage struct {
+	turn, id string
+	kind     model.ItemKind
+	text     string
+}
+
+func (o *turnOwnership) observeMessage(it model.Item, delta bool) {
+	if it.TurnID == "" || it.ItemID == "" || (it.Kind != model.ItemKindUserMessage && it.Kind != model.ItemKindMarkdown) {
+		return
+	}
+	o.epoch++
+	for i, m := range o.messages {
+		if m.turn == it.TurnID && m.id == it.ItemID {
+			if delta {
+				o.messages[i].text += it.Text
+			} else {
+				o.messages[i].text = it.Text
+			}
+			return
+		}
+	}
+	if len(o.messages) == 256 {
+		o.messages = slices.Delete(o.messages, 0, 1)
+	}
+	o.messages = append(o.messages, rpcMessage{it.TurnID, it.ItemID, it.Kind, it.Text})
+}
+
+func (c *rolloutCursor) consume(turn, id string, kind model.ItemKind, text string) bool {
+	for i, m := range c.messages {
+		if m.turn == turn && m.kind == kind && (id == "" || id == m.id) && strings.TrimSpace(m.text) == text {
+			c.messages = slices.Delete(c.messages, i, i+1)
+			return true
+		}
+	}
+	return false
 }

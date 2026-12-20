@@ -10,8 +10,8 @@ type RetainedDelta struct {
 
 func (s *Store) RetainedDeltas(agent, native, source, file string) (map[int64][]RetainedDelta, error) {
 	rows, err := s.readDB.Query(`SELECT l.ts_ms,l.copy_key,l.turn_id,
- coalesce(json_extract(c.parser_state_json,'$.Header'),''),
- coalesce(nullif(json_extract(c.parser_state_json,'$.Ordinal'),0),nullif(c.line_no,0),256),
+ coalesce(json_extract(c.active_parser_state_json,'$.Header'),''),
+ coalesce(nullif(json_extract(c.active_parser_state_json,'$.Ordinal'),0),nullif(c.active_line_no,0),256),
  row_number() OVER (PARTITION BY l.source_id,l.file_key ORDER BY l.rowid),
  l.input_tokens,l.cache_read_tokens,l.output_tokens,l.reasoning_tokens
  FROM usage_ledger l `+activeFile+`

@@ -1,6 +1,9 @@
 package kernel
 
 import (
+	"reflect"
+	"slices"
+
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
@@ -21,6 +24,7 @@ func indexWindow(s *SessionState) {
 // Replay only display events. Queue review, drafts and runtime state have
 // separate authoritative owners. Withdrawal deliberately leaves sequence gaps.
 func (k *Kernel) restoreWindow(s *SessionState) {
+	s.streamFloor = s.Record.HeadSeq
 	id := s.Record.SessionID
 	snap, err := k.st.GetSessionSnapshot(id)
 	if err != nil && err != store.ErrNotFound {
@@ -38,6 +42,7 @@ func (k *Kernel) restoreWindow(s *SessionState) {
 			break
 		}
 		if len(events) == 0 {
+			s.reservedHead = s.Record.HeadSeq
 			break
 		}
 		for _, ev := range events {
@@ -96,6 +101,11 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 			continue
 		}
 		seen[it.ItemID] = true
+		// A read can contain the same echo waiting for turn/start. Keep
+		// the live observation (and its original timestamp) authoritative.
+		if deferUserEcho(s, model.FactItemUpsert{Item: it, Historical: true}) {
+			continue
+		}
 		if !s.Record.SourceReadOnly {
 			recordReferencedFilesFromItem(s, it)
 		}
@@ -113,7 +123,8 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 			prev := s.Items[idx]
 			// A provider read may stamp its response at fetch time. It
 			// cannot finish a live stream or supersede a racing mutation.
-			if prev.LastSeq <= readHead && prev.Status != model.ItemStatusInProgress && it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
+			protected := prev.Status == model.ItemStatusInProgress && (prev.LastSeq > s.streamFloor || it.Status == model.ItemStatusInProgress)
+			if prev.LastSeq <= readHead && !protected && it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
 				it.ItemID, it.ProviderItemID, it.LastSeq = prev.ItemID, prev.ProviderItemID, prev.LastSeq
 				if len(it.Attachments) == 0 {
 					it.Attachments = prev.Attachments
@@ -136,4 +147,37 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 	indexWindow(s)
 	s.History = model.HistoryWindow{HasOlder: page.HasMore, OldestCursor: page.NextCursor}
 	s.Hydrated = true
+}
+
+// History changes have no corresponding journal event. Reserve a gap
+// atomically with the window so every incremental reader must resync.
+func (a *SessionActor) hydrateLocked(page driver.HistoryPageResult, head uint64, now int64) error {
+	s := a.state
+	old, history := s.Items, s.History
+	s.Items = slices.Clone(old)
+	mergeHistory(s, page, head)
+	if s.Record.SourceReadOnly || s.hasReservedHead() {
+		return nil
+	}
+	if len(old) == 0 && len(s.Items) == 0 || reflect.DeepEqual(old, s.Items) {
+		return nil
+	}
+	s.Record.HeadSeq++
+	snap := a.SnapshotLocked(now)
+	if err := a.st.PublishHistoryWindow(&snap); err != nil {
+		s.Record.HeadSeq--
+		s.Items, s.History, s.Hydrated = old, history, false
+		indexWindow(s)
+		return err
+	}
+	for id, sub := range a.subs {
+		sub.overflow.Store(true)
+		sub.Close()
+		delete(a.subs, id)
+	}
+	return nil
+}
+
+func (s *SessionState) hasReservedHead() bool {
+	return s.reservedHead != 0 && s.reservedHead == s.Record.HeadSeq
 }

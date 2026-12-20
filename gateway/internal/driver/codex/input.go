@@ -228,7 +228,7 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 	key := inputKey{req.ThreadID, req.ItemID}
 	in := model.PendingInput{
 		TurnID: req.TurnID, CreatedAtMs: now,
-		Source: model.InputSourceLiveRPC, Generation: gen, ReplyMode: model.InputReplyModeText,
+		Source: model.InputSourceLiveRPC, ExactResolution: true, Generation: gen, ReplyMode: model.InputReplyModeText,
 		Title: q.Header, Summary: q.Question, Questions: []model.InputQuestion{{ID: q.ID, Prompt: q.Question}},
 	}
 	r.inputMu.Lock()

@@ -1,14 +1,19 @@
 package kernel
 
-import "github.com/conduit-dev/conduit/gateway/internal/model"
+import (
+	"strings"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
 
 // Resume can report unrelated activity before SendTurn identifies its
 // owner. Bound the window even for an unresponsive provider.
 const maxDeferredNative = 256
 
 type nativeEvent struct {
-	id   string
-	fact model.Fact
+	id      string
+	fact    model.Fact
+	covered map[string]uint64
 }
 
 type pendingNativeTurns struct {
@@ -17,6 +22,10 @@ type pendingNativeTurns struct {
 }
 
 func (fg *ForegroundSlot) deferNative(turnID, native string, fact model.Fact) bool {
+	return fg.deferEvent(turnID, native, fact, nil)
+}
+
+func (fg *ForegroundSlot) deferEvent(turnID, native string, fact model.Fact, inputs map[string]model.PendingInput) bool {
 	p := fg.pendingNative
 	if p == nil || native == "" || turnID == fg.TurnID || fg.NativeTurnID != "" {
 		return false
@@ -30,7 +39,16 @@ func (fg *ForegroundSlot) deferNative(turnID, native string, fact model.Fact) bo
 		copy(p.events, p.events[1:])
 		p.events = p.events[:maxDeferredNative-1]
 	}
-	p.events = append(p.events, nativeEvent{native, fact})
+	ev := nativeEvent{id: native, fact: fact}
+	if _, end := fact.(model.FactTurnCompleted); end {
+		ev.covered = make(map[string]uint64)
+		for id, in := range inputs {
+			if in.Source == model.InputSourceLiveRPC && !in.ExactResolution {
+				ev.covered[id] = in.Generation
+			}
+		}
+	}
+	p.events = append(p.events, ev)
 	return true
 }
 
@@ -56,20 +74,15 @@ func (k *Kernel) replayNativeAndUnlock(actor *SessionActor, events []nativeEvent
 	for _, echo := range echoes {
 		effects = append(effects, k.applyFactLocked(actor, echo, k.clk.NowMs()))
 	}
-	finished := false
+	// Other IDs have already updated liveNative at receipt. They must
+	// never supply delivery evidence for this reservation.
 	for _, ev := range events {
-		// Before completion only the accepted turn can act on the send.
-		// Afterwards ignore duplicates for that retired turn.
-		if (!finished && ev.id != accepted) || (finished && ev.id == accepted) {
+		if ev.id != accepted || !matchesOwner(actor.state.Record, ev.fact) {
 			continue
 		}
-		if !matchesOwner(actor.state.Record, ev.fact) {
-			continue
-		}
-		effects = append(effects, k.applyFactLocked(actor, ev.fact, k.clk.NowMs()))
-		// Only an applied end opens the boundary for subsequent turns.
-		if ev.id == accepted && actor.state.Foreground.Kind == FGNone {
-			finished = true
+		effects = append(effects, k.applyFactLocked(actor, replayedNative{ev.fact, ev.covered}, k.clk.NowMs()))
+		if _, end := ev.fact.(model.FactTurnCompleted); end {
+			break
 		}
 	}
 	actor.mu.Unlock()
@@ -95,8 +108,18 @@ func deferUserEcho(s *SessionState, f model.FactItemUpsert) bool {
 	f.Item = item.Clone()
 	for i, old := range p.echoes {
 		if old.Item.ItemID == item.ItemID {
-			p.echoes[i] = f
+			if !f.Historical {
+				p.echoes[i] = f
+			}
 			return true
+		}
+	}
+	// Leave unrelated history in page order. Only a possible echo
+	// needs to wait for the native identity.
+	if f.Historical {
+		idx, ok := s.ItemIndex[fg.UserItemID]
+		if !ok || item.Text != "" && !strings.HasPrefix(strings.TrimSpace(item.Text), strings.TrimSpace(s.Items[idx].Text)) {
+			return false
 		}
 	}
 	if len(p.echoes) >= maxDeferredNative {
@@ -122,22 +145,46 @@ func drainEchoes(s *SessionState, now int64, res *ReduceResult) {
 	}
 }
 
-// Only unmatched starts can occupy the foreground after a rejection.
-// Replaying retired completions would settle a second time.
-func liveNativeStarts(events []nativeEvent) []model.FactTurnStarted {
-	var live []model.FactTurnStarted
-	for _, ev := range events {
-		for i, start := range live {
-			if start.NativeTurnID == ev.id {
-				live = append(live[:i], live[i+1:]...)
-				break
-			}
-		}
-		if start, ok := ev.fact.(model.FactTurnStarted); ok {
-			live = append(live, start)
+// A local failure has no authority over provider requests. Deferred
+// completion can only cover requests present at its original receipt.
+type localRejection struct{ model.FactTurnCompleted }
+type replayedNative struct {
+	model.Fact
+	covered map[string]uint64
+}
+
+func (s *SessionState) retireNative(id string) {
+	for i, start := range s.liveNative {
+		if start.NativeTurnID == id {
+			s.liveNative = append(s.liveNative[:i], s.liveNative[i+1:]...)
+			return
 		}
 	}
-	return live
+}
+
+func (s *SessionState) restoreNative(now int64, res *ReduceResult) {
+	if n := len(s.liveNative); n > 0 && s.Foreground.Kind == FGNone {
+		// Projecting an existing turn must not clear a new rejection.
+		flags, summary := s.AttentionFlags, s.AttentionSummary
+		applyTurnStart(s, s.liveNative[n-1], now, res)
+		s.AttentionFlags, s.AttentionSummary = flags, summary
+		res.TriggerFlushOnIdle = false
+	}
+}
+
+func (s *SessionState) retireCoveredInputs(f model.FactTurnCompleted, covered map[string]uint64) {
+	fg := s.Foreground.underlyingTurn()
+	for id, in := range s.PendingInputs {
+		if in.Source != model.InputSourceLiveRPC || in.ExactResolution {
+			continue
+		}
+		if gen, ok := covered[id]; covered != nil && (!ok || gen != in.Generation) {
+			continue
+		}
+		if in.TurnID == "" || in.TurnID == f.TurnID || in.TurnID == fg.TurnID || in.TurnID == fg.NativeTurnID {
+			delete(s.PendingInputs, id)
+		}
+	}
 }
 
 func (a *SessionActor) drainEchoesLocked(now int64) {
@@ -149,6 +196,9 @@ func (a *SessionActor) drainEchoesLocked(now int64) {
 func applyTurnStart(s *SessionState, f model.FactTurnStarted, nowMs int64, res *ReduceResult) {
 	s.DriverUnhealthy = false
 	if preemptUnsent(s, nowMs, res) {
+		if f.KeyedCompletion {
+			s.Foreground.Provenance = ProvenanceOurs
+		}
 		s.Foreground.TurnID = f.TurnID
 		s.Foreground.NativeTurnID = f.NativeTurnID
 	} else if s.Foreground.Kind == FGNone {

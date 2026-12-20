@@ -70,3 +70,10 @@ func (s *Store) ClearStandardQuotaSamples(agent string) error {
 		return err
 	})
 }
+
+// StandardQuotaEnabled checks both selections at the point of sampling.
+func (s *Store) StandardQuotaEnabled(agent string) bool {
+	var enabled bool
+	err := s.readDB.QueryRow("SELECT sessions_enabled OR usage_enabled FROM data_sources WHERE agent_id=? AND kind='standard'", agent).Scan(&enabled)
+	return err == nil && enabled
+}

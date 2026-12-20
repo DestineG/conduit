@@ -70,6 +70,7 @@ type ForegroundSlot struct {
 	QueueItemID              string
 	UserItemID               string
 	pendingNative            *pendingNativeTurns
+	tentativeEcho            string
 	SendStartedAtMs          int64
 	SendStarted              bool             // Runtime acquired and SendTurn committed under the actor lock.
 	Unsent                   *model.QueueItem // Direct input retained until send confirmation or preemption.
@@ -175,7 +176,8 @@ type SessionState struct {
 	Annotation              *model.SessionAnnotation
 	Lineage                 model.SessionLineage
 	Foreground              ForegroundSlot
-	independentTurns        []model.FactTurnStarted
+	liveNative              []model.FactTurnStarted
+	streamFloor             uint64                      // Last sequence before this runtime could mutate items.
 	ForegroundGen           uint64                      // Distinguishes successive turns even without driver IDs.
 	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
 	LiveTasks               map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
@@ -201,6 +203,7 @@ type SessionState struct {
 	SubagentGraph         *model.SubagentGraph
 	History               model.HistoryWindow
 	Hydrated              bool
+	reservedHead          uint64 // Unpublished withdrawal gap, until the first attach.
 	RuntimeBlocked        bool
 	RuntimeBlockKind      string
 	RuntimeBlockReason    string
@@ -247,6 +250,9 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 // Conservatively keeps FGUnknown busy when its Saved state was busy (or had ChildrenBusy) so LS flickers
 // never drop a child from its parent's ChildrenBusy or trigger premature parent dequeue!
 func (s *SessionState) IsExternallyBusy() bool {
+	if len(s.liveNative) > 0 {
+		return true
+	}
 	if s.Foreground.Kind == FGUnknown {
 		return (s.Foreground.Saved != nil && s.Foreground.Saved.Kind != FGNone) || len(s.ChildrenBusy) > 0
 	}
@@ -304,7 +310,10 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 		if err == nil {
 			actor.mu.Lock()
 			if k.currentActorLocked(actor) && !actor.state.Hydrated && actor.state.Record.NativeID == rec.NativeID {
-				mergeHistory(actor.state, page, readHead)
+				if err := actor.hydrateLocked(page, readHead, now); err != nil {
+					actor.mu.Unlock()
+					return nil, err
+				}
 			}
 			actor.mu.Unlock()
 		}
@@ -314,6 +323,17 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	if !k.currentActorLocked(actor) {
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeNotFound, "session hidden")
+	}
+	// Even a failed read can expose the withdrawal gap to clients.
+	// Persist that boundary so a later recovery (including after restart)
+	// cannot reuse a sequence already acknowledged by a phone.
+	if s := actor.state; s.hasReservedHead() && !s.Record.SourceReadOnly {
+		snap := actor.SnapshotLocked(now)
+		if err := actor.st.SaveSessionSnapshot(&snap); err != nil {
+			actor.mu.Unlock()
+			return nil, err
+		}
+		s.reservedHead = 0
 	}
 	if rec.SourceReadOnly {
 		preferSnapshot = true

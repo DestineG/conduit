@@ -447,17 +447,13 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 				UpdatedAtMs: now,
 			},
 		})
-		fg := actor.state.Foreground.underlyingTurn()
-		if p := fg.pendingNative; p != nil {
-			actor.state.independentTurns = liveNativeStarts(p.events)
-		}
-		emit(model.FactTurnCompleted{
+		emit(localRejection{model.FactTurnCompleted{
 			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: now},
 			TurnID:       req.TurnID,
 			Outcome:      outcome,
 			ErrorClass:   errClass,
 			ErrorMessage: err.Error(),
-		})
+		}})
 		actor.mu.Unlock()
 		for _, run := range effects {
 			run()

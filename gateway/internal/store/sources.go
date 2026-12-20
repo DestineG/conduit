@@ -22,6 +22,7 @@ type DataSourceUpdate struct {
 	// BarrierRev is the pre-change projection revision held by the coordinator.
 	BarrierRev uint64
 	// Snapshots by source include items and cursors ahead of buffered commits.
+	WithdrawalHeads     map[string]uint64
 	WithdrawalSnapshots map[string][]model.SessionSnapshot
 }
 type DataSourceResult struct {
@@ -312,7 +313,7 @@ func (s *Store) ApplyDataSourceUpdate(u DataSourceUpdate) (DataSourceResult, err
 			visibility = visibility || ds || du
 			if ds && !p.SessionsEnabled {
 				barrier = true
-				if err := pauseSourceQueues(tx, id, u.WithdrawalSnapshots[id]); err != nil {
+				if err := pauseSourceQueues(tx, id, u.WithdrawalSnapshots[id], u.WithdrawalHeads); err != nil {
 					return err
 				}
 			}
@@ -373,7 +374,7 @@ WHERE host_epoch=(SELECT value FROM meta WHERE key='host_epoch')),0)) WHERE key=
 	return result, nil
 }
 
-func pauseSourceQueues(tx *sql.Tx, id string, snapshots []model.SessionSnapshot) error {
+func pauseSourceQueues(tx *sql.Tx, id string, snapshots []model.SessionSnapshot, heads map[string]uint64) error {
 	var busy bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM queue_items JOIN sessions USING(session_id)
 WHERE source_id=? AND sessions.deleted_at_ms=0 AND state=2) OR EXISTS(
@@ -388,6 +389,11 @@ WHERE source_id=? AND sessions.deleted_at_ms=0 AND state=2) OR EXISTS(
 	// Provider history can change while hidden, even with no queue.
 	// AttachSession detects the gap and snapshots even if a buffered batch
 	// up to the old live head is committed after this transaction.
+	for sid, head := range heads {
+		if _, err := tx.Exec("UPDATE sessions SET head_seq=MAX(head_seq,?) WHERE session_id=? AND source_id=?", head, sid, id); err != nil {
+			return err
+		}
+	}
 	for i := range snapshots {
 		snap := &snapshots[i]
 		if err := saveSessionSnapshot(tx, snap); err != nil {

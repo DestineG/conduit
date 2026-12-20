@@ -10,6 +10,8 @@ var v7Columns = []struct{ table, name, definition string }{
 	{"queue_meta", "blocked_model", "TEXT NOT NULL DEFAULT ''"},
 	{"queue_meta", "quota_blocked", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_meta", "needs_review", "INTEGER NOT NULL DEFAULT 0"},
+	{"usage_scan_cursors", "active_parser_state_json", "TEXT NOT NULL DEFAULT '{}'"},
+	{"usage_scan_cursors", "active_line_no", "INTEGER NOT NULL DEFAULT 0"},
 	{"usage_ledger", "legacy_copy_key", "TEXT NOT NULL DEFAULT ''"},
 	{"usage_ledger", "counter_flags", "INTEGER NOT NULL DEFAULT 0"},
 }
@@ -137,6 +139,7 @@ CREATE TABLE usage_scan_cursors (
  size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, prefix_hash TEXT NOT NULL, boundary_hash TEXT NOT NULL,
  committed_offset INTEGER NOT NULL, line_no INTEGER NOT NULL, native_id TEXT NOT NULL,
  parser_version INTEGER NOT NULL, parser_state_json TEXT NOT NULL DEFAULT '{}',
+ active_parser_state_json TEXT NOT NULL DEFAULT '{}', active_line_no INTEGER NOT NULL DEFAULT 0,
  active_generation INTEGER NOT NULL, scan_generation INTEGER NOT NULL, source_gen INTEGER NOT NULL,
  last_scan_ms INTEGER NOT NULL, PRIMARY KEY(source_id,file_key,purpose)
 );

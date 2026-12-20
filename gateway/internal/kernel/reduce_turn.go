@@ -46,6 +46,8 @@ func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool 
 	if fg.Kind == FGNone {
 		return true
 	}
+	// Some providers acknowledge the gateway token before the final
+	// native identity is available. Either identity can match that send.
 	if turnID != "" && turnID == fg.TurnID {
 		return true
 	}
@@ -150,11 +152,6 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.SettleUntilMs = nowMs + SettleWindowFor(s.Record.Capabilities)
 	s.Record.UpdatedAtMs = nowMs
-	for id, in := range s.PendingInputs {
-		if in.Source == model.InputSourceLiveRPC && (in.TurnID == "" || in.TurnID == turnID || in.TurnID == fg.TurnID || in.TurnID == fg.NativeTurnID) {
-			delete(s.PendingInputs, id)
-		}
-	}
 
 	if usage != nil {
 		s.Usage.InputTokens += usage.InputTokens
@@ -290,7 +287,8 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	res.DirectoryDirty = true
 	res.DirectoryImmediate = true
 
-	if _, hasFlush := FindPendingFlushItem(s); hasFlush && len(s.PendingInputs) == 0 {
+	s.restoreNative(nowMs, res)
+	if _, hasFlush := FindPendingFlushItem(s); hasFlush && SlotFree(s) && len(s.PendingInputs) == 0 {
 		res.TriggerFlushOnIdle = true
 	}
 }
@@ -434,11 +432,19 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		}
 
 	case model.ActivityIdle:
+		// A provider without exact endings can acknowledge a single
+		// local send via idle. Never infer retirement of independent work.
+		if len(s.liveNative) > 0 {
+			turn := s.Foreground.underlyingTurn()
+			if len(s.liveNative) != 1 || s.liveNative[0].KeyedCompletion || !turn.SendStarted || s.liveNative[0].NativeTurnID != turn.NativeTurnID {
+				return
+			}
+		}
 		switch s.Foreground.Kind {
 		case FGNone:
 			resolveActiveRetryNotices(s, true, nowMs, res)
 			if !s.Record.Capabilities.TurnLifecycleEvents {
-				clearInputs(s, model.InputSourceLiveRPC)
+				s.retireCoveredInputs(model.FactTurnCompleted{}, nil)
 			}
 			// #526 P1-GW-6: For snapshot drivers restored after restart with a persisted FlushOnIdle item,
 			// trigger flush ONLY once LS confirms ActivityIdle while FGNone!
@@ -456,6 +462,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 					return
 				}
 			}
+			s.retireNative(s.Foreground.NativeTurnID)
 			completeForeground(s, s.Foreground.TurnID, "completed", "", "", nil, nowMs, res)
 		case FGActive:
 			if f.SourceQuality == model.ActivityQualitySnapshot {
@@ -464,9 +471,11 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 					return
 				}
 			}
+			s.retireNative(s.Foreground.NativeTurnID)
 			completeForeground(s, s.Foreground.TurnID, "completed", "", "", nil, nowMs, res)
 		case FGCancelling:
 			// #459 §3: Cancelling + Idle -> None, outcome=cancelled, NO TurnDone notification!
+			s.retireNative(s.Foreground.NativeTurnID)
 			completeForeground(s, s.Foreground.TurnID, "cancelled", "", "", nil, nowMs, res)
 		}
 	}
@@ -497,6 +506,11 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 		res.QueueDirty = true
 	}
 	s.Foreground = ForegroundSlot{Kind: FGNone}
+	// Expiry releases only the local reservation. A provider with
+	// keyed completion can also target the surviving turn for cancellation.
+	if n := len(s.liveNative); n > 0 && s.liveNative[n-1].KeyedCompletion {
+		s.restoreNative(nowMs, &res)
+	}
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = "启动超时，请确认状态后重试"
 	if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview {

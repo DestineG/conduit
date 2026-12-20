@@ -51,6 +51,7 @@ type PendingInput struct {
 	Incomplete        bool
 	Source            InputSource
 	StepIndex         int64  // Local transcript position.
+	ExactResolution   bool   // Only the driver can retire this RPC request.
 	Generation        uint64 // Local live RPC generation.
 }
 

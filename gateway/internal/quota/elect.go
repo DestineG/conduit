@@ -32,7 +32,7 @@ func Elect(state model.AgentSources, samples []model.QuotaSample, activity, now 
 		if q.ObservedMs > now+60000 || q.ActivityMs > now+60000 || len(q.Windows) == 0 {
 			continue
 		}
-		if _, ok := enabled[q.SourceID]; !ok && q.Origin == "rollout" {
+		if _, ok := enabled[q.SourceID]; !ok {
 			continue
 		}
 		if q.SourceID == standard {

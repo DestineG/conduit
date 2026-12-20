@@ -105,6 +105,7 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 		}
 	}()
 	if len(disabled) > 0 {
+		u.WithdrawalHeads = make(map[string]uint64)
 		u.WithdrawalSnapshots = make(map[string][]model.SessionSnapshot)
 		for _, id := range ids {
 			a, ok := k.getActor(id)
@@ -118,6 +119,7 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 				continue
 			}
 			locked = append(locked, a)
+			u.WithdrawalHeads[id] = s.Record.HeadSeq
 			if a.hasPendingWritesLocked() || (!s.Record.SourceReadOnly &&
 				(!SlotFree(s) || len(s.PendingInputs) > 0 || len(s.PendingApprovals) > 0)) {
 				return zero, store.ErrConflict
@@ -134,6 +136,7 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 	if e != nil {
 		return zero, e
 	}
+	k.quotas.SelectionChanged(result.State)
 	k.install(result.State)
 	for _, a := range locked {
 		sid := a.state.Record.SessionID

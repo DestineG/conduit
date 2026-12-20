@@ -43,9 +43,20 @@ func (s *Store) GetUsageScanCursor(source, file, purpose string) (*model.UsageSc
 }
 
 func saveCursor(tx *sql.Tx, c model.UsageScanCursor) error {
-	_, err := tx.Exec("INSERT OR REPLACE INTO usage_scan_cursors("+cursorColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+	// The scan cursor may commit many batches before replacing the
+	// active ledger. Carry its verification data through every such batch.
+	state, line := c.ParserStateJSON, c.LineNo
+	if c.ScanGeneration != c.ActiveGeneration {
+		state, line = "{}", 0
+		if c.ActiveGeneration != 0 {
+			if err := tx.QueryRow("SELECT active_parser_state_json,active_line_no FROM usage_scan_cursors WHERE source_id=? AND file_key=? AND purpose=? AND active_generation=?", c.SourceID, c.FileKey, c.Purpose, c.ActiveGeneration).Scan(&state, &line); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec("INSERT OR REPLACE INTO usage_scan_cursors("+cursorColumns+",active_parser_state_json,active_line_no) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		c.SourceID, c.FileKey, c.Purpose, c.RelPath, c.FileIdentity, c.SizeBytes, c.MtimeNs, c.PrefixHash, c.BoundaryHash,
-		c.CommittedOffset, c.LineNo, c.NativeID, c.ParserVersion, c.ParserStateJSON, c.ActiveGeneration, c.ScanGeneration, c.SourceGen, c.LastScanMs)
+		c.CommittedOffset, c.LineNo, c.NativeID, c.ParserVersion, c.ParserStateJSON, c.ActiveGeneration, c.ScanGeneration, c.SourceGen, c.LastScanMs, state, line)
 	return err
 }
 

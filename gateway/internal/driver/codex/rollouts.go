@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,20 +77,36 @@ func (r *Runtime) rolloutPollOnce() {
 		}
 		off, init := r.rolloutOffsets[m.ThreadID]
 		if !init {
-			r.rolloutOffsets[m.ThreadID] = info.Size()
-			r.mu.Unlock()
-			// #466 P1-2: On first encounter of a rollout file (e.g. gateway started mid-desktop-turn),
-			// scan the last 256 KiB to derive current level state (Busy if task_started && mtime <= 10m).
-			if !inRPC && ScanRolloutTailActivity(m.Path, time.Now()) == model.ActivityBusy {
-				emit(model.FactActivityObserved{
-					FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
-
-					SourceQuality: model.ActivityQualityLifecycle,
-					State:         model.ActivityBusy,
-					Reason:        "桌面端运行中",
-				})
+			known := make(map[string]bool)
+			for turn := range owner.native {
+				known[turn] = true
 			}
-			continue
+			for _, turn := range owner.recent {
+				known[turn] = true
+			}
+			r.mu.Unlock()
+			// Start at the first relevant RPC boundary, or just after the
+			// last complete line with its still-open desktop context.
+			seed, err := seedRollout(m.Path, info.Size(), known)
+			if err != nil {
+				continue
+			}
+			r.mu.Lock()
+			_, exists := r.rolloutOffsets[id]
+			if exists || owner.epoch != epoch || r.turnOwners[id] != owner || r.threadToSession[id] != session {
+				r.mu.Unlock()
+				continue
+			}
+			off = seed.offset
+			owner.rolloutTurn = seed.turn
+			r.rolloutOffsets[id] = off
+			if !seed.replay {
+				r.mu.Unlock()
+				if !inRPC && seed.busy && time.Since(info.ModTime()) <= 10*time.Minute {
+					emit(model.FactActivityObserved{FactMeta: r.sessionMeta(id, time.Now().UnixMilli()), SourceQuality: model.ActivityQualityLifecycle, State: model.ActivityBusy, Reason: "桌面端运行中"})
+				}
+				continue
+			}
 		}
 		if inRPC {
 			// Defer the sample until RPC identities are known. Advancing
@@ -97,9 +114,9 @@ func (r *Runtime) rolloutPollOnce() {
 			r.mu.Unlock()
 			continue
 		}
-		cursor := rolloutCursor{turn: owner.rolloutTurn, represented: make(map[string]bool, len(owner.recent))}
+		cursor := rolloutCursor{turn: owner.rolloutTurn, lifecycle: make(map[string]bool, len(owner.recent)), messages: slices.Clone(owner.messages)}
 		for _, turn := range owner.recent {
-			cursor.represented[turn] = true
+			cursor.lifecycle[turn] = true
 		}
 		r.mu.Unlock()
 
@@ -124,6 +141,7 @@ func (r *Runtime) rolloutPollOnce() {
 				continue
 			}
 			owner.rolloutTurn = cursor.turn
+			owner.messages = cursor.messages
 			r.rolloutOffsets[id] = newOff
 			r.mu.Unlock()
 			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
@@ -323,7 +341,9 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 // An unfinished boundary survives a poll ending halfway through a turn.
 type rolloutCursor struct {
 	turn        string
-	represented map[string]bool
+	represented map[string]bool // Fully represented turns.
+	lifecycle   map[string]bool // RPC lifecycle only.
+	messages    []rpcMessage
 }
 
 func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (activity *model.FactActivityObserved, items []model.Item, newOffset int64) {
@@ -385,7 +405,7 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 				switch p.Type {
 				case "task_started":
 					cursor.turn = p.Turn
-					if cursor.represented[p.Turn] {
+					if cursor.represented[p.Turn] || cursor.lifecycle[p.Turn] {
 						continue
 					}
 					activity = &model.FactActivityObserved{
@@ -404,7 +424,7 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 					if turn == cursor.turn {
 						cursor.turn = ""
 					}
-					if cursor.represented[turn] {
+					if cursor.represented[turn] || cursor.lifecycle[turn] {
 						continue
 					}
 					activity = &model.FactActivityObserved{
@@ -460,6 +480,9 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 					if p.Role == "user" {
 						kind = model.ItemKindUserMessage
 					}
+					if cursor.consume(turn, strings.TrimSpace(p.ID), kind, fullText) {
+						continue
+					}
 					items = append(items, model.Item{
 						ItemID:      itemID,
 						TurnID:      turn,
@@ -491,55 +514,71 @@ func isCodexSystemInjectedBlock(s string) bool {
 // current level-triggered activity state (#466 P1-2). If the last task event is task_started
 // and the file was modified within 10 minutes, returns ActivityBusy; otherwise ActivityIdle.
 func ScanRolloutTailActivity(path string, now time.Time) model.ActivityState {
-	f, err := os.Open(path)
-	if err != nil {
-		return model.ActivityIdle
-	}
-	defer f.Close()
-	info, err := f.Stat()
+	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() == 0 {
 		return model.ActivityIdle
 	}
 	if now.Sub(info.ModTime()) > 10*time.Minute {
 		return model.ActivityIdle
 	}
-	const maxTail int64 = 256 * 1024
-	start := int64(0)
-	if info.Size() > maxTail {
-		start = info.Size() - maxTail
-		if _, err := f.Seek(start, io.SeekStart); err != nil {
-			return model.ActivityIdle
-		}
+	seed, err := seedRollout(path, info.Size(), nil)
+	if err == nil && seed.busy {
+		return model.ActivityBusy
 	}
-	reader := bufio.NewReaderSize(f, 64*1024)
-	if start > 0 {
-		_, _ = reader.ReadBytes('\n') // discard partial first line
+	return model.ActivityIdle
+}
+
+type rolloutSeed struct {
+	offset       int64
+	turn         string
+	busy, replay bool
+}
+
+func seedRollout(path string, size int64, known map[string]bool) (rolloutSeed, error) {
+	var seed rolloutSeed
+	f, err := os.Open(path)
+	if err != nil {
+		return seed, err
 	}
-	state := model.ActivityIdle
+	defer f.Close()
+	// Cold discovery only needs recent desktop activity. During RPC the
+	// start may precede a large response, so find the actual boundary.
+	if len(known) == 0 {
+		seed.offset = max(0, size-256*1024)
+	}
+	if _, err = f.Seek(seed.offset, io.SeekStart); err != nil {
+		return seed, err
+	}
+	r := bufio.NewReader(io.LimitReader(f, size-seed.offset))
 	for {
-		rawLine, rErr := reader.ReadBytes('\n')
-		if len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\n' {
-			trimmed := strings.TrimSpace(string(rawLine))
-			if strings.Contains(trimmed, `"event_msg"`) {
-				var ev struct {
-					Type    string `json:"type"`
-					Payload struct {
-						Type string `json:"type"`
-					} `json:"payload"`
+		line, err := r.ReadBytes('\n')
+		if err == io.EOF {
+			return seed, nil
+		}
+		if err != nil {
+			return seed, err
+		}
+		var ev struct {
+			Type    string
+			Payload struct {
+				Type string
+				Turn string `json:"turn_id"`
+			}
+		}
+		if json.Unmarshal(line, &ev) == nil && ev.Type == "event_msg" {
+			switch ev.Payload.Type {
+			case "task_started":
+				if known[ev.Payload.Turn] {
+					seed.replay = true
+					return seed, nil
 				}
-				if json.Unmarshal([]byte(trimmed), &ev) == nil && ev.Type == "event_msg" {
-					switch ev.Payload.Type {
-					case "task_started":
-						state = model.ActivityBusy
-					case "task_complete", "turn_aborted":
-						state = model.ActivityIdle
-					}
+				seed.turn, seed.busy = ev.Payload.Turn, true
+			case "task_complete", "turn_aborted":
+				if ev.Payload.Turn == "" || ev.Payload.Turn == seed.turn {
+					seed.turn, seed.busy = "", false
 				}
 			}
 		}
-		if rErr != nil {
-			break
-		}
+		seed.offset += int64(len(line))
 	}
-	return state
 }

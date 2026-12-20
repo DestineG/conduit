@@ -58,7 +58,7 @@ func (s *Service) Current(state model.AgentSources) *model.AgentQuota {
 	samples, _ := s.db.ListEligibleQuotaSamples(state.AgentID)
 	s.mu.Unlock()
 	now := time.Now()
-	if len(f.latest.Windows) > 0 {
+	if len(f.latest.Windows) > 0 && s.db.StandardQuotaEnabled(state.AgentID) {
 		samples = append(samples, f.latest)
 	}
 	q := Elect(state, samples, f.activity, now.UnixMilli(), f.failed)
@@ -66,7 +66,7 @@ func (s *Service) Current(state model.AgentSources) *model.AgentQuota {
 		w, _ := s.db.LocalUsageWindows(state.AgentID, now)
 		q = &model.AgentQuota{Windows: w, Signal: model.QuotaSignalLocal, ObservedMs: now.UnixMilli(), SourceNote: "本地统计"}
 	}
-	if f.authRequired {
+	if f.authRequired && s.db.StandardQuotaEnabled(state.AgentID) {
 		q.StatusCode = "DESKTOP_AUTH_REQUIRED"
 	}
 	return q
@@ -105,7 +105,7 @@ func (s *Service) Activity(id string, at int64, reset bool) {
 func (s *Service) Push(id string, w []model.QuotaWindow, at int64) {
 	s.mu.Lock()
 	f := s.get(id)
-	if len(w) == 0 || f.latest.ObservedMs > at || at > time.Now().Add(time.Minute).UnixMilli() {
+	if !s.db.StandardQuotaEnabled(id) || len(w) == 0 || f.latest.ObservedMs > at || at > time.Now().Add(time.Minute).UnixMilli() {
 		s.mu.Unlock()
 		return
 	}
@@ -138,7 +138,7 @@ func (s *Service) notify(id string, rev uint64, startedAtMs int64) {
 	s.mu.Lock()
 	f := *s.get(id)
 	s.mu.Unlock()
-	if f.evidence.Load() != rev || f.failed {
+	if f.evidence.Load() != rev || f.failed || !s.db.StandardQuotaEnabled(id) {
 		return
 	}
 	sample := f.latest
@@ -152,6 +152,10 @@ func (s *Service) notify(id string, rev uint64, startedAtMs int64) {
 func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	s.mu.Lock()
 	f := s.get(id)
+	if !s.db.StandardQuotaEnabled(id) {
+		s.mu.Unlock()
+		return
+	}
 	if ch := f.done; ch != nil {
 		gen := f.generation
 		s.mu.Unlock()
@@ -182,14 +186,14 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	defer cancel()
 	var w []model.QuotaWindow
 	rt, err := s.reg.AcquireRuntime(ctx, s.reg.Standard(id))
-	if err == nil {
+	if err == nil && s.db.StandardQuotaEnabled(id) {
 		w, err = rt.RefreshQuota(ctx)
 	}
 	if err != nil {
 		w = nil
 	}
 	s.mu.Lock()
-	valid := gen == f.generation
+	valid := gen == f.generation && s.db.StandardQuotaEnabled(id)
 	if valid {
 		s.accept(id, f, w, time.Now().UnixMilli())
 		var de *model.DomainError
@@ -199,5 +203,25 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	s.mu.Unlock()
 	if valid {
 		s.notify(id, rev, startedAtMs)
+	}
+}
+
+// SelectionChanged fences pending desktop calls, even if the standard
+// source is enabled again before an earlier refresh returns.
+func (s *Service) SelectionChanged(state model.AgentSources) {
+	for _, d := range state.Sources {
+		if d.Kind != model.SourceKindStandard || d.SessionsEnabled || d.UsageEnabled {
+			continue
+		}
+		s.mu.Lock()
+		f := s.get(state.AgentID)
+		f.generation++
+		f.evidence.Add(1)
+		f.latest = model.QuotaSample{}
+		f.activity = 0
+		f.failed = true
+		f.authRequired = false
+		f.last = time.Time{}
+		s.mu.Unlock()
 	}
 }
