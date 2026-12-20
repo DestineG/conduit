@@ -109,6 +109,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		applyTasksObserved(s, f, nowMs, &res)
 
 	case model.FactRuntimeLost:
+		s.independentTurns = nil
 		clearInputs(s, model.InputSourceLiveRPC)
 		// #459 M4: Only fail Dispatching / Active(Ours) / Cancelling(Ours); NEVER touch Active(Observed)!
 		failOurs := false
@@ -159,59 +160,17 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		} else if s.Foreground.Kind == FGUnknown && s.Foreground.Saved != nil {
 			s.Foreground = *fg
 		}
-		s.DriverUnhealthy = false
-		if preemptUnsent(s, nowMs, &res) {
-			s.Foreground.TurnID = f.TurnID
-			s.Foreground.NativeTurnID = f.NativeTurnID
-		} else if s.Foreground.Kind == FGNone {
-			s.ForegroundGen++
-			s.Foreground = ForegroundSlot{
-				Kind:                     FGActive,
-				Provenance:               ProvenanceOurs,
-				TurnID:                   f.TurnID,
-				NativeTurnID:             f.NativeTurnID,
-				ClientTurnToken:          f.ClientTurnToken,
-				SourceID:                 f.SourceID,
-				Dispatched:               true,
-				HasEvidenceAfterDispatch: true,
-				StartedAtMs:              nowMs,
-				LastEvidenceMs:           nowMs,
-				Reason:                   "正在回复",
-			}
-		} else {
-			turn := s.Foreground.evidenceTurn()
-			turn.Kind = FGActive
-			turn.Provenance = ProvenanceOurs
-			if f.NativeTurnID != "" {
-				turn.NativeTurnID = f.NativeTurnID
-			}
-			turn.Dispatched = true
-			turn.HasEvidenceAfterDispatch = true
-			turn.IdleConfirmCount = 0
-			turn.LastEvidenceMs = nowMs
-			turn.Reason = "正在回复"
-		}
-		s.AttentionFlags &^= (model.AttentionError | model.AttentionQuota | model.AttentionAuthRequired)
-		s.AttentionSummary = ""
-		s.Record.UpdatedAtMs = nowMs
-		res.Events = append(res.Events, model.SessionEvent{
-			SchemaVersion: 3,
-			SessionID:     s.Record.SessionID,
-			TsMs:          nowMs,
-			TurnID:        s.Foreground.TurnID,
-			Kind:          model.EventTurnStarted,
-			TurnStarted: &model.TurnStartedPayload{
-				TurnID: s.Foreground.TurnID,
-
-				PromptPreview: f.PromptPreview,
-			},
-		})
-		res.DirectoryDirty = true
-		res.DirectoryImmediate = true
+		applyTurnStart(s, f, nowMs, &res)
 
 	case model.FactTurnCompleted:
 		if s.Foreground.underlyingTurn().deferNative(f.TurnID, f.NativeTurnID, f) {
 			return res
+		}
+		for i, start := range s.independentTurns {
+			if start.NativeTurnID == f.NativeTurnID {
+				s.independentTurns = append(s.independentTurns[:i], s.independentTurns[i+1:]...)
+				return res
+			}
 		}
 		fg := s.Foreground.unwrapUnknown()
 		if fg.predatesSend(f.TsMs) {
@@ -231,8 +190,18 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 		s.DriverUnhealthy = false
 		completeForeground(s, f.TurnID, f.Outcome, f.ErrorClass, f.ErrorMessage, f.Usage, nowMs, &res)
+		if n := len(s.independentTurns); n > 0 {
+			start := s.independentTurns[n-1]
+			s.independentTurns = s.independentTurns[:n-1]
+			applyTurnStart(s, start, nowMs, &res)
+			res.TriggerFlushOnIdle = false
+		}
 
-	case model.FactItemUpsert, model.FactItemDelta, model.FactAttemptFailed:
+	case model.FactItemUpsert:
+		if !deferUserEcho(s, f) {
+			reduceItems(s, f, nowMs, &res)
+		}
+	case model.FactItemDelta, model.FactAttemptFailed:
 		reduceItems(s, fact, nowMs, &res)
 	case model.FactApprovalRequested:
 		ap := f.Approval
@@ -278,6 +247,15 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 		if in.TurnID == "" {
 			in.TurnID = f.TurnID
+			if in.TurnID == "" {
+				fg := s.Foreground.underlyingTurn()
+				in.TurnID = fg.NativeTurnID
+				if pending := fg.pendingNative; pending != nil {
+					if live := liveNativeStarts(pending.events); len(live) > 0 {
+						in.TurnID = live[len(live)-1].TurnID
+					}
+				}
+			}
 		}
 		in.Source = model.InputSourceLiveRPC
 		if in.RequestID != "" {

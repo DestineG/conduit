@@ -107,11 +107,16 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			} `json:"turn"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
+			r.inputMu.Lock()
 			r.mu.Lock()
 			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, false)
-			expired := r.retireRequestsLocked(p.ThreadID, p.Turn.ID)
+			expired, inputs := r.retireRequestsLocked(p.ThreadID, p.Turn.ID)
 			r.approvalWG.Add(len(expired))
 			r.mu.Unlock()
+			for _, in := range inputs {
+				r.emitFact(model.FactInputResolved{FactMeta: r.sessionMeta(p.ThreadID, now), RequestID: in.input.RequestID, Generation: in.gen})
+			}
+			r.inputMu.Unlock()
 			for _, ap := range expired {
 				r.emitExpiredApproval(ap)
 				r.approvalWG.Done()

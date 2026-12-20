@@ -223,13 +223,19 @@ func (a *SessionActor) appendEventsLocked(events []model.SessionEvent) []model.S
 	}
 	assigned := make([]model.SessionEvent, 0, len(events))
 	for _, ev := range events {
+		ev = ev.CloneItemPayload()
 		a.state.Record.HeadSeq++
 		ev.Seq = a.state.Record.HeadSeq
 		ev.SessionID = a.state.Record.SessionID
 		ev.SchemaVersion = 3
 		if ev.ItemUpsert != nil {
 			ev.ItemUpsert.LastSeq = ev.Seq
-			if idx, ok := a.state.ItemIndex[ev.ItemUpsert.ItemID]; ok {
+			ev.ItemID = ev.ItemUpsert.ItemID
+		} else if ev.ItemDelta != nil {
+			ev.ItemID = ev.ItemDelta.ItemID
+		}
+		if ev.ItemDelta != nil || ev.ItemUpsert != nil {
+			if idx, ok := a.state.ItemIndex[ev.ItemID]; ok {
 				a.state.Items[idx].LastSeq = ev.Seq
 			}
 		}
@@ -260,7 +266,7 @@ func (a *SessionActor) appendEventsLocked(events []model.SessionEvent) []model.S
 	// Fan out to live subscribers
 	for _, ev := range assigned {
 		for _, sub := range a.subs {
-			sub.TrySend(ev)
+			sub.TrySend(ev.CloneItemPayload())
 		}
 	}
 	return assigned
@@ -305,10 +311,12 @@ func (a *SessionActor) ensureDequeueScheduledLocked(nowMs int64) {
 func (a *SessionActor) SnapshotLocked(nowMs int64) model.SessionSnapshot {
 	detail := a.DetailLocked()
 	items := make([]model.Item, len(a.state.Items))
-	copy(items, a.state.Items)
+	for i, it := range a.state.Items {
+		items[i] = it.Clone()
+	}
 	approvals := make([]model.Approval, 0, len(a.state.PendingApprovals))
 	for _, ap := range a.state.PendingApprovals {
-		approvals = append(approvals, ap)
+		approvals = append(approvals, ap.Clone())
 	}
 	qCopy := a.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), a.state.Queue.Items...)

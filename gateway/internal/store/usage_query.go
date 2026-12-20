@@ -11,9 +11,7 @@ import (
 
 // Filter by source only after ranking so drilling down agrees with BySource.
 // Follow only live, same-source ancestors and bound malformed lineage cycles.
-const selectedUsage = `WITH RECURSIVE delta_keys AS (
- SELECT DISTINCT l.alias,l.equiv_key FROM usage_delta_aliases l ` + activeFile + `
-), streams AS (
+const selectedUsage = `WITH RECURSIVE streams AS (
  SELECT l.agent_id,l.source_id,l.native_id,l.ts_ms,l.model_id,l.model_label,l.model_group,
  CASE WHEN l.counter_flags & 1 THEN lead(l.input_tokens,1,0) OVER step ELSE l.input_tokens END AS base_input,
  -- For nested prompt totals, undo the input provider's cache deduction
@@ -26,7 +24,7 @@ const selectedUsage = `WITH RECURSIVE delta_keys AS (
  l.calls,l.file_key,d.label,d.sessions_enabled,coalesce(k.equiv_key,l.copy_key) AS base_key,d.kind,l.event_id,
  ROW_NUMBER() OVER step AS stream_rank
  FROM usage_ledger l ` + activeFile + `
- LEFT JOIN delta_keys k ON k.alias=l.copy_key
+ LEFT JOIN usage_delta_groups k ON (k.source_id,k.file_key,k.generation,k.event_id)=(l.source_id,l.file_key,l.generation,l.event_id)
  JOIN data_sources d ON d.source_id=l.source_id AND d.usage_enabled=1
  WHERE (?3='' OR l.agent_id=?3) AND (l.ts_ms BETWEEN ?1 AND ?2 OR l.copy_key GLOB 'step/*')
  -- Compact sorts first and owns the step timestamp. Include its full

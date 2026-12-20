@@ -253,6 +253,11 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 	// A later turn can reuse the same thread and item on this connection.
 	// Only the full ID identifies the prompt that the user actually saw.
 	in.RequestID = fmt.Sprintf("rpc:%d:%s:%s", gen, ids.NewUUID(), req.ItemID)
+	// Bind an unkeyed question at publication. An older turn may
+	// complete while the new question is still answerable.
+	if owner := r.turnOwners[req.ThreadID]; in.TurnID == "" && owner != nil {
+		in.TurnID = owner.latest
+	}
 	r.pendingInputs[key] = &pendingInput{id: bytes.Clone(id), input: in, gen: gen}
 	r.mu.Unlock()
 	r.emitFact(model.FactInputRequested{FactMeta: r.sessionMeta(req.ThreadID, now), RequestID: in.RequestID, TurnID: in.TurnID, Input: in})

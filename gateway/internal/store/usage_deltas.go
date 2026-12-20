@@ -34,3 +34,19 @@ func (s *Store) RetainedDeltas(agent, native, source, file string) (map[int64][]
 	}
 	return out, rows.Err()
 }
+
+// A scanner can verify older copy keys whose ordinal differs from its own.
+// Publish membership on each matching active ledger occurrence, so replacing
+// the scanner retires its usage without splitting surviving peers. The
+// occurrence rank within a file is still computed by selectedUsage.
+const publishDeltaGroups = `INSERT OR IGNORE INTO usage_delta_groups
+ SELECT l.source_id,l.file_key,l.generation,l.event_id,a.equiv_key
+ FROM usage_delta_aliases a
+ JOIN usage_scan_cursors scanner ON scanner.source_id=a.source_id AND scanner.file_key=a.file_key
+  AND scanner.purpose='usage' AND scanner.active_generation=a.generation
+ JOIN usage_ledger origin USING(source_id,file_key,generation,event_id)
+ JOIN usage_ledger l ON l.copy_key=a.alias AND l.agent_id=origin.agent_id AND l.native_id=origin.native_id
+  AND l.ts_ms=origin.ts_ms AND l.turn_id=origin.turn_id
+  AND l.input_tokens=origin.input_tokens AND l.output_tokens=origin.output_tokens
+  AND l.cache_read_tokens=origin.cache_read_tokens AND l.reasoning_tokens=origin.reasoning_tokens
+ ` + activeFile + ` WHERE a.alias<>'' `

@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS usage_delta_aliases (
  FOREIGN KEY(source_id,file_key,generation,event_id)
  REFERENCES usage_ledger(source_id,file_key,generation,event_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS usage_delta_groups (
+ source_id TEXT NOT NULL, file_key TEXT NOT NULL, generation INTEGER NOT NULL,
+ event_id TEXT NOT NULL, equiv_key TEXT NOT NULL,
+ PRIMARY KEY(source_id,file_key,generation,event_id),
+ FOREIGN KEY(source_id,file_key,generation,event_id)
+ REFERENCES usage_ledger(source_id,file_key,generation,event_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS usage_step_aliases (
  source_id TEXT NOT NULL, file_key TEXT NOT NULL, generation INTEGER NOT NULL,
  event_id TEXT NOT NULL, alias TEXT NOT NULL,

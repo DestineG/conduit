@@ -250,6 +250,7 @@ WHERE l.agent_id=? AND l.native_id=? AND l.file_key NOT GLOB '@rpc/*')`, agent, 
 			return err
 		}
 		var steps []string
+		var deltas bool
 		for _, e := range b.Observations {
 			if e.AgentID != agent || e.SourceID != c.SourceID || e.EventID == "" || e.CopyKey == "" || e.NativeID == "" ||
 				rpc && c.NativeID != e.NativeID || min(e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls) < 0 {
@@ -270,6 +271,7 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 			count += n
 			if !strings.HasPrefix(e.CopyKey, "step/") {
 				if e.DeltaGroup != "" {
+					deltas = true
 					for _, key := range append(e.DeltaAliases, e.CopyKey, e.LegacyCopyKey) {
 						_, err := tx.Exec("INSERT OR IGNORE INTO usage_delta_aliases VALUES(?,?,?,?,?,?)", c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, key, e.DeltaGroup)
 						if err != nil {
@@ -316,6 +318,11 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 		}
 		if err := saveCursor(tx, c); err != nil {
 			return err
+		}
+		if c.ScanGeneration == c.ActiveGeneration && (deltas || swapped) {
+			if _, err := tx.Exec(publishDeltaGroups+` AND a.source_id=? AND a.file_key=? AND a.generation=?`, c.SourceID, c.FileKey, c.ActiveGeneration); err != nil {
+				return err
+			}
 		}
 		if b.Previous != nil && (swapped || b.Previous.ScanGeneration != c.ScanGeneration) {
 			if _, err := tx.Exec("DELETE FROM usage_ledger WHERE source_id=? AND file_key=? AND generation NOT IN (?,?)", c.SourceID, c.FileKey, c.ActiveGeneration, c.ScanGeneration); err != nil {

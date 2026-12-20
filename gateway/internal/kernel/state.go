@@ -175,6 +175,7 @@ type SessionState struct {
 	Annotation              *model.SessionAnnotation
 	Lineage                 model.SessionLineage
 	Foreground              ForegroundSlot
+	independentTurns        []model.FactTurnStarted
 	ForegroundGen           uint64                      // Distinguishes successive turns even without driver IDs.
 	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
 	LiveTasks               map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
@@ -293,6 +294,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	// A saved window may predate provider activity during withdrawal.
 	actor.mu.Lock()
 	rec := actor.state.Record
+	readHead := rec.HeadSeq
 	needHydrate := !actor.state.Hydrated && rec.NativeID != ""
 	actor.mu.Unlock()
 	if needHydrate {
@@ -302,7 +304,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 		if err == nil {
 			actor.mu.Lock()
 			if k.currentActorLocked(actor) && !actor.state.Hydrated && actor.state.Record.NativeID == rec.NativeID {
-				mergeHistory(actor.state, page)
+				mergeHistory(actor.state, page, readHead)
 			}
 			actor.mu.Unlock()
 		}
@@ -435,7 +437,16 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 	}
 	if err == nil && len(page.Items) > 0 {
 		actor.mu.Lock()
-		for _, it := range page.Items {
+		// Cursors describe the provider page. Only remap the display ID.
+		page.Items = append([]model.Item(nil), page.Items...)
+		for i, it := range page.Items {
+			if idx, ok := actor.state.ItemIndex[it.ItemID]; ok {
+				row := actor.state.Items[idx]
+				if row.ProviderItemID != "" && row.ProviderItemID == it.ItemID {
+					page.Items[i].ProviderItemID = it.ItemID
+					page.Items[i].ItemID = row.ItemID
+				}
+			}
 			if !actor.state.Record.SourceReadOnly {
 				recordReferencedFilesFromItem(actor.state, it)
 			}

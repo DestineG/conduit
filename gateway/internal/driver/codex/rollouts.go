@@ -92,10 +92,14 @@ func (r *Runtime) rolloutPollOnce() {
 			continue
 		}
 		if inRPC {
-			// #459 M5: Ignore rollout task events & items while our own RPC turn is active on this thread!
-			r.rolloutOffsets[m.ThreadID] = info.Size()
+			// Defer the sample until RPC identities are known. Advancing
+			// to EOF here would also discard interleaved desktop turns.
 			r.mu.Unlock()
 			continue
+		}
+		cursor := rolloutCursor{turn: owner.rolloutTurn, represented: make(map[string]bool, len(owner.recent))}
+		for _, turn := range owner.recent {
+			cursor.represented[turn] = true
 		}
 		r.mu.Unlock()
 
@@ -112,13 +116,14 @@ func (r *Runtime) rolloutPollOnce() {
 			continue
 		}
 		sid := r.resolveSessionID(m.ThreadID)
-		act, items, newOff := TailRolloutFromOffset(m.Path, sid, m.ThreadID, off)
+		act, items, newOff := cursor.tail(m.Path, sid, m.ThreadID, off)
 		if newOff != off {
 			r.mu.Lock()
-			if r.rolloutOffsets[id] != off || r.turnOwners[id] != owner || r.threadToSession[id] != session {
+			if owner.epoch != epoch || r.rolloutOffsets[id] != off || r.turnOwners[id] != owner || r.threadToSession[id] != session {
 				r.mu.Unlock()
 				continue
 			}
+			owner.rolloutTurn = cursor.turn
 			r.rolloutOffsets[id] = newOff
 			r.mu.Unlock()
 			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
@@ -312,6 +317,16 @@ func convertRateLimitPayload(p *rateLimitPayload, asOfMs int64) []model.QuotaWin
 // for the next poll. Parses verified real event_msg (task_started/task_complete/turn_aborted)
 // and response_item (message) entries.
 func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *model.FactActivityObserved, items []model.Item, newOffset int64) {
+	return (&rolloutCursor{}).tail(path, sid, threadID, offset)
+}
+
+// An unfinished boundary survives a poll ending halfway through a turn.
+type rolloutCursor struct {
+	turn        string
+	represented map[string]bool
+}
+
+func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (activity *model.FactActivityObserved, items []model.Item, newOffset int64) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, offset
@@ -363,11 +378,16 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 		switch ev.Type {
 		case "event_msg":
 			var p struct {
+				Turn string `json:"turn_id"`
 				Type string `json:"type"`
 			}
 			if json.Unmarshal(ev.Payload, &p) == nil {
 				switch p.Type {
 				case "task_started":
+					cursor.turn = p.Turn
+					if cursor.represented[p.Turn] {
+						continue
+					}
 					activity = &model.FactActivityObserved{
 						FactMeta: model.FactMeta{SID: sid, TsMs: tsMs,
 							AgentID: AgentID},
@@ -377,6 +397,16 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 						Reason:        "桌面端运行中",
 					}
 				case "task_complete", "turn_aborted":
+					turn := p.Turn
+					if turn == "" {
+						turn = cursor.turn
+					}
+					if turn == cursor.turn {
+						cursor.turn = ""
+					}
+					if cursor.represented[turn] {
+						continue
+					}
 					activity = &model.FactActivityObserved{
 						FactMeta: model.FactMeta{SID: sid, TsMs: tsMs,
 							AgentID: AgentID},
@@ -388,6 +418,7 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 			}
 		case "response_item":
 			var p struct {
+				Turn    string `json:"turn_id"`
 				Type    string `json:"type"`
 				ID      string `json:"id"`
 				Role    string `json:"role"`
@@ -397,6 +428,13 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 				} `json:"content"`
 			}
 			if json.Unmarshal(ev.Payload, &p) == nil && p.Type == "message" && (p.Role == "user" || p.Role == "assistant") {
+				turn := p.Turn
+				if turn == "" {
+					turn = cursor.turn
+				}
+				if cursor.represented[turn] {
+					continue
+				}
 				var parts []string
 				for _, c := range p.Content {
 					if c.Type != "input_text" && c.Type != "output_text" && c.Type != "text" {
@@ -424,6 +462,7 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 					}
 					items = append(items, model.Item{
 						ItemID:      itemID,
+						TurnID:      turn,
 						Kind:        kind,
 						Status:      model.ItemStatusCompleted,
 						Text:        fullText,

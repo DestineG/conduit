@@ -59,6 +59,7 @@ func (k *Kernel) restoreWindow(s *SessionState) {
 				}
 			} else if d := ev.ItemDelta; d != nil {
 				applyItemDelta(s, model.FactItemDelta{ItemID: d.ItemID, TurnID: ev.TurnID, StepID: ev.StepID, Kind: d.Kind, TextDelta: d.TextDelta, TerminalChunk: d.TerminalChunk}, ev.TsMs)
+				s.Items[s.ItemIndex[d.ItemID]].LastSeq = ev.Seq
 			}
 		}
 	}
@@ -85,11 +86,12 @@ func (k *Kernel) restoreWindow(s *SessionState) {
 
 // Insert missing provider items before their next known neighbour. Preserve
 // journal and local-only rows, including writes that raced the unlocked read.
-func mergeHistory(s *SessionState, page driver.HistoryPageResult) {
+func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint64) {
 	merged := make([]model.Item, 0, len(s.Items)+len(page.Items))
 	next := 0
 	seen := make(map[string]bool)
 	for _, it := range page.Items {
+		it = it.Clone()
 		if seen[it.ItemID] {
 			continue
 		}
@@ -99,7 +101,7 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult) {
 		}
 		idx, ok := s.ItemIndex[it.ItemID]
 		if !ok && it.TurnID != "" {
-			if i := findAbsorbableUserItem(s, it, it.StartedAtMs); i >= 0 && s.Items[i].TurnID == it.TurnID {
+			if i := findAbsorbableUserItem(s, it, it.StartedAtMs); i >= 0 && s.Items[i].LastSeq <= readHead && s.Items[i].TurnID == it.TurnID {
 				idx, ok = i, true
 				s.Items[i].ProviderItemID = it.ItemID
 				s.AbsorbedUserItems[s.Items[i].ItemID] = true
@@ -109,7 +111,9 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult) {
 			// Prefer a newer provider revision, preserving local display IDs,
 			// journal sequence and attachments omitted by history readers.
 			prev := s.Items[idx]
-			if it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
+			// A provider read may stamp its response at fetch time. It
+			// cannot finish a live stream or supersede a racing mutation.
+			if prev.LastSeq <= readHead && prev.Status != model.ItemStatusInProgress && it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
 				it.ItemID, it.ProviderItemID, it.LastSeq = prev.ItemID, prev.ProviderItemID, prev.LastSeq
 				if len(it.Attachments) == 0 {
 					it.Attachments = prev.Attachments

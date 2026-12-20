@@ -384,7 +384,8 @@ WHERE source_id=? AND sessions.deleted_at_ms=0 AND state=2) OR EXISTS(
 	if busy {
 		return ErrConflict
 	}
-	// Reserve a sequence without an event for each queue being changed.
+	// Reserve a sequence without an event for every withdrawn session.
+	// Provider history can change while hidden, even with no queue.
 	// AttachSession detects the gap and snapshots even if a buffered batch
 	// up to the old live head is committed after this transaction.
 	for i := range snapshots {
@@ -396,8 +397,7 @@ WHERE source_id=? AND sessions.deleted_at_ms=0 AND state=2) OR EXISTS(
 			return err
 		}
 	}
-	if _, err := tx.Exec(`UPDATE sessions SET head_seq=head_seq+1 WHERE source_id=?
-    AND session_id IN (SELECT session_id FROM queue_items)`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE sessions SET head_seq=head_seq+1 WHERE source_id=?`, id); err != nil {
 		return err
 	}
 	// Withdrawal retires the live cancel reservations. A reorder may have

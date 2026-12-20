@@ -367,7 +367,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0
 	clear(r.policies)
-	approvals := r.retireRequestsLocked("", "")
+	approvals, _ := r.retireRequestsLocked("", "")
 	clear(r.activeRPCTurns)
 	clear(r.turnOwners)
 	r.mu.Unlock()

@@ -416,8 +416,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			actor.mu.Unlock()
 			return
 		}
-		// Each fact reacquires the actor lock, so recheck the reservation at reduction time.
-		emit := func(f model.Fact) { k.ingestSessionFact(f, now, matches) }
+		// Settle and restore independent work under one lock. No competing
+		// dispatch can observe a free slot between these operations.
+		var effects []func()
+		emit := func(f model.Fact) { effects = append(effects, k.applyFactLocked(actor, f, now)) }
 		var userItemCopy *model.Item
 		if id := actor.state.Foreground.underlyingTurn().UserItemID; id != "" {
 			if idx, ok := actor.state.ItemIndex[id]; ok {
@@ -427,8 +429,6 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 				userItemCopy = &cp
 			}
 		}
-		actor.mu.Unlock()
-
 		if userItemCopy != nil {
 			emit(model.FactItemUpsert{
 				FactMeta: model.FactMeta{SID: req.SessionID, TsMs: now},
@@ -447,6 +447,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 				UpdatedAtMs: now,
 			},
 		})
+		fg := actor.state.Foreground.underlyingTurn()
+		if p := fg.pendingNative; p != nil {
+			actor.state.independentTurns = liveNativeStarts(p.events)
+		}
 		emit(model.FactTurnCompleted{
 			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: now},
 			TurnID:       req.TurnID,
@@ -454,6 +458,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			ErrorClass:   errClass,
 			ErrorMessage: err.Error(),
 		})
+		actor.mu.Unlock()
+		for _, run := range effects {
+			run()
+		}
 	}
 
 	deadline := time.UnixMilli(dr.DeadlineMs)
@@ -510,6 +518,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 				actor.mu.Unlock()
 				return
 			}
+			actor.drainEchoesLocked(k.clk.NowMs())
 			s.Foreground.takeNative()
 			fg := *s.Foreground.underlyingTurn()
 			if fg.Kind == FGDispatching && !fg.HasEvidenceAfterDispatch {
@@ -551,8 +560,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		return
 	}
 	var pending []nativeEvent
+	var echoes []model.FactItemUpsert
 	if matches(actor) {
-		pending = actor.state.Foreground.takeNative()
 		// matches verified the underlying token. Cancellation wrappers
 		// share its turn ID but do not carry the token themselves.
 		// CLI acceptance alone is not evidence that the turn started.
@@ -565,8 +574,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			}
 			slot.Dispatched = true
 		}
+		echoes = actor.state.Foreground.takeEchoes()
+		pending = actor.state.Foreground.takeNative()
 	}
-	k.replayNativeAndUnlock(actor, pending, nativeTurnID)
+	k.replayNativeAndUnlock(actor, pending, echoes, nativeTurnID)
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {

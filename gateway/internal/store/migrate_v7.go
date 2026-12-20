@@ -23,6 +23,10 @@ func (s *Store) write(fn func(*sql.Tx) error) error {
 }
 
 func ensureV7Columns(tx *sql.Tx) error {
+	var groupsExist bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='usage_delta_groups')").Scan(&groupsExist); err != nil {
+		return err
+	}
 	var aliasesExist bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='usage_step_aliases')").Scan(&aliasesExist); err != nil {
 		return err
@@ -68,6 +72,10 @@ func ensureV7Columns(tx *sql.Tx) error {
  session_id TEXT PRIMARY KEY REFERENCES queue_meta(session_id) ON DELETE CASCADE,
  blocked_at_ms INTEGER NOT NULL
 )`)
+	// Backfill only published generations on databases from earlier v7 builds.
+	if err == nil && !groupsExist {
+		_, err = tx.Exec(publishDeltaGroups)
+	}
 	return err
 }
 

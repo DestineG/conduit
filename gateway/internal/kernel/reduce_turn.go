@@ -145,12 +145,13 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		}
 	}
 
+	drainEchoes(s, nowMs, res)
 	s.Foreground.takeNative()
 	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.SettleUntilMs = nowMs + SettleWindowFor(s.Record.Capabilities)
 	s.Record.UpdatedAtMs = nowMs
 	for id, in := range s.PendingInputs {
-		if in.Source == model.InputSourceLiveRPC && in.TurnID != "" && (in.TurnID == turnID || in.TurnID == fg.TurnID || in.TurnID == fg.NativeTurnID) {
+		if in.Source == model.InputSourceLiveRPC && (in.TurnID == "" || in.TurnID == turnID || in.TurnID == fg.TurnID || in.TurnID == fg.NativeTurnID) {
 			delete(s.PendingInputs, id)
 		}
 	}
@@ -487,6 +488,7 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 
 func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
+	drainEchoes(s, nowMs, &res)
 	s.Foreground.takeNative()
 	turnID := s.Foreground.TurnID
 	res.QueueDirty = preserveDispatchForConfirmation(s, nowMs)

@@ -17,9 +17,10 @@ func (r *Runtime) removeApprovalLocked(p *pendingApproval) {
 
 // An empty thread retires the entire connection. A write already admitted
 // to stdin owns its resolution, even if completion races its return.
-func (r *Runtime) retireRequestsLocked(thread, turn string) []*pendingApproval {
+func (r *Runtime) retireRequestsLocked(thread, turn string) ([]*pendingApproval, []*pendingInput) {
 	matches := func(t, id string) bool { return thread == "" || thread == t && (id == "" || id == turn) }
 	var expired []*pendingApproval
+	var inputs []*pendingInput
 	for _, p := range r.pendingApprovals {
 		if matches(p.fact.NativeID, p.fact.Approval.TurnID) {
 			r.removeApprovalLocked(p)
@@ -37,12 +38,13 @@ func (r *Runtime) retireRequestsLocked(thread, turn string) []*pendingApproval {
 	for key, in := range r.pendingInputs {
 		if matches(key.thread, in.input.TurnID) {
 			delete(r.pendingInputs, key)
+			inputs = append(inputs, in)
 			if in.cancel != nil {
 				in.cancel()
 			}
 		}
 	}
-	return expired
+	return expired, inputs
 }
 
 func (r *Runtime) expireApproval(p *pendingApproval) {

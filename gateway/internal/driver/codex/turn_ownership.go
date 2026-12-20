@@ -7,9 +7,12 @@ type sendToken struct {
 }
 
 type turnOwnership struct {
-	sends  map[*sendToken]bool
-	native map[string]bool
-	epoch  uint64
+	sends       map[*sendToken]bool
+	native      map[string]bool
+	epoch       uint64
+	latest      string
+	recent      []string
+	rolloutTurn string
 }
 
 func (r *Runtime) ownersLocked(id string) *turnOwnership {
@@ -53,8 +56,13 @@ func (r *Runtime) finishSend(id string, token *sendToken, accepted string) {
 		return
 	}
 	delete(o.sends, token)
-	if accepted != "" && !token.completed[accepted] {
-		o.native[accepted] = true
+	if accepted != "" {
+		if token.completed[accepted] {
+			o.remember(accepted)
+		} else if !o.native[accepted] {
+			o.native[accepted] = true
+			o.latest = accepted
+		}
 	}
 	r.updateExclusionLocked(id, o)
 }
@@ -63,11 +71,35 @@ func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 	o := r.ownersLocked(id)
 	if started {
 		o.native[turn] = true
+		o.latest = turn
 	} else {
+		if turn != "" && o.native[turn] {
+			// The rollout can lag behind both RPC lifecycle notifications.
+			o.remember(turn)
+		}
 		delete(o.native, turn)
+		if o.latest == turn {
+			o.latest = ""
+			if len(o.native) == 1 {
+				for remaining := range o.native {
+					o.latest = remaining
+				}
+			}
+		}
 		for token := range o.sends {
 			token.completed[turn] = true
 		}
 	}
 	r.updateExclusionLocked(id, o)
+}
+
+// Only identities matter. Equal text in another turn remains visible.
+func (o *turnOwnership) remember(turn string) {
+	if n := len(o.recent); n > 0 && o.recent[n-1] == turn {
+		return
+	}
+	o.recent = append(o.recent, turn)
+	if len(o.recent) > 256 {
+		o.recent = o.recent[1:]
+	}
 }

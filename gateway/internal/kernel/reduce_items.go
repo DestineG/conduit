@@ -94,7 +94,7 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 		// A different turn may match text only while this dispatch is live.
 		fg := s.Foreground.underlyingTurn()
 		if existing.TurnID != "" && existing.TurnID != incoming.TurnID &&
-			(existing.TurnID != fg.TurnID || incoming.TurnID != "" && fg.NativeTurnID != "" && incoming.TurnID != fg.NativeTurnID) {
+			(existing.TurnID != fg.TurnID || incoming.TurnID != "" && incoming.TurnID != fg.NativeTurnID) {
 			continue
 		}
 		if existing.StartedAtMs > 0 && nowMs-existing.StartedAtMs > windowMs {
@@ -102,6 +102,11 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 		}
 		exText := strings.TrimSpace(existing.Text)
 		if exText != "" {
+			// An accepted turn may start its user item before filling in
+			// text. Reserve the display ID without treating it as delivery.
+			if incText == "" && incoming.Status == model.ItemStatusInProgress && incoming.TurnID != "" && incoming.TurnID == fg.NativeTurnID && existing.ItemID == fg.UserItemID {
+				return i
+			}
 			if incText == exText || strings.HasPrefix(incText, exText) {
 				return i
 			}
@@ -261,7 +266,7 @@ func observeOutput(s *SessionState, item model.Item, observed, now int64, res *R
 func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResult) {
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
-		item := f.Item
+		item := f.Item.Clone()
 		// Display defaults below are read time, never delivery evidence.
 		confirmed := confirmsUserDispatch(s, item, f.TsMs)
 		if isAgentOutputItemKind(item.Kind) {
@@ -449,6 +454,9 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 func applyItemDelta(s *SessionState, f model.FactItemDelta, nowMs int64) {
 	if idx, ok := s.ItemIndex[f.ItemID]; ok {
 		it := &s.Items[idx]
+		if f.TerminalChunk != "" || it.RetryInfo != nil && it.RetryInfo.IsRetrying {
+			*it = it.Clone()
+		}
 		if f.TextDelta != "" {
 			it.Text += f.TextDelta
 		}
