@@ -14,7 +14,7 @@ import (
 // BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
 // Note: SessionPhaseRunningBackground is deprecated and never emitted in v3.1.0.
 func DerivePhase(s *SessionState) model.SessionPhase {
-	if s.AccountBlocked {
+	if s.RuntimeBlocked {
 		return model.SessionPhaseBlocked
 	}
 	if len(s.PendingApprovals) > 0 {
@@ -167,7 +167,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 				TurnID:                   f.TurnID,
 				NativeTurnID:             f.NativeTurnID,
 				ClientTurnToken:          f.ClientTurnToken,
-				AccountID:                f.AccountID,
+				SourceID:                 f.SourceID,
 				Dispatched:               true,
 				HasEvidenceAfterDispatch: true,
 				StartedAtMs:              nowMs,
@@ -197,8 +197,8 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			TurnID:        s.Foreground.TurnID,
 			Kind:          model.EventTurnStarted,
 			TurnStarted: &model.TurnStartedPayload{
-				TurnID:        s.Foreground.TurnID,
-				AccountID:     f.AccountID,
+				TurnID: s.Foreground.TurnID,
+
 				PromptPreview: f.PromptPreview,
 			},
 		})
@@ -417,12 +417,12 @@ func BuildSessionRow(s *SessionState) model.SessionRow {
 		modelLabel = firstNonEmpty(s.Record.ActiveConfig.Model.DisplayLabel, s.Record.ActiveConfig.Model.ModelID)
 	}
 	row := model.SessionRow{
-		SessionID:            s.Record.SessionID,
-		WorkspaceID:          s.Record.WorkspaceID,
-		WorkspaceName:        s.WorkspaceName,
-		AgentID:              s.Record.AgentID,
-		AccountID:            s.Record.AccountID,
-		AccountLabel:         s.AccountLabel,
+		SessionID:     s.Record.SessionID,
+		WorkspaceID:   s.Record.WorkspaceID,
+		WorkspaceName: s.WorkspaceName,
+		AgentID:       s.Record.AgentID,
+		SourceID:      s.Record.SourceID,
+		SourceLabel:   s.Record.SourceLabel, SourceReadOnly: s.Record.SourceReadOnly,
 		Title:                title,
 		Phase:                s.Phase,
 		PhaseLabel:           phaseLabel,

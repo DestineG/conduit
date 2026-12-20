@@ -104,8 +104,8 @@ func TestInputSnapshotReconciliation(t *testing.T) {
 func TestDesktopInputQueueAndNotifications(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityObserveOnly}
 	k, rt, clk, st := newInvariantKernel(t, caps)
-	meta := model.FactMeta{SID: "inv:demo", TsMs: clk.NowMs()}
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "demo", Title: "Test", Capabilities: &caps})
+	meta := model.FactMeta{AgentID: "inv", SourceID: k.agents.Standard("inv"), NativeID: "demo", SID: "inv:demo", TsMs: clk.NowMs()}
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, Title: "Test", Capabilities: &caps})
 	a, _ := k.getActor(meta.SID)
 	a.mu.Lock()
 	a.state.Draft.Text = "keep"

@@ -19,7 +19,7 @@ func TestObservedRolloutCompletionNotBlocked(t *testing.T) {
 			// Codex publishes the item at read time, then task_complete with
 			// its earlier rollout timestamp, before SendTurn can start.
 			clk.Advance(10 * time.Millisecond)
-			meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+			meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s", TsMs: clk.NowMs()}
 			k.IngestFact(model.FactItemUpsert{FactMeta: meta, Item: model.Item{
 				ItemID: "external", Kind: model.ItemKindMarkdown, Text: "finished", StartedAtMs: reserved + 1,
 			}})
@@ -40,7 +40,7 @@ func TestObservedRolloutCompletionNotBlocked(t *testing.T) {
 			}
 			clk.Advance(time.Second)
 			k.tryDequeue("s")
-			if got := waitSwitchSignal(t, sent); got != "preserve" {
+			if got := waitSignal(t, sent); got != "preserve" {
 				t.Fatal("unexpected resumed input", got)
 			}
 		})
@@ -61,7 +61,7 @@ func TestAmbiguousDeliveryQueuePatch(t *testing.T) {
 				rt.sendErr = &model.DomainError{Code: model.ErrorCodeAgentUnavailable, AmbiguousDelivery: true}
 				k.dispatchTurnEffect(a, dr)
 				if order == "rpc-first" {
-					k.IngestFact(model.FactRuntimeLost{AgentID: "inv", AccountID: rt.accID})
+					k.IngestFact(model.FactRuntimeLost{FactMeta: model.FactMeta{AgentID: "inv", SourceID: rt.accID}})
 				}
 				q, err := k.st.LoadQueueState("s")
 				if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].State != model.QueueItemStateNeedsConfirm {
@@ -121,7 +121,7 @@ func checkCancelDeadline(t *testing.T, source, connection, event string, elapsed
 	k.dispatchTurnEffect(a, dr)
 	sent := make(chan string, 1)
 	rt.onSend = func(req driver.SendTurnReq) { sent <- req.Text }
-	meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+	meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s", TsMs: clk.NowMs()}
 	native := "nt_" + dr.TurnID
 	k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: native, NativeTurnID: native})
 	if _, _, err := k.SetQueuePaused("s", true, "manual"); err != nil {
@@ -172,7 +172,7 @@ func checkCancelDeadline(t *testing.T, source, connection, event string, elapsed
 		}
 	}
 	if elapsed < 10000 {
-		if got := waitSwitchSignal(t, sent); got != "B" {
+		if got := waitSignal(t, sent); got != "B" {
 			t.Fatal("expected on-time flush of B", got)
 		}
 		return
@@ -215,7 +215,7 @@ func TestStaleIdleAfterCancelRollback(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: sent}
+				meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s", TsMs: sent}
 				native := "nt_" + dr.TurnID
 				clk.Advance(time.Millisecond)
 				rt.onCancelHook = func() {
@@ -271,7 +271,7 @@ func TestInterruptRollbackAfterStartThenDisconnect(t *testing.T) {
 					t.Fatal(err)
 				}
 				native := "nt_" + dr.TurnID
-				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+				meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s", TsMs: clk.NowMs()}
 				clk.Advance(time.Millisecond)
 				fail := mode == "rpc-failure"
 				rt.failCancel.Store(fail)
@@ -331,7 +331,7 @@ func TestDispatchAcceptedWhileDisconnected(t *testing.T) {
 		for _, mode := range []string{"no-cancel", "cancelling", "cancel-expired"} {
 			t.Run(source+"/"+mode, func(t *testing.T) {
 				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
-				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s"}
 				rt.onSend = func(driver.SendTurnReq) {
 					if mode != "no-cancel" {
 						if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
@@ -378,7 +378,7 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 		} {
 			t.Run(source+"/accepted-"+event, func(t *testing.T) {
 				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
-				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), AgentID: "inv", SourceID: rt.accID, NativeID: "s"}
 				rt.onSend = func(driver.SendTurnReq) {
 					if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
 						t.Fatal(ok, err)

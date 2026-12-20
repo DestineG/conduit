@@ -109,7 +109,7 @@ func (r *Runtime) pollHot(ctx context.Context) {
 			default:
 				return
 			}
-			r.publishActivity(sink, captured, model.FactActivityObserved{FactMeta: model.FactMeta{SID: sid}, AgentID: AgentID, AccountID: r.env.AccountID, SourceQuality: model.ActivityQualitySnapshot, State: state})
+			r.publishActivity(sink, captured, model.FactActivityObserved{FactMeta: model.FactMeta{SID: sid, NativeID: id, AgentID: AgentID, SourceID: r.env.StandardSourceID}, SourceQuality: model.ActivityQualitySnapshot, State: state})
 		}()
 	}
 	wg.Wait()

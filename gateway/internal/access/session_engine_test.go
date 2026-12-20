@@ -110,7 +110,7 @@ func checkConfirmation(t *testing.T, f *testFrame, c *CipherSession) {
 		t.Fatal(err)
 	}
 	sh := env.GetServerHello()
-	if !regexp.MustCompile("^boot[.][a-f0-9]{32}$").MatchString(env.TraceId) || env.TraceId != "boot."+engineBootIDHex || env.V != 3 || !sh.GetAccepted() || sh.GetHostInfo().GetDisplayName() != "host" || sh.HostEpoch != "ep_test" || sh.CurrentHostRev != 7 || sh.ServerNowMs == 0 || sh.SelectedCipherSuite != 1 || sh.SelectedEncoding != 1 || sh.HeartbeatIntervalMs == 0 || len(sh.ServerSignature) != 0 {
+	if !regexp.MustCompile("^boot[.][a-f0-9]{32}$").MatchString(env.TraceId) || env.TraceId != "boot."+engineBootIDHex || env.V != 3 || !sh.GetAccepted() || sh.MinClientVersion != MinClientVersion || sh.GetHostInfo().GetDisplayName() != "host" || sh.HostEpoch != "ep_test" || sh.CurrentHostRev != 7 || sh.ServerNowMs == 0 || sh.SelectedCipherSuite != 1 || sh.SelectedEncoding != 1 || sh.HeartbeatIntervalMs == 0 || len(sh.ServerSignature) != 0 {
 		t.Fatal(&env)
 	}
 }
@@ -139,7 +139,7 @@ func TestSourceHandshake(t *testing.T) {
 			}
 			f := makeFrame(tc.source, tc.protocol)
 			x, _ := GenerateX25519Key()
-			h := &w.ClientHello{ProtocolVersion: 3, DeviceId: id, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), CipherSuite: tc.suite, ClientX25519EphemeralPub: x.PublicKey().Bytes()}
+			h := &w.ClientHello{ClientVersion: "conduit-mobile/3.7.0", ProtocolVersion: 3, DeviceId: id, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), CipherSuite: tc.suite, ClientX25519EphemeralPub: x.PublicKey().Bytes()}
 			ct := BuildHelloClientTranscript(e.hostID.HostID, id, 3, tc.suite, h.ClientX25519EphemeralPub, h.ClientNonce, h.TsMs)
 			h.ClientSignature = ed25519.Sign(priv, ct)
 			f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: h}})
@@ -394,7 +394,7 @@ func TestReservedWorkersAndHeartbeat(t *testing.T) {
 	f := makeFrame(SourceLoopback, "")
 	now := time.Now().UnixMilli()
 	sig := ed25519.Sign(priv, BuildHelloClientTranscript(e.hostID.HostID, id, 3, 2, nil, nil, now))
-	f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: &w.ClientHello{ProtocolVersion: 3, DeviceId: id, CipherSuite: 2, TsMs: now, ClientSignature: sig}}})
+	f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: &w.ClientHello{ClientVersion: "conduit-mobile/3.7.0", ProtocolVersion: 3, DeviceId: id, CipherSuite: 2, TsMs: now, ClientSignature: sig}}})
 	go e.Serve(t.Context(), f)
 	if !f.receive(t).GetServerHello().GetAccepted() {
 		t.Fatal("handshake")
@@ -464,6 +464,7 @@ func (f *gatedHelloFrame) WriteFrame(ctx context.Context, p []byte) error {
 		return ctx.Err()
 	}
 }
+
 func TestRevocationDuringHello(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		e := testEngine(t)
@@ -474,7 +475,7 @@ func TestRevocationDuringHello(t *testing.T) {
 		}
 		f := &gatedHelloFrame{makeFrame(SourceRelay, ""), make(chan struct{})}
 		x, _ := GenerateX25519Key()
-		h := &w.ClientHello{ProtocolVersion: 3, DeviceId: id, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), CipherSuite: 1, ClientX25519EphemeralPub: x.PublicKey().Bytes()}
+		h := &w.ClientHello{ClientVersion: "conduit-mobile/3.7.0", ProtocolVersion: 3, DeviceId: id, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), CipherSuite: 1, ClientX25519EphemeralPub: x.PublicKey().Bytes()}
 		h.ClientSignature = ed25519.Sign(priv, BuildHelloClientTranscript(e.hostID.HostID, id, 3, 1, h.ClientX25519EphemeralPub, h.ClientNonce, h.TsMs))
 		f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: h}})
 		go e.Serve(t.Context(), f)
@@ -500,5 +501,24 @@ func TestRevocationDuringHello(t *testing.T) {
 		if len(f.out) != 0 {
 			t.Fatal("confirmation leaked")
 		}
+	}
+}
+
+func TestUpgradePreservesPairing(t *testing.T) {
+	e := testEngine(t)
+	pub, _, _ := ed25519.GenerateKey(nil)
+	id := store.DeriveID(pub)
+	if err := e.store.UpsertDevice(&store.Device{DeviceID: id, Ed25519Pub: pub}); err != nil {
+		t.Fatal(err)
+	}
+	f := makeFrame(SourceLAN, "")
+	f.send(t, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: &w.ClientHello{ProtocolVersion: 3, DeviceId: id, ClientVersion: "conduit-mobile/3.6.1"}}})
+	go e.Serve(t.Context(), f)
+	hello := f.receive(t).GetServerHello()
+	if hello.GetAccepted() || hello.GetError().GetCode() != w.ErrorCode_ERROR_CODE_UPGRADE_REQUIRED || hello.GetMinClientVersion() != MinClientVersion {
+		t.Fatal(hello)
+	}
+	if dev, e := e.store.GetDevice(id); e != nil || dev == nil {
+		t.Fatal(dev, e)
 	}
 }

@@ -50,24 +50,20 @@ func toProtoCaps(c model.Capabilities) *conduitv3.Capabilities {
 		SlashCommandScope:            conduitv3.ControlScope(c.SlashCommandScope),
 		PermissionScope:              conduitv3.ControlScope(c.PermissionScope),
 		SupportedAttachments:         append([]string(nil), c.SupportedAttachments...),
-		AccountSwitchMode:            conduitv3.AccountSwitchMode(c.AccountSwitchMode),
-		DeviceCodeLogin:              c.DeviceCodeLogin,
-		ApiKeyProfile:                c.APIKeyProfile,
-		OauthHomeProfile:             c.OAuthHomeProfile,
-		VendorExtensions:             append([]string(nil), c.VendorExtensions...),
-		InteractiveInput:             conduitv3.InputCapability(c.InteractiveInput),
+
+		VendorExtensions: append([]string(nil), c.VendorExtensions...),
+		InteractiveInput: conduitv3.InputCapability(c.InteractiveInput),
 	}
 }
 
 func toProtoAgentRow(a model.AgentInfo) *conduitv3.AgentRow {
 	return &conduitv3.AgentRow{
-		AgentId:             a.AgentID,
-		DisplayName:         a.DisplayName,
-		Version:             a.Version,
-		Available:           a.Available,
-		UnavailableReason:   a.UnavailableReason,
-		DefaultAccountId:    a.DefaultAccountID,
-		AutoFailover:        a.AutoFailover,
+		AgentId:           a.AgentID,
+		DisplayName:       a.DisplayName,
+		Version:           a.Version,
+		Available:         a.Available,
+		UnavailableReason: a.UnavailableReason,
+		Quota:             toQuota(a.Quota), SourcesRev: a.SourcesRev, UsageRev: a.UsageRev, Indexing: a.Indexing, CatalogRev: a.CatalogRev, CanCreate: a.CanCreate, SessionSourceCount: a.SessionSourceCount, UsageSourceCount: a.UsageSourceCount,
 		DefaultCapabilities: toProtoCaps(a.DefaultCapabilities),
 	}
 }
@@ -102,7 +98,6 @@ func toProtoQuotaWindows(ws []model.QuotaWindow) []*conduitv3.QuotaWindow {
 				OutputTokens:    m.OutputTokens,
 				CacheHitRate:    m.CacheHitRate,
 				AgentId:         m.AgentID,
-				AccountId:       m.AccountID,
 			})
 		}
 		out = append(out, &conduitv3.QuotaWindow{
@@ -144,7 +139,6 @@ func fromProtoQuotaWindows(ws []*conduitv3.QuotaWindow) []model.QuotaWindow {
 				OutputTokens:    m.GetOutputTokens(),
 				CacheHitRate:    m.GetCacheHitRate(),
 				AgentID:         m.GetAgentId(),
-				AccountID:       m.GetAccountId(),
 			})
 		}
 		out = append(out, model.QuotaWindow{
@@ -171,63 +165,13 @@ func fromProtoQuotaWindows(ws []*conduitv3.QuotaWindow) []model.QuotaWindow {
 	return out
 }
 
-func toProtoAccountRow(a model.Account) *conduitv3.AccountRow {
-	return &conduitv3.AccountRow{
-		AccountId:     a.AccountID,
-		AgentId:       a.AgentID,
-		Label:         a.Label,
-		Kind:          conduitv3.AccountKind(a.Kind),
-		State:         conduitv3.AccountState(a.State),
-		StateReason:   a.StateReason,
-		Plan:          a.Plan,
-		IdentityHint:  a.IdentityHint,
-		IsDefault:     a.IsDefault,
-		SwitchMode:    conduitv3.AccountSwitchMode(a.SwitchMode),
-		BaseUrl:       a.BaseURL,
-		BadgeColor:    a.BadgeColor,
-		QuotaWindows:  toProtoQuotaWindows(a.QuotaWindows),
-		AsOfMs:        a.AsOfMs,
-		Stale:         a.Stale,
-		RuntimeActive: a.RuntimeActive,
-		CreatedAtMs:   a.CreatedAtMs,
-		UpdatedAtMs:   a.UpdatedAtMs,
-	}
-}
-
-func toProtoLoginChallenge(c model.AccountLoginChallenge) *conduitv3.AccountLoginChallenge {
-	return &conduitv3.AccountLoginChallenge{
-		LoginId:         c.LoginID,
-		AccountId:       c.AccountID,
-		Method:          conduitv3.AccountLoginMethod(c.Method),
-		Status:          conduitv3.AccountLoginStatus(c.Status),
-		UserCode:        c.UserCode,
-		VerificationUrl: c.VerificationURL,
-		ExpiresAtMs:     c.ExpiresAtMs,
-		Message:         c.Message,
-	}
-}
-
-func toProtoSwitchSuggestion(s *model.AccountSwitchSuggestion) *conduitv3.AccountSwitchSuggestion {
-	if s == nil {
-		return nil
-	}
-	return &conduitv3.AccountSwitchSuggestion{
-		TargetAccountId:    s.TargetAccountID,
-		TargetAccountLabel: s.TargetAccountLabel,
-		Summary:            s.Summary,
-		RemainingPercent:   s.RemainingPercent,
-		AutoResumeQueue:    s.AutoResumeQueue,
-	}
-}
-
 func toProtoSessionRow(r model.SessionRow) *conduitv3.SessionRow {
 	return &conduitv3.SessionRow{
-		SessionId:            r.SessionID,
-		WorkspaceId:          r.WorkspaceID,
-		WorkspaceName:        r.WorkspaceName,
-		AgentId:              r.AgentID,
-		AccountId:            r.AccountID,
-		AccountLabel:         r.AccountLabel,
+		SessionId:     r.SessionID,
+		WorkspaceId:   r.WorkspaceID,
+		WorkspaceName: r.WorkspaceName,
+		AgentId:       r.AgentID,
+		SourceId:      r.SourceID, SourceLabel: r.SourceLabel, SourceReadOnly: r.SourceReadOnly,
 		Title:                r.Title,
 		Phase:                conduitv3.SessionPhase(r.Phase),
 		PhaseLabel:           r.PhaseLabel,
@@ -392,22 +336,15 @@ func toProtoSessionDetail(d model.SessionDetail) *conduitv3.SessionDetail {
 			ReasoningTokens:   d.Usage.ReasoningTokens,
 			EstimatedCostUsd:  d.Usage.EstimatedCostUSD,
 		},
-		ContextUsage:            toProtoContextUsage(d.ContextUsage),
-		Tags:                    append([]string(nil), d.Tags...),
-		AccountSwitchSuggestion: toProtoSwitchSuggestion(d.AccountSwitchSuggestion),
-		HeadSeq:                 d.HeadSeq,
+		ContextUsage: toProtoContextUsage(d.ContextUsage),
+		Tags:         append([]string(nil), d.Tags...),
+
+		HeadSeq: d.HeadSeq,
 	}
 	for _, input := range d.PendingInputs {
 		out.PendingInputs = append(out.PendingInputs, toProtoPendingInput(input))
 	}
-	if d.PendingAccountSwitch != nil {
-		out.PendingAccountSwitch = &conduitv3.PendingAccountSwitch{
-			TargetAccountId:    d.PendingAccountSwitch.TargetAccountID,
-			TargetAccountLabel: d.PendingAccountSwitch.TargetAccountLabel,
-			Mode:               conduitv3.SwitchAccountMode(d.PendingAccountSwitch.Mode),
-			RequestedAtMs:      d.PendingAccountSwitch.RequestedAtMs,
-		}
-	}
+
 	return out
 }
 
@@ -431,13 +368,13 @@ func toProtoQueueState(q model.QueueState) *conduitv3.QueueState {
 	items := make([]*conduitv3.QueueItem, 0, len(q.Items))
 	for _, it := range q.Items {
 		qi := &conduitv3.QueueItem{
-			ItemId:          it.ItemID,
-			SessionId:       it.SessionID,
-			Position:        it.Position,
-			Text:            it.Text,
-			Attachments:     toProtoAttachments(it.Attachments),
-			ConfigMode:      conduitv3.QueueConfigMode(it.ConfigMode),
-			PinnedAccountId: it.PinnedAccountID,
+			ItemId:      it.ItemID,
+			SessionId:   it.SessionID,
+			Position:    it.Position,
+			Text:        it.Text,
+			Attachments: toProtoAttachments(it.Attachments),
+			ConfigMode:  conduitv3.QueueConfigMode(it.ConfigMode),
+
 			State:           conduitv3.QueueItemState(it.State),
 			TurnId:          it.TurnID,
 			CreatedByDevice: it.CreatedByDevice,

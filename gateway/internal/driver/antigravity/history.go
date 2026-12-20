@@ -60,7 +60,7 @@ func readTranscriptTailLines(path string, maxTailBytes int64) ([][]byte, error) 
 // TailTranscriptFromOffset reads newly appended lines starting at byte offset using ReadBytes (unlimited line size).
 // Truncated PLANNER_RESPONSE/USER_INPUT lines are hydrated on demand from sibling transcript_full.jsonl
 // while preserving compact lineNum for stable ItemIDs.
-func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64) (parsed []ParsedTranscriptLine, newOffset int64) {
+func TailTranscriptFromOffset(path, sid, sourceID, convID string, offset int64) (parsed []ParsedTranscriptLine, newOffset int64) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, offset
@@ -125,7 +125,7 @@ func TailTranscriptFromOffset(path, sid, accountID, convID string, offset int64)
 				src = fl
 			}
 		}
-		p := ParseTranscriptLine(sid, accountID, convID, entry.lineNum, src)
+		p := ParseTranscriptLine(sid, sourceID, convID, entry.lineNum, src)
 		if len(p.Items) > 0 || p.RetryFact != nil || p.UsageFact != nil || p.ContextFact != nil {
 			parsed = append(parsed, p)
 		}
@@ -183,7 +183,7 @@ func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items
 		trimmed := strings.TrimSpace(string(b))
 		if trimmed != "" {
 			idx++
-			p := ParseTranscriptLine(sid, "antigravity/default", convID, idx, trimmed)
+			p := ParseTranscriptLine(sid, "", convID, idx, trimmed)
 			if p.RetryFact != nil {
 				ri := &model.StepRetryInfo{
 					RetryingAttempt: p.RetryFact.Attempt,
@@ -271,7 +271,7 @@ func ReadTranscriptPage(brainDir, convID, beforeCursor string, limit int) (items
 			replacements := make(map[string]model.Item, len(pageMetas)*2)
 			for _, meta := range pageMetas {
 				if fl, ok := fullLines[meta.stepIdx]; ok && fl != "" {
-					hp := ParseTranscriptLine(sid, "antigravity/default", convID, meta.lineNum, fl)
+					hp := ParseTranscriptLine(sid, "", convID, meta.lineNum, fl)
 					for _, hit := range hp.Items {
 						replacements[hit.ItemID] = hit
 					}
@@ -398,7 +398,7 @@ func ScanTranscriptReferencedFiles(brainDir, convID string, lastMtimeNs int64) (
 				src = fl
 			}
 		}
-		parsed := ParseTranscriptLine(sid, "antigravity/default", convID, c.lineNum, src)
+		parsed := ParseTranscriptLine(sid, "", convID, c.lineNum, src)
 		for _, it := range parsed.Items {
 			switch it.Kind {
 			case model.ItemKindMarkdown:
@@ -466,7 +466,11 @@ func peekTranscriptSummary(path string) (title string, isSwarmChild bool, isQuot
 		return "", false, false, false
 	}
 	defer f.Close()
-	reader := bufio.NewReaderSize(f, 32*1024)
+	return transcriptSummary(f, true)
+}
+
+func transcriptSummary(src io.Reader, local bool) (title string, isSwarmChild, isQuote, hasExplicitUserReq bool) {
+	reader := bufio.NewReaderSize(src, 32*1024)
 	for i := 0; i < 6; i++ {
 		b, rErr := reader.ReadBytes('\n')
 		if len(b) > 0 {
@@ -482,7 +486,9 @@ func peekTranscriptSummary(path string) (title string, isSwarmChild bool, isQuot
 						hasExplicitUserReq = true
 					}
 					cleaned := cleanUserRequestText(content)
-					cleaned, _ = ExtractUserAttachments(cleaned)
+					if local {
+						cleaned, _ = ExtractUserAttachments(cleaned)
+					}
 					cleaned = strings.TrimSpace(strings.ReplaceAll(cleaned, "\n", " "))
 					if strings.HasPrefix(cleaned, "@[Quote]") {
 						isQuote = true

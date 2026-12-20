@@ -6,24 +6,21 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/quota"
 )
 
 type quotaRefresh struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-	last   map[string]time.Time
 }
 
 func (k *Kernel) quotaLoop() {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 	for {
-		accounts, _ := k.st.ListAccounts("")
-		for _, a := range accounts {
-			if !a.Disabled {
-				k.scheduleQuota(a.AccountID, false)
-			}
+		for _, d := range k.agents.ListDrivers() {
+			k.scheduleQuota(d.ID(), false)
 		}
 		select {
 		case <-k.stopCh:
@@ -33,33 +30,16 @@ func (k *Kernel) quotaLoop() {
 	}
 }
 
-func (k *Kernel) scheduleQuota(id string, postTurn bool) {
-	if id == "" {
-		return
-	}
+func (k *Kernel) scheduleQuota(id string, post bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.closed {
-		return
+	if !k.closed {
+		k.quota.wg.Go(func() { k.quotas.Refresh(k.baseCtx, id, post) })
 	}
-	if postTurn {
-		now := k.clk.NowMs()
-		if last, ok := k.quota.last[id]; ok && now-last.UnixMilli() < time.Minute.Milliseconds() {
-			return
-		}
-		k.quota.last[id] = time.UnixMilli(now)
-	}
-	k.quota.wg.Add(1)
-	go func() {
-		defer k.quota.wg.Done()
-		ctx, cancel := context.WithTimeout(k.quota.ctx, 30*time.Second)
-		defer cancel()
-		_, _ = k.accounts.RefreshQuota(ctx, id)
-	}()
 }
 
-// OnAccountQuotaRecovered releases only quota blocks confirmed by a live read.
-func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
+func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
+	sourceID := k.agents.Standard(agentID)
 	k.mu.RLock()
 	actors := make([]*SessionActor, 0, len(k.actors))
 	for _, a := range k.actors {
@@ -70,20 +50,31 @@ func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
 	for _, a := range actors {
 		a.mu.Lock()
 		s := a.state
-		quotaBlocked := s.AccountBlockKind == "quota" || (s.AccountBlockKind == "" && s.AttentionFlags&model.AttentionAuthRequired == 0)
-		if !k.currentActorLocked(a) || s.Record.AgentID != agentID || s.Record.AccountID != accountID || !s.AccountBlocked || !quotaBlocked {
+		quotaBlocked := s.RuntimeBlockKind == "quota" || (s.RuntimeBlockKind == "" && s.AttentionFlags&model.AttentionAuthRequired == 0)
+		if !k.currentActorLocked(a) || s.Record.AgentID != agentID || s.Record.SourceID != sourceID || !s.RuntimeBlocked || (!quotaBlocked && s.RuntimeBlockKind != "auth") {
 			a.mu.Unlock()
 			continue
 		}
-		s.AccountBlocked = false
-		s.AccountBlockKind = ""
-		if s.AttentionSummary == s.AccountBlockReason {
+		id := s.BlockedModel
+		if id == "" && s.Record.ActiveConfig.Model != nil {
+			id = s.Record.ActiveConfig.Model.ModelID
+		}
+		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) {
+			a.mu.Unlock()
+			continue
+		}
+		if !quotaBlocked {
+			s.AttentionFlags &^= model.AttentionAuthRequired
+		}
+		s.RuntimeBlocked = false
+		s.RuntimeBlockKind = ""
+		s.BlockedModel = ""
+		if s.AttentionSummary == s.RuntimeBlockReason {
 			s.AttentionSummary = ""
 		}
-		s.AccountBlockReason = ""
+		s.RuntimeBlockReason = ""
 		s.AttentionFlags &^= model.AttentionQuota
-		s.AccountSwitchSugg = nil
-		if s.Queue.Paused && s.QueuePausedBySystem && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
+		if quotaBlocked && s.Queue.Paused && s.QueuePausedBySystem && s.Queue.PausedForQuota && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
 			s.Queue.Paused = false
 			s.setQueuePauseSource(false, false)
 			s.Queue.PausedReason = ""
@@ -100,6 +91,37 @@ func (k *Kernel) OnAccountQuotaRecovered(agentID, accountID string) {
 		a.ensureDequeueScheduledLocked(now)
 		row, canSend := BuildSessionRow(s), s.Record.Capabilities.SendMessage
 		k.proj.UpsertSessionRow(row, canSend, true)
+		a.mu.Unlock()
+	}
+}
+
+// A desktop generation change invalidates the identity under which queued
+// work was admitted. A later healthy quota sample cannot waive this review.
+func (k *Kernel) reviewDesktopQueues(agent string, now int64) {
+	source := k.agents.Standard(agent)
+	if source == "" {
+		return
+	}
+	k.mu.RLock()
+	actors := make([]*SessionActor, 0, len(k.actors))
+	for _, a := range k.actors {
+		actors = append(actors, a)
+	}
+	k.mu.RUnlock()
+	for _, a := range actors {
+		a.mu.Lock()
+		s := a.state
+		if k.currentActorLocked(a) && s.Record.SourceID == source && len(s.Queue.Items) > 0 && (!s.Queue.Paused || s.QueuePausedBySystem) {
+			s.Queue.Paused = true
+			s.setQueuePauseSource(false, false)
+			s.Queue.Version++
+			s.Queue.PausedReason = "桌面登录状态已变化，请确认后继续"
+			_ = k.st.SaveQueueState(s.Queue)
+			q := s.Queue
+			q.Items = append([]model.QueueItem(nil), q.Items...)
+			a.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}})
+			k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+		}
 		a.mu.Unlock()
 	}
 }

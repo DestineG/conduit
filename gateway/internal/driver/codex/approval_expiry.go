@@ -21,7 +21,7 @@ func (r *Runtime) retireRequestsLocked(thread, turn string) []*pendingApproval {
 	matches := func(t, id string) bool { return thread == "" || thread == t && (id == "" || id == turn) }
 	var expired []*pendingApproval
 	for _, p := range r.pendingApprovals {
-		if matches(p.fact.OwnerNativeID, p.fact.Approval.TurnID) {
+		if matches(p.fact.NativeID, p.fact.Approval.TurnID) {
 			r.removeApprovalLocked(p)
 			if !p.writing {
 				expired = append(expired, p)
@@ -29,7 +29,7 @@ func (r *Runtime) retireRequestsLocked(thread, turn string) []*pendingApproval {
 		}
 	}
 	for p, cancel := range r.terminalReplies {
-		if matches(p.fact.OwnerNativeID, p.fact.Approval.TurnID) {
+		if matches(p.fact.NativeID, p.fact.Approval.TurnID) {
 			delete(r.terminalReplies, p)
 			cancel()
 		}

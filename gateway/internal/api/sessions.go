@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"google.golang.org/protobuf/proto"
 	"sort"
 	"strconv"
 
@@ -11,6 +10,7 @@ import (
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"google.golang.org/protobuf/proto"
 )
 
 func (b *commandAttempt) sessionCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
@@ -221,7 +221,7 @@ func (b *commandAttempt) sessionCommand(ctx context.Context, conn *access.Conn, 
 
 	case *conduitv3.Command_GetControlCatalog:
 		r := req.GetControlCatalog
-		cat, err := b.kernel.GetControlCatalog(ctx, r.AgentId, r.SessionId, r.AccountId, r.WorkspaceId, r.WorkspaceRoot)
+		cat, err := b.kernel.GetControlCatalog(ctx, r.AgentId, r.SessionId, r.WorkspaceId, r.WorkspaceRoot)
 		if err != nil {
 			return b.errResult(cmd.CmdId, err)
 		}

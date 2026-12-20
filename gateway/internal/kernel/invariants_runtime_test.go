@@ -25,7 +25,7 @@ func TestDriverCapabilitiesTruthfulness(t *testing.T) {
 	if antigravity.VerifiedConversationServiceMethods["CancelConversation"] || len(antigravity.VerifiedConversationServiceMethods) != 5 {
 		t.Fatalf("VerifiedConversationServiceMethods must contain ONLY the 5 official methods, got %+v", antigravity.VerifiedConversationServiceMethods)
 	}
-	agyRT, err := agyDrv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	agyRT, err := agyDrv.OpenRuntime(context.Background(), driver.RuntimeEnv{AgentID: "antigravity"})
 	if err != nil {
 		t.Fatalf("OpenRuntime agy: %v", err)
 	}
@@ -53,7 +53,6 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
 		TurnLifecycleEvents: true,
-		AccountSwitchMode:   model.AccountSwitchModeRebind,
 	}
 	k, rt, clk, st := newInvariantKernel(t, caps)
 	ctx := context.Background()
@@ -62,7 +61,7 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 	staleRec := model.SessionRecord{
 		SessionID:    "inv:stale_caps",
 		AgentID:      "inv",
-		AccountID:    "inv/acc1",
+		SourceID:     k.agents.Standard("inv"),
 		NativeID:     "stale_caps",
 		Title:        "Stale",
 		Capabilities: model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityNone, Steer: false},
@@ -84,10 +83,13 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 
 	// 2. ChildrenBusy > 0: CanAutoDispatch == true (SEND_NOW=1), but DequeuePredicate == false!
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()},
-		AgentID:      "inv",
-		AccountID:    "inv/acc1",
-		NativeID:     "s1",
+		FactMeta: model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs(),
+			AgentID: "inv",
+
+			NativeID: "s1",
+
+			SourceID: k.agents.Standard("inv")},
+
 		Title:        "V314",
 		Capabilities: &caps,
 	})
@@ -164,17 +166,7 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 		t.Fatalf("FlushQueueItem failed rollback: flush=%v fg=%v", act.state.Queue.Items[0].FlushOnIdle, act.state.Foreground.Kind)
 	}
 	act.mu.Unlock()
-	// (d) SwitchSessionAccount(INTERRUPT) rolls back FGCancelling, keeps PendingAccountSwitch, returns honest notice!
-	swRes, err := k.SwitchSessionAccount(ctx, "inv:s1", "inv/acc2", model.SwitchAccountModeInterrupt, true, false)
-	if err != nil || !swRes.EffectiveNextTurn || !strings.Contains(swRes.Notice, "停止失败") {
-		t.Fatalf("SwitchSessionAccount(INTERRUPT) expected honest fallback notice, got res=%+v err=%v", swRes, err)
-	}
-	act.mu.Lock()
-	if act.state.Foreground.Kind != FGActive || act.state.PendingAccountSwitch == nil {
-		act.mu.Unlock()
-		t.Fatalf("SwitchSessionAccount(INTERRUPT) rollback must restore FGActive and keep PendingAccountSwitch")
-	}
-	act.mu.Unlock()
+
 	rt.failCancel.Store(false)
 
 	// 6. 15-minute usr_* absorption window (#534/#535)
@@ -194,7 +186,7 @@ func TestV314SyncCancelAntiDoubleSendHydrateRefreshAnd15mDedup(t *testing.T) {
 
 	// 7. #539 P1-GW4-1(a): steerSync passes through non-timeout errors (e.g. QuotaExhausted) untouched!
 	act.mu.Lock()
-	act.state.PendingAccountSwitch = nil // Isolate steering from the interrupted switch above.
+
 	act.state.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t2", NativeTurnID: "nt2", StartedAtMs: clk.NowMs()}
 	act.state.Queue.Items = nil
 	act.state.Draft = model.SessionDraft{SessionID: "inv:s1", Text: "quota test", Rev: 1}
@@ -237,17 +229,18 @@ func TestV315SessionRowAuthoritativeOnAllRPCsAndNoWriteAmplification(t *testing.
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
 		TurnLifecycleEvents: true,
-		AccountSwitchMode:   model.AccountSwitchModeRebind,
 	}
 	k, _, clk, _ := newInvariantKernel(t, caps)
-	ctx := context.Background()
 
 	// 1. Discover session with zero CreatedAtMs/UpdatedAtMs (kernel fills now for !exists)
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "inv:s_row", TsMs: clk.NowMs()},
-		AgentID:      "inv",
-		AccountID:    "inv/acc1",
-		NativeID:     "s_row",
+		FactMeta: model.FactMeta{SID: "inv:s_row", TsMs: clk.NowMs(),
+			AgentID: "inv",
+
+			NativeID: "s_row",
+
+			SourceID: k.agents.Standard("inv")},
+
 		Title:        "Row Test",
 		Kind:         model.SessionKindUser,
 		Capabilities: &caps,
@@ -260,10 +253,13 @@ func TestV315SessionRowAuthoritativeOnAllRPCsAndNoWriteAmplification(t *testing.
 	for i := 0; i < 3; i++ {
 		clk.Advance(2 * time.Second)
 		k.IngestFact(model.FactSessionDiscovered{
-			FactMeta:     model.FactMeta{SID: "inv:s_row", TsMs: clk.NowMs()},
-			AgentID:      "inv",
-			AccountID:    "inv/acc1",
-			NativeID:     "s_row",
+			FactMeta: model.FactMeta{SID: "inv:s_row", TsMs: clk.NowMs(),
+				AgentID: "inv",
+
+				NativeID: "s_row",
+
+				SourceID: k.agents.Standard("inv")},
+
 			Title:        "Row Test",
 			Kind:         model.SessionKindUser,
 			Capabilities: &caps,
@@ -296,14 +292,6 @@ func TestV315SessionRowAuthoritativeOnAllRPCsAndNoWriteAmplification(t *testing.
 		t.Fatalf("AnnotateSession row expected Section=Pinned & non-empty SortKey, got %+v", annRow)
 	}
 
-	// 5. SwitchSessionAccount -> Detail.Row must have authoritative Section & SortKey
-	swRes, err := k.SwitchSessionAccount(ctx, "inv:s_row", "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false)
-	if err != nil {
-		t.Fatalf("SwitchSessionAccount: %v", err)
-	}
-	if swRes.Detail.Row.Section == model.DirectorySectionUnspecified || swRes.Detail.Row.SortKey == "" {
-		t.Fatalf("SwitchSessionAccount Detail.Row missing Section/SortKey: %+v", swRes.Detail.Row)
-	}
 }
 
 func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T) {
@@ -358,10 +346,13 @@ func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T)
 	rt.scannedRefPaths = []string{lazyURI}
 
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:      model.FactMeta{SID: "inv:vfs1", TsMs: clk.NowMs()},
-		AgentID:       "inv",
-		AccountID:     "inv/acc1",
-		NativeID:      "vfs1",
+		FactMeta: model.FactMeta{SID: "inv:vfs1", TsMs: clk.NowMs(),
+			AgentID: "inv",
+
+			NativeID: "vfs1",
+
+			SourceID: k.agents.Standard("inv")},
+
 		WorkspaceRoot: wsDir,
 		Capabilities:  &caps,
 	})
@@ -405,23 +396,23 @@ func TestV316SessionReferencedFileWhitelistAttachPageAndLazyRescan(t *testing.T)
 	}
 }
 
-func TestV316GetControlCatalogIsolatesDeletedAccount(t *testing.T) {
+func TestV316GetControlCatalogIsolatesHiddenSource(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true}
 	k, _, clk, _ := newInvariantKernel(t, caps)
 	ctx := context.Background()
 
-	// Discover a session whose bound accountID ("inv/deleted_acc") does not exist in store/pool,
-	// while agent "inv" has default account "inv/acc1".
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "inv:stale_acc", TsMs: clk.NowMs()},
-		AgentID:      "inv",
-		AccountID:    "inv/deleted_acc",
-		NativeID:     "stale_acc",
+		FactMeta: model.FactMeta{SID: "inv:stale_acc", TsMs: clk.NowMs(),
+			AgentID: "inv",
+
+			NativeID: "stale_acc",
+
+			SourceID: "inv/deleted_acc"},
+
 		Capabilities: &caps,
 	})
 
-	cat, err := k.GetControlCatalog(ctx, "inv", "inv:stale_acc", "inv/deleted_acc", "", "")
-	if err != nil || cat == nil || cat.SessionID != "inv:stale_acc" || cat.AccountID != "inv/deleted_acc" || cat.ModelReadOnlyReason == "" || len(cat.Models) != 0 {
-		t.Fatalf("expected unverified catalog, got cat=%+v err=%v", cat, err)
+	if _, err := k.GetControlCatalog(ctx, "inv", "inv:stale_acc", "", ""); err == nil {
+		t.Fatal("unknown source catalog exposed")
 	}
 }

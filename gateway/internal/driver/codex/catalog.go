@@ -2,23 +2,20 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 )
 
 func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot string) (*model.ControlCatalog, error) {
 	cat := &model.ControlCatalog{
-		AgentID:           AgentID,
-		SessionID:         nativeID,
-		AccountID:         r.env.AccountID,
+		AgentID:   AgentID,
+		SessionID: nativeID,
+
 		Revision:          fmt.Sprintf("%d", time.Now().Unix()),
 		ModelScope:        model.ControlScopeNextTurn,
 		SlashCommandScope: model.ControlScopeSessionLive,
@@ -58,6 +55,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 	}
 
 	rpc, err := r.acquireRPC(ctx)
+	generation := r.currentAuthGen()
 	if err == nil {
 		var mResp struct {
 			Data []struct {
@@ -100,6 +98,11 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		}
 		cancel()
 	}
+	r.mu.Lock()
+	if r.authGen != generation || err == nil && (rpc.gen != r.rpcGen || r.rpc != rpc.RPCClient) {
+		cat.Models = nil
+	}
+	r.mu.Unlock()
 	if len(cat.Models) == 0 {
 		// A cache hit is useful for display, but cannot validate new model IDs.
 		cat.ModelReadOnlyReason = unavailableModels
@@ -108,9 +111,7 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 	if len(cat.Models) == 0 {
 		cat.ModelScope = model.ControlScopeReadOnly
 	}
-	if err == nil {
-		cat.QuotaWindows, _ = r.quotaWithRPC(ctx, rpc)
-	}
+
 	cfg := ParseCodexConfigToml(r.homeDir)
 	r.mu.Lock()
 	var actual [2]string
@@ -179,41 +180,19 @@ func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLi
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) {
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
-		return ReadLatestRolloutQuota(r.homeDir), nil
+		return nil, err
 	}
 	return r.quotaWithRPC(ctx, rpc)
 }
 
 func (r *Runtime) quotaWithRPC(ctx context.Context, rpc rpcSnapshot) ([]model.QuotaWindow, error) {
 	now := time.Now().UnixMilli()
-	{
-		var resp struct {
-			RateLimits          *rateLimitPayload            `json:"rateLimits"`
-			RateLimitsSnake     *rateLimitPayload            `json:"rate_limits"`
-			RateLimitsByLimitID map[string]*rateLimitPayload `json:"rateLimitsByLimitId"`
-		}
-		callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		err := rpc.Call(callCtx, "account/rateLimits/read", map[string]any{}, &resp)
-		cancel()
-		if err == nil {
-			rl := resp.RateLimits
-			if rl == nil {
-				rl = resp.RateLimitsSnake
-			}
-			var all []model.QuotaWindow
-			for _, key := range slices.Sorted(maps.Keys(resp.RateLimitsByLimitID)) {
-				wins := convertRateLimitPayload(resp.RateLimitsByLimitID[key], now)
-				for i := range wins {
-					wins[i].GroupLabel = key
-				}
-				all = append(all, wins...)
-			}
-			if len(all) > 0 {
-				return all, nil
-			}
-			if wins := convertRateLimitPayload(rl, now); len(wins) > 0 {
-				return wins, nil
-			}
+	var resp json.RawMessage
+	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := rpc.Call(callCtx, "account/rateLimits/read", map[string]any{}, &resp); err == nil {
+		if wins := limits(resp, now); len(wins) > 0 {
+			return wins, nil
 		}
 	}
 	select {
@@ -221,7 +200,7 @@ func (r *Runtime) quotaWithRPC(ctx context.Context, rpc rpcSnapshot) ([]model.Qu
 		return nil, model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
 	default:
 	}
-	return ReadLatestRolloutQuota(r.homeDir), nil
+	return nil, errors.New("quota unavailable")
 }
 
 func (r *Runtime) DeleteSession(ctx context.Context, nativeID string) error {
@@ -238,106 +217,4 @@ func (r *Runtime) ListAutomations(ctx context.Context) ([]model.AutomationJob, e
 
 func (r *Runtime) TriggerAutomation(ctx context.Context, automationID string) (string, error) {
 	return "", model.NewError(model.ErrorCodeUnsupported, "codex automations unsupported")
-}
-
-// StartLogin initiates interactive chatgptDeviceCode, apiKey, or browser OAuth login via codex app-server.
-func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (driver.LoginSession, error) {
-	rpc, err := r.acquireRPC(ctx)
-	if err != nil {
-		return nil, err
-	}
-	params := map[string]any{}
-	switch req.Method {
-	case model.AccountLoginMethodChatGPTDeviceCode, model.AccountLoginMethodUnspecified:
-		params["type"] = "chatgptDeviceCode"
-	case model.AccountLoginMethodAPIKey:
-		params["type"] = "apiKey"
-		params["apiKey"] = req.APIKey
-	case model.AccountLoginMethodBrowserOAuth:
-		params["type"] = "chatgpt"
-	default:
-		return nil, model.NewError(model.ErrorCodeInvalidArgument, "unsupported login method")
-	}
-
-	var resp struct {
-		Type            string `json:"type"`
-		LoginID         string `json:"loginId"`
-		UserCode        string `json:"userCode"`
-		VerificationURL string `json:"verificationUrl"`
-		AuthURL         string `json:"authUrl"`
-	}
-	if err := rpc.Call(ctx, "account/login/start", params, &resp); err != nil {
-		return nil, err
-	}
-	loginID := firstNonEmpty(resp.LoginID, ids.NewPrefixed("login"))
-	verURL := firstNonEmpty(resp.VerificationURL, resp.AuthURL)
-	status := model.AccountLoginStatusPending
-	if req.Method == model.AccountLoginMethodAPIKey {
-		status = model.AccountLoginStatusCompleted
-	}
-	ch := model.AccountLoginChallenge{
-		LoginID:         loginID,
-		AccountID:       r.env.AccountID,
-		Method:          req.Method,
-		Status:          status,
-		UserCode:        resp.UserCode,
-		VerificationURL: verURL,
-		ExpiresAtMs:     time.Now().Add(15 * time.Minute).UnixMilli(),
-	}
-	sess := &codexLoginSession{
-		rpc:       rpc,
-		challenge: ch,
-		updates:   make(chan model.AccountLoginChallenge, 4),
-	}
-	r.mu.Lock()
-	r.loginSessions[loginID] = sess
-	r.mu.Unlock()
-	if status == model.AccountLoginStatusCompleted {
-		sess.emit(ch)
-	}
-	return sess, nil
-}
-
-type codexLoginSession struct {
-	rpc       rpcSnapshot
-	mu        sync.Mutex
-	challenge model.AccountLoginChallenge
-	updates   chan model.AccountLoginChallenge
-	closed    bool
-}
-
-func (s *codexLoginSession) Challenge() model.AccountLoginChallenge {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.challenge
-}
-
-func (s *codexLoginSession) Updates() <-chan model.AccountLoginChallenge { return s.updates }
-
-func (s *codexLoginSession) emit(ch model.AccountLoginChallenge) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.challenge = ch
-	select {
-	case s.updates <- ch:
-	default:
-	}
-	if ch.Status != model.AccountLoginStatusPending {
-		s.closed = true
-		close(s.updates)
-	}
-	s.mu.Unlock()
-}
-
-func (s *codexLoginSession) Cancel(ctx context.Context) error {
-	ch := s.Challenge()
-	if s.rpc.RPCClient != nil && ch.LoginID != "" {
-		_ = s.rpc.Call(ctx, "account/login/cancel", map[string]any{"loginId": ch.LoginID}, nil)
-	}
-	ch.Status = model.AccountLoginStatusCancelled
-	s.emit(ch)
-	return nil
 }

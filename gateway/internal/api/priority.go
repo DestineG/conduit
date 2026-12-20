@@ -20,7 +20,7 @@ func (b *Bridge) PayloadSchedule(payload []byte) (access.Priority, string) {
 		return access.PriorityNormal, ""
 	}
 	switch env.GetCommand().GetBody().(type) {
-	case *v3.Command_SetSessionConfig, *v3.Command_AckAttention, *v3.Command_AckNotification, *v3.Command_DecideApproval, *v3.Command_CancelTurn, *v3.Command_RespondInput, *v3.Command_ResolveDispatchConfirmation, *v3.Command_SetQueuePaused, *v3.Command_CancelAccountLogin:
+	case *v3.Command_SetSessionConfig, *v3.Command_AckAttention, *v3.Command_AckNotification, *v3.Command_DecideApproval, *v3.Command_CancelTurn, *v3.Command_RespondInput, *v3.Command_ResolveDispatchConfirmation, *v3.Command_SetQueuePaused:
 		return access.PriorityHigh, ""
 	case *v3.Command_AttachSession:
 		return access.PriorityNormal, env.GetCommand().GetAttachSession().GetSessionId()

@@ -3,7 +3,6 @@ package kernel
 import (
 	"fmt"
 
-	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
@@ -161,35 +160,36 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	switch outcome {
 	case "quota_exhausted":
 		resolveActiveRetryNotices(s, false, nowMs, res)
-		s.AccountBlocked = true
-		s.AccountBlockKind = "quota"
-		s.AccountBlockReason = firstNonEmpty(errMsg, "当前账号额度已耗尽")
+		s.RuntimeBlocked = true
+		s.BlockedModel = fg.ModelID
+		s.RuntimeBlockKind = "quota"
+		s.RuntimeBlockReason = firstNonEmpty(errMsg, "桌面额度已耗尽")
 		s.AttentionFlags |= model.AttentionQuota
-		s.AttentionSummary = s.AccountBlockReason
+		s.AttentionSummary = s.RuntimeBlockReason
 		if len(s.Queue.Items) > 0 && !s.Queue.Paused {
 			s.Queue.Paused = true
 			s.setQueuePauseSource(true, true)
-			s.Queue.PausedReason = "账号额度受限，队列已暂停"
+			s.Queue.PausedReason = "桌面额度受限，队列已暂停"
 			s.Queue.Version++
 			res.QueueDirty = true
 		}
 		res.Notification = &model.HostNotification{
-			Kind:                    model.NotificationKindQuotaExhausted,
-			SessionID:               s.Record.SessionID,
-			Title:                   account.AgentDisplayName(s.Record.AgentID),
-			Body:                    blockedBody(s, "额度已用尽"),
-			CollapseKey:             "quota:" + s.Record.SessionID,
-			HighPriority:            true,
-			SwitchAccountSuggestion: s.AccountSwitchSugg,
-			CreatedAtMs:             nowMs,
+			Kind:         model.NotificationKindQuotaExhausted,
+			SessionID:    s.Record.SessionID,
+			Title:        s.Record.AgentID,
+			Body:         blockedBody(s, "额度已用尽"),
+			CollapseKey:  "quota:" + s.Record.SessionID,
+			HighPriority: true,
+
+			CreatedAtMs: nowMs,
 		}
 	case "auth_required":
 		resolveActiveRetryNotices(s, false, nowMs, res)
-		s.AccountBlocked = true
-		s.AccountBlockKind = "auth"
-		s.AccountBlockReason = firstNonEmpty(errMsg, "账号需要重新认证")
+		s.RuntimeBlocked = true
+		s.RuntimeBlockKind = "auth"
+		s.RuntimeBlockReason = firstNonEmpty(errMsg, "请在桌面端重新登录")
 		s.AttentionFlags |= model.AttentionAuthRequired
-		s.AttentionSummary = s.AccountBlockReason
+		s.AttentionSummary = s.RuntimeBlockReason
 		if len(s.Queue.Items) > 0 && !s.Queue.Paused {
 			s.Queue.Paused = true
 			s.setQueuePauseSource(true, false)
@@ -198,10 +198,10 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			res.QueueDirty = true
 		}
 		res.Notification = &model.HostNotification{
-			Kind:         model.NotificationKindAccountAuthRequired,
+			Kind:         model.NotificationKindDesktopAuthRequired,
 			SessionID:    s.Record.SessionID,
-			Title:        account.AgentDisplayName(s.Record.AgentID),
-			Body:         blockedBody(s, "账号需要重新登录"),
+			Title:        s.Record.AgentID,
+			Body:         blockedBody(s, "请在桌面端重新登录"),
 			CollapseKey:  "auth:" + s.Record.SessionID,
 			HighPriority: true,
 			CreatedAtMs:  nowMs,
@@ -220,7 +220,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		res.Notification = &model.HostNotification{
 			Kind:         model.NotificationKindTurnError,
 			SessionID:    s.Record.SessionID,
-			Title:        account.AgentDisplayName(s.Record.AgentID),
+			Title:        s.Record.AgentID,
 			Body:         blockedBody(s, "回复失败"),
 			CollapseKey:  "err:" + s.Record.SessionID,
 			HighPriority: true,
@@ -228,9 +228,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		}
 	case "completed":
 		resolveActiveRetryNotices(s, true, nowMs, res)
-		if fg.Kind != FGNone {
-			s.PortPendingCheck = false
-		}
+
 		if s.Record.Kind == model.SessionKindUser || s.Record.Kind == model.SessionKindUnspecified {
 			res.Notification = &model.HostNotification{
 				Kind:        model.NotificationKindTurnDone,
@@ -243,9 +241,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		}
 	case "cancelled":
 		// #459: Cancelling -> None records cancelled and NEVER emits a TurnDone notification!
-		if fg.Kind != FGNone {
-			s.PortPendingCheck = false
-		}
+
 	}
 
 	res.Events = append(res.Events, model.SessionEvent{
@@ -271,9 +267,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 	ensureQueuePatch(s, nowMs, res)
 	res.DirectoryDirty = true
 	res.DirectoryImmediate = true
-	if s.PendingAccountSwitch != nil {
-		res.TriggerSwitchCheck = true
-	}
+
 	if _, hasFlush := FindPendingFlushItem(s); hasFlush && len(s.PendingInputs) == 0 {
 		res.TriggerFlushOnIdle = true
 	}
@@ -307,7 +301,7 @@ func BeginCancel(s *SessionState, nowMs int64) ReduceResult {
 // applyActivityObserved implements every level-triggered foreground transition in #459 §3.
 func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs int64, res *ReduceResult) {
 	if f.State == model.ActivityHealthy {
-		// #466 P0(c): Account-level LS recovery clears DriverUnhealthy without altering Foreground;
+		// #466 P0(c): Runtime-level LS recovery clears DriverUnhealthy without altering Foreground;
 		// FGUnknown sessions still wait for their own per-session Busy/Idle observation.
 		if s.DriverUnhealthy {
 			s.DriverUnhealthy = false
@@ -468,6 +462,7 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	s.Foreground = *fg
 	return expireDispatch(s, nowMs)
 }
+
 func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
 	turnID := s.Foreground.TurnID
@@ -643,6 +638,7 @@ func preserveDispatchForConfirmation(s *SessionState, nowMs int64) bool {
 
 	return false
 }
+
 func confirmationPatch(q model.QueueState, now int64) model.SessionEvent {
 	q.Items = append([]model.QueueItem(nil), q.Items...)
 	return model.SessionEvent{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
@@ -97,7 +98,7 @@ func revokeOffline(path, db, id string) (bool, error) {
 			return false, err
 		}
 	}
-	st, err := store.Open(canonical)
+	st, err := store.Open(canonical, storeOptions(filepath.Dir(path))...)
 	if err != nil {
 		return false, err
 	}

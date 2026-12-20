@@ -101,12 +101,24 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 				}
 			}
 
+			// Service dependencies point inward to the driver contract, never
+			// to concrete adapters, transports or the composition layer.
+			for _, core := range []string{"agent", "usage", "sources", "quota", "kernel"} {
+				if pkgDir != "internal/"+core {
+					continue
+				}
+				sub := strings.TrimPrefix(impPath, modulePrefix+"internal/")
+				if strings.HasPrefix(sub, "driver/") || sub == "api" || sub == "access" || sub == "account" || core != "kernel" && (sub == "kernel" || sub == "projection" || sub == "usage" || sub == "quota") || core == "agent" && (sub == "store" || sub == "sources" || sub == "vfs") {
+					t.Errorf("ARCH VIOLATION [service isolation]: %s imports %s", relSlash, impPath)
+				}
+			}
+
 			// Rule 3: drivers must be isolated from transport and business logic.
 			if pkgDir == "internal/driver" || strings.HasPrefix(pkgDir, "internal/driver/") {
 				forbidden := []string{
 					modulePrefix + "internal/store",
 					modulePrefix + "internal/kernel",
-					modulePrefix + "internal/account",
+					modulePrefix + "internal/account", modulePrefix + "internal/agent", modulePrefix + "internal/sources", modulePrefix + "internal/quota", modulePrefix + "internal/usage",
 					modulePrefix + "internal/projection",
 					modulePrefix + "internal/vfs",
 					modulePrefix + "internal/access",
@@ -123,7 +135,7 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 			// Rule 12: relay code may only forward opaque frames.
 			if strings.HasPrefix(pkgDir+"/", "internal/relay/") || strings.HasPrefix(pkgDir+"/", "cmd/conduit-relay/") {
 				forbidden := strings.Contains(strings.ToLower(impPath), "sqlite")
-				for _, name := range []string{"access", "api", "kernel", "store", "driver", "model", "projection", "vfs", "account", "gen/proto"} {
+				for _, name := range []string{"access", "api", "kernel", "store", "driver", "model", "projection", "vfs", "account", "agent", "usage", "quota", "sources", "gen/proto"} {
 					if strings.HasPrefix(impPath+"/", modulePrefix+"internal/"+name+"/") {
 						forbidden = true
 					}
@@ -137,7 +149,7 @@ func TestArchitectureDAGAndGuards(t *testing.T) {
 				forbidden := []string{
 					modulePrefix + "internal/kernel",
 					modulePrefix + "internal/driver",
-					modulePrefix + "internal/account",
+					modulePrefix + "internal/account", modulePrefix + "internal/agent", modulePrefix + "internal/sources", modulePrefix + "internal/quota", modulePrefix + "internal/usage",
 					modulePrefix + "internal/projection",
 					modulePrefix + "internal/vfs",
 					modulePrefix + "internal/api",

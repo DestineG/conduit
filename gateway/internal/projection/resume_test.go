@@ -17,7 +17,7 @@ func TestExactResumeAndOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := NewEngine(st, time.Second, nil)
+	e, err := NewEngine(st, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestExactResumeAndOverflow(t *testing.T) {
 		t.Fatal("duplicate subscriber not replaced")
 	}
 	for i := range 501 {
-		if rev := e.SetAgent(model.AgentInfo{AgentID: "a"}); rev != uint64(i+1) {
+		if rev := e.SetAgent(model.AgentInfo{AgentID: "a", UsageRev: uint64(i)}); rev != uint64(i+1) {
 			t.Fatal(rev)
 		}
 	}

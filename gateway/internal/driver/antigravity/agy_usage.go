@@ -141,6 +141,12 @@ func parseAgyUsage(data []byte, now int64) ([]model.QuotaWindow, error) {
 			default:
 				return errUsage
 			}
+			if w.ResetAtMs > 0 && w.ResetAtMs < 1e12 {
+				w.ResetAtMs *= 1000
+			}
+			if expired, ok := v["expired"].(bool); ok && expired {
+				w.Stale = true
+			}
 			windows = append(windows, w)
 		default:
 			return errUsage

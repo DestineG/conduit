@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -23,11 +24,11 @@ func (r *Runtime) resolveSessionID(threadID string) string {
 	if sid, ok := r.threadToSession[threadID]; ok && sid != "" {
 		return sid
 	}
-	return CanonicalSessionIDForAccount(r.env.AccountID, threadID)
+	return CanonicalSessionID(threadID)
 }
 
 func (r *Runtime) sessionMeta(id string, ts int64) model.FactMeta {
-	return model.FactMeta{SID: r.resolveSessionID(id), TsMs: ts, OwnerAgentID: AgentID, OwnerAccountID: r.env.AccountID, OwnerNativeID: id}
+	return model.FactMeta{SID: r.resolveSessionID(id), TsMs: ts, AgentID: AgentID, SourceID: r.env.StandardSourceID, NativeID: id}
 }
 
 func (r *Runtime) seenActive(id string) {
@@ -58,7 +59,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 			r.emitFact(model.FactSessionDeleted{FactMeta: meta})
 			return
 		}
-		f := model.FactSessionDiscovered{FactMeta: meta, AgentID: AgentID, AccountID: r.env.AccountID, NativeID: p.ThreadID, PartialUpdate: true}
+		f := model.FactSessionDiscovered{FactMeta: meta, PartialUpdate: true}
 		if method == "thread/name/updated" {
 			f.Title = firstNonEmpty(p.ThreadName, p.Name)
 			if f.Title == "" {
@@ -76,6 +77,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 	case "account/updated":
 		r.accountChanged()
+		r.emitFact(model.FactAgentHealthChanged{FactMeta: r.sessionMeta("", now), Healthy: true})
 	case "turn/started":
 		var p struct {
 			ThreadID string `json:"threadId"`
@@ -91,7 +93,6 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 				FactMeta:     r.sessionMeta(p.ThreadID, now),
 				TurnID:       p.Turn.ID,
 				NativeTurnID: p.Turn.ID,
-				AccountID:    r.env.AccountID,
 			})
 		}
 	case "turn/completed":
@@ -273,69 +274,33 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 					mdl = readDefaultModelFromConfigTOML(r.homeDir)
 				}
 				r.emitFact(model.FactUsageObserved{
-					FactMeta:        r.sessionMeta(p.ThreadID, now),
-					AgentID:         AgentID,
-					AccountID:       r.env.AccountID,
-					TurnID:          p.TurnID,
-					ModelID:         mdl,
-					ModelLabel:      mdl,
-					ModelGroup:      "codex",
-					InputTokens:     last.InputTokens,
-					CacheReadTokens: last.CachedInputTokens,
-					OutputTokens:    last.OutputTokens,
-					ReasoningTokens: last.ReasoningOutputTokens,
-					Calls:           1,
-				})
-			}
-		}
-	case "account/login/completed":
-		var p struct {
-			LoginID string `json:"loginId"`
-			Success bool   `json:"success"`
-			Error   string `json:"error"`
-		}
-		if json.Unmarshal(params, &p) == nil {
-			r.mu.Lock()
-			r.evidenceEpoch++
-			sess := r.loginSessions[p.LoginID]
-			delete(r.loginSessions, p.LoginID)
-			r.mu.Unlock()
-			if sess != nil {
-				ch := sess.Challenge()
-				if p.Success {
-					ch.Status = model.AccountLoginStatusCompleted
-					ch.Message = "登录成功"
-				} else {
-					ch.Status = model.AccountLoginStatusFailed
-					ch.Message = p.Error
-				}
-				sess.emit(ch)
-			}
-			if p.Success {
-				r.accountChanged()
-				r.emitFact(model.FactAccountStatusChanged{
-					FactMeta:  model.FactMeta{TsMs: now},
-					AgentID:   AgentID,
-					AccountID: r.env.AccountID,
-					State:     model.AccountStateReady,
-				})
+					FactMeta: r.sessionMeta(p.ThreadID, now),
+					Observation: model.UsageObservation{EventID: fmt.Sprintf("%d/%d/%d/%d/%d", p.TokenUsage.Total.InputTokens, p.TokenUsage.Total.CachedInputTokens, p.TokenUsage.Total.OutputTokens, p.TokenUsage.Total.ReasoningOutputTokens, p.TokenUsage.Total.TotalTokens),
+						TurnID:          p.TurnID,
+						ModelID:         mdl,
+						ModelLabel:      mdl,
+						ModelGroup:      "codex",
+						InputTokens:     max(0, last.InputTokens-last.CachedInputTokens),
+						CacheReadTokens: last.CachedInputTokens,
+						OutputTokens:    last.OutputTokens,
+						ReasoningTokens: last.ReasoningOutputTokens,
+						Calls:           1,
+					}})
+			} else {
+				r.emitFact(model.FactUsageObserved{FactMeta: r.sessionMeta(p.ThreadID, now)})
 			}
 		}
 	case "account/rateLimits/updated":
-		var p struct {
-			RateLimits *rateLimitPayload `json:"rateLimits"`
-		}
-		if json.Unmarshal(params, &p) == nil && p.RateLimits != nil {
-			wins := convertRateLimitPayload(p.RateLimits, now)
-			if len(wins) > 0 {
-				r.emitFact(model.FactQuotaUpdated{
-					FactMeta:  model.FactMeta{TsMs: now},
-					AgentID:   AgentID,
-					AccountID: r.env.AccountID,
-					Windows:   wins,
-					AsOfMs:    now,
-				})
-			}
+		if wins := limits(params, now); len(wins) > 0 {
+			r.emitFact(model.FactQuotaUpdated{
+				FactMeta: model.FactMeta{TsMs: now,
+					AgentID:  AgentID,
+					SourceID: r.env.StandardSourceID},
+
+				Windows: wins,
+				AsOfMs:  now,
+			})
+
 		}
 	}
 }

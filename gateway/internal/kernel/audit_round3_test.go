@@ -3,7 +3,6 @@ package kernel
 import (
 	"database/sql"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,100 +11,7 @@ import (
 )
 
 func auditFact(id, acc string) model.FactSessionDiscovered {
-	return model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: id}, AgentID: "inv", AccountID: acc, NativeID: id, Kind: model.SessionKindUser, CreatedAtMs: 1}
-}
-
-func TestSwitchRefusesLiveTargetAndLostSlot(t *testing.T) {
-	for _, scenario := range []string{"items", "annotation", "busy", "missing source", "hot", "draft", "queue", "managed", "unloaded snapshot"} {
-		t.Run(scenario, func(t *testing.T) {
-			k, rt, _, st := newInvariantKernel(t, model.Capabilities{})
-			f := auditFact("old", rt.accID)
-			if scenario == "hot" {
-				k.accounts.Pool().RegisterDriver(portDriver{&invFakeDriver{id: "codex", rt: rt}})
-				f.AgentID = "codex"
-				f.AccountID = "codex/a"
-				for _, id := range []string{"codex/a", "codex/b"} {
-					if err := st.UpsertAccount(&model.Account{AgentID: "codex", AccountID: id, HomeDir: t.TempDir()}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			if scenario == "missing source" {
-				f.AccountID = "absent"
-			}
-			k.IngestFact(f)
-			a, _ := k.getActor("old")
-			target, err := st.GetAccount("inv/acc2")
-			if err != nil {
-				t.Fatal(err)
-			}
-			target.SwitchMode = model.AccountSwitchModeRebind
-			if scenario == "hot" {
-				target, err = st.GetAccount("codex/b")
-				if err != nil {
-					t.Fatal(err)
-				}
-				target.SwitchMode = model.AccountSwitchModeHot
-				b := auditFact("b", target.AccountID)
-				b.AgentID = "codex"
-				b.NativeID = "old"
-				k.IngestFact(b)
-			}
-			rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-				if scenario == "missing source" {
-					t.Fatal("source resolution bypassed")
-				}
-				if scenario == "unloaded snapshot" {
-					if err := st.UpsertSession(&model.SessionRecord{SessionID: "b", NativeID: "b", AgentID: "inv", AccountID: target.AccountID}); err != nil {
-						t.Fatal(err)
-					}
-					if err := st.SaveSessionSnapshot(&model.SessionSnapshot{Detail: model.SessionDetail{Row: model.SessionRow{SessionID: "b"}}}); err != nil {
-						t.Fatal(err)
-					}
-					return driver.CreateSessionResult{NativeID: "b"}
-				}
-				if scenario == "busy" {
-					a.mu.Lock()
-					a.state.Foreground.Kind = FGActive
-					a.mu.Unlock()
-				} else {
-					b := auditFact("b", target.AccountID)
-					if scenario == "managed" {
-						b.Origin = model.SessionOriginManaged
-					}
-					k.IngestFact(b)
-					other, _ := k.getActor("b")
-					other.mu.Lock()
-					defer other.mu.Unlock()
-					switch scenario {
-					case "items":
-						other.state.Items = []model.Item{{ItemID: "live"}}
-					case "annotation":
-						title := "mine"
-						if err := st.UpsertAnnotation(&model.SessionAnnotation{SessionID: "b", Title: &title}); err != nil {
-							t.Fatal(err)
-						}
-					case "draft":
-						other.state.Draft.Text = "draft"
-					case "queue":
-						other.state.Queue.Items = []model.QueueItem{{ItemID: "queued"}}
-					}
-				}
-				return driver.CreateSessionResult{NativeID: "b"}
-			}
-			if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err == nil {
-				t.Fatal("unsafe switch")
-			}
-			if rec, err := st.GetSession("old"); err != nil || rec.AccountID != f.AccountID {
-				t.Fatal(rec, err)
-			}
-			if scenario != "busy" && scenario != "missing source" {
-				if rec, err := st.GetSession("b"); err != nil || rec.DeletedAtMs != 0 {
-					t.Fatal(rec, err)
-				}
-			}
-		})
-	}
+	return model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: id, AgentID: "inv", NativeID: id, SourceID: acc}, Kind: model.SessionKindUser, CreatedAtMs: 1}
 }
 
 func TestChangedParentBetweenLookupAndMutation(t *testing.T) {
@@ -126,13 +32,13 @@ func TestChangedParentBetweenLookupAndMutation(t *testing.T) {
 			t.Fatal("lookup")
 		}
 		p.mu.Lock()
-		p.state.Record.AccountID = "inv/acc2"
+		p.state.Record.SourceID = "inv/acc2"
 		p.mu.Unlock()
 		return got, true
 	}
 	k.propagateChildBusyWithLookup("child", lookup)
 	p.mu.Lock()
-	p.state.Record.AccountID = rt.accID
+	p.state.Record.SourceID = rt.accID
 	p.mu.Unlock()
 	k.propagateChildTasksWithLookup("child", lookup)
 	p.mu.Lock()
@@ -142,72 +48,21 @@ func TestChangedParentBetweenLookupAndMutation(t *testing.T) {
 	}
 }
 
-func TestConfigConcurrentWithLookupWriterAndSwitch(t *testing.T) {
-	k, rt, _, st := newInvariantKernel(t, model.Capabilities{})
-	k.IngestFact(auditFact("a", rt.accID))
-	a, _ := k.getActor("a")
-	target, err := st.GetAccount("inv/acc2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		f := auditFact("stub", target.AccountID)
-		f.CreatedAtMs = k.clk.NowMs()
-		k.IngestFact(f)
-		close(start)
-		return driver.CreateSessionResult{NativeID: "stub"}
-	}
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		<-start
-		for range 100 {
-			k.findActorByNativeAccount("inv", "inv/acc1", "a")
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		<-start
-		for range 100 {
-			k.mu.Lock()
-			k.mu.Unlock()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		<-start
-		for range 30 {
-			if _, _, err := k.SetSessionConfig(t.Context(), "a", nil, nil, 0); err != nil {
-				t.Error(err)
-			}
-		}
-	}()
-	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err != nil {
-		t.Fatal(err)
-	}
-	wg.Wait()
-	if rec, err := st.GetSession("a"); err != nil || rec.AccountID != target.AccountID || rec.NativeID != "stub" || rec.ActiveConfig.ConfigRev != 30 {
-		t.Fatal(rec, err)
-	}
-}
-
 func TestSyntheticTombstoneBlocksColdScan(t *testing.T) {
 	k, rt, clk, st := newInvariantKernel(t, model.Capabilities{})
 	f := auditFact("codex:t1", "inv/acc2")
-	f.AgentID = "codex"
+	f.AgentID = "inv"
 	f.NativeID = "t1"
 	k.IngestFact(f)
-	if err := st.UpsertSession(&model.SessionRecord{SessionID: "ses_aaa", AgentID: "codex", AccountID: rt.accID, NativeID: "t1"}); err != nil {
+	if err := st.UpsertSession(&model.SessionRecord{SessionID: "ses_aaa", AgentID: "inv", SourceID: rt.accID, NativeID: "t1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.MarkSessionDeleted("ses_aaa", clk.NowMs()); err != nil {
 		t.Fatal(err)
 	}
-	f.AccountID = rt.accID
+	f.SourceID = rt.accID
 	k.IngestFact(f)
-	if _, ok := k.findActorByNativeAccount("codex", rt.accID, "t1"); ok {
+	if _, ok := k.findActorByNativeSource("inv", rt.accID, "t1"); ok {
 		t.Fatal("synthetic row recreated")
 	}
 }
@@ -215,7 +70,7 @@ func TestSyntheticTombstoneBlocksColdScan(t *testing.T) {
 func TestReconcileCommitFreshnessAndPersistenceRetry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.db")
 	k, rt, clk, st := invariantKernelAt(t, model.Capabilities{}, path)
-	if _, err := k.accounts.Pool().Acquire(t.Context(), driver.AccountEnv{AgentID: "inv", AccountID: rt.accID}); err != nil {
+	if _, err := k.agents.AcquireRuntime(t.Context(), rt.accID); err != nil {
 		t.Fatal(err)
 	}
 	db, err := sql.Open("sqlite", path)
@@ -237,7 +92,7 @@ func TestReconcileCommitFreshnessAndPersistenceRetry(t *testing.T) {
 	for _, id := range []string{"archive", "branch", "discovery"} {
 		k.IngestFact(auditFact(id, rt.accID))
 	}
-	snap := model.FactTopLevelSnapshot{FactMeta: model.FactMeta{TsMs: clk.NowMs()}, AgentID: "inv", AccountID: rt.accID, TopLevelNativeIDs: []string{"discovery"}}
+	snap := model.FactTopLevelSnapshot{FactMeta: model.FactMeta{TsMs: clk.NowMs(), AgentID: "inv", SourceID: rt.accID}, TopLevelNativeIDs: []string{"discovery"}}
 	run := func() { k.reconcileTopLevelSnapshot(snap, &reconcileSlot{}, 0) }
 	applied := 0
 	rt.onApplied = func() { applied++ }
@@ -291,49 +146,3 @@ func TestReconcileCommitFreshnessAndPersistenceRetry(t *testing.T) {
 
 // Pause Close at FlushEvents after the switch transaction and stub removal.
 // A config writer at this point must already see the new in-memory owner.
-func TestConfigDuringStubRemoval(t *testing.T) {
-	k, rt, _, st := newInvariantKernel(t, model.Capabilities{})
-	k.IngestFact(auditFact("a", rt.accID))
-	a, _ := k.getActor("a")
-	target, err := st.GetAccount("inv/acc2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ready := make(chan *SessionActor, 1)
-	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		f := auditFact("stub", target.AccountID)
-		f.CreatedAtMs = k.clk.NowMs()
-		k.IngestFact(f)
-		stub, _ := k.getActor("stub")
-		stub.commitMu.Lock()
-		ready <- stub
-		return driver.CreateSessionResult{NativeID: "stub"}
-	}
-	done := make(chan error, 1)
-	go func() { _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); done <- err }()
-	var stub *SessionActor
-	select {
-	case stub = <-ready:
-	case err := <-done:
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, ok := k.getActor("stub"); !ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			stub.commitMu.Unlock()
-			t.Fatal("stub not removed")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	_, _, err = k.SetSessionConfig(t.Context(), "a", nil, nil, 0)
-	stub.commitMu.Unlock()
-	if switchErr := <-done; switchErr != nil || err != nil {
-		t.Fatal(switchErr, err)
-	}
-	if rec, err := st.GetSession("a"); err != nil || rec.AccountID != target.AccountID || rec.NativeID != "stub" {
-		t.Fatal(rec, err)
-	}
-}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
 type workspaceSelection struct {
@@ -294,8 +295,52 @@ func definiteCreateFailure(err error) bool {
 		return false
 	}
 	switch de.Code {
-	case model.ErrorCodeInvalidArgument, model.ErrorCodeUnsupported, model.ErrorCodeQuotaExhausted, model.ErrorCodeAccountAuthRequired:
+	case model.ErrorCodeInvalidArgument, model.ErrorCodeUnsupported, model.ErrorCodeQuotaExhausted, model.ErrorCodeDesktopAuthRequired:
 		return true
 	}
 	return false
+}
+
+func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord, a *SessionActor) bool {
+	if conflict.Origin == model.SessionOriginManaged || conflict.HeadSeq != 0 || conflict.DetachedAtMs != 0 {
+		return false
+	}
+	qs, err := k.st.LoadQueueState(conflict.SessionID)
+	if err != nil || len(qs.Items) != 0 {
+		return false
+	}
+	draft, err := k.st.GetDraft(conflict.SessionID)
+	if err != nil || draft.Text != "" || len(draft.Attachments) != 0 {
+		return false
+	}
+	if _, err := k.st.GetAnnotation(conflict.SessionID); err != store.ErrNotFound {
+		return false
+	}
+	if a != nil {
+		s := a.state
+		return s.Record.Origin != model.SessionOriginManaged &&
+			s.Record.HeadSeq == 0 &&
+			s.Annotation == nil &&
+			len(s.Items) == 0 &&
+			len(s.Queue.Items) == 0 &&
+			s.Draft.Text == "" &&
+			len(s.Draft.Attachments) == 0 &&
+			len(s.PendingApprovals) == 0 &&
+			len(s.PendingInputs) == 0 &&
+			len(s.ChildrenBusy) == 0 &&
+			SlotFree(s) &&
+			len(s.LiveTasks) == 0 &&
+			len(s.ChildrenTasks) == 0
+	}
+	_, err = k.st.GetSessionSnapshot(conflict.SessionID)
+	return err == store.ErrNotFound
+}
+
+// bindingMu excludes discovery. Mark the stub unavailable before releasing
+// its lock so there is no writable gap before registry removal.
+func (k *Kernel) retireStubAndUnlock(id string, stub *SessionActor) {
+	stub.retired = true
+	stub.mu.Unlock()
+	k.unregisterRetired(id, stub)
+	stub.Close()
 }

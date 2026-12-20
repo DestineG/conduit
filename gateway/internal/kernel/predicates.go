@@ -10,7 +10,7 @@ import (
 
 // HardGate reports whether the session is fundamentally capable of sending turns right now.
 func HardGate(s *SessionState) bool {
-	return CanEnqueue(s) && !s.AwaitingInputScan && !s.DriverUnhealthy && !s.AccountBlocked
+	return CanEnqueue(s) && !s.AwaitingInputScan && !s.DriverUnhealthy && !s.RuntimeBlocked
 }
 
 // SlotFree reports whether the single foreground slot is empty (FGNone).
@@ -22,7 +22,7 @@ func SlotFree(s *SessionState) bool {
 // Intentionally allows bypassing ChildrenBusy > 0, Queue.Paused, and len(Queue.Items) > 0!
 func CanAcceptForegroundTurn(s *SessionState) bool {
 	return HardGate(s) &&
-		SlotFree(s) && !s.SwitchInFlight && s.PendingAccountSwitch == nil &&
+		SlotFree(s) &&
 		len(s.PendingApprovals) == 0 &&
 		len(s.PendingInputs) == 0
 }
@@ -79,16 +79,14 @@ func CanInterruptAndSend(s *SessionState) bool {
 
 // CanEnqueue (ActionEnqueue = 32): session accepts queued input (non-readonly).
 func CanEnqueue(s *SessionState) bool {
-	return s.Record.Kind != model.SessionKindSubagent && s.Record.Capabilities.SendMessage
-}
-
-// CanSwitchAccountNow: only requires SlotFree (allows switching away from blocked/unhealthy accounts immediately!).
-func CanSwitchAccountNow(s *SessionState) bool {
-	return SlotFree(s)
+	return !s.Record.SourceReadOnly && s.Record.Kind != model.SessionKindSubagent && s.Record.Capabilities.SendMessage
 }
 
 // ComputeActionMask computes the 6-bit server-authoritative action bitmask for clients (#518/#519/#520).
 func ComputeActionMask(s *SessionState) uint32 {
+	if s.Record.SourceReadOnly {
+		return 0
+	}
 	var mask model.SessionActionFlag
 	if CanInterruptForeground(s) {
 		mask |= model.ActionInterrupt
@@ -126,8 +124,8 @@ func ComputeActionBlockReason(s *SessionState) string {
 	if !s.Record.Capabilities.SendMessage {
 		return firstNonEmpty(s.Record.ReadonlyHint, "只读会话，不支持发送消息")
 	}
-	if s.AccountBlocked {
-		return firstNonEmpty(s.AccountBlockReason, "当前账号受限，请切换账号后重试")
+	if s.RuntimeBlocked {
+		return firstNonEmpty(s.RuntimeBlockReason, "请在桌面端检查登录和额度")
 	}
 	if s.DriverUnhealthy {
 		return "桌面端未连接，恢复后将自动发送"
@@ -150,7 +148,7 @@ func ComputeActionBlockReason(s *SessionState) string {
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):
 // CanAcceptForegroundTurn && children_busy==0 && !paused && head item is QUEUED.
 func ShouldScheduleDequeue(s *SessionState) bool {
-	if s.PendingAccountSwitch != nil || s.SwitchInFlight || !CanDispatchNow(s) {
+	if !CanDispatchNow(s) {
 		return false
 	}
 	return !s.Queue.Paused &&

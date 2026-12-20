@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/agent"
 	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
 	"github.com/conduit-dev/conduit/gateway/internal/projection"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/conduit-dev/conduit/gateway/internal/vfs"
@@ -103,7 +102,7 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 		"agy:" + conduitID: true, "agy:" + workerID: true,
 		"agy:" + ketiiID: true, "agy:" + cloudOpsID: true,
 	}
-	pool := account.NewRuntimePool(3, time.Minute, func(f model.Fact) {
+	pool := agent.New(t.TempDir(), func(f model.Fact) {
 		sinkMu.Lock()
 		defer sinkMu.Unlock()
 		if len(awaitingIdle) == 0 {
@@ -125,11 +124,10 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 		CSRFToken:      "tok",
 	})
 	pool.RegisterDriver(agyDrv)
-	box, _ := secrets.NewEphemeralBox()
-	accSvc := account.NewService(st, pool, account.NewQuotaLedger(st), box, t.TempDir())
-	proj, _ := projection.NewEngine(st, 10*time.Millisecond, nil)
+
+	proj, _ := projection.NewEngine(st, 10*time.Millisecond)
 	vfsSvc := vfs.NewService(st, t.TempDir())
-	k = New(st, clk, workspace.NewResolver(), accSvc, proj, vfsSvc, nil)
+	k = New(st, clk, workspace.NewResolver(), pool, proj, vfsSvc, nil)
 	if err := k.Bootstrap(ctx); err != nil {
 		t.Fatalf("Bootstrap: %v", err)
 	}
@@ -178,8 +176,10 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	// 2. When cloud-ops genuinely becomes RUN_STATE_RUNNING in LS -> 课题 becomes RUNNING ("子代理运行中 (1)")
 	//    and blocks dequeue; when cloud-ops returns IDLE (2 polls) -> 课题 returns IDLE and ShouldScheduleDequeue==true!
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityBusy, Reason: "桌面端运行中",
 	})
 	ketiiAct.mu.Lock()
@@ -201,14 +201,18 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	// Now cloud-ops returns IDLE x2 -> 课题 returns IDLE and becomes eligible to dequeue!
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityIdle,
 	})
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityIdle,
 	})
 	ketiiAct.mu.Lock()
@@ -223,15 +227,19 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	//    child observed Idle x2 -> parent must NOT drop ChildrenBusy or dequeue early!
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityBusy, Reason: "桌面端运行中",
 	})
 	// LS down (account-level ActivityUnknown)
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "", TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "", TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityUnknown, Reason: "LS 不可达",
 	})
 	ketiiAct.mu.Lock()
@@ -245,13 +253,17 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	// observed Idle, child is still FGUnknown -> parent STILL keeps ChildrenBusy and MUST NOT dequeue!
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "", TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "", TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityHealthy,
 	})
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + ketiiID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + ketiiID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityIdle,
 	})
 	ketiiAct.mu.Lock()
@@ -264,14 +276,18 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	// Child observed Idle x2 -> exits FGUnknown -> FGNone -> parent unblocks and can dequeue!
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityIdle,
 	})
 	clk.Advance(2 * time.Second)
 	k.IngestFact(model.FactActivityObserved{
-		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:  antigravity.AgentID, AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID:  antigravity.AgentID,
+			SourceID: k.agents.Standard("antigravity")},
+
 		SourceQuality: model.ActivityQualitySnapshot, State: model.ActivityIdle,
 	})
 	ketiiAct.mu.Lock()
@@ -282,16 +298,8 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	ketiiAct.mu.Unlock()
 
 	// 4. #465 P2-G1: CancelTurn failure immediately rolls back FGCancelling -> Saved!
-	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:  model.FactMeta{SID: "ghost:s1", TsMs: clk.NowMs()},
-		AgentID:   "nonexistent",
-		AccountID: "nonexistent/default",
-		NativeID:  "s1",
-		Title:     "Ghost",
-		Capabilities: &model.Capabilities{
-			Interrupt: model.InterruptCapabilityGracefulRPC,
-		},
-	})
+	ghost := model.SessionRecord{AgentID: "nonexistent", SourceID: "missing", SessionID: "ghost:s1", NativeID: "s1", Capabilities: model.Capabilities{Interrupt: model.InterruptCapabilityGracefulRPC}}
+	k.hydrateSession(ghost, nil)
 	ghostAct, ok := k.getActor("ghost:s1")
 	if !ok {
 		t.Fatalf("ghost actor missing")
@@ -319,9 +327,11 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 	triggerAt := clk.NowMs() + 4500*1000
 	deadlineAt := triggerAt + 30_000
 	k.IngestFact(model.FactTasksObserved{
-		FactMeta:  model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:   antigravity.AgentID,
-		AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID: antigravity.AgentID,
+
+			SourceID: k.agents.Standard("antigravity")},
+
 		Tasks: []model.LiveTask{{
 			TaskID:       cloudOpsID + "/task-1061",
 			Kind:         model.TaskKindTimer,
@@ -404,9 +414,11 @@ func TestRealTraceReplayConduitAndKetii(t *testing.T) {
 
 	// #484 P1-GW-2: handleSessionDeleted on child holding unbounded non-daemon Cron clears parent ChildrenTasks!
 	k.IngestFact(model.FactTasksObserved{
-		FactMeta:  model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs()},
-		AgentID:   antigravity.AgentID,
-		AccountID: "antigravity/default",
+		FactMeta: model.FactMeta{SID: "agy:" + cloudOpsID, TsMs: clk.NowMs(),
+			AgentID: antigravity.AgentID,
+
+			SourceID: k.agents.Standard("antigravity")},
+
 		Tasks: []model.LiveTask{{
 			TaskID:      cloudOpsID + "/cron-1",
 			Kind:        model.TaskKindCron,

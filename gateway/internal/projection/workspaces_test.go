@@ -14,7 +14,7 @@ func TestWorkspaceRemovalDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := NewEngine(st, time.Hour, nil)
+	e, err := NewEngine(st, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

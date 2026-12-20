@@ -15,7 +15,7 @@ func TestUploadCommitDoesNotHoldActor(t *testing.T) {
 	k, _, clk, _ := invariantKernelAt(t, caps, path)
 	sid := "inv:s1"
 	sub := k.proj.Subscribe(t.Name())
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s1", Capabilities: &caps})
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs(), AgentID: "inv", NativeID: "s1", SourceID: k.agents.Standard("inv")}, Capabilities: &caps})
 	// Drain discovery before taking SQLite's write lock. Unsubscribe takes
 	// the projection mutex, so the flush also finishes its summary write
 	// before DecideApproval needs that mutex for CurrentRev.

@@ -17,21 +17,21 @@ import (
 
 func TestParseRealTranscriptAndArtifactFiltering(t *testing.T) {
 	// 1. USER_INPUT strips <USER_REQUEST> and <ADDITIONAL_METADATA>
-	p1 := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 1,
+	p1 := ParseTranscriptLine("antigravity:c1", "", "c1", 1,
 		`{"type":"USER_INPUT","text":"<ADDITIONAL_METADATA>noise</ADDITIONAL_METADATA><USER_REQUEST>Fix bug</USER_REQUEST>"}`)
 	if len(p1.Items) != 1 || p1.Items[0].Kind != model.ItemKindUserMessage || p1.Items[0].Text != "Fix bug" {
 		t.Fatalf("unexpected USER_INPUT parse: %+v", p1)
 	}
 
 	// 2. PLANNER_RESPONSE extracts thought, response, toolCalls, and usageMetadata
-	p2 := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 2,
+	p2 := ParseTranscriptLine("antigravity:c1", "", "c1", 2,
 		`{"type":"PLANNER_RESPONSE","model":"gemini-2.5-pro","plannerResponse":{"thought":"analyzing","response":"Done!","toolCalls":[{"id":"tc1","name":"read_file","argumentsJson":"{}"}]},"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":50,"candidatesTokenCount":25}}`)
 	if len(p2.Items) != 3 || p2.UsageFact == nil || p2.ContextFact == nil {
 		t.Fatalf("unexpected PLANNER_RESPONSE parse: items=%d usage=%v ctx=%v", len(p2.Items), p2.UsageFact, p2.ContextFact)
 	}
 
 	// 3. ERROR_MESSAGE with "API error (attempt 1/3)" -> FactAttemptFailed (not error banner)
-	p3 := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 3,
+	p3 := ParseTranscriptLine("antigravity:c1", "", "c1", 3,
 		`{"type":"ERROR_MESSAGE","message":"API error (attempt 1/3): 503 unavailable"}`)
 	if p3.RetryFact == nil || p3.RetryFact.Attempt != 1 || p3.RetryFact.MaxAttempts != 3 || len(p3.Items) != 0 {
 		t.Fatalf("expected FactAttemptFailed, got %+v", p3)
@@ -73,7 +73,7 @@ func TestParseRealTranscriptAndArtifactFiltering(t *testing.T) {
 
 	// 6. #388 #2: Internal <SYSTEM_MESSAGE> wakeups without <USER_REQUEST> MUST be silently skipped!
 	sysLine := `{"step_index":0,"type":"USER_INPUT","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n<SYSTEM_MESSAGE>wake</SYSTEM_MESSAGE>"}`
-	pSys := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 1, sysLine)
+	pSys := ParseTranscriptLine("antigravity:c1", "", "c1", 1, sysLine)
 	if len(pSys.Items) != 0 {
 		t.Fatalf("expected SYSTEM_MESSAGE wakeup to be silently skipped, got %+v", pSys.Items)
 	}
@@ -147,7 +147,7 @@ func TestControlsModelFoldUnfoldAnd500KWindow(t *testing.T) {
 func TestTranscriptMediaAttachmentsAndGenericStepLifecycle(t *testing.T) {
 	// 1. Desktop pure-image USER_INPUT.media (empty text!) MUST NOT be dropped
 	imgLine := `{"type":"USER_INPUT","content":"","media":[{"mime_type":"image/jpeg","uri":"C:/Users/tester/pic.jpg"}]}`
-	p1 := ParseTranscriptLine("antigravity:c1", "antigravity/default", "c1", 1, imgLine)
+	p1 := ParseTranscriptLine("antigravity:c1", "", "c1", 1, imgLine)
 	if len(p1.Items) != 1 || len(p1.Items[0].Attachments) != 1 || !p1.Items[0].Attachments[0].IsImage || p1.Items[0].Attachments[0].BlobID != "" {
 		t.Fatalf("expected pure-image USER_INPUT with 1 image attachment and empty BlobID, got %+v", p1.Items)
 	}
@@ -163,7 +163,7 @@ func TestTranscriptMediaAttachmentsAndGenericStepLifecycle(t *testing.T) {
 
 	// 3. #459: GENERIC(RUNNING) steps (timers, async commands) NEVER emit running facts!
 	genLine := `{"step_index":1047,"type":"GENERIC","status":"RUNNING","content":"Timer: 2h 30m"}`
-	pGen := ParseTranscriptLine("agy:c1", "antigravity/default", "c1", 1047, genLine)
+	pGen := ParseTranscriptLine("agy:c1", "", "c1", 1047, genLine)
 	if len(pGen.Items) != 0 {
 		t.Fatalf("expected GENERIC(RUNNING) to emit zero items/facts, got %+v", pGen)
 	}
@@ -210,7 +210,7 @@ func TestPollOnceQueriesListChildConversationsAndEmitsLevelActivity(t *testing.T
 		LSAddress: strings.TrimPrefix(srv.URL, "http://"),
 		CSRFToken: "tok",
 	})
-	rtIface, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	rtIface, err := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: ""})
 	if err != nil {
 		t.Fatalf("OpenRuntime: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestLSConsecutiveFailuresEmitAccountUnknownAndSwarmMembersHotCheck(t *testi
 		LSAddress: strings.TrimPrefix(srv.URL, "http://"),
 		CSRFToken: "tok",
 	})
-	rtIface, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	rtIface, err := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: ""})
 	if err != nil {
 		t.Fatalf("OpenRuntime: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestHotSessionCoverageInvariantAndHealthyRecovery(t *testing.T) {
 		LSAddress: strings.TrimPrefix(srv.URL, "http://"),
 		CSRFToken: "tok",
 	})
-	rtIface, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	rtIface, err := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: ""})
 	if err != nil {
 		t.Fatalf("OpenRuntime: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestV315OnDemandFullTranscriptHydration(t *testing.T) {
 	}
 
 	// 1. TailTranscriptFromOffset hydrates step_index 0 & 1, preserves compact lineNum ItemIDs, skips TOOL_RESULT
-	parsed, newOff := TailTranscriptFromOffset(compactPath, CanonicalSessionID(convID), "antigravity/default", convID, 0)
+	parsed, newOff := TailTranscriptFromOffset(compactPath, CanonicalSessionID(convID), "", convID, 0)
 	if newOff <= 0 || len(parsed) != 4 {
 		t.Fatalf("expected 4 parsed entries, got %d (off=%d)", len(parsed), newOff)
 	}
@@ -475,7 +475,7 @@ func TestV315OnDemandFullTranscriptHydration(t *testing.T) {
 
 	// 3. Missing transcript_full.jsonl gracefully falls back to compact lines
 	_ = os.Remove(fullPath)
-	fallbackParsed, _ := TailTranscriptFromOffset(compactPath, CanonicalSessionID(convID), "antigravity/default", convID, 0)
+	fallbackParsed, _ := TailTranscriptFromOffset(compactPath, CanonicalSessionID(convID), "", convID, 0)
 	if len(fallbackParsed) != 4 || !strings.Contains(fallbackParsed[0].Items[0].Text, "short user") {
 		t.Fatalf("expected smooth compact fallback when transcript_full.jsonl is absent, got %+v", fallbackParsed)
 	}

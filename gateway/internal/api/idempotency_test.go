@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
-	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/agent"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	v3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	w "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
@@ -32,12 +32,13 @@ func commandFixture(t *testing.T, path string) (*Bridge, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	proj, _ := projection.NewEngine(st, time.Second, nil)
+	proj, _ := projection.NewEngine(st, time.Second)
 	box, _ := secrets.NewEphemeralBox()
-	svc := account.NewService(st, account.NewRuntimePool(1, time.Minute, nil), account.NewQuotaLedger(st), box, t.TempDir())
+	svc := agent.New(t.TempDir(), nil)
 	k := kernel.New(st, nil, nil, svc, proj, vfs.NewService(st, t.TempDir()), nil)
-	t.Cleanup(func() { k.Close() })
-	return NewBridge(k, nil, nil, ""), st
+	t.Cleanup(k.Close)
+	seedAPI(t, k, "inv")
+	return NewBridge(k, nil, nil, "", box), st
 }
 
 func TestCommandFailureAndInterruption(t *testing.T) {
@@ -123,7 +124,7 @@ func TestCommandFlightAndReceipt(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
-	b = NewBridge(b.kernel, nil, nil, "")
+	b = NewBridge(b.kernel, nil, nil, "", b.receipts.box)
 	if r := b.once(ctx, "A", same, run); !r.GetDecideApproval().GetIdempotentReplay() {
 		t.Fatal(r)
 	}
@@ -158,7 +159,7 @@ func TestMutationCoverageAndChunkLimits(t *testing.T) {
 			count++
 		}
 	}
-	if count != 28 {
+	if count != 21 {
 		t.Fatal(count)
 	}
 	for src, want := range map[access.ConnSource]uint32{access.SourceRelay: 64 << 10, access.SourceLAN: 256 << 10, access.SourceLoopback: 256 << 10} {
@@ -180,7 +181,7 @@ func TestReceiptFinalization(t *testing.T) {
 	if r := b.once(ctx, "A", cmd, func(*commandAttempt) *v3.CommandResult { cancel(); return success() }); !r.Ok {
 		t.Fatal(r)
 	}
-	b = NewBridge(b.kernel, nil, nil, "")
+	b = NewBridge(b.kernel, nil, nil, "", b.receipts.box)
 	if r := b.once(t.Context(), "A", cmd, never); !r.Ok || r.AppliedRev != 42 {
 		t.Fatal(r)
 	}
@@ -245,7 +246,8 @@ func (d disconnectDriver) ID() string { return "codex" }
 func (d disconnectDriver) Capabilities() model.Capabilities {
 	return model.Capabilities{CreateSession: true, SendMessage: true}
 }
-func (d disconnectDriver) OpenRuntime(context.Context, driver.AccountEnv) (driver.Runtime, error) {
+
+func (d disconnectDriver) OpenRuntime(context.Context, driver.RuntimeEnv) (driver.Runtime, error) {
 	if d.rt.failAt == "open" {
 		return nil, d.rt.disconnect
 	}
@@ -267,6 +269,7 @@ func (r *disconnectRuntime) GetControlCatalog(context.Context, string, string) (
 	}
 	return &model.ControlCatalog{}, nil
 }
+
 func (r *disconnectRuntime) CreateSession(context.Context, driver.CreateSessionReq) (driver.CreateSessionResult, error) {
 	r.writes++
 	if r.failAt == "write" {
@@ -280,12 +283,11 @@ func TestCreateDisconnectRetry(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			b, st := commandFixture(t, ":memory:")
 			rt := &disconnectRuntime{failAt: stage, disconnect: model.NewRetryableError(model.ErrorCodeAgentUnavailable, "disconnected")}
-			b.kernel.Accounts().Pool().RegisterDriver(disconnectDriver{rt: rt})
-			acc := &model.Account{AccountID: "codex/a", AgentID: "codex", HomeDir: t.TempDir(), Kind: model.AccountKindAPIKey, State: model.AccountStateReady}
-			if err := st.UpsertAccount(acc); err != nil {
+			b.kernel.Agents().RegisterDriver(disconnectDriver{rt: rt})
+			if err := b.kernel.LoadSources(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			target := &v3.NewSessionTarget{AgentId: acc.AgentID, AccountId: acc.AccountID, InitialConfig: &v3.SessionConfig{Model: &v3.ModelSelection{ModelId: "test"}}}
+			target := &v3.NewSessionTarget{AgentId: "codex", InitialConfig: &v3.SessionConfig{Model: &v3.ModelSelection{ModelId: "test"}}}
 			cmd := &v3.Command{CmdId: "new", Body: &v3.Command_SubmitInput{SubmitInput: &v3.SubmitInputRequest{
 				Text: "hello", Target: &v3.SubmitInputRequest_NewSession{NewSession: target},
 			}}}
@@ -372,7 +374,7 @@ func TestPendingCreateRecovery(t *testing.T) {
 func TestRetryUploadAfterStagingLoss(t *testing.T) {
 	b, st := commandFixture(t, ":memory:")
 	b.kernel.IngestFact(model.FactSessionDiscovered{
-		FactMeta: model.FactMeta{SID: "inv:user"}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "user", Kind: model.SessionKindUser,
+		FactMeta: model.FactMeta{SID: "inv:user", AgentID: "inv", NativeID: "user", SourceID: b.kernel.Agents().Standard("inv")}, Kind: model.SessionKindUser,
 	})
 	upload := func(id string, offset int64) *v3.CommandResult {
 		cmd := &v3.Command{CmdId: id, Body: &v3.Command_UploadBlobChunk{UploadBlobChunk: &v3.UploadBlobChunkRequest{
@@ -392,4 +394,26 @@ func TestRetryUploadAfterStagingLoss(t *testing.T) {
 	if r := upload("last", 1); !r.Ok || !r.GetUploadBlobChunk().GetCompleted() {
 		t.Fatal(r)
 	}
+}
+
+func (d disconnectDriver) Info() model.AgentInfo {
+	return model.AgentInfo{AgentID: d.ID(), Available: true, DefaultCapabilities: d.Capabilities()}
+}
+
+type fixtureDriver struct {
+	disconnectDriver
+	id string
+}
+
+func (d fixtureDriver) ID() string            { return d.id }
+func (d fixtureDriver) Info() model.AgentInfo { return model.AgentInfo{AgentID: d.id, Available: true} }
+func seedAPI(t *testing.T, k *kernel.Kernel, id string) {
+	k.Agents().RegisterDriver(fixtureDriver{id: id})
+	if err := k.LoadSources(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (fixtureDriver) OpenRuntime(context.Context, driver.RuntimeEnv) (driver.Runtime, error) {
+	return nil, model.NewError(model.ErrorCodeAgentUnavailable, "fixture offline")
 }

@@ -15,7 +15,7 @@ import (
 )
 
 func TestCoreDriverLiterals(t *testing.T) {
-	for _, dir := range []string{"kernel", "account"} {
+	for _, dir := range []string{"kernel", "agent", "sources", "quota", "usage"} {
 		paths, err := filepath.Glob(filepath.Join("..", dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)

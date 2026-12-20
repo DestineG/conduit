@@ -23,11 +23,6 @@ type HTTPRegistrar interface {
 	HandleHTTP(pattern string, h http.Handler)
 }
 
-// DefaultHomeProvider resolves a driver's default account home.
-type DefaultHomeProvider interface {
-	DefaultHomeDir() (string, error)
-}
-
 // SnapshotCleaner removes driver-specific artifacts from persisted session snapshots.
 type SnapshotCleaner interface {
 	CleanSnapshotItems([]model.Item) []model.Item
@@ -82,7 +77,7 @@ type ReconcileResponse struct {
 	OnApplied func()
 }
 
-// TopLevelReconciler verifies missing sessions in a single account. Missing results mean Keep.
+// TopLevelReconciler verifies missing sessions for the standard desktop. Missing results mean Keep.
 type TopLevelReconciler interface {
 	ReconcileMissingSessions(ctx context.Context, req ReconcileRequest) (ReconcileResponse, error)
 	IsReconcileFresh(req ReconcileRequest, token uint64) bool
@@ -101,17 +96,20 @@ type ReferencedFileScanner interface {
 	ScanReferencedFiles(ctx context.Context, nativeID string, lastMtimeNs int64) (paths []string, newMtimeNs int64, scanned bool)
 }
 
-// AccountEnv provides isolated runtime credentials/directories for one account profile.
-type AccountEnv struct {
-	AccountID string
-	AgentID   string
-	Label     string
-	Kind      model.AccountKind
-	HomeDir   string
-	CacheDir  string // per-account driver cache, including the model catalog
-	APIKey    string // decrypted in-memory only; never persisted by driver
-	BaseURL   string
-	Resident  bool // #432 P0-1: non-evictable host-managed or default account runtime
+type RuntimeEnv struct{ AgentID, StandardSourceID, CacheDir string }
+type SourceLayout struct {
+	Root, Tree, ExtraEnv string
+	Shapes               []string
+	Transcript           bool
+	Limits               func([]byte, int64) []model.QuotaWindow
+	Header               func([]byte) (string, bool)
+	HydrationStep        func([]byte) (int64, bool)
+	Decode               func(string, string, int, []byte) []model.Item
+}
+
+type LayoutProvider interface{ SourceLayout() SourceLayout }
+type ExternalHistory interface {
+	Page(context.Context, model.SessionRecord, HistoryPageReq) (HistoryPageResult, error)
 }
 
 type CreateSessionReq struct {
@@ -166,38 +164,6 @@ type HistoryPageResult struct {
 	NextCursor string
 }
 
-type PortHistoryReq struct {
-	FromAccount AccountEnv
-	ToAccount   AccountEnv
-	NativeID    string
-}
-
-type PortHistoryResult struct {
-	PortedNativeID string
-	PortedPath     string
-	Attempted      bool
-	Result         string
-}
-
-type LoginStartReq struct {
-	Account AccountEnv
-	Method  model.AccountLoginMethod
-	APIKey  string
-}
-
-// LoginSession represents an in-flight interactive login flow (e.g. chatgptDeviceCode).
-type LoginSession interface {
-	Challenge() model.AccountLoginChallenge
-	Updates() <-chan model.AccountLoginChallenge
-	Cancel(ctx context.Context) error
-}
-
-// UsageBackfiller is an optional interface implemented by drivers that can scan recent
-// local history logs (e.g. last 30 days) into idempotent UsageLedgerEntry rows on startup (#388 #3).
-type UsageBackfiller interface {
-	BackfillUsage(ctx context.Context, env AccountEnv, sinceMs int64) []model.UsageLedgerEntry
-}
-
 // InputResponder is an optional interface implemented by runtimes that support answering
 // pending interactive user input requests (SESSION_PHASE_WAITING_INPUT; #520 N1).
 type InputResponder interface {
@@ -211,13 +177,13 @@ type SessionAnnotator interface {
 }
 
 // Driver is the stateless factory contract implemented by each agent backend.
-// Implementations MUST NOT import store, kernel, account, or gen/proto.
+// Implementations MUST NOT import store, kernel, agent, or gen/proto.
 type Driver interface {
 	ID() string
 	Info() model.AgentInfo
 	Capabilities() model.Capabilities
-	OpenRuntime(ctx context.Context, env AccountEnv) (Runtime, error)
-	ColdDiscover(ctx context.Context, env AccountEnv) ([]model.FactSessionDiscovered, error)
-	PortHistory(ctx context.Context, req PortHistoryReq) (PortHistoryResult, error)
+	OpenRuntime(ctx context.Context, env RuntimeEnv) (Runtime, error)
+	ColdDiscover(ctx context.Context, env RuntimeEnv) ([]model.FactSessionDiscovered, error)
+
 	RegisterHooks(mux HTTPRegistrar, sink FactSink)
 }

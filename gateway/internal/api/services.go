@@ -4,143 +4,16 @@ import (
 	"context"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
-	"github.com/conduit-dev/conduit/gateway/internal/account"
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
 func (b *commandAttempt) serviceCommand(ctx context.Context, conn *access.Conn, cmd *conduitv3.Command) *conduitv3.CommandResult {
 	switch req := cmd.Body.(type) {
-	// --- 24..31 Account Pool & Switching Intents ---
-	case *conduitv3.Command_AddAccount:
-		r := req.AddAccount
-		acc, err := b.kernel.Accounts().AddAccount(ctx, account.AddAccountParams{
-			AgentID:      r.AgentId,
-			Label:        r.Label,
-			Kind:         model.AccountKind(r.Kind),
-			APIKey:       r.ApiKey,
-			BaseURL:      r.BaseUrl,
-			SetAsDefault: r.SetAsDefault,
-			BadgeColor:   r.BadgeColor,
-		})
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		rev := b.CurrentHostRev()
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: rev,
-			Body:       &conduitv3.CommandResult_AddAccount{AddAccount: &conduitv3.AddAccountResponse{Account: toProtoAccountRow(*acc), AppliedRev: rev}},
-		}
-
-	case *conduitv3.Command_UpdateAccount:
-		r := req.UpdateAccount
-		acc, err := b.kernel.Accounts().UpdateAccount(ctx, account.UpdateAccountParams{
-			AccountID:  r.AccountId,
-			Label:      r.Label,
-			APIKey:     r.ApiKey,
-			BaseURL:    r.BaseUrl,
-			Disabled:   r.Disabled,
-			BadgeColor: r.BadgeColor,
-		})
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		rev := b.CurrentHostRev()
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: rev,
-			Body:       &conduitv3.CommandResult_UpdateAccount{UpdateAccount: &conduitv3.UpdateAccountResponse{Account: toProtoAccountRow(*acc), AppliedRev: rev}},
-		}
-
-	case *conduitv3.Command_RemoveAccount:
-		r := req.RemoveAccount
-		if err := b.kernel.Accounts().RemoveAccount(ctx, r.AccountId, r.PurgeHomeDir); err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		rev := b.CurrentHostRev()
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: rev,
-			Body:       &conduitv3.CommandResult_RemoveAccount{RemoveAccount: &conduitv3.RemoveAccountResponse{AccountId: r.AccountId, Removed: true, AppliedRev: rev}},
-		}
-
-	case *conduitv3.Command_StartAccountLogin:
-		r := req.StartAccountLogin
-		ch, err := b.kernel.Accounts().StartLogin(ctx, r.AccountId, model.AccountLoginMethod(r.Method), r.ApiKey)
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		return &conduitv3.CommandResult{
-			Ok:   true,
-			Body: &conduitv3.CommandResult_StartAccountLogin{StartAccountLogin: &conduitv3.StartAccountLoginResponse{Challenge: toProtoLoginChallenge(ch)}},
-		}
-
-	case *conduitv3.Command_CancelAccountLogin:
-		r := req.CancelAccountLogin
-		ok := b.kernel.Accounts().CancelLogin(ctx, r.AccountId, r.LoginId)
-		return &conduitv3.CommandResult{
-			Ok:   true,
-			Body: &conduitv3.CommandResult_CancelAccountLogin{CancelAccountLogin: &conduitv3.CancelAccountLoginResponse{Cancelled: ok}},
-		}
-
-	case *conduitv3.Command_SetAgentDefaultAccount:
-		r := req.SetAgentDefaultAccount
-		ag, err := b.kernel.Accounts().SetDefaultAccount(r.AgentId, r.AccountId, r.AutoFailover)
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		rev := b.kernel.Projection().SetAgent(*ag)
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: rev,
-			Body:       &conduitv3.CommandResult_SetAgentDefaultAccount{SetAgentDefaultAccount: &conduitv3.SetAgentDefaultAccountResponse{Agent: toProtoAgentRow(*ag), AppliedRev: rev}},
-		}
-
-	case *conduitv3.Command_SwitchSessionAccount:
-		r := req.SwitchSessionAccount
-		sw, err := b.kernel.SwitchSessionAccount(ctx, r.SessionId, r.TargetAccountId, model.SwitchAccountMode(r.Mode), r.AutoResumeQueue, r.AutoContinueAfterInterrupt)
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: sw.AppliedRev,
-			Body: &conduitv3.CommandResult_SwitchSessionAccount{
-				SwitchSessionAccount: &conduitv3.SwitchSessionAccountResponse{
-					ResolvedMode:      conduitv3.AccountSwitchMode(sw.ResolvedMode),
-					EffectiveNextTurn: sw.EffectiveNextTurn,
-					Detail:            toProtoSessionDetail(sw.Detail),
-					Notice:            sw.Notice,
-					AppliedRev:        sw.AppliedRev,
-				},
-			},
-		}
-
-	case *conduitv3.Command_RefreshAccountQuota:
-		acc, err := b.kernel.Accounts().RefreshQuota(ctx, req.RefreshAccountQuota.AccountId)
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		rev := b.CurrentHostRev()
-		return &conduitv3.CommandResult{
-			Ok:         true,
-			AppliedRev: rev,
-			Body:       &conduitv3.CommandResult_RefreshAccountQuota{RefreshAccountQuota: &conduitv3.RefreshAccountQuotaResponse{Account: toProtoAccountRow(*acc), AppliedRev: rev}},
-		}
-
-	// --- 32..41 Analytics, Automations, Collaboration & VFS Intents ---
+	case *conduitv3.Command_ListDataSources, *conduitv3.Command_SetDataSources, *conduitv3.Command_RefreshAgentQuota:
+		return b.sourceCommand(ctx, cmd)
 	case *conduitv3.Command_GetUsageStats:
-		r := req.GetUsageStats
-		rep, err := b.kernel.Accounts().Ledger().BuildReport(r.Range, r.AgentIdFilter, r.AccountIdFilter)
-		if err != nil {
-			return b.errResult(cmd.CmdId, err)
-		}
-		return &conduitv3.CommandResult{
-			Ok:   true,
-			Body: &conduitv3.CommandResult_GetUsageStats{GetUsageStats: &conduitv3.GetUsageStatsResponse{Report: toProtoUsageReport(rep)}},
-		}
-
+		return b.usageCommand(cmd)
 	case *conduitv3.Command_ListAutomations:
 		jobs, err := b.kernel.ListAutomations(ctx, req.ListAutomations.AgentIdFilter)
 		if err != nil {
@@ -227,6 +100,9 @@ func (b *commandAttempt) serviceCommand(ctx context.Context, conn *access.Conn, 
 
 	case *conduitv3.Command_FetchBlob:
 		r := req.FetchBlob
+		if e := b.kernel.CheckAccess(r.SessionId); e != nil {
+			return b.errResult(cmd.CmdId, e)
+		}
 		mt, data, tot, next, eof, err := b.kernel.VFS().FetchBlob(r.SessionId, r.BlobId, r.Offset, readLimit(conn, r.MaxBytes))
 		if err != nil {
 			return b.errResult(cmd.CmdId, err)

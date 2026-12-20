@@ -43,7 +43,7 @@ func TestCreateWorkspaceAndInitialTurn(t *testing.T) {
 					t.Errorf("catalog root %q", root)
 				}
 			}
-			if _, err := k.GetControlCatalog(t.Context(), "inv", "", "inv/acc1", ws.WorkspaceID, "stale"); err != nil {
+			if _, err := k.GetControlCatalog(t.Context(), "inv", "", ws.WorkspaceID, "stale"); err != nil {
 				t.Fatal(err)
 			}
 			rt.catalog.Settings = []model.SettingDescriptor{{Key: "key", Scope: model.ControlScopeNextTurn, Options: []model.SettingOption{{Value: "yes"}}}}
@@ -80,7 +80,7 @@ func TestCreateValidationBeforeMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"hidden", "missing"} {
-		if _, err := k.GetControlCatalog(t.Context(), "inv", "", "", id, "stale"); err == nil {
+		if _, err := k.GetControlCatalog(t.Context(), "inv", "", id, "stale"); err == nil {
 			t.Fatal(id)
 		}
 	}
@@ -92,25 +92,18 @@ func TestCreateValidationBeforeMutation(t *testing.T) {
 		}
 	}
 	reject(NewSessionParams{AgentID: "inv"}, "  ")
-	reject(NewSessionParams{AgentID: "other", AccountID: "inv/acc1"}, "text")
+	reject(NewSessionParams{AgentID: "other"}, "text")
 	reject(NewSessionParams{AgentID: "inv", WorkspaceID: "hidden"}, "text")
 	reject(NewSessionParams{AgentID: "inv", WorkspaceID: "missing"}, "text")
 	reject(NewSessionParams{AgentID: "inv", InitialConfig: model.SessionConfig{Model: &model.ModelSelection{ModelID: "bad"}}}, "text")
 	reject(NewSessionParams{AgentID: "inv", InitialConfig: model.SessionConfig{Settings: []model.SettingValue{{Key: "bad"}}}}, "text")
-	drv, _ := k.accounts.Pool().Driver("inv")
+	drv, _ := k.agents.Driver("inv")
 	for _, c := range []model.Capabilities{{CreateSession: true}, {SendMessage: true}} {
 		drv.(*invFakeDriver).caps = c
 		reject(NewSessionParams{AgentID: "inv"}, "text")
 	}
 	drv.(*invFakeDriver).caps = caps
-	acc, _ := st.GetAccount("inv/acc1")
-	for _, state := range []model.AccountState{model.AccountStateExpired, model.AccountStateDisabled, model.AccountStateLoggedOut} {
-		acc.State = state
-		if err := st.UpsertAccount(acc); err != nil {
-			t.Fatal(err)
-		}
-		reject(NewSessionParams{AgentID: "inv", AccountID: acc.AccountID}, "text")
-	}
+
 }
 
 func TestCreateCommandDedup(t *testing.T) {
@@ -221,7 +214,7 @@ func TestCreateRecovery(t *testing.T) {
 			receipt := createReceipt{Status: tc.status, Payload: sha256.Sum256(raw)}
 			if tc.status == "created" {
 				receipt.SessionID = "inv:existing"
-				rec := model.SessionRecord{SessionID: receipt.SessionID, AgentID: "inv", NativeID: "existing", AccountID: "inv/acc1"}
+				rec := model.SessionRecord{SessionID: receipt.SessionID, AgentID: "inv", NativeID: "existing", SourceID: k.agents.Standard("inv")}
 				if err := st.UpsertSession(&rec); err != nil {
 					t.Fatal(err)
 				}
@@ -248,8 +241,8 @@ func TestCreateRecovery(t *testing.T) {
 func TestManagedRootBootstrapAndRebind(t *testing.T) {
 	for _, name := range []string{"linked", "unscoped"} {
 		t.Run(name, func(t *testing.T) {
-			caps := model.Capabilities{SendMessage: true, CreateSession: true, AccountSwitchMode: model.AccountSwitchModeRebind}
-			k, rt, _, st := newInvariantKernel(t, caps)
+			caps := model.Capabilities{SendMessage: true, CreateSession: true}
+			k, _, _, st := newInvariantKernel(t, caps)
 			home := t.TempDir()
 			k.resolver = workspace.NewResolverWithPaths(home, nil)
 			root := filepath.Join(home, ".codex", "worktrees", "abc", "new-chat")
@@ -268,16 +261,12 @@ func TestManagedRootBootstrapAndRebind(t *testing.T) {
 				}
 				wantID = k.resolver.Resolve(repo).WorkspaceID
 			}
-			rec := model.SessionRecord{SessionID: "inv:existing", AgentID: "inv", NativeID: "existing", AccountID: "inv/acc1",
+			rec := model.SessionRecord{SessionID: "inv:existing", AgentID: "inv", NativeID: "existing", SourceID: k.agents.Standard("inv"),
 				Origin: model.SessionOriginManaged, Kind: model.SessionKindUser, WorkspaceRoot: root, WorkspaceID: "stale", Capabilities: caps}
 			if err := st.UpsertSession(&rec); err != nil {
 				t.Fatal(err)
 			}
-			var rebound string
-			rt.onCreate = func(req driver.CreateSessionReq) driver.CreateSessionResult {
-				rebound = req.WorkspaceRoot
-				return driver.CreateSessionResult{NativeID: "rebound", Capabilities: caps}
-			}
+
 			if err := k.Bootstrap(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -290,18 +279,13 @@ func TestManagedRootBootstrapAndRebind(t *testing.T) {
 				t.Fatal(err)
 			}
 			k.handleSessionDiscovered(model.FactSessionDiscovered{
-				FactMeta: model.FactMeta{SID: rec.SessionID}, WorkspaceRoot: discovered, TitleAuthoritative: true,
+				FactMeta: model.FactMeta{SID: rec.SessionID, AgentID: rec.AgentID, SourceID: rec.SourceID, NativeID: rec.NativeID}, WorkspaceRoot: discovered, TitleAuthoritative: true,
 			}, k.clk.NowMs())
 			got, err = st.GetSession(rec.SessionID)
 			if err != nil || got.WorkspaceRoot != root || got.WorkspaceID != k.resolver.Resolve(discovered).WorkspaceID {
 				t.Fatalf("after discovery: %+v, %v", got, err)
 			}
-			if _, err := k.SwitchSessionAccount(t.Context(), rec.SessionID, "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false); err != nil {
-				t.Fatal(err)
-			}
-			if rebound != root {
-				t.Fatalf("rebind root %q, want %q", rebound, root)
-			}
+
 		})
 	}
 }
@@ -337,24 +321,6 @@ func TestCreateDoesNotPropagateDriverEffectProof(t *testing.T) {
 	_, err := k.SubmitInput(t.Context(), SubmitInputParams{CmdID: "claimed", Text: "hello", NewSession: &NewSessionParams{AgentID: "inv"}})
 	if de, ok := err.(*model.DomainError); !ok || de.Code != shared.Code || de.PreEffect || !shared.PreEffect {
 		t.Fatal(err, shared.PreEffect)
-	}
-}
-
-func TestCreateQuotaExhausted(t *testing.T) {
-	caps := model.Capabilities{SendMessage: true, CreateSession: true}
-	k, rt, _, st := newInvariantKernel(t, caps)
-	acc, _ := st.GetAccount("inv/acc1")
-	acc.State = model.AccountStateQuotaExhausted
-	if err := st.UpsertAccount(acc); err != nil {
-		t.Fatal(err)
-	}
-	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		t.Fatal("unexpected create")
-		return driver.CreateSessionResult{}
-	}
-	_, err := k.SubmitInput(t.Context(), SubmitInputParams{Text: "actual", NewSession: &NewSessionParams{AgentID: "inv", AccountID: acc.AccountID}})
-	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeQuotaExhausted {
-		t.Fatal(err)
 	}
 }
 

@@ -83,18 +83,7 @@ func toProtoItem(it model.Item) *conduitv3.Item {
 			IsRetrying:        it.RetryInfo.IsRetrying,
 		}
 	}
-	if it.AccountSwitched != nil {
-		out.AccountSwitched = &conduitv3.AccountSwitchedInfo{
-			FromAccountId:  it.AccountSwitched.FromAccountID,
-			FromLabel:      it.AccountSwitched.FromLabel,
-			ToAccountId:    it.AccountSwitched.ToAccountID,
-			ToLabel:        it.AccountSwitched.ToLabel,
-			Mode:           conduitv3.AccountSwitchMode(it.AccountSwitched.Mode),
-			PortAttempted:  it.AccountSwitched.PortAttempted,
-			PortResult:     it.AccountSwitched.PortResult,
-			HandoffSummary: it.AccountSwitched.HandoffSummary,
-		}
-	}
+
 	return out
 }
 
@@ -187,8 +176,8 @@ func toProtoSessionEvent(ev model.SessionEvent) *conduitv3.SessionEvent {
 		if ev.TurnStarted != nil {
 			out.Payload = &conduitv3.SessionEvent_TurnStarted{
 				TurnStarted: &conduitv3.TurnStartedEvent{
-					TurnId:        ev.TurnStarted.TurnID,
-					AccountId:     ev.TurnStarted.AccountID,
+					TurnId: ev.TurnStarted.TurnID,
+
 					PromptPreview: ev.TurnStarted.PromptPreview,
 				},
 			}
@@ -245,12 +234,12 @@ func toProtoSessionEvent(ev model.SessionEvent) *conduitv3.SessionEvent {
 	case model.EventDetailPatch:
 		if ev.DetailPatch != nil {
 			dp := &conduitv3.SessionDetailPatch{
-				PendingAccountSwitchCleared: ev.DetailPatch.PendingAccountSwitchCleared,
-				Runs:                        toProtoRuns(ev.DetailPatch.Runs),
-				ReplaceRuns:                 ev.DetailPatch.ReplaceRuns,
-				ActiveAccountId:             ev.DetailPatch.ActiveAccountID,
-				ContextUsage:                toProtoContextUsage(ev.DetailPatch.ContextUsage),
-				SubagentGraph:               toProtoSubagentGraph(ev.DetailPatch.SubagentGraph),
+
+				Runs:        toProtoRuns(ev.DetailPatch.Runs),
+				ReplaceRuns: ev.DetailPatch.ReplaceRuns,
+
+				ContextUsage:  toProtoContextUsage(ev.DetailPatch.ContextUsage),
+				SubagentGraph: toProtoSubagentGraph(ev.DetailPatch.SubagentGraph),
 			}
 			if ev.DetailPatch.Detail != nil {
 				dp.Detail = toProtoSessionDetail(*ev.DetailPatch.Detail)
@@ -264,14 +253,7 @@ func toProtoSessionEvent(ev model.SessionEvent) *conduitv3.SessionEvent {
 			if ev.DetailPatch.Config != nil {
 				dp.Config = toProtoSessionConfig(*ev.DetailPatch.Config)
 			}
-			if ev.DetailPatch.PendingAccountSwitch != nil {
-				dp.PendingAccountSwitch = &conduitv3.PendingAccountSwitch{
-					TargetAccountId:    ev.DetailPatch.PendingAccountSwitch.TargetAccountID,
-					TargetAccountLabel: ev.DetailPatch.PendingAccountSwitch.TargetAccountLabel,
-					Mode:               conduitv3.SwitchAccountMode(ev.DetailPatch.PendingAccountSwitch.Mode),
-					RequestedAtMs:      ev.DetailPatch.PendingAccountSwitch.RequestedAtMs,
-				}
-			}
+
 			if ev.DetailPatch.Capabilities != nil {
 				dp.Capabilities = toProtoCaps(*ev.DetailPatch.Capabilities)
 			}

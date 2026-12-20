@@ -207,6 +207,7 @@ func TestUnsupportedAndMalformedInputReplies(t *testing.T) {
 		}
 	}
 }
+
 func TestDisconnectDuringRPC(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		requests, stdin := io.Pipe()
@@ -233,6 +234,7 @@ func TestDisconnectDuringRPC(t *testing.T) {
 		_ = requests.Close()
 	}
 }
+
 func TestInvalidAttachmentRejectsWholePrompt(t *testing.T) {
 	items, err := buildCodexInput("hello", []model.AttachmentRef{{FilePath: "inbox/f"}, {Filename: "missing.txt"}})
 	if err == nil || len(items) > 0 {
@@ -303,7 +305,7 @@ func TestApprovalRetryAndGenerationRetirement(t *testing.T) {
 		t.Fatal(facts)
 	}
 	expired := facts[3].(model.FactApprovalResolved)
-	if expired.Approval.ApprovalID != id || expired.Approval.State != model.ApprovalStateExpired || expired.Approval.Version != 2 || expired.OwnerNativeID != "thread" {
+	if expired.Approval.ApprovalID != id || expired.Approval.State != model.ApprovalStateExpired || expired.Approval.Version != 2 || expired.NativeID != "thread" {
 		t.Fatal(expired)
 	}
 }

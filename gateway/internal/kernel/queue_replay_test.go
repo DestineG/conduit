@@ -7,7 +7,7 @@ import (
 )
 
 func TestTurnStartedQueueRemovalReplay(t *testing.T) {
-	k, a, _ := switchFixture(t)
+	k, a, _ := dispatchFixture(t)
 	a.mu.Lock()
 	a.state.Hydrated = true
 	a.state.Foreground = ForegroundSlot{Kind: FGDispatching, SendStarted: true, QueueItemID: "q", TurnID: "t"}

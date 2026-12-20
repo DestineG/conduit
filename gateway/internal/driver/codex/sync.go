@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math/rand/v2"
+	rand "math/rand/v2"
 	"strings"
 	"time"
 
@@ -13,7 +13,7 @@ import (
 )
 
 type accountResponse struct {
-	Account            *struct{ Type, Email, PlanType, WorkspaceName string }
+	Account            *struct{ Type string }
 	RequiresOpenaiAuth bool
 }
 
@@ -25,25 +25,10 @@ func (r *Runtime) resolveAccountScope(ctx context.Context, rpc rpcSnapshot) (onl
 		return false, false
 	}
 	a := resp.Account
-	f := model.FactAccountStatusChanged{FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli()}, AgentID: AgentID, AccountID: r.env.AccountID, State: model.AccountStateReady}
-	switch {
-	case a != nil && strings.EqualFold(a.Type, "chatgpt"):
-		only = true
-		f.Plan = a.PlanType
-		f.IdentityHint = firstNonEmpty(a.Email, a.WorkspaceName)
-	case a != nil && strings.EqualFold(a.Type, "apiKey"):
-		f.Plan = "api_key"
-		f.IdentityHint = r.env.BaseURL
-	default:
-		if resp.RequiresOpenaiAuth {
-			f.State = model.AccountStateLoggedOut
-			f.Reason = "需要登录 Codex 账号"
-			r.emitFact(f)
-		}
+	if a == nil {
 		return false, false
 	}
-	r.emitFact(f)
-	return only, true
+	return strings.EqualFold(a.Type, "chatgpt"), strings.EqualFold(a.Type, "chatgpt") || strings.EqualFold(a.Type, "apiKey")
 }
 
 func (r *Runtime) currentAuthGen() uint64 {
@@ -104,6 +89,9 @@ func (r *Runtime) syncLoop(ctx context.Context) {
 
 // Background work never acquires a new process after idle release.
 func (r *Runtime) syncOnce(ctx context.Context) {
+	if r.driver != nil && r.driver.cfg.SessionsEnabled != nil && !r.driver.cfg.SessionsEnabled() {
+		return
+	}
 	r.syncMu.Lock()
 	defer r.syncMu.Unlock()
 	started := time.Now().UnixMilli()
@@ -154,8 +142,9 @@ func (r *Runtime) syncOnce(ctx context.Context) {
 		return
 	}
 	r.emitFact(model.FactTopLevelSnapshot{
-		FactMeta: model.FactMeta{TsMs: scan.started}, AuthGen: gen, RuntimeGen: rpc.gen,
-		AgentID: AgentID, AccountID: r.env.AccountID,
+		FactMeta: model.FactMeta{TsMs: scan.started,
+			AgentID: AgentID, SourceID: r.env.StandardSourceID}, AuthGen: gen, RuntimeGen: rpc.gen,
+
 		TopLevelNativeIDs: scan.ids, IncludeArchived: include,
 	})
 }
@@ -263,8 +252,11 @@ func classifyCodexSource(raw json.RawMessage, parent string) (model.SessionKind,
 		return model.SessionKindSubagent, sub.Spawn.Parent
 	}
 	var name string
-	if json.Unmarshal(raw, &name) == nil && name == "exec" {
+	if json.Unmarshal(raw, &name) == nil && (name == "exec" || name == "worker" || name == "background") {
 		return model.SessionKindBackground, ""
+	}
+	if name == "subagent" {
+		return model.SessionKindSubagent, ""
 	}
 	return model.SessionKindUser, ""
 }
@@ -287,7 +279,7 @@ func (r *Runtime) threadToFact(th codexWireThread, now int64) model.FactSessionD
 	caps := r.driver.Capabilities()
 	return model.FactSessionDiscovered{
 		FactMeta: r.sessionMeta(th.ID, now), HasRemoteAnnotations: true, AllowRevive: true,
-		AgentID: AgentID, AccountID: r.env.AccountID, NativeID: th.ID,
+
 		Title:              firstNonEmpty(strings.TrimSpace(th.Name), cleanSingleLine(th.Preview, 80), th.ID),
 		TitleAuthoritative: true, WorkspaceRoot: th.Cwd, Origin: model.SessionOriginAttached,
 		Kind: kind, ParentNativeID: parent, ForkedFromID: th.ForkedFromID,

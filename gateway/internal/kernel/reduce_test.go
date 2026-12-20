@@ -41,7 +41,7 @@ func TestReducePhasePriorityV31(t *testing.T) {
 	if DerivePhase(s) != model.SessionPhaseWaitingApproval {
 		t.Fatalf("expected WAITING_APPROVAL > WAITING_INPUT")
 	}
-	s.AccountBlocked = true
+	s.RuntimeBlocked = true
 	if DerivePhase(s) != model.SessionPhaseBlocked {
 		t.Fatalf("expected BLOCKED > WAITING_APPROVAL")
 	}
@@ -165,14 +165,14 @@ func TestForegroundSlotTransitionsTableDriven(t *testing.T) {
 	t.Run("RuntimeLostFailsOursOnlyNotObserved", func(t *testing.T) {
 		sOurs := NewSessionState(model.SessionRecord{SessionID: "codex:o1", Kind: model.SessionKindUser})
 		sOurs.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t1", Dispatched: true}
-		Reduce(sOurs, model.FactRuntimeLost{AgentID: "codex", AccountID: "codex/default", Reason: "crashed"}, 2000)
+		Reduce(sOurs, model.FactRuntimeLost{Reason: "crashed", FactMeta: model.FactMeta{AgentID: "codex", SourceID: "codex/default"}}, 2000)
 		if sOurs.Foreground.Kind != FGNone || sOurs.AttentionFlags&model.AttentionError == 0 {
 			t.Fatalf("expected RuntimeLost to fail Active(Ours)")
 		}
 
 		sObs := NewSessionState(model.SessionRecord{SessionID: "codex:o2", Kind: model.SessionKindUser})
 		sObs.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceObserved, StartedAtMs: 1000}
-		Reduce(sObs, model.FactRuntimeLost{AgentID: "codex", AccountID: "codex/default", Reason: "crashed"}, 2000)
+		Reduce(sObs, model.FactRuntimeLost{Reason: "crashed", FactMeta: model.FactMeta{AgentID: "codex", SourceID: "codex/default"}}, 2000)
 		if sObs.Foreground.Kind != FGActive || sObs.Foreground.Provenance != ProvenanceObserved {
 			t.Fatalf("RuntimeLost MUST NOT touch Active(Observed) from desktop rollout!")
 		}

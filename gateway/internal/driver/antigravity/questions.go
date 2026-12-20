@@ -22,10 +22,11 @@ func (r *Runtime) clearActiveTasksIfPresent(sink driver.FactSink, convID string,
 	r.mu.Unlock()
 	if wasActive {
 		sink(model.FactTasksObserved{
-			FactMeta:  model.FactMeta{SID: CanonicalSessionID(convID), TsMs: nowMs},
-			AgentID:   AgentID,
-			AccountID: r.env.AccountID,
-			Tasks:     nil,
+			FactMeta: model.FactMeta{SID: CanonicalSessionID(convID), NativeID: convID, TsMs: nowMs,
+				AgentID:  AgentID,
+				SourceID: r.env.StandardSourceID},
+
+			Tasks: nil,
 		})
 	}
 }
@@ -43,10 +44,11 @@ func (r *Runtime) scanAndEmitTasks(sink driver.FactSink, brainDir, convID, owner
 		r.activeTaskConvs[convID] = true
 		r.mu.Unlock()
 		sink(model.FactTasksObserved{
-			FactMeta:  model.FactMeta{SID: CanonicalSessionID(convID), TsMs: nowMs},
-			AgentID:   AgentID,
-			AccountID: r.env.AccountID,
-			Tasks:     tasks,
+			FactMeta: model.FactMeta{SID: CanonicalSessionID(convID), NativeID: convID, TsMs: nowMs,
+				AgentID:  AgentID,
+				SourceID: r.env.StandardSourceID},
+
+			Tasks: tasks,
 		})
 		return
 	}
@@ -545,7 +547,7 @@ func (r *Runtime) emitQuestion(sink driver.FactSink, id string, inputs []model.P
 	if observed && !active && len(inputs) == 0 && !replay {
 		return
 	}
-	f := model.FactInputsObserved{FactMeta: model.FactMeta{SID: CanonicalSessionID(id), TsMs: now}, Replay: replay}
+	f := model.FactInputsObserved{FactMeta: model.FactMeta{SID: CanonicalSessionID(id), AgentID: AgentID, SourceID: r.env.StandardSourceID, NativeID: id, TsMs: now}, Replay: replay}
 	for _, v := range inputs {
 		v.RequestID = fmt.Sprintf("askq:%s:%d%s", id, v.StepIndex, v.RequestID)
 		f.Inputs = append(f.Inputs, v)

@@ -12,9 +12,7 @@ import (
 )
 
 func TestAgyUsage(t *testing.T) {
-	if _, _, plan, _ := (&Runtime{}).Health(t.Context()); plan != "" {
-		t.Fatal(plan)
-	}
+
 	data := []byte(`{"groups":[{"name":"Gemini Models","buckets":[
  {"window_id":"gemini-weekly","remaining_fraction":1,"reset_time":"2026-01-01T00:00:00Z"},
  {"id":"gemini-5h","remaining_fraction":0.93,"reset_time":1767225600000}]},

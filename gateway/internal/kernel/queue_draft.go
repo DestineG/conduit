@@ -47,7 +47,7 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	return next, merged, nil
 }
 
-func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, text string, blobIDs []string, cfgMode model.QueueConfigMode, cfgSnap *model.SessionConfig, pinnedAcc string) (model.QueueState, uint64, error) {
+func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, text string, blobIDs []string, cfgMode model.QueueConfigMode, cfgSnap *model.SessionConfig) (model.QueueState, uint64, error) {
 	actor, ok := k.getActor(sessionID)
 	if !ok {
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "session not found")
@@ -73,14 +73,14 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 				actor.mu.Unlock()
 				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法编辑")
 			}
-			delete(actor.switchDeferred, itemID)
+
 			actor.state.Queue.Items[i].Text = text
 			actor.state.Queue.Items[i].Attachments = atts
 			if cfgMode != model.QueueConfigModeUnspecified {
 				actor.state.Queue.Items[i].ConfigMode = cfgMode
 			}
 			actor.state.Queue.Items[i].ConfigSnapshot = cfgSnap
-			actor.state.Queue.Items[i].PinnedAccountID = pinnedAcc
+
 			actor.state.Queue.Items[i].FlushOnIdle = false // #526 P1-GW-4 boundary rule 2
 			actor.state.Queue.Items[i].UpdatedAtMs = now
 			found = true
@@ -184,7 +184,7 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
-	delete(actor.switchDeferred, itemID)
+
 	_ = k.st.SaveQueueState(actor.state.Queue)
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
@@ -232,7 +232,7 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		actor.mu.Unlock()
 		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
-	delete(actor.switchDeferred, itemID)
+
 	removeQueueItemByID(&actor.state.Queue, itemID)
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
@@ -293,10 +293,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 	if err := k.lockForSubmit(actor); err != nil {
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 	}
-	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
-		actor.mu.Unlock()
-		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "正在切换账号，切换完成后将自动处理队列")
-	}
+
 	idx := -1
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
@@ -327,7 +324,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			actor.mu.Unlock()
 			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
 		}
-		accID := actor.state.Record.AccountID
+		sourceID := actor.state.Record.SourceID
 		nativeID := actor.state.Record.NativeID
 		nativeTurnID := actor.state.Foreground.NativeTurnID
 		turnID := actor.state.Foreground.TurnID
@@ -337,7 +334,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		}
 		isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 		actor.mu.Unlock()
-		qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
+		qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
 		if sErr != nil {
 			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
 		}
@@ -365,7 +362,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			_, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
+			_, needCancel, sourceID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
 			qCopy := actor.state.Queue
 			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 			row := BuildSessionRow(actor.state)
@@ -376,7 +373,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			actor.mu.Unlock()
 			if needCancel {
 				// #534/#535: Synchronous cancelTurnSync — never return fake OK on cancel failure!
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, accID, nativeID, nativeTurnID, true, ""); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, true, ""); cErr != nil {
 					return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, cErr
 				}
 			}
@@ -399,7 +396,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if mode != model.SubmitInputModeDispatchNow && CanSteer(actor.state) {
-			accID := actor.state.Record.AccountID
+			sourceID := actor.state.Record.SourceID
 			nativeID := actor.state.Record.NativeID
 			nativeTurnID := actor.state.Foreground.NativeTurnID
 			turnID := actor.state.Foreground.TurnID
@@ -409,7 +406,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			}
 			isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 			actor.mu.Unlock()
-			qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
+			qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
 			if sErr != nil {
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
 			}
@@ -452,12 +449,10 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 	}})
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
-	shouldSwitch := actor.state.PendingAccountSwitch != nil && CanSwitchAccountNow(actor.state)
+
 	rev := k.proj.UpsertSessionRow(row, canSend, true)
 	actor.mu.Unlock()
-	if shouldSwitch {
-		go k.executePendingAccountSwitch(actor)
-	}
+
 	return qCopy, rev, nil
 }
 
@@ -471,7 +466,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return model.QueueState{}, 0, err
 	}
 	if action == model.DispatchConfirmActionDiscard {
-		delete(actor.switchDeferred, itemID)
+
 		removeQueueItemByID(&actor.state.Queue, itemID)
 		_ = k.st.SaveQueueState(actor.state.Queue)
 		qCopy := actor.state.Queue
@@ -500,10 +495,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
-	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
-		actor.mu.Unlock()
-		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "account switch in progress")
-	}
+
 	it := actor.state.Queue.Items[idx]
 	if action != model.DispatchConfirmActionResend || it.State != model.QueueItemStateNeedsConfirm {
 		actor.mu.Unlock()
@@ -514,7 +506,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, err
 	}
-	delete(actor.switchDeferred, itemID)
+
 	it.Attachments = atts
 
 	// #520 N5 (RESEND): Lift system pause, clear AttentionError, move item to head, and dispatch immediately

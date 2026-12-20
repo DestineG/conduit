@@ -34,12 +34,12 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 		actor.mu.Unlock()
 		return "", 0, model.NewError(model.ErrorCodeUnsupported, "请在电脑端完成选择")
 	}
-	accID := actor.state.Record.AccountID
+	sourceID := actor.state.Record.SourceID
 	nativeID := actor.state.Record.NativeID
 	turnID := actor.state.Foreground.TurnID
 	actor.mu.Unlock()
 
-	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	rt, err := k.agents.AcquireRuntime(ctx, sourceID)
 	if err != nil {
 		return "", 0, err
 	}
@@ -50,7 +50,7 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 	actor.mu.Lock()
 	current, ok := actor.state.PendingInputs[requestID]
 	valid := k.currentActorLocked(actor) && ok && current.Generation == in.Generation && current.ReplyMode == model.InputReplyModeText &&
-		actor.state.Record.AccountID == accID && actor.state.Record.NativeID == nativeID &&
+		actor.state.Record.SourceID == sourceID && actor.state.Record.NativeID == nativeID &&
 		actor.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC
 	actor.mu.Unlock()
 	if !valid {
@@ -115,7 +115,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		actor.mu.Unlock()
 		return false, reason, model.NewError(model.ErrorCodeConflict, reason)
 	}
-	accID := actor.state.Record.AccountID
+	sourceID := actor.state.Record.SourceID
 	nativeID := actor.state.Record.NativeID
 	if turnID == "" {
 		turnID = actor.state.Foreground.NativeTurnID
@@ -129,7 +129,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
 	actor.mu.Unlock()
-	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, accID, nativeID, turnID, true, ""); err != nil {
+	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, turnID, true, ""); err != nil {
 		return false, err.Error(), err
 	}
 	return true, "已发送停止信号", nil
@@ -147,7 +147,7 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	ap, exists := actor.state.PendingApprovals[dec.ApprovalID]
 	if !exists {
 		actor.mu.Unlock()
-		if stored, err := k.st.GetApproval(dec.ApprovalID); err == nil {
+		if stored, err := k.st.GetApproval(dec.ApprovalID); err == nil && stored.SessionID == dec.SessionID {
 			return *stored, true, k.proj.CurrentRev(), nil
 		}
 		return model.Approval{}, false, 0, model.NewError(model.ErrorCodeNotFound, "approval not found")
@@ -171,16 +171,16 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	ap.ResolvedAtMs = now
 	ap.ResolvedBy = deviceID
 	ap.ResolutionReason = dec.Reason
-	accID := actor.state.Record.AccountID
+	sourceID := actor.state.Record.SourceID
 	actor.mu.Unlock()
 
-	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	rt, err := k.agents.AcquireRuntime(ctx, sourceID)
 	if err != nil {
 		return model.Approval{}, false, 0, err
 	}
 	current := func(a *SessionActor) bool {
 		pending, ok := a.state.PendingApprovals[ap.ApprovalID]
-		return a == actor && k.currentActorLocked(a) && a.state.Record.AccountID == accID && ok && pending.Version == ap.Version-1
+		return a == actor && k.currentActorLocked(a) && a.state.Record.SourceID == sourceID && ok && pending.Version == ap.Version-1
 	}
 	conflict := func() (model.Approval, bool, uint64, error) {
 		actor.mu.Lock()
@@ -197,10 +197,7 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	}
 	actor.mu.Lock()
 	valid := current(actor)
-	if valid && actor.state.SwitchInFlight {
-		actor.mu.Unlock()
-		return model.Approval{}, false, 0, model.NewError(model.ErrorCodeConflict, "account switch in progress")
-	}
+
 	if valid {
 		if actor.inFlightApprovals == 0 {
 			actor.approvalsDone = make(chan struct{})
@@ -475,9 +472,9 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
 	var needCancel bool
-	var accID, nativeID, nativeTurnID string
+	var sourceID, nativeID, nativeTurnID string
 	if !alreadyCancelling {
-		accID = actor.state.Record.AccountID
+		sourceID = actor.state.Record.SourceID
 		nativeID = actor.state.Record.NativeID
 		nativeTurnID = actor.state.Foreground.NativeTurnID
 		BeginCancel(actor.state, now)
@@ -491,18 +488,18 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 		Kind:        model.EventDetailPatch,
 		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: draftCopy},
 	}})
-	return item, needCancel, accID, nativeID, nativeTurnID
+	return item, needCancel, sourceID, nativeID, nativeTurnID
 }
 
 // cancelTurnSync is the single bounded synchronous cancel primitive reused by all 4 cancel entry points
-// (CancelTurn, FlushQueueItem, SubmitInput, SwitchSessionAccount; #534/#535).
+// (CancelTurn, FlushQueueItem, SubmitInput; #534/#535).
 // Never fire-and-forget: on RPC failure, rolls back FGCancelling -> Saved (ONLY if still FGCancelling),
 // clears FlushOnIdle or removes newly inserted item, logs, and returns the real error!
-func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, accID, nativeID, turnID string, clearFlushOnRollback bool, removeItemIDOnRollback string) error {
+func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, sourceID, nativeID, turnID string, clearFlushOnRollback bool, removeItemIDOnRollback string) error {
 	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	rt, err := k.accounts.AcquireRuntime(cancelCtx, accID)
+	rt, err := k.agents.AcquireRuntime(cancelCtx, sourceID)
 	if err == nil {
 		err = rt.CancelTurn(cancelCtx, nativeID, turnID)
 	}
@@ -533,7 +530,7 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 	// BeginCancel clones the slot once per reservation, even for a retry.
 	rec := actor.state.Record
 	if cancelSaved == nil || fg.Saved != cancelSaved || fg.TurnID != cancelSaved.TurnID ||
-		rec.AgentID != agentID || rec.AccountID != accID || rec.NativeID != nativeID {
+		rec.AgentID != agentID || rec.SourceID != sourceID || rec.NativeID != nativeID {
 		actor.mu.Unlock()
 		return err
 	}

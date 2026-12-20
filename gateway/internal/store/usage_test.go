@@ -15,6 +15,7 @@ func testSource(t *testing.T, name string) model.DataSource {
 	p := t.TempDir()
 	return model.DataSource{AgentID: "agent", SourceID: SourceID("agent", pathKey(p)), PathKey: pathKey(p), RootPath: p, Label: name, Available: true}
 }
+
 func usageStore(t *testing.T) (*Store, model.DataSource) {
 	t.Helper()
 	s, err := Open(":memory:")
@@ -24,6 +25,7 @@ func usageStore(t *testing.T) (*Store, model.DataSource) {
 	mustOK(t, s.EnsureStandardSource(std))
 	return s, std
 }
+
 func updateFlags(t *testing.T, s *Store, id string, sessions, usage bool) DataSourceResult {
 	t.Helper()
 	state, err := s.AgentDataState("agent")
@@ -52,6 +54,7 @@ func commitBatch(t *testing.T, s *Store, b UsageBatch, want int64) {
 		t.Fatalf("committed %d, expected %d", n, want)
 	}
 }
+
 func stats(t *testing.T, s *Store, source string) *model.UsageStatsReport {
 	t.Helper()
 	r, err := s.QueryUsageStats("all", "", source, time.Now())
@@ -247,5 +250,57 @@ func TestUsageTopSessionsAndScopedLineage(t *testing.T) {
 	r := stats(t, s, "")
 	if len(r.TopSessions) != 20 || r.Calls != 25 || r.TopSessions[0].Title != title || r.TopSessions[0].Calls != 2 || r.TopSessions[1].SessionID != "s20" {
 		t.Fatal(r)
+	}
+}
+
+func TestLimitsAndCursorCommitTogether(t *testing.T) {
+	s, d := usageStore(t)
+	b := testBatch(d.SourceID, "file", "copy", 1000)
+	b.ReplaceLimits = true
+	b.Sample = &model.QuotaSample{SourceID: d.SourceID, Origin: "rollout", FileKey: "file", ObservedMs: 1000, Windows: []model.QuotaWindow{{RemainingPercent: 22}}}
+	commitBatch(t, s, b, 1)
+	b.Sample = nil
+	if _, err := s.CommitUsageBatch(b); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	rows, err := s.ListEligibleQuotaSamples(d.AgentID)
+	if err != nil || len(rows) != 1 || rows[0].Windows[0].RemainingPercent != 22 {
+		t.Fatal(err, rows)
+	}
+	prev := b.Cursor
+	b.Previous = &prev
+	b.Cursor.CommittedOffset++
+	b.Observations = nil
+	commitBatch(t, s, b, 0)
+	if rows, err = s.ListEligibleQuotaSamples(d.AgentID); err != nil || len(rows) != 0 {
+		t.Fatal(err, rows)
+	}
+}
+
+func TestSameSourceStepUsesCompactBeforeCopyRanking(t *testing.T) {
+	s, d := usageStore(t)
+	for _, file := range []string{"transcript_full.jsonl", "transcript.jsonl"} {
+		b := testBatch(d.SourceID, file, file, 1000)
+		b.Cursor.RelPath = file
+		b.Observations[0].EventID = "step"
+		if file == "transcript_full.jsonl" {
+			b.Observations[0].InputTokens = 9
+		}
+		commitBatch(t, s, b, 1)
+	}
+	if r := stats(t, s, ""); r.TotalTokens != 10 {
+		t.Fatal(r)
+	}
+}
+
+func TestDesktopGenerationInvalidatesCatalog(t *testing.T) {
+	s, d := usageStore(t)
+	before, err := s.AgentDataState(d.AgentID)
+	mustOK(t, err)
+	mustOK(t, s.ClearStandardQuotaSamples(d.AgentID))
+	after, err := s.AgentDataState(d.AgentID)
+	mustOK(t, err)
+	if after.CatalogRev != before.CatalogRev+1 || after.ConfigRev != before.ConfigRev {
+		t.Fatal(before, after)
 	}
 }

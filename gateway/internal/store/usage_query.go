@@ -11,14 +11,16 @@ import (
 
 // Filter by source only after ranking so drilling down agrees with BySource.
 // Follow only live, same-source ancestors and bound malformed lineage cycles.
-const selectedUsage = `WITH RECURSIVE ranked AS (
+const selectedUsage = `WITH RECURSIVE streams AS (
  SELECT l.agent_id,l.source_id,l.native_id,l.ts_ms,l.model_id,l.model_label,l.model_group,
  l.input_tokens,l.cache_read_tokens,l.output_tokens,l.calls,l.file_key,d.label,d.sessions_enabled,
- ROW_NUMBER() OVER (PARTITION BY l.copy_key ORDER BY CASE WHEN d.kind='standard' THEN 0 ELSE 1 END,
- l.source_id,l.file_key,l.event_id) AS n
+ l.copy_key,d.kind,l.event_id,ROW_NUMBER() OVER (PARTITION BY l.source_id,l.event_id ORDER BY c.rel_path,l.file_key) AS stream_rank
  FROM usage_ledger l ` + activeFile + `
  JOIN data_sources d ON d.source_id=l.source_id AND d.usage_enabled=1
  WHERE l.ts_ms BETWEEN ?1 AND ?2 AND (?3='' OR l.agent_id=?3)
+), ranked AS (
+ SELECT *,ROW_NUMBER() OVER (PARTITION BY copy_key ORDER BY CASE WHEN kind='standard' THEN 0 ELSE 1 END,
+ source_id,file_key,event_id) AS n FROM streams WHERE stream_rank=1
 ), chosen AS (
  SELECT * FROM ranked WHERE n=1 AND (?4='' OR source_id=?4)
 ), owners AS (

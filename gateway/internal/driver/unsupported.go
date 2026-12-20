@@ -55,7 +55,3 @@ func (Unsupported) ListAutomations(ctx context.Context) ([]model.AutomationJob, 
 func (Unsupported) TriggerAutomation(ctx context.Context, automationID string) (string, error) {
 	return "", unsupported()
 }
-
-func (Unsupported) StartLogin(ctx context.Context, req LoginStartReq) (LoginSession, error) {
-	return nil, unsupported()
-}

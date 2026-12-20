@@ -24,7 +24,7 @@ func scriptedRuntime(t *testing.T, script ...syncCall) (*Runtime, *[]model.Fact)
 	stdout, out := io.Pipe()
 	var facts []model.Fact
 	r := &Runtime{
-		driver: New(Config{}), env: driver.AccountEnv{AccountID: "codex/work"},
+		driver: New(Config{}), env: driver.RuntimeEnv{StandardSourceID: "desktop", AgentID: AgentID},
 		syncTriggerCh: make(chan struct{}, 1), stopCh: make(chan struct{}),
 		threadToSession: map[string]string{"fork": "ported"},
 		sink:            func(f model.Fact) { facts = append(facts, f) },
@@ -86,22 +86,19 @@ func TestAccountSyncPages(t *testing.T) {
 	r, f := scriptedRuntime(t, chat, a, b, chat, a, b, chat, a, b)
 	for i := 0; i < 2; i++ {
 		r.syncOnce(t.Context())
-		if len(*f) != 7 {
+		if len(*f) != 6 {
 			t.Fatal(*f)
 		}
-		status := (*f)[0].(model.FactAccountStatusChanged)
-		if status.IdentityHint != "a@b" || status.Plan != "plus" || status.State != model.AccountStateReady {
-			t.Fatal(status)
-		}
-		fork := (*f)[1].(model.FactSessionDiscovered)
+
+		fork := (*f)[0].(model.FactSessionDiscovered)
 		if fork.SID != "ported" || fork.Kind != model.SessionKindUser || fork.ForkedFromID != "orig" || fork.Title != "Named" || !fork.TitleAuthoritative || fork.CreatedAtMs != 10000 || fork.UpdatedAtMs != 15000 {
 			t.Fatal(fork)
 		}
-		two := (*f)[2].(model.FactSessionDiscovered)
-		if two.SID != "codex:codex/work:two" || two.Title != "Hello world" || two.UpdatedAtMs != 22000 || (*f)[3].(model.FactSessionDiscovered).Title != "three" {
+		two := (*f)[1].(model.FactSessionDiscovered)
+		if two.SID != "codex:two" || two.Title != "Hello world" || two.UpdatedAtMs != 22000 || (*f)[2].(model.FactSessionDiscovered).Title != "three" {
 			t.Fatal(*f)
 		}
-		snap := (*f)[6].(model.FactTopLevelSnapshot)
+		snap := (*f)[5].(model.FactTopLevelSnapshot)
 		if !snap.IncludeArchived || !reflect.DeepEqual(snap.TopLevelNativeIDs, []string{"fork", "two", "three"}) {
 			t.Fatal(snap)
 		}
@@ -127,13 +124,11 @@ func TestIncompleteSync(t *testing.T) {
 			r, f := scriptedRuntime(t, script...)
 			r.syncOnce(t.Context())
 			for _, fact := range *f {
-				if _, ok := fact.(model.FactAccountStatusChanged); !ok {
+				if _, ok := fact.(model.FactAgentHealthChanged); !ok {
 					t.Fatal(fact)
 				}
 			}
-			if name == "nil" && (*f)[0].(model.FactAccountStatusChanged).State != model.AccountStateLoggedOut {
-				t.Fatal(*f)
-			}
+
 			if name == "stale" && (r.currentAuthGen() != 1 || len(r.syncTriggerCh) != 1) {
 				t.Fatal("missing resync")
 			}
@@ -144,10 +139,9 @@ func TestIncompleteSync(t *testing.T) {
 func TestAPIKeySync(t *testing.T) {
 	resp := `{"account":{"type":"apiKey"}}`
 	r, f := scriptedRuntime(t, syncCall{"account/read", "{}", resp}, syncCall{"thread/list", `{"currentAccountOnly":false,"archived":false,"modelProviders":[],"sortKey":"updated_at","limit":100}`, `{"data":[]}`})
-	r.env.Kind = model.AccountKindAPIKey
-	r.env.APIKey = "fake"
+
 	r.syncOnce(t.Context())
-	if len(*f) != 2 || (*f)[0].(model.FactAccountStatusChanged).Plan != "api_key" || !(*f)[1].(model.FactTopLevelSnapshot).IncludeArchived {
+	if len(*f) != 1 || !(*f)[0].(model.FactTopLevelSnapshot).IncludeArchived {
 		t.Fatal(*f)
 	}
 }
@@ -193,7 +187,7 @@ func TestLiveThreadNotifications(t *testing.T) {
 	}
 	for i, want := range []string{"Original", "Changed", "", ""} {
 		got := (*f)[i].(model.FactSessionDiscovered)
-		if got.SID != "ported" || got.Title != want || got.PartialUpdate != (i != 0) || got.HasRemoteAnnotations != (i == 0) || got.AllowRevive || got.OwnerNativeID != "fork" || (got.ArchivedOverride != nil) != (i >= 2) || i >= 2 && *got.ArchivedOverride != (i == 2) || got.TitleAuthoritative != (i < 2) {
+		if got.SID != "ported" || got.Title != want || got.PartialUpdate != (i != 0) || got.HasRemoteAnnotations != (i == 0) || got.AllowRevive || got.NativeID != "fork" || (got.ArchivedOverride != nil) != (i >= 2) || i >= 2 && *got.ArchivedOverride != (i == 2) || got.TitleAuthoritative != (i < 2) {
 			t.Fatal(got)
 		}
 	}
@@ -202,8 +196,8 @@ func TestLiveThreadNotifications(t *testing.T) {
 	}
 	r.notFoundStreaks = map[string]int{"x": 1}
 	r.handleNotification("account/updated", json.RawMessage("{}"))
-	r.handleNotification("account/login/completed", json.RawMessage(`{"success":true}`))
-	if r.currentAuthGen() != 2 || len(r.notFoundStreaks) != 0 || !r.syncIncludeArchived || len(r.syncTriggerCh) != 1 {
+
+	if r.currentAuthGen() != 1 || len(r.notFoundStreaks) != 0 || !r.syncIncludeArchived || len(r.syncTriggerCh) != 1 {
 		t.Fatal("auth invalidation")
 	}
 }
@@ -254,16 +248,15 @@ func TestColdAccountDiscovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, account := range []string{"", "codex/default", "work"} {
-		facts, err := New(Config{}).ColdDiscover(t.Context(), driver.AccountEnv{HomeDir: home, AccountID: account})
+	t.Setenv("CODEX_HOME", home)
+	{
+		facts, err := New(Config{}).ColdDiscover(t.Context(), driver.RuntimeEnv{StandardSourceID: "standard"})
 		if err != nil || len(facts) != 3 {
 			t.Fatal(facts, err)
 		}
 		for _, f := range facts {
 			prefix := "codex:"
-			if account == "work" {
-				prefix += "work:"
-			}
+
 			if f.AllowRevive || f.HasRemoteAnnotations || f.SID != prefix+f.NativeID {
 				t.Fatal(f)
 			}
@@ -355,8 +348,6 @@ func TestSyncLoopCoalescesTriggers(t *testing.T) {
 func TestNullAccountAndGenerationGuards(t *testing.T) {
 	null := syncCall{"account/read", "{}", `{"account":null}`}
 	r, f := scriptedRuntime(t, null, null)
-	r.env.Kind = model.AccountKindAPIKey
-	r.env.APIKey = "configured"
 	r.syncOnce(t.Context())
 	for _, req := range []driver.ReconcileRequest{{NativeIDs: []string{"legacy"}}, {ExpectedAuthGen: 1}, {ExpectedRuntimeGen: 1}} {
 		if got, err := r.ReconcileMissingSessions(t.Context(), req); err != nil || got.Results != nil || len(*f) != 0 {
@@ -457,7 +448,7 @@ func TestOverlappingLookupCannotAdvanceMiss(t *testing.T) {
 }
 
 func TestEventsInvalidateReturnedDelete(t *testing.T) {
-	for _, event := range []string{"thread/unarchived", "thread/archived", "thread/started", "account/updated", "account/login/completed"} {
+	for _, event := range []string{"thread/unarchived", "thread/archived", "thread/started", "account/updated"} {
 		r, _ := scriptedRuntime(t, chat, syncCall{"thread/read", `{"threadId":"dirty","includeTurns":false}`, "!thread not found"})
 		r.notFoundStreaks = map[string]int{"dirty": 1}
 		req := driver.ReconcileRequest{NativeIDs: []string{"dirty"}}
@@ -475,19 +466,20 @@ func TestEventsInvalidateReturnedDelete(t *testing.T) {
 func TestPartialSyncRetainsDiscoveries(t *testing.T) {
 	r, f := scriptedRuntime(t, chat, syncCall{"thread/list", active, `{"data":[{"id":"keep"}],"nextCursor":" opaque "}`}, syncCall{"thread/list", next, `{"data":[],"nextCursor":" opaque "}`})
 	r.syncOnce(t.Context())
-	if len(*f) != 2 || (*f)[1].(model.FactSessionDiscovered).NativeID != "keep" {
+	if len(*f) != 1 || (*f)[0].(model.FactSessionDiscovered).NativeID != "keep" {
 		t.Fatal(*f)
 	}
 }
 
 func TestCatalogInheritAndAllGroups(t *testing.T) {
-	r, _ := scriptedRuntime(t, syncCall{"model/list", "{}", "!unavailable"}, syncCall{"account/rateLimits/read", "{}", `{"rateLimitsByLimitId":{"z":{"primary":{"windowDurationMins":45}},"a":{"secondary":{"windowDurationMins":1440}}}}`})
+	r, _ := scriptedRuntime(t, syncCall{"model/list", "{}", "!unavailable"}, syncCall{"account/rateLimits/read", "{}", `{"rateLimitsByLimitId":{"z":{"primary":{"usedPercent":0,"windowDurationMins":45}},"a":{"secondary":{"usedPercent":0,"windowDurationMins":1440}}}}`})
 	r.homeDir = t.TempDir()
 	if err := os.WriteFile(filepath.Join(r.homeDir, "config.toml"), []byte("approval_policy='never'\nsandbox_mode='read-only'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cat, err := r.GetControlCatalog(t.Context(), "thread", "")
-	if err != nil || len(cat.Models) != 0 || cat.ModelReadOnlyReason == "" || len(cat.QuotaWindows) != 2 || cat.QuotaWindows[0].GroupLabel != "a" || cat.QuotaWindows[1].WindowID != "45m" {
+	wins, qerr := r.RefreshQuota(t.Context())
+	if err != nil || qerr != nil || len(cat.Models) != 0 || cat.ModelReadOnlyReason == "" || len(wins) != 2 || wins[0].GroupLabel != "a" || wins[1].WindowID != "45m" {
 		t.Fatal(cat, err)
 	}
 	for i, val := range []string{"never", "read-only"} {
@@ -543,25 +535,6 @@ func TestActiveScanContinuesAcrossTicks(t *testing.T) {
 	snap, ok := (*facts)[len(*facts)-1].(model.FactTopLevelSnapshot)
 	if !ok || len(snap.TopLevelNativeIDs) != 17 || snap.TopLevelNativeIDs[16] != "t16" {
 		t.Fatal(snap)
-	}
-}
-
-func TestUsageIncludesRollout201(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, "sessions")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 201 {
-		data := fmt.Sprintf(`{"type":"session_meta","payload":{"id":"t%d","cwd":"repo"}}
-{"timestamp":"2026-12-11T05:00:00Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"output_tokens":20}}}}
-`, i)
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("rollout-t%d.jsonl", i)), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := len(ScanRolloutUsage(home, "account", 1)); got != 201 {
-		t.Fatal(got)
 	}
 }
 

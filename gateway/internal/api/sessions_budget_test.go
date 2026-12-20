@@ -1,7 +1,6 @@
 package api
 
 import (
-	"google.golang.org/protobuf/proto"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +8,7 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/access"
 	v3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestSnapshotBudget(t *testing.T) {
@@ -59,8 +59,9 @@ func TestTrimmedSnapshotResetsOffset(t *testing.T) {
 func TestRelayReplayPreflight(t *testing.T) {
 	b, _ := commandFixture(t, ":memory:")
 	k := b.kernel
+	seedAPI(t, k, "codex")
 	const sid = "codex:budget"
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: 1000}, AgentID: "codex", AccountID: "codex/default", NativeID: "budget"})
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: 1000, AgentID: "codex", NativeID: "budget", SourceID: k.Agents().Standard("codex")}})
 	var rev uint64
 	draft := func(text string) {
 		d, _, err := k.PutDraft(sid, "phone", text, nil, rev)

@@ -29,6 +29,7 @@ const (
 )
 
 type Config struct {
+	SessionPolicy   func() (string, bool)
 	DataDir         string
 	ConfigDir       string
 	LSAddress       string
@@ -49,6 +50,7 @@ type Driver struct {
 }
 
 func New(cfg Config) *Driver {
+	cfg.DataDir = ResolveDataDir(cfg.DataDir)
 	if cfg.ApprovalTimeout <= 0 {
 		cfg.ApprovalTimeout = DefaultApprovalTimeout
 	}
@@ -111,8 +113,8 @@ func (d *Driver) Capabilities() model.Capabilities {
 		SlashCommandScope:     model.ControlScopeNextTurn,
 		PermissionScope:       model.ControlScopeReadOnly,
 		SupportedAttachments:  []string{"image/png", "image/jpeg", "image/webp", "*/*"},
-		AccountSwitchMode:     model.AccountSwitchModeHostManaged,
-		TurnLifecycleEvents:   false,
+
+		TurnLifecycleEvents: false,
 	}
 }
 
@@ -124,17 +126,17 @@ func (d *Driver) Info() model.AgentInfo {
 		reason = "未检测到 Antigravity 数据目录或桌面端 Sidecar"
 	}
 	return model.AgentInfo{
-		AgentID:             AgentID,
-		DisplayName:         "Antigravity",
-		Version:             "v3",
-		Available:           avail,
-		UnavailableReason:   reason,
-		DefaultAccountID:    "antigravity/default",
+		AgentID:           AgentID,
+		DisplayName:       "Antigravity",
+		Version:           "v3",
+		Available:         avail,
+		UnavailableReason: reason,
+
 		DefaultCapabilities: d.Capabilities(),
 	}
 }
 
-func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver.Runtime, error) {
+func (d *Driver) OpenRuntime(ctx context.Context, env driver.RuntimeEnv) (driver.Runtime, error) {
 	rt := &Runtime{
 		driver:            d,
 		env:               env,
@@ -153,10 +155,6 @@ func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver
 	return rt, nil
 }
 
-func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (driver.PortHistoryResult, error) {
-	return driver.PortHistoryResult{Attempted: false, Result: "host_managed_unsupported"}, nil
-}
-
 func (*Driver) NormalizeSessionID(id string) string { return CanonicalSessionID(id) }
 
 // CanonicalSessionID returns the canonical v2/v4 Antigravity session ID ("agy:<uuid>"),
@@ -171,7 +169,7 @@ func CanonicalSessionID(convID string) string {
 type Runtime struct {
 	catalog agyCatalog
 	driver  *Driver
-	env     driver.AccountEnv
+	env     driver.RuntimeEnv
 	client  *SidecarClient
 
 	listMu            sync.Mutex // serializes background discovery only
@@ -214,8 +212,6 @@ func (r *Runtime) SetHotSessions(nativeIDs []string) {
 	}
 	r.hotSessions = next
 }
-
-func (r *Runtime) AccountID() string { return r.env.AccountID }
 
 func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.mu.Lock()
@@ -310,6 +306,15 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			return
 		}
 		evName := strings.ToLower(firstNonEmptyStr(payload.EventName, payload.HookEventName, payload.Event, r.Header.Get(driver.HookEventHeader)))
+		sourceID := ""
+		if d.cfg.SessionPolicy != nil {
+			var enabled bool
+			sourceID, enabled = d.cfg.SessionPolicy()
+			if !enabled {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": "ask"})
+				return
+			}
+		}
 		sid := CanonicalSessionID(convID)
 		now := time.Now().UnixMilli()
 
@@ -359,7 +364,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 				kind = model.ApprovalKindFileWrite
 			}
 			requested := model.FactApprovalRequested{
-				FactMeta: model.FactMeta{SID: sid, TsMs: now},
+				FactMeta: model.FactMeta{SID: sid, AgentID: AgentID, SourceID: sourceID, NativeID: convID, TsMs: now},
 				Approval: model.Approval{
 					ApprovalID:  apID,
 					SessionID:   sid,
@@ -399,7 +404,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			ap := requested.Approval
 			ap.State = model.ApprovalStateExpired
 			ap.Version++
-			sink(model.FactApprovalResolved{FactMeta: model.FactMeta{SID: sid, TsMs: time.Now().UnixMilli()}, Approval: ap})
+			sink(model.FactApprovalResolved{FactMeta: model.FactMeta{SID: sid, AgentID: AgentID, SourceID: sourceID, NativeID: convID, TsMs: time.Now().UnixMilli()}, Approval: ap})
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "decision": "ask", "reason": "approval expired; deferred to desktop"})
 			return
 		}
@@ -407,7 +412,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 		if sink != nil {
 			if attempt, maxAtt, ok := ParseRetryAttempt(payload.Message); ok {
 				sink(model.FactAttemptFailed{
-					FactMeta:     model.FactMeta{SID: sid, TsMs: now},
+					FactMeta:     model.FactMeta{SID: sid, AgentID: AgentID, SourceID: sourceID, NativeID: convID, TsMs: now},
 					TurnID:       payload.TurnID,
 					Attempt:      attempt,
 					MaxAttempts:  maxAtt,
@@ -418,10 +423,6 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
-}
-
-func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, string, string) {
-	return model.AccountStateReady, "", "", "桌面端全局账号"
 }
 
 func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
@@ -587,9 +588,9 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		readOnlyReason = unavailableModels
 	}
 	return &model.ControlCatalog{
-		AgentID:             AgentID,
-		SessionID:           nativeID,
-		AccountID:           r.env.AccountID,
+		AgentID:   AgentID,
+		SessionID: nativeID,
+
 		Revision:            fmt.Sprintf("%d", time.Now().Unix()),
 		ModelScope:          modelScope,
 		ModelReadOnlyReason: readOnlyReason,
@@ -680,8 +681,4 @@ func (r *Runtime) ListAutomations(ctx context.Context) ([]model.AutomationJob, e
 
 func (r *Runtime) TriggerAutomation(ctx context.Context, automationID string) (string, error) {
 	return "", model.NewError(model.ErrorCodeForbidden, "protected automation cannot be triggered remotely")
-}
-
-func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (driver.LoginSession, error) {
-	return nil, model.NewError(model.ErrorCodeUnsupported, "antigravity account is host-managed")
 }

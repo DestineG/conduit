@@ -27,10 +27,11 @@ func (h *testAppHandler) HostInfo() *conduitwirev1.HostInfo {
 		HostEpoch:       "ep_test",
 	}
 }
-func (h *testAppHandler) HostEpoch() string                                            { return "ep_test" }
-func (h *testAppHandler) CurrentHostRev() uint64                                       { return 7 }
-func (h *testAppHandler) OnAuthenticated(conn *Conn, clientEpoch string, rev uint64)   {}
-func (h *testAppHandler) OnDisconnect(conn *Conn)                                      {}
+
+func (h *testAppHandler) HostEpoch() string                                          { return "ep_test" }
+func (h *testAppHandler) CurrentHostRev() uint64                                     { return 7 }
+func (h *testAppHandler) OnAuthenticated(conn *Conn, clientEpoch string, rev uint64) {}
+func (h *testAppHandler) OnDisconnect(conn *Conn)                                    {}
 func (h *testAppHandler) HandleAppPayload(ctx context.Context, conn *Conn, p []byte) {
 	h.receivedCh <- p
 	_ = conn.SendAppPayload([]byte("pong:" + string(p)))
@@ -166,7 +167,7 @@ func TestV3E2EEHandshakeAndAppPayloadRoundTrip(t *testing.T) {
 			ClientHello: &conduitwirev1.ClientHello{
 				ProtocolVersion:          ProtocolVersion,
 				DeviceId:                 devID,
-				ClientVersion:            "3.0.0",
+				ClientVersion:            "conduit-mobile/3.7.0",
 				PreferredEncoding:        conduitwirev1.WireEncoding_WIRE_ENCODING_PROTO_BINARY,
 				CipherSuite:              suite,
 				ClientX25519EphemeralPub: cliXPub,

@@ -6,11 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/agent"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
 	"github.com/conduit-dev/conduit/gateway/internal/projection"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 	"github.com/conduit-dev/conduit/gateway/internal/vfs"
@@ -27,15 +26,14 @@ func (d *invFakeDriver) ID() string { return d.id }
 func (d *invFakeDriver) Info() model.AgentInfo {
 	return model.AgentInfo{AgentID: d.id, Available: true}
 }
+
 func (d *invFakeDriver) Capabilities() model.Capabilities { return d.caps }
-func (d *invFakeDriver) ColdDiscover(context.Context, driver.AccountEnv) ([]model.FactSessionDiscovered, error) {
+func (d *invFakeDriver) ColdDiscover(context.Context, driver.RuntimeEnv) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
 }
-func (d *invFakeDriver) PortHistory(context.Context, driver.PortHistoryReq) (driver.PortHistoryResult, error) {
-	return driver.PortHistoryResult{}, nil
-}
+
 func (d *invFakeDriver) RegisterHooks(driver.HTTPRegistrar, driver.FactSink) {}
-func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver.Runtime, error) {
+func (d *invFakeDriver) OpenRuntime(ctx context.Context, env driver.RuntimeEnv) (driver.Runtime, error) {
 	return d.rt, nil
 }
 
@@ -70,17 +68,16 @@ type invFakeRuntime struct {
 	scanCalls        atomic.Int32
 }
 
-func (r *invFakeRuntime) AccountID() string { return r.accID }
 func (r *invFakeRuntime) Start(ctx context.Context, sink driver.FactSink) error {
 	return nil
 }
+
 func (r *invFakeRuntime) Stop() error { return nil }
-func (r *invFakeRuntime) Health(context.Context) (model.AccountState, string, string, string) {
-	return model.AccountStateReady, "", "", ""
-}
+
 func (r *invFakeRuntime) Discover(context.Context) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
 }
+
 func (r *invFakeRuntime) CreateSession(ctx context.Context, req driver.CreateSessionReq) (driver.CreateSessionResult, error) {
 	if r.createRPC != nil {
 		return r.createRPC(ctx, req)
@@ -90,6 +87,7 @@ func (r *invFakeRuntime) CreateSession(ctx context.Context, req driver.CreateSes
 	}
 	return driver.CreateSessionResult{SessionID: "inv:new", NativeID: "new"}, nil
 }
+
 func (r *invFakeRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
 	r.sendCalls.Add(1)
 	if r.onSend != nil {
@@ -97,6 +95,7 @@ func (r *invFakeRuntime) SendTurn(ctx context.Context, req driver.SendTurnReq) (
 	}
 	return "nt_" + req.TurnID, r.sendErr
 }
+
 func (r *invFakeRuntime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error {
 	r.steerCalls.Add(1)
 	if r.failSteerQuota.Load() {
@@ -110,6 +109,7 @@ func (r *invFakeRuntime) SteerTurn(ctx context.Context, req driver.SteerTurnReq)
 	}
 	return nil
 }
+
 func (r *invFakeRuntime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error {
 	r.cancelCalls.Add(1)
 	if r.onCancelHook != nil {
@@ -120,9 +120,11 @@ func (r *invFakeRuntime) CancelTurn(ctx context.Context, nativeID, nativeTurnID 
 	}
 	return nil
 }
+
 func (r *invFakeRuntime) DecideApproval(context.Context, string, model.ApprovalDecision) error {
 	return nil
 }
+
 func (r *invFakeRuntime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
 	if len(r.historyPages) > 0 {
 		idx := 0
@@ -141,6 +143,7 @@ func (r *invFakeRuntime) ScanReferencedFiles(ctx context.Context, nativeID strin
 	r.scanCalls.Add(1)
 	return append([]string(nil), r.scannedRefPaths...), 999, true
 }
+
 func (r *invFakeRuntime) GetControlCatalog(_ context.Context, _, root string) (*model.ControlCatalog, error) {
 	if r.catalogRoot != nil {
 		r.catalogRoot(root)
@@ -155,29 +158,33 @@ func (r *invFakeRuntime) GetControlCatalog(_ context.Context, _, root string) (*
 	cat.AgentID = "inv"
 	return &cat, nil
 }
+
 func (r *invFakeRuntime) SetSessionConfig(context.Context, string, model.SessionConfig) error {
 	return nil
 }
+
 func (r *invFakeRuntime) ExecuteSlashCommand(context.Context, string, string, string) (string, error) {
 	return "", nil
 }
+
 func (r *invFakeRuntime) GetSubagentGraph(context.Context, string, int) (*model.SubagentGraph, error) {
 	return nil, nil
 }
+
 func (r *invFakeRuntime) RefreshQuota(context.Context) ([]model.QuotaWindow, error) {
 	if r.onQuota != nil {
 		r.onQuota()
 	}
 	return r.quota, nil
 }
+
 func (r *invFakeRuntime) DeleteSession(context.Context, string) error { return nil }
 func (r *invFakeRuntime) ListAutomations(context.Context) ([]model.AutomationJob, error) {
 	return nil, nil
 }
+
 func (r *invFakeRuntime) TriggerAutomation(context.Context, string) (string, error) { return "", nil }
-func (r *invFakeRuntime) StartLogin(context.Context, driver.LoginStartReq) (driver.LoginSession, error) {
-	return nil, nil
-}
+
 func (r *invFakeRuntime) RespondInput(ctx context.Context, nativeID, requestID, answer string) error {
 	r.respondCalls.Add(1)
 	if r.onRespond != nil {
@@ -190,6 +197,7 @@ func newInvariantKernel(t *testing.T, caps model.Capabilities) (*Kernel, *invFak
 	t.Helper()
 	return invariantKernelAt(t, caps, ":memory:")
 }
+
 func invariantKernelAt(t *testing.T, caps model.Capabilities, path string) (*Kernel, *invFakeRuntime, *clock.FakeClock, *store.Store) {
 	t.Helper()
 	st, err := store.Open(path)
@@ -198,22 +206,18 @@ func invariantKernelAt(t *testing.T, caps model.Capabilities, path string) (*Ker
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	clk := clock.NewFake(time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC))
-	proj, _ := projection.NewEngine(st, 10*time.Millisecond, nil)
-	ledger := account.NewQuotaLedger(st)
-	rt := &invFakeRuntime{accID: "inv/acc1"}
+	proj, _ := projection.NewEngine(st, 10*time.Millisecond)
+	rt := &invFakeRuntime{}
 	drv := &invFakeDriver{id: "inv", caps: caps, rt: rt}
-	pool := account.NewRuntimePool(4, time.Minute, nil)
+	pool := agent.New(t.TempDir(), nil)
 	pool.RegisterDriver(drv)
-	box, _ := secrets.NewEphemeralBox()
-	accSvc := account.NewService(st, pool, ledger, box, t.TempDir())
-	_ = st.UpsertAccount(&model.Account{
-		AccountID: "inv/acc1", AgentID: "inv", Label: "Acc1", Kind: model.AccountKindAPIKey, State: model.AccountStateReady, IsDefault: true,
-	})
-	_ = st.UpsertAccount(&model.Account{
-		AccountID: "inv/acc2", AgentID: "inv", Label: "Acc2", Kind: model.AccountKindAPIKey, State: model.AccountStateReady,
-	})
+
 	vfsSvc := vfs.NewService(st, t.TempDir())
-	k := New(st, clk, workspace.NewResolver(), accSvc, proj, vfsSvc, nil)
+	k := New(st, clk, workspace.NewResolver(), pool, proj, vfsSvc, nil)
+	if e := k.LoadSources(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	rt.accID = k.agents.Standard("inv")
 	t.Cleanup(k.Close)
 	return k, rt, clk, st
 }
@@ -228,7 +232,6 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
 		TurnLifecycleEvents: true,
-		AccountSwitchMode:   model.AccountSwitchModeRebind,
 	}
 	readonlyCaps := model.Capabilities{SendMessage: false}
 	agyCaps := model.Capabilities{
@@ -286,9 +289,9 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 			s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceOurs, TurnID: "t1", NativeTurnID: "nt1", StartedAtMs: 1000}
 			s.PendingInputs["inp1"] = model.PendingInput{RequestID: "inp1", Summary: "confirm?", ReplyMode: model.InputReplyModeText, Source: model.InputSourceLiveRPC}
 		}},
-		{"S13_AccountBlockedWritable", fullCaps, func(s *SessionState) {
-			s.AccountBlocked = true
-			s.AccountBlockReason = "额度耗尽"
+		{"S13_RuntimeBlockedWritable", fullCaps, func(s *SessionState) {
+			s.RuntimeBlocked = true
+			s.RuntimeBlockReason = "额度耗尽"
 		}},
 		{"S14_Readonly", readonlyCaps, func(s *SessionState) {}},
 	}
@@ -300,10 +303,13 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 			makeFresh := func() (*Kernel, *SessionActor, uint32) {
 				k, _, clk, _ := newInvariantKernel(t, tc.caps)
 				k.IngestFact(model.FactSessionDiscovered{
-					FactMeta:     model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()},
-					AgentID:      "inv",
-					AccountID:    "inv/acc1",
-					NativeID:     "s1",
+					FactMeta: model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs(),
+						AgentID: "inv",
+
+						NativeID: "s1",
+
+						SourceID: k.agents.Standard("inv")},
+
 					Title:        tc.name,
 					Capabilities: &tc.caps,
 				})
@@ -429,23 +435,25 @@ func TestZeroFakeButton14x6MatrixInvariant(t *testing.T) {
 	}
 }
 
-func TestV313CancelThenDispatchWaitingInputAccountSwitchAndResend(t *testing.T) {
+func TestV313CancelThenDispatchWaitingInputAndResend(t *testing.T) {
 	caps := model.Capabilities{
 		InteractiveInput:    model.InputCapabilityNativeRPC,
 		SendMessage:         true,
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
 		TurnLifecycleEvents: true,
-		AccountSwitchMode:   model.AccountSwitchModeRebind,
 	}
 	k, rt, clk, st := newInvariantKernel(t, caps)
 	ctx := context.Background()
 
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs()},
-		AgentID:      "inv",
-		AccountID:    "inv/acc1",
-		NativeID:     "s1",
+		FactMeta: model.FactMeta{SID: "inv:s1", TsMs: clk.NowMs(),
+			AgentID: "inv",
+
+			NativeID: "s1",
+
+			SourceID: k.agents.Standard("inv")},
+
 		Title:        "Flow",
 		Capabilities: &caps,
 	})
@@ -515,20 +523,9 @@ func TestV313CancelThenDispatchWaitingInputAccountSwitchAndResend(t *testing.T) 
 	}
 	act.mu.Unlock()
 
-	// 3. N6 AccountBlocked -> SwitchSessionAccount switches IMMEDIATELY (CanSwitchAccountNow == SlotFree)!
-	act.mu.Lock()
-	act.state.AccountBlocked = true
-	act.state.AccountBlockReason = "额度耗尽"
-	updatePhase(act.state, clk.NowMs(), &r0)
-	act.mu.Unlock()
-	swRes, err := k.SwitchSessionAccount(ctx, "inv:s1", "inv/acc2", model.SwitchAccountModeAfterCurrent, true, false)
-	if err != nil || swRes.EffectiveNextTurn {
-		t.Fatalf("expected immediate account switch while AccountBlocked+SlotFree, got res=%+v err=%v", swRes, err)
-	}
-
 	// 4. N5 ResolveDispatchConfirmation(RESEND): lifts QueuePausedBySystem, clears AttentionError, dispatches immediately!
 	act.mu.Lock()
-	act.state.AccountBlocked = false
+	act.state.RuntimeBlocked = false
 	act.state.Queue.Paused = true
 	act.state.QueuePausedBySystem = true
 	act.state.AttentionFlags |= model.AttentionError
@@ -554,36 +551,38 @@ func TestV313AuditP1Regressions(t *testing.T) {
 		Steer:               true,
 		Interrupt:           model.InterruptCapabilityGracefulRPC,
 		TurnLifecycleEvents: true,
-		AccountSwitchMode:   model.AccountSwitchModeRebind,
 	}
 	k, rt, clk, _ := newInvariantKernel(t, caps)
 	ctx := context.Background()
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta:     model.FactMeta{SID: "inv:p1", TsMs: clk.NowMs()},
-		AgentID:      "inv",
-		AccountID:    "inv/acc1",
-		NativeID:     "p1",
+		FactMeta: model.FactMeta{SID: "inv:p1", TsMs: clk.NowMs(),
+			AgentID: "inv",
+
+			NativeID: "p1",
+
+			SourceID: k.agents.Standard("inv")},
+
 		Title:        "P1Reg",
 		Capabilities: &caps,
 	})
 	act, _ := k.getActor("inv:p1")
 	var r0 ReduceResult
 
-	// P1-GW-2(a): FlushQueueItem(INTERRUPT_AND_SEND) while FGCancelling + AccountBlocked MUST fail with Conflict!
+	// P1-GW-2(a): FlushQueueItem(INTERRUPT_AND_SEND) while FGCancelling + RuntimeBlocked MUST fail with Conflict!
 	act.mu.Lock()
 	act.state.Foreground = ForegroundSlot{Kind: FGCancelling, DeadlineMs: clk.NowMs() + 10000}
-	act.state.AccountBlocked = true
+	act.state.RuntimeBlocked = true
 	act.state.Queue.Items = []model.QueueItem{{ItemID: "q1", State: model.QueueItemStateQueued, Text: "a"}}
 	updatePhase(act.state, clk.NowMs(), &r0)
 	act.mu.Unlock()
 	if _, _, _, _, err := k.FlushQueueItem(ctx, "inv:p1", "q1", model.SubmitInputModeInterruptAndSend); err == nil {
-		t.Fatalf("P1-GW-2(a) VIOLATION: expected Conflict when AccountBlocked + FGCancelling")
+		t.Fatalf("P1-GW-2(a) VIOLATION: expected Conflict when RuntimeBlocked + FGCancelling")
 	}
 
 	// P1-GW-2(b): Already FGCancelling with NO pending flush -> INTERRUPT_AND_SEND claims pos 0 with FlushOnIdle=true;
 	//             re-triggering SAME #1 item preserves pos 0 + FlushOnIdle=true idempotently!
 	act.mu.Lock()
-	act.state.AccountBlocked = false
+	act.state.RuntimeBlocked = false
 	act.state.Queue.Items = []model.QueueItem{
 		{ItemID: "q1", State: model.QueueItemStateQueued, Text: "a"},
 		{ItemID: "q2", State: model.QueueItemStateQueued, Text: "b"},
@@ -601,7 +600,7 @@ func TestV313AuditP1Regressions(t *testing.T) {
 	}
 
 	// P1-GW-4: EditQueueItem and MoveQueueItem clear FlushOnIdle, and reject QueueItemStateDispatching!
-	qsEdit, _, err := k.EditQueueItem("inv:p1", "q2", 0, "b-edited", nil, model.QueueConfigModeInherit, nil, "")
+	qsEdit, _, err := k.EditQueueItem("inv:p1", "q2", 0, "b-edited", nil, model.QueueConfigModeInherit, nil)
 	if err != nil || qsEdit.Items[0].FlushOnIdle {
 		t.Fatalf("P1-GW-4 VIOLATION: EditQueueItem did not clear FlushOnIdle! qs=%+v err=%v", qsEdit.Items, err)
 	}
@@ -615,7 +614,7 @@ func TestV313AuditP1Regressions(t *testing.T) {
 	act.mu.Lock()
 	act.state.Queue.Items[0].State = model.QueueItemStateDispatching
 	act.mu.Unlock()
-	if _, _, err := k.EditQueueItem("inv:p1", act.state.Queue.Items[0].ItemID, 0, "x", nil, model.QueueConfigModeInherit, nil, ""); err == nil {
+	if _, _, err := k.EditQueueItem("inv:p1", act.state.Queue.Items[0].ItemID, 0, "x", nil, model.QueueConfigModeInherit, nil); err == nil {
 		t.Fatalf("P1-GW-4 VIOLATION: EditQueueItem allowed editing DISPATCHING item")
 	}
 

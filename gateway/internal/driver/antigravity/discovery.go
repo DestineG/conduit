@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,17 +16,16 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
-	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 )
 
-func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]model.FactSessionDiscovered, error) {
+func (d *Driver) ColdDiscover(ctx context.Context, env driver.RuntimeEnv) ([]model.FactSessionDiscovered, error) {
 	client := NewSidecarClientWithConfig(d.cfg)
 	convs, _, fromLS, err := client.ListConversationsWithStatus(ctx)
 	if err != nil && len(convs) == 0 {
 		convs = client.scanBrainDirFallback()
 		fromLS = false
 	}
-	return d.convsToFacts(env.AccountID, convs, fromLS), nil
+	return d.convsToFacts(env.StandardSourceID, convs, fromLS), nil
 }
 
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
@@ -35,7 +33,7 @@ func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, 
 	if err != nil && len(convs) == 0 {
 		return nil, err
 	}
-	return r.driver.convsToFacts(r.env.AccountID, convs, fromLS), nil
+	return r.driver.convsToFacts(r.env.StandardSourceID, convs, fromLS), nil
 }
 
 func (r *Runtime) ReconcileMissingSessions(ctx context.Context, req driver.ReconcileRequest) (driver.ReconcileResponse, error) {
@@ -81,7 +79,7 @@ func firstNonEmptyStr(vals ...string) string {
 	return ""
 }
 
-func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS bool) []model.FactSessionDiscovered {
+func (d *Driver) convsToFacts(sourceID string, convs []Conversation, fromLS bool) []model.FactSessionDiscovered {
 	now := time.Now().UnixMilli()
 	baseCaps := d.Capabilities()
 	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
@@ -156,10 +154,11 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 			}
 		}
 		out = append(out, model.FactSessionDiscovered{
-			FactMeta:             model.FactMeta{SID: CanonicalSessionID(c.ID), TsMs: now},
-			AgentID:              AgentID,
-			AccountID:            accountID,
-			NativeID:             c.ID,
+			FactMeta: model.FactMeta{SID: CanonicalSessionID(c.ID), TsMs: now,
+				AgentID:  AgentID,
+				SourceID: sourceID,
+				NativeID: c.ID},
+
 			Title:                title,
 			WorkspaceRoot:        wsRoot,
 			VirtualWorkspaceID:   virtWsID,
@@ -182,75 +181,6 @@ func (d *Driver) convsToFacts(accountID string, convs []Conversation, fromLS boo
 	return out
 }
 
-func (d *Driver) BackfillUsage(ctx context.Context, env driver.AccountEnv, sinceMs int64) []model.UsageLedgerEntry {
-	brainDir := NewSidecarClientWithConfig(d.cfg).BrainDir()
-	entries, err := os.ReadDir(brainDir)
-	if err != nil {
-		return nil
-	}
-	var out []model.UsageLedgerEntry
-	// #432 P1-5: Build worker -> parent map from Swarm members.json so worker usage rolls up to root session.
-	workerToParent := make(map[string]string)
-	for _, e := range entries {
-		if !e.IsDir() || !isUUIDLike(e.Name()) || !HasSwarmDir(brainDir, e.Name()) {
-			continue
-		}
-		if g, err := ParseSwarmFromDir(CanonicalSessionID(e.Name()), swarmDirForConv(brainDir, e.Name()), 0); err == nil {
-			for _, node := range g.Nodes {
-				wID := strings.TrimPrefix(strings.TrimPrefix(node.SessionID, "agy:"), AgentID+":")
-				if wID != "" && wID != e.Name() {
-					workerToParent[wID] = e.Name()
-				}
-			}
-		}
-	}
-	for _, e := range entries {
-		if ctx.Err() != nil {
-			break
-		}
-		if !e.IsDir() || !isUUIDLike(e.Name()) {
-			continue
-		}
-		tPath := TranscriptPath(brainDir, e.Name())
-		info, err := os.Stat(tPath)
-		if err != nil || info.ModTime().UnixMilli() < sinceMs {
-			continue
-		}
-		targetConvID := e.Name()
-		if pID, ok := workerToParent[e.Name()]; ok {
-			targetConvID = pID
-		}
-		sid := CanonicalSessionID(targetConvID)
-		parsed, _ := TailTranscriptFromOffset(tPath, sid, env.AccountID, e.Name(), 0)
-		for idx, p := range parsed {
-			if p.UsageFact == nil || p.UsageFact.TsMs < sinceMs {
-				continue
-			}
-			u := p.UsageFact
-			dedupeID := "bf_agy_" + ids.HashString(fmt.Sprintf("%s|%d|%d|%d|%d", e.Name(), idx, u.TsMs, u.InputTokens, u.OutputTokens))
-			out = append(out, model.UsageLedgerEntry{
-				ID:              dedupeID,
-				TsMs:            u.TsMs,
-				AgentID:         AgentID,
-				AccountID:       env.AccountID,
-				SessionID:       sid,
-				ModelID:         u.ModelID,
-				ModelLabel:      u.ModelLabel,
-				ModelGroup:      u.ModelGroup,
-				InputTokens:     u.InputTokens,
-				CacheReadTokens: u.CacheReadTokens,
-				OutputTokens:    u.OutputTokens,
-				ReasoningTokens: u.ReasoningTokens,
-				Calls:           1,
-			})
-		}
-	}
-	return out
-}
-
-const projectCacheTTL = 15 * time.Second
-
-// ProjectInfo summarizes one Antigravity project from ~/.gemini/config/projects/*.json (#388 1(c)).
 type ProjectInfo struct {
 	ID             string
 	Name           string
@@ -648,3 +578,5 @@ func (c *projectCache) FindByWorkspacePath(rootPath string) (string, bool) {
 }
 
 func (r *Runtime) IsReconcileFresh(driver.ReconcileRequest, uint64) bool { return true }
+
+const projectCacheTTL = 15 * time.Second

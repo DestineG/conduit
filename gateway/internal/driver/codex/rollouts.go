@@ -30,6 +30,9 @@ func (r *Runtime) rolloutPollLoop(ctx context.Context) {
 }
 
 func (r *Runtime) rolloutPollOnce() {
+	if r.driver != nil && r.driver.cfg.SessionsEnabled != nil && !r.driver.cfg.SessionsEnabled() {
+		return
+	}
 	r.mu.Lock()
 	sink := r.sink
 	hot := make(map[string]bool, len(r.hotSessions))
@@ -66,9 +69,8 @@ func (r *Runtime) rolloutPollOnce() {
 			// scan the last 256 KiB to derive current level state (Busy if task_started && mtime <= 10m).
 			if !inRPC && ScanRolloutTailActivity(m.Path, time.Now()) == model.ActivityBusy {
 				sink(model.FactActivityObserved{
-					FactMeta:      r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
-					AgentID:       AgentID,
-					AccountID:     r.env.AccountID,
+					FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
+
 					SourceQuality: model.ActivityQualityLifecycle,
 					State:         model.ActivityBusy,
 					Reason:        "桌面端运行中",
@@ -88,9 +90,8 @@ func (r *Runtime) rolloutPollOnce() {
 			// #466 P1-2: If hot thread has not written to rollout for >10m, emit Idle so crashed desktop turns clear!
 			if hot[m.ThreadID] && time.Since(info.ModTime()) > 10*time.Minute {
 				sink(model.FactActivityObserved{
-					FactMeta:      r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
-					AgentID:       AgentID,
-					AccountID:     r.env.AccountID,
+					FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
+
 					SourceQuality: model.ActivityQualityLifecycle,
 					State:         model.ActivityIdle,
 				})
@@ -103,6 +104,7 @@ func (r *Runtime) rolloutPollOnce() {
 			r.mu.Lock()
 			r.rolloutOffsets[m.ThreadID] = newOff
 			r.mu.Unlock()
+			sink(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
 		}
 		now := time.Now().UnixMilli()
 		for _, it := range items {
@@ -110,7 +112,7 @@ func (r *Runtime) rolloutPollOnce() {
 		}
 		if act != nil {
 			act.FactMeta = r.sessionMeta(m.ThreadID, act.TsMs)
-			act.AccountID = r.env.AccountID
+			act.SourceID = r.env.StandardSourceID
 			sink(*act)
 		}
 	}
@@ -156,7 +158,17 @@ func readDefaultModelFromConfigTOML(codexHome string) string {
 func ReadLatestRolloutQuota(codexHome string) []model.QuotaWindow {
 	metas := scanRolloutFiles(codexHome, 5, false)
 	for _, m := range metas {
-		raw, err := os.ReadFile(m.Path)
+		f, err := os.Open(m.Path)
+		if err != nil {
+			continue
+		}
+		info, err := f.Stat()
+		if err != nil {
+			f.Close()
+			continue
+		}
+		raw, err := io.ReadAll(io.NewSectionReader(f, max(0, info.Size()-(1<<20)), 1<<20))
+		f.Close()
 		if err != nil {
 			continue
 		}
@@ -194,19 +206,19 @@ func ReadLatestRolloutQuota(codexHome string) []model.QuotaWindow {
 }
 
 type rateLimitWindowRaw struct {
-	UsedPercent      float64 `json:"usedPercent"`
-	UsedPercentSnake float64 `json:"used_percent"`
-	WindowMinutes    int64   `json:"windowDurationMins"`
-	WindowMinutesSnk int64   `json:"window_minutes"`
-	ResetsAt         int64   `json:"resetsAt"`
-	ResetsAtSnake    int64   `json:"resets_at"`
+	UsedPercent      *float64 `json:"usedPercent"`
+	UsedPercentSnake *float64 `json:"used_percent"`
+	WindowMinutes    int64    `json:"windowDurationMins"`
+	WindowMinutesSnk int64    `json:"window_minutes"`
+	ResetsAt         int64    `json:"resetsAt"`
+	ResetsAtSnake    int64    `json:"resets_at"`
 }
 
 func (w *rateLimitWindowRaw) used() float64 {
-	if w.UsedPercent > 0 {
-		return w.UsedPercent
+	if w.UsedPercent != nil {
+		return *w.UsedPercent
 	}
-	return w.UsedPercentSnake
+	return *w.UsedPercentSnake
 }
 
 func (w *rateLimitWindowRaw) mins() int64 {
@@ -241,15 +253,12 @@ func convertRateLimitPayload(p *rateLimitPayload, asOfMs int64) []model.QuotaWin
 	}
 	var out []model.QuotaWindow
 	addWin := func(defaultID, defaultLabel string, w *rateLimitWindowRaw) {
-		if w == nil {
+		if w == nil || w.UsedPercent == nil && w.UsedPercentSnake == nil {
 			return
 		}
 		used := w.used()
-		if used < 0 {
-			used = 0
-		}
-		if used > 100 {
-			used = 100
+		if used < 0 || used > 100 {
+			return
 		}
 		rem := 100 - used
 		id := defaultID
@@ -343,16 +352,18 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 				switch p.Type {
 				case "task_started":
 					activity = &model.FactActivityObserved{
-						FactMeta:      model.FactMeta{SID: sid, TsMs: tsMs},
-						AgentID:       AgentID,
+						FactMeta: model.FactMeta{SID: sid, TsMs: tsMs,
+							AgentID: AgentID},
+
 						SourceQuality: model.ActivityQualityLifecycle,
 						State:         model.ActivityBusy,
 						Reason:        "桌面端运行中",
 					}
 				case "task_complete", "turn_aborted":
 					activity = &model.FactActivityObserved{
-						FactMeta:      model.FactMeta{SID: sid, TsMs: tsMs},
-						AgentID:       AgentID,
+						FactMeta: model.FactMeta{SID: sid, TsMs: tsMs,
+							AgentID: AgentID},
+
 						SourceQuality: model.ActivityQualityLifecycle,
 						State:         model.ActivityIdle,
 					}

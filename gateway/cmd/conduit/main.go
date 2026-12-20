@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
-	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/agent"
 	"github.com/conduit-dev/conduit/gateway/internal/api"
 	"github.com/conduit-dev/conduit/gateway/internal/buildinfo"
 	"github.com/conduit-dev/conduit/gateway/internal/driver/antigravity"
@@ -170,7 +170,7 @@ func serve(parent context.Context, args []string) error {
 	defer release()
 	logger := log.Default()
 	res := workspace.NewResolver()
-	st, err := store.OpenWithResolver(canonical, res)
+	st, err := store.OpenWithResolver(canonical, res, storeOptions(dataDir)...)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -181,14 +181,13 @@ func serve(parent context.Context, args []string) error {
 		return fmt.Errorf("load host identity: %w", err)
 	}
 
-	ledger := account.NewQuotaLedger(st)
-	proj, err := projection.NewEngine(st, projection.DefaultCoalesceWindow, ledger.BuildAccountBriefs)
+	proj, err := projection.NewEngine(st, projection.DefaultCoalesceWindow)
 	if err != nil {
 		return fmt.Errorf("init projection: %w", err)
 	}
 
 	var k *kernel.Kernel
-	pool := account.NewRuntimePool(account.DefaultMaxSlots, account.DefaultIdleTTL, func(f model.Fact) {
+	pool := agent.New(dataDir, func(f model.Fact) {
 		if k != nil {
 			k.IngestFact(f)
 		}
@@ -198,19 +197,21 @@ func serve(parent context.Context, args []string) error {
 	hookToken := ids.NewPrefixed("hk")
 	var agyDrv *antigravity.Driver
 	if enabled["antigravity"] {
-		agyDrv = antigravity.New(antigravity.Config{
+		agyDrv = antigravity.New(antigravity.Config{SessionPolicy: func() (string, bool) {
+			return pool.Standard(antigravity.AgentID), k != nil && k.StandardEnabled(antigravity.AgentID)
+		},
 			ApprovalTimeout: *approvalTimeout,
 			HookToken:       hookToken,
 		})
 		pool.RegisterDriver(agyDrv)
 	}
 	if enabled["codex"] {
-		pool.RegisterDriver(codex.New(codex.Config{ApprovalTimeout: *approvalTimeout}))
+		pool.RegisterDriver(codex.New(codex.Config{SessionsEnabled: func() bool { return k != nil && k.StandardEnabled(codex.AgentID) }, ApprovalTimeout: *approvalTimeout}))
 	}
 	registerFakeDriverIfEnabled(pool, enabled, logger)
 
 	box := secrets.NewBox(filepath.Join(dataDir, "master.key"))
-	accSvc := account.NewService(st, pool, ledger, box, dataDir)
+
 	vfsSvc := vfs.NewService(st, dataDir)
 	var extraRoots []string
 	for _, rawList := range []string{os.Getenv("CONDUIT_EXTRA_ROOTS"), *extraRootsFlag} {
@@ -226,14 +227,14 @@ func serve(parent context.Context, args []string) error {
 	if len(extraRoots) > 0 {
 		vfsSvc.SetExtraRoots(extraRoots)
 	}
-	k = kernel.New(st, clock.Real(), res, accSvc, proj, vfsSvc, logger)
+	k = kernel.New(st, clock.Real(), res, pool, proj, vfsSvc, logger)
 	defer k.Close()
 
 	if err := k.Bootstrap(ctx); err != nil {
 		return fmt.Errorf("kernel bootstrap: %w", err)
 	}
 
-	bridge := api.NewBridge(k, hostID, nil, api.GatewayVersion)
+	bridge := api.NewBridge(k, hostID, nil, api.GatewayVersion, box)
 	srv := access.NewServer(access.ServerConfig{
 		Addr:                  listenAddr,
 		AllowInsecureLoopback: *allowInsecure,
@@ -497,4 +498,8 @@ func runDevices(args []string) error {
 		fmt.Printf("%s  %-16s  %-8s  revoked=%v\n", d.DeviceID, d.DeviceName, d.Platform, d.RevokedAtMs > 0)
 	}
 	return nil
+}
+
+func storeOptions(dataDir string) []store.Option {
+	return []store.Option{store.WithStandardRoots(map[string]string{codex.AgentID: codex.ResolveCodexHome(""), antigravity.AgentID: antigravity.ResolveDataDir("")}), store.WithDataDir(dataDir)}
 }

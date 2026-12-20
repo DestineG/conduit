@@ -8,19 +8,22 @@ import (
 	"sync"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/agent"
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
 	"github.com/conduit-dev/conduit/gateway/internal/projection"
+	"github.com/conduit-dev/conduit/gateway/internal/quota"
+	"github.com/conduit-dev/conduit/gateway/internal/sources"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
+	"github.com/conduit-dev/conduit/gateway/internal/usage"
 	"github.com/conduit-dev/conduit/gateway/internal/vfs"
 	"github.com/conduit-dev/conduit/gateway/internal/workspace"
 )
 
 // Kernel is the central Conduit v3 orchestrator owning SessionActors, Fact ingestion,
-// asynchronous Effect Runner, cross-account switching, and all business commands.
+// asynchronous Effect Runner, source policy, and all business commands.
 type Kernel struct {
 	baseCtx        context.Context
 	bindingMu      sync.Mutex // Serializes discovery, ownership changes and reconcile application.
@@ -29,7 +32,15 @@ type Kernel struct {
 	st             *store.Store
 	clk            clock.Clock
 	resolver       *workspace.Resolver
-	accounts       *account.Service
+	agents         *agent.Registry
+	collector      *usage.Collector
+	quotas         *quota.Service
+	history        *sources.History
+	policyMu       sync.RWMutex
+	policies       map[string]model.DataSource
+	applying       sync.Mutex
+	writes         map[string]int
+	publishing     sync.Mutex
 	proj           *projection.Engine
 	vfsSvc         *vfs.Service
 	logger         *log.Logger
@@ -46,7 +57,7 @@ func New(
 	st *store.Store,
 	clk clock.Clock,
 	res *workspace.Resolver,
-	accSvc *account.Service,
+	reg *agent.Registry,
 	proj *projection.Engine,
 	vfsSvc *vfs.Service,
 	logger *log.Logger,
@@ -64,30 +75,19 @@ func New(
 		st:       st,
 		clk:      clk,
 		resolver: res,
-		accounts: accSvc,
-		proj:     proj,
-		vfsSvc:   vfsSvc,
-		logger:   logger,
-		actors:   make(map[string]*SessionActor),
-		stopCh:   make(chan struct{}),
+		agents:   reg, policies: map[string]model.DataSource{}, writes: map[string]int{},
+		proj:   proj,
+		vfsSvc: vfsSvc,
+		logger: logger,
+		actors: make(map[string]*SessionActor),
+		stopCh: make(chan struct{}),
 	}
 	k.quota.ctx, k.quota.cancel = context.WithCancel(context.Background())
 	k.baseCtx = k.quota.ctx
-	k.quota.last = make(map[string]time.Time)
-	accSvc.SetQuotaRecoveryHook(k.OnAccountQuotaRecovered)
-	accSvc.SetCallbacks(
-		func(ch model.AccountLoginChallenge) {
-			proj.PublishAccountLogin(ch)
-		},
-		func(upserted []model.Account, removed []string) {
-			proj.SetAccounts(upserted, removed)
-		},
-	)
-	// #378 P1-B: Protect runtime slots with live turns, open runs, pending approvals, or active logins.
-	accSvc.Pool().SetBusyChecker(func(accountID string) bool {
-		if accSvc.HasActiveLogin(accountID) {
-			return true
-		}
+	k.history = sources.NewHistory(st, reg)
+	k.collector = usage.New(st, reg, k.publishAgent)
+	k.quotas = quota.New(st, reg, k.publishAgent, k.recoverQuota)
+	reg.SetBusyChecker(func(sourceID string) bool {
 		k.mu.RLock()
 		actors := make([]*SessionActor, 0, len(k.actors))
 		for _, a := range k.actors {
@@ -100,7 +100,7 @@ func New(
 				a.mu.Unlock()
 				continue
 			}
-			match := a.state.Record.AccountID == accountID
+			match := a.state.Record.SourceID == sourceID
 			busy := false
 			if match {
 				if a.state.Foreground.Kind != FGNone || len(a.state.ChildrenBusy) > 0 || len(a.state.PendingApprovals) > 0 || len(a.state.PendingInputs) > 0 {
@@ -118,11 +118,11 @@ func New(
 }
 
 func (k *Kernel) Store() *store.Store            { return k.st }
-func (k *Kernel) Accounts() *account.Service     { return k.accounts }
+func (k *Kernel) Agents() *agent.Registry        { return k.agents }
 func (k *Kernel) Projection() *projection.Engine { return k.proj }
 func (k *Kernel) VFS() *vfs.Service              { return k.vfsSvc }
 
-// Bootstrap loads persisted workspaces, accounts, sessions, queues, drafts, and annotations
+// Bootstrap loads persisted workspaces, sources, sessions, queues, drafts, and annotations
 // into memory, marks crashed DISPATCHING queue items NEEDS_CONFIRM, and starts background lease reaping.
 func (k *Kernel) Bootstrap(ctx context.Context) error {
 	// 1. Load workspaces (filtering out any newly denied workspaces such as Documents/Codex/**; #419)
@@ -134,16 +134,10 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 			k.proj.SetWorkspace(w)
 		}
 	}
-	// 2. Seed default accounts for registered drivers (#375 P1-3) & load accounts/agents into projection
-	_ = k.accounts.EnsureDefaultAccountsForDrivers()
-	if accs, err := k.accounts.ListAccounts(""); err == nil {
-		k.proj.SetAccounts(accs, nil)
+	if err := k.LoadSources(ctx); err != nil {
+		return err
 	}
-	for _, drv := range k.accounts.Pool().ListDrivers() {
-		info := drv.Info()
-		info.DefaultAccountID = k.accounts.DefaultAccountID(drv.ID())
-		k.proj.SetAgent(info)
-	}
+	k.quota.wg.Go(func() { k.collector.Run(k.baseCtx) })
 	// 3. Load persisted sessions
 	annotations, _ := k.st.ListAnnotations()
 	sessions, err := k.st.ListSessions(false)
@@ -153,8 +147,13 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	var restored []*SessionActor
 	used := make(map[string]bool)
 	for _, rec := range sessions {
-		// #388 1(b): Re-clean persisted workspace_root on boot to fold or eliminate denied worktrees
-		// (e.g. ~/.codex/worktrees/*/new-chat -> real repo or Unscoped).
+		if _, ok := k.agents.Driver(rec.AgentID); !ok {
+			continue
+		}
+		if rec.SourceReadOnly {
+			rec.WorkspaceID = ""
+			rec.WorkspaceRoot = ""
+		}
 		if rec.WorkspaceRoot != "" && !k.virtualWorkspace(rec.WorkspaceID) {
 			var id, root string
 			if ws := k.resolver.Resolve(rec.WorkspaceRoot); ws != nil {
@@ -164,7 +163,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 					k.proj.SetWorkspace(*ws)
 				}
 			}
-			// Rebind needs the managed execution directory even when grouping fails.
+			// Execution needs the managed execution directory even when grouping fails.
 			if rec.Origin == model.SessionOriginManaged {
 				root = rec.WorkspaceRoot
 			}
@@ -230,10 +229,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		}
 	}
 
-	// 4. Cold-discover sessions from all drivers asynchronously, pre-warm default runtimes,
-	// and run idempotent 30-day historical token usage backfill (#388 #3).
-	go k.coldDiscoverAll(ctx)
-	go k.backfillUsageAll(ctx)
+	k.quota.wg.Go(k.discoverLoop)
 	k.mu.Lock()
 	if k.closed {
 		k.mu.Unlock()
@@ -243,13 +239,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	k.mu.Unlock()
 	go func() {
 		defer k.quota.wg.Done()
-		for _, drv := range k.accounts.Pool().ListDrivers() {
-			defAcc := k.accounts.DefaultAccountID(drv.ID())
-			if defAcc != "" {
-				_, _ = k.accounts.AcquireRuntime(k.quota.ctx, defAcc)
-			}
-		}
-		k.syncHotSessions()
+
 		k.quotaLoop()
 	}()
 	// 5. Lease reaper ticker.
@@ -291,66 +281,8 @@ func (k *Kernel) Close() {
 	for _, a := range actors {
 		a.Close()
 	}
-	k.accounts.Pool().Close()
+	k.agents.Close()
 	k.proj.Close()
-}
-
-func (k *Kernel) backfillUsageAll(ctx context.Context) {
-	sinceMs := k.clk.Now().Add(-30 * 24 * time.Hour).UnixMilli()
-	accs, err := k.accounts.ListAccounts("")
-	if err != nil {
-		return
-	}
-	insertedAny := false
-	for _, acc := range accs {
-		drv, ok := k.accounts.Pool().Driver(acc.AgentID)
-		if !ok {
-			continue
-		}
-		bf, ok := drv.(driver.UsageBackfiller)
-		if !ok {
-			continue
-		}
-		env, err := k.accounts.ResolveAccountEnv(acc.AccountID)
-		if err != nil {
-			continue
-		}
-		entries := bf.BackfillUsage(ctx, env, sinceMs)
-		for _, e := range entries {
-			if err := k.st.RecordUsage(e); err == nil {
-				insertedAny = true
-			}
-		}
-	}
-	if insertedAny {
-		if refreshed, err := k.accounts.ListAccounts(""); err == nil {
-			k.proj.SetAccounts(refreshed, nil)
-		}
-	}
-}
-
-func (k *Kernel) coldDiscoverAll(ctx context.Context) {
-	accs, err := k.accounts.ListAccounts("")
-	if err != nil {
-		return
-	}
-	for _, acc := range accs {
-		drv, ok := k.accounts.Pool().Driver(acc.AgentID)
-		if !ok {
-			continue
-		}
-		env, err := k.accounts.ResolveAccountEnv(acc.AccountID)
-		if err != nil {
-			continue
-		}
-		facts, err := drv.ColdDiscover(ctx, env)
-		if err != nil {
-			continue
-		}
-		for _, f := range facts {
-			k.IngestFact(f)
-		}
-	}
 }
 
 func (k *Kernel) leaseReaperLoop() {
@@ -375,7 +307,7 @@ func (k *Kernel) reapLeases(now int64) {
 	k.mu.RUnlock()
 	var changedBusy []string
 	var changedTasks []string
-	var toSwitch []*SessionActor
+
 	for _, a := range list {
 		a.mu.Lock()
 		if !k.currentActorLocked(a) {
@@ -397,9 +329,7 @@ func (k *Kernel) reapLeases(now int64) {
 		}
 		a.ensureDequeueScheduledLocked(now)
 		nowExtBusy := a.state.IsExternallyBusy()
-		if a.state.PendingAccountSwitch != nil && CanSwitchAccountNow(a.state) {
-			toSwitch = append(toSwitch, a)
-		}
+
 		sid := a.state.Record.SessionID
 		row := BuildSessionRow(a.state)
 		canSend := a.state.Record.Capabilities.SendMessage
@@ -426,16 +356,14 @@ func (k *Kernel) reapLeases(now int64) {
 	for _, sid := range changedTasks {
 		k.propagateChildTasks(sid)
 	}
-	for _, a := range toSwitch {
-		go k.executePendingAccountSwitch(a)
-	}
+
 	k.syncHotSessions()
 }
 
 // syncHotSessions pushes currently hot native session IDs (attached, non-None Foreground, or ChildrenBusy)
 // to every active driver Runtime implementing driver.HotSessionHintSetter (#408, #409, #459).
 func (k *Kernel) syncHotSessions() {
-	activeRTs := k.accounts.Pool().ListActiveRuntimes()
+	activeRTs := k.agents.ListActiveRuntimes()
 	if len(activeRTs) == 0 {
 		return
 	}
@@ -446,7 +374,7 @@ func (k *Kernel) syncHotSessions() {
 	}
 	k.mu.RUnlock()
 
-	byAccount := make(map[string][]string, len(activeRTs))
+	bySource := make(map[string][]string, len(activeRTs))
 	for _, a := range list {
 		a.mu.Lock()
 		if !k.currentActorLocked(a) {
@@ -468,16 +396,16 @@ func (k *Kernel) syncHotSessions() {
 			len(a.state.ChildrenTasks) > 0 ||
 			hasPendingFlush ||
 			len(a.subs) > 0
-		accID := a.state.Record.AccountID
+		sourceID := a.state.Record.SourceID
 		nativeID := a.state.Record.NativeID
 		a.mu.Unlock()
-		if isHot && accID != "" && nativeID != "" {
-			byAccount[accID] = append(byAccount[accID], nativeID)
+		if isHot && sourceID != "" && nativeID != "" {
+			bySource[sourceID] = append(bySource[sourceID], nativeID)
 		}
 	}
-	for accID, rt := range activeRTs {
+	for sourceID, rt := range activeRTs {
 		if setter, ok := rt.(driver.HotSessionHintSetter); ok {
-			setter.SetHotSessions(byAccount[accID])
+			setter.SetHotSessions(bySource[sourceID])
 		}
 	}
 }
@@ -486,8 +414,11 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	// #383 P0-3 + #534/#535: Always refresh capabilities from the registered driver for non-readonly
 	// sessions on startup and persist back to SQLite so upgraded gateways never retain stale
 	// capabilities (e.g. old Antigravity rows with Interrupt=GracefulRPC, Steer=false).
+	if rec.SourceReadOnly {
+		restrict(&rec)
+	}
 	if rec.ReadonlyHint == "" && rec.AgentID != "" {
-		if drv, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
+		if drv, ok := k.agents.Driver(rec.AgentID); ok {
 			freshCaps := drv.Capabilities().ForSessionKind(rec.Kind)
 			if !capabilitiesEqual(rec.Capabilities, freshCaps) {
 				rec.Capabilities = freshCaps
@@ -497,8 +428,8 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	}
 	// #415: Always ensure driver default authorized roots (e.g. Antigravity brain/<NativeID>)
 	// are merged for migrated or cold-hydrated sessions so desktop media thumbnails resolve immediately.
-	if rec.AgentID != "" && rec.NativeID != "" {
-		if drv, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
+	if !rec.SourceReadOnly && rec.AgentID != "" && rec.NativeID != "" {
+		if drv, ok := k.agents.Driver(rec.AgentID); ok {
 			if prov, ok := drv.(driver.AuthorizedRootsProvider); ok {
 				rec.AuthorizedRoots = mergeUniqueRoots(rec.AuthorizedRoots, prov.DefaultAuthorizedRoots(rec.NativeID))
 			}
@@ -511,25 +442,23 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 		a := ann
 		st.Annotation = &a
 	}
-	if qs, err := k.st.LoadQueueState(rec.SessionID); err == nil {
+	if qs, err := k.st.LoadQueueState(rec.SessionID); !rec.SourceReadOnly && err == nil {
 		st.Queue = qs
 		st.QueuePausedBySystem = qs.PausedBySystem
 		if qs.Paused && qs.PausedBySystem && qs.PausedForQuota {
-			st.AccountBlocked = true
-			st.AccountBlockKind = "quota"
-			st.AccountBlockReason = qs.PausedReason
+			st.RuntimeBlocked = true
+			st.RuntimeBlockKind = "quota"
+			st.RuntimeBlockReason = qs.PausedReason
 			st.Phase = model.SessionPhaseBlocked
 		}
 	}
-	if dr, err := k.st.GetDraft(rec.SessionID); err == nil && dr != nil {
+	if dr, err := k.st.GetDraft(rec.SessionID); !rec.SourceReadOnly && err == nil && dr != nil {
 		st.Draft = *dr
 	}
 	if lin, err := k.st.GetSessionLineage(rec.SessionID); err == nil && lin != nil {
 		st.Lineage = *lin
 	}
-	if acc, err := k.accounts.GetAccount(rec.AccountID); err == nil {
-		st.AccountLabel = account.EffectiveSwitchLabel(*acc, 1)
-	}
+
 	if rec.WorkspaceID != "" {
 		if wsList, err := k.st.ListWorkspaces(true); err == nil {
 			for _, w := range wsList {
@@ -540,9 +469,9 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 			}
 		}
 	}
-	if snap, err := k.st.GetSessionSnapshot(rec.SessionID); err == nil && snap != nil {
+	if snap, err := k.st.GetSessionSnapshot(rec.SessionID); !rec.SourceReadOnly && err == nil && snap != nil {
 		st.Items = snap.Items
-		if d, ok := k.accounts.Pool().Driver(rec.AgentID); ok {
+		if d, ok := k.agents.Driver(rec.AgentID); ok {
 			if cleaner, ok := d.(driver.SnapshotCleaner); ok {
 				st.Items = cleaner.CleanSnapshotItems(st.Items)
 			}

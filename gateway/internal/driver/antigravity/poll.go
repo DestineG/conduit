@@ -17,8 +17,13 @@ import (
 // 1. Sole T1 running truth: Language Server Conversation.State.RunState (main + children + swarm workers).
 // 2. members.json is T3 topology ONLY (skipping coordinator & killed); never used as running truth.
 // 3. GENERIC(RUNNING) transcript scraping is completely removed.
-// 4. Consecutive LS failures >= 2 emit account-level ActivityUnknown (freezes dequeue, no false completed).
+// 4. Consecutive LS failures >= 2 emit runtime-level ActivityUnknown (freezes dequeue, no false completed).
 func (r *Runtime) pollOnce(ctx context.Context) {
+	if r.driver != nil && r.driver.cfg.SessionPolicy != nil {
+		if _, enabled := r.driver.cfg.SessionPolicy(); !enabled {
+			return
+		}
+	}
 	if !r.listMu.TryLock() {
 		r.pollHot(ctx)
 		return
@@ -53,7 +58,7 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		if needFull && (r.lastOfflineScan.IsZero() || nowTime.Sub(r.lastOfflineScan) >= FullListInterval) {
 			r.lastOfflineScan = nowTime
 			convs := r.client.scanBrainDirFallback()
-			for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, false) {
+			for _, f := range r.driver.convsToFacts(r.env.StandardSourceID, convs, false) {
 				sink(f)
 			}
 			for _, conv := range convs {
@@ -103,9 +108,10 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 		r.mu.Unlock()
 		if streak >= 2 {
 			sink(model.FactActivityObserved{
-				FactMeta:      model.FactMeta{TsMs: now},
-				AgentID:       AgentID,
-				AccountID:     r.env.AccountID,
+				FactMeta: model.FactMeta{TsMs: now,
+					AgentID:  AgentID,
+					SourceID: r.env.StandardSourceID},
+
 				SourceQuality: model.ActivityQualitySnapshot,
 				State:         model.ActivityUnknown,
 				Reason:        "桌面端未连接",
@@ -141,13 +147,14 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 
 	lsStartMs := r.getLSStartTimeMs(wasDown || prevFailStreak > 0 || needFull)
 
-	// #466 P0(c): On first successful poll after LS outage, emit account-level ActivityHealthy
+	// #466 P0(c): On first successful poll after LS outage, emit runtime-level ActivityHealthy
 	// to clear DriverUnhealthy for idle off-page sessions without touching FGUnknown slots.
 	if wasDown {
 		sink(model.FactActivityObserved{
-			FactMeta:      model.FactMeta{TsMs: now},
-			AgentID:       AgentID,
-			AccountID:     r.env.AccountID,
+			FactMeta: model.FactMeta{TsMs: now,
+				AgentID:  AgentID,
+				SourceID: r.env.StandardSourceID},
+
 			SourceQuality: model.ActivityQualitySnapshot,
 			State:         model.ActivityHealthy,
 		})
@@ -155,15 +162,16 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 
 	// Emit FactSessionDiscovered + FactTopLevelSnapshot on full poll (initial + 60s).
 	if needFull {
-		for _, f := range r.driver.convsToFacts(r.env.AccountID, convs, true) {
+		for _, f := range r.driver.convsToFacts(r.env.StandardSourceID, convs, true) {
 			sink(f)
 		}
 		if emitSnapshot {
 			sink(model.FactTopLevelSnapshot{
-				IncludeArchived:   true,
-				FactMeta:          model.FactMeta{TsMs: r.scan.started},
-				AgentID:           AgentID,
-				AccountID:         r.env.AccountID,
+				IncludeArchived: true,
+				FactMeta: model.FactMeta{TsMs: r.scan.started,
+					AgentID:  AgentID,
+					SourceID: r.env.StandardSourceID},
+
 				TopLevelNativeIDs: r.scan.top,
 			})
 		}
@@ -199,9 +207,10 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 			return
 		}
 		activity := model.FactActivityObserved{
-			FactMeta:      model.FactMeta{SID: CanonicalSessionID(convID)},
-			AgentID:       AgentID,
-			AccountID:     r.env.AccountID,
+			FactMeta: model.FactMeta{SID: CanonicalSessionID(convID), NativeID: convID,
+				AgentID:  AgentID,
+				SourceID: r.env.StandardSourceID},
+
 			SourceQuality: model.ActivityQualitySnapshot,
 			State:         st,
 			Reason:        reason,
@@ -279,10 +288,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 								}
 								wTitle := firstNonEmptyStr(node.Name, workerConvID)
 								sink(model.FactSessionDiscovered{
-									FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
-									AgentID:        AgentID,
-									AccountID:      r.env.AccountID,
-									NativeID:       workerConvID,
+									FactMeta: model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now,
+										AgentID:  AgentID,
+										SourceID: r.env.StandardSourceID,
+										NativeID: workerConvID},
+
 									Title:          wTitle,
 									Origin:         model.SessionOriginAttached,
 									Kind:           model.SessionKindSubagent,
@@ -330,10 +340,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 					}
 					wTitle := firstNonEmptyStr(node.Name, workerConvID)
 					sink(model.FactSessionDiscovered{
-						FactMeta:       model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now},
-						AgentID:        AgentID,
-						AccountID:      r.env.AccountID,
-						NativeID:       workerConvID,
+						FactMeta: model.FactMeta{SID: CanonicalSessionID(workerConvID), TsMs: now,
+							AgentID:  AgentID,
+							SourceID: r.env.StandardSourceID,
+							NativeID: workerConvID},
+
 						Title:          wTitle,
 						Origin:         model.SessionOriginAttached,
 						Kind:           model.SessionKindSubagent,
@@ -382,10 +393,11 @@ func (r *Runtime) pollOnce(ctx context.Context) {
 				childCreated := parseRFC3339Ms(child.Metadata.CreateTime)
 				childUpdated := parseRFC3339Ms(child.State.UpdateTime)
 				sink(model.FactSessionDiscovered{
-					FactMeta:       model.FactMeta{SID: CanonicalSessionID(child.ID), TsMs: now},
-					AgentID:        AgentID,
-					AccountID:      r.env.AccountID,
-					NativeID:       child.ID,
+					FactMeta: model.FactMeta{SID: CanonicalSessionID(child.ID), TsMs: now,
+						AgentID:  AgentID,
+						SourceID: r.env.StandardSourceID,
+						NativeID: child.ID},
+
 					Title:          childTitle,
 					Origin:         model.SessionOriginAttached,
 					Kind:           model.SessionKindSubagent,
@@ -575,14 +587,14 @@ func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, s
 		r.transcriptOffsets[convID] = initOff
 		r.mu.Unlock()
 	} else {
-		parsed, newOff := TailTranscriptFromOffset(tPath, sid, r.env.AccountID, convID, off)
+		parsed, newOff := TailTranscriptFromOffset(tPath, sid, r.env.StandardSourceID, convID, off)
 		if newOff != off {
 			r.mu.Lock()
 			r.transcriptOffsets[convID] = newOff
 			r.mu.Unlock()
 			for _, p := range parsed {
 				for _, it := range p.Items {
-					sink(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, TsMs: now}, Item: it})
+					sink(model.FactItemUpsert{FactMeta: model.FactMeta{SID: sid, AgentID: AgentID, SourceID: r.env.StandardSourceID, NativeID: convID, TsMs: now}, Item: it})
 				}
 				if p.RetryFact != nil {
 					sink(*p.RetryFact)
@@ -627,7 +639,7 @@ func (r *Runtime) tailConvTranscriptAndArtifacts(sink driver.FactSink, convID, s
 			}
 			artCopy := art
 			sink(model.FactItemUpsert{
-				FactMeta: model.FactMeta{SID: sid, TsMs: artTs},
+				FactMeta: model.FactMeta{SID: sid, AgentID: AgentID, SourceID: r.env.StandardSourceID, NativeID: convID, TsMs: artTs},
 				Item: model.Item{
 					ItemID:      "art:" + art.ArtifactID,
 					Kind:        model.ItemKindArtifact,

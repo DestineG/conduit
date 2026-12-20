@@ -21,15 +21,15 @@ type dispatchSpec struct {
 }
 
 type dispatchResult struct {
-	DeadlineMs              int64
-	Generation              uint64
-	AgentID, OwnerAccountID string
-	TurnID                  string
-	AccountID               string
-	SendReq                 driver.SendTurnReq
-	Queue                   model.QueueState
-	Row                     model.SessionRow
-	CanSend                 bool
+	DeadlineMs             int64
+	Generation             uint64
+	AgentID, OwnerSourceID string
+	TurnID                 string
+	SourceID               string
+	SendReq                driver.SendTurnReq
+	Queue                  model.QueueState
+	Row                    model.SessionRow
+	CanSend                bool
 }
 
 // beginDispatchLocked is the SOLE primitive in internal/kernel allowed to construct FGDispatching (#520 Rule 8).
@@ -38,10 +38,13 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	if !k.currentActorLocked(actor) {
 		return dispatchResult{}, model.NewError(model.ErrorCodeNotFound, "session unavailable")
 	}
+	if actor.state.Record.SourceReadOnly {
+		return dispatchResult{}, model.NewError(model.ErrorCodeForbidden, "read-only history")
+	}
 	turnID := ids.NewPrefixed("trn")
 	clientToken := ids.NewPrefixed("ctt")
 	cfg := actor.state.Record.ActiveConfig
-	accID := actor.state.Record.AccountID
+	sourceID := actor.state.Record.SourceID
 	text := spec.Text
 	atts := spec.Attachments
 
@@ -87,9 +90,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		if head.ConfigMode == model.QueueConfigModePinned && head.ConfigSnapshot != nil {
 			cfg = *head.ConfigSnapshot
 		}
-		if head.PinnedAccountID != "" {
-			accID = head.PinnedAccountID
-		}
+
 		text = head.Text
 	}
 
@@ -99,7 +100,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		Provenance:           ProvenanceOurs,
 		TurnID:               turnID,
 		ClientTurnToken:      clientToken,
-		AccountID:            accID,
+		SourceID:             sourceID,
 		QueueItemID:          spec.QueueItemID,
 		StartedAtMs:          now,
 		DeadlineMs:           StartingDeadlineFor(actor.state.Record.Capabilities, now),
@@ -168,12 +169,12 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	actor.state.Record.UpdatedAtMs = now
 
 	return dispatchResult{
-		DeadlineMs:     actor.state.Foreground.DeadlineMs,
-		Generation:     actor.generation,
-		AgentID:        actor.state.Record.AgentID,
-		OwnerAccountID: actor.state.Record.AccountID,
-		TurnID:         turnID,
-		AccountID:      accID,
+		DeadlineMs:    actor.state.Foreground.DeadlineMs,
+		Generation:    actor.generation,
+		AgentID:       actor.state.Record.AgentID,
+		OwnerSourceID: actor.state.Record.SourceID,
+		TurnID:        turnID,
+		SourceID:      sourceID,
 		SendReq: driver.SendTurnReq{
 			SessionID:       actor.state.Record.SessionID,
 			NativeID:        actor.state.Record.NativeID,
@@ -195,10 +196,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	if k.lockForSubmit(actor) != nil {
 		return
 	}
-	if actor.state.PendingAccountSwitch != nil || actor.state.SwitchInFlight {
-		actor.mu.Unlock()
-		return
-	}
+
 	idx, ok := FindPendingFlushItem(actor.state)
 	if ok && actor.state.AwaitingInputScan {
 		actor.deferredIdleFlush = true
@@ -242,22 +240,19 @@ func isSteerDowngradeable(err error) bool {
 	return false
 }
 
-func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, queueItemID string, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
+func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, queueItemID string, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
 	timeout := 10 * time.Second // CLI snapshot drivers (e.g. Antigravity agentapi cold start)
 	if isLifecycle {
 		timeout = 5 * time.Second
 	}
 	steerCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	rt, err := k.accounts.AcquireRuntime(steerCtx, accID)
+	rt, err := k.agents.AcquireRuntime(steerCtx, sourceID)
 	if err == nil {
 		actor.mu.Lock()
 		s := actor.state
-		if s.SwitchInFlight || s.PendingAccountSwitch != nil {
-			actor.mu.Unlock()
-			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "account switch pending")
-		}
-		valid := k.currentActorLocked(actor) && s.Record.AccountID == accID && s.Record.NativeID == nativeID &&
+
+		valid := k.currentActorLocked(actor) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
 			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
 		actor.mu.Unlock()
 		if !valid {
@@ -344,12 +339,12 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, accID, nati
 }
 
 func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
-	accID, req := dr.AccountID, dr.SendReq
+	sourceID, req := dr.SourceID, dr.SendReq
 	matches := func(a *SessionActor) bool {
 		s := a.state
 		fg := s.Foreground.underlyingTurn()
 		return a == actor && a.generation == dr.Generation && k.currentActorLocked(a) &&
-			s.Record.AgentID == dr.AgentID && s.Record.AccountID == dr.OwnerAccountID &&
+			s.Record.AgentID == dr.AgentID && s.Record.SourceID == dr.OwnerSourceID &&
 			s.Record.NativeID == req.NativeID && (fg.Kind == FGDispatching || fg.Kind == FGActive) &&
 			fg.TurnID == req.TurnID && fg.ClientTurnToken == req.ClientTurnToken
 	}
@@ -410,11 +405,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	ctx, cancel := context.WithDeadline(k.baseCtx, deadline)
 	defer cancel()
-	rt, err := k.accounts.AcquireRuntime(ctx, accID)
-	if err == nil {
-		k.accounts.Pool().Pin(accID)
-		defer k.accounts.Pool().Unpin(accID)
-	}
+	rt, err := k.agents.AcquireRuntime(ctx, sourceID)
+
 	if k.lockForSubmit(actor) != nil {
 		return
 	}
@@ -422,17 +414,14 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	// Only a live reservation may initiate a send. Wrappers can still receive
 	// the result of a send that was already committed under this lock.
 	valid := matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
-	if valid && (ctx.Err() != nil || k.clk.NowMs() >= dr.DeadlineMs || s.SwitchInFlight || s.PendingAccountSwitch != nil) {
+	if valid && (ctx.Err() != nil || k.clk.NowMs() >= dr.DeadlineMs) {
 		changed := k.releaseUnsentDispatchLocked(actor)
-		pending := !s.SwitchInFlight && s.PendingAccountSwitch != nil
 
 		actor.mu.Unlock()
 		if changed {
 			k.propagateChildBusy(req.SessionID)
 		}
-		if pending {
-			k.executePendingAccountSwitch(actor)
-		}
+
 		return
 	}
 	if valid && err == nil {
@@ -483,7 +472,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			if de.Code == model.ErrorCodeQuotaExhausted {
 				outcome = "quota_exhausted"
 				errClass = "quota"
-			} else if de.Code == model.ErrorCodeAccountAuthRequired {
+			} else if de.Code == model.ErrorCodeDesktopAuthRequired {
 				outcome = "auth_required"
 				errClass = "auth"
 			}

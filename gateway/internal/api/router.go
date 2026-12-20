@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"google.golang.org/protobuf/proto"
 	"runtime"
 	"sync"
 
@@ -12,7 +11,9 @@ import (
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/secrets"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
+	"google.golang.org/protobuf/proto"
 )
 
 var GatewayVersion = buildinfo.DisplayVersion()
@@ -26,6 +27,7 @@ type connSubscriptions struct {
 // Bridge is the ONLY package in Conduit Gateway importing gen/proto/conduit/v3.
 // It implements access.AppHandler and routes all 41 v3 Commands + HostDelta/SessionEvent streams.
 type Bridge struct {
+	receipts  receipts
 	kernel    *kernel.Kernel
 	hostID    *store.HostIdentity
 	endpoints []*conduitwirev1.HostEndpoint
@@ -36,12 +38,12 @@ type Bridge struct {
 	flights sync.Map
 }
 
-func NewBridge(k *kernel.Kernel, hostID *store.HostIdentity, endpoints []*conduitwirev1.HostEndpoint, version string) *Bridge {
+func NewBridge(k *kernel.Kernel, hostID *store.HostIdentity, endpoints []*conduitwirev1.HostEndpoint, version string, box *secrets.Box) *Bridge {
 	if version == "" {
 		version = GatewayVersion
 	}
 	return &Bridge{
-		kernel:    k,
+		kernel: k, receipts: receipts{box},
 		hostID:    hostID,
 		endpoints: endpoints,
 		version:   version,
@@ -232,7 +234,9 @@ func (b *Bridge) handleCommand(ctx context.Context, conn *access.Conn, cmd *cond
 	if cmd == nil {
 		return &conduitv3.CommandResult{Ok: false, Error: toProtoError(model.NewError(model.ErrorCodeInvalidArgument, "empty command"))}
 	}
-	// Apply transport limits before receipt lookup. A cached LAN success
+	if retired(cmd) {
+		return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "retired command field"))
+	}
 	// must not exempt an oversized relay request.
 	if upload := cmd.GetUploadBlobChunk(); upload != nil && len(upload.Data) > int(readLimit(conn, 0)) {
 		return errResult(cmd.CmdId, model.NewError(model.ErrorCodeInvalidArgument, "chunk exceeds source limit"))
@@ -285,7 +289,7 @@ func (b *commandAttempt) dispatchCommand(ctx context.Context, conn *access.Conn,
 			c := fromProtoSessionConfig(r.ConfigSnapshot)
 			snap = &c
 		}
-		qs, rev, err := b.kernel.EditQueueItem(r.SessionId, r.ItemId, r.ExpectedQueueVersion, r.Text, r.AttachmentBlobIds, model.QueueConfigMode(r.ConfigMode), snap, r.PinnedAccountId)
+		qs, rev, err := b.kernel.EditQueueItem(r.SessionId, r.ItemId, r.ExpectedQueueVersion, r.Text, r.AttachmentBlobIds, model.QueueConfigMode(r.ConfigMode), snap)
 		if err != nil {
 			return b.errResult(cmd.CmdId, err)
 		}
@@ -418,7 +422,7 @@ func (b *commandAttempt) submitCommand(ctx context.Context, device string, cmd *
 			AgentID:       ns.AgentId,
 			WorkspaceID:   ns.WorkspaceId,
 			WorkspaceRoot: ns.WorkspaceRoot,
-			AccountID:     ns.AccountId,
+
 			Title:         ns.Title,
 			InitialConfig: fromProtoSessionConfig(ns.InitialConfig),
 		}

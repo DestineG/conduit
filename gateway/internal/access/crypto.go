@@ -22,7 +22,7 @@ import (
 
 const (
 	ProtocolVersion    uint32 = 3
-	MinClientVersion          = "3.0.0"
+	MinClientVersion          = "3.7.0"
 	DefaultHeartbeatMs uint32 = 15000
 	MaxClockSkewMs     int64  = 300000 // 5 minutes
 	HKDFInfoC2S               = "conduit-v1-c2s"

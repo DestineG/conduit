@@ -23,27 +23,26 @@ func (d *Driver) ID() string { return "fake" }
 
 func (d *Driver) Capabilities() model.Capabilities {
 	return model.Capabilities{
-		InteractiveApproval:   model.ApprovalCapabilityNativeRPC,
-		StreamingGranularity:  model.StreamingGranularityToken,
-		StructuredDiff:        true,
-		Artifacts:             true,
-		Interrupt:             model.InterruptCapabilityGracefulRPC,
-		Steer:                 true,
-		SendMessage:           true,
-		CreateSession:         true,
-		HistoryPagination:     true,
-		MessageQueue:          true,
-		FileAccess:            true,
-		CanRenameSession:      true,
-		CanPinSession:         true,
-		CanArchiveSession:     true,
-		CanDeleteSession:      true,
-		ModelScope:            model.ControlScopeNextTurn,
-		SlashCommandScope:     model.ControlScopeSessionLive,
-		PermissionScope:       model.ControlScopeNextTurn,
-		SupportedAttachments:  []string{"image/*", "*/*"},
-		AccountSwitchMode:     model.AccountSwitchModeHot,
-		APIKeyProfile:           true,
+		InteractiveApproval:  model.ApprovalCapabilityNativeRPC,
+		StreamingGranularity: model.StreamingGranularityToken,
+		StructuredDiff:       true,
+		Artifacts:            true,
+		Interrupt:            model.InterruptCapabilityGracefulRPC,
+		Steer:                true,
+		SendMessage:          true,
+		CreateSession:        true,
+		HistoryPagination:    true,
+		MessageQueue:         true,
+		FileAccess:           true,
+		CanRenameSession:     true,
+		CanPinSession:        true,
+		CanArchiveSession:    true,
+		CanDeleteSession:     true,
+		ModelScope:           model.ControlScopeNextTurn,
+		SlashCommandScope:    model.ControlScopeSessionLive,
+		PermissionScope:      model.ControlScopeNextTurn,
+		SupportedAttachments: []string{"image/*", "*/*"},
+
 		SupportsClientTurnToken: true,
 		TurnLifecycleEvents:     true,
 	}
@@ -51,37 +50,31 @@ func (d *Driver) Capabilities() model.Capabilities {
 
 func (d *Driver) Info() model.AgentInfo {
 	return model.AgentInfo{
-		AgentID:             "fake",
-		DisplayName:         "Dev Fake Agent",
-		Version:             "3.0.0-devfake",
-		Available:           true,
-		DefaultAccountID:    "fake/default",
+		AgentID:     "fake",
+		DisplayName: "Dev Fake Agent",
+		Version:     "3.0.0-devfake",
+		Available:   true,
+
 		DefaultCapabilities: d.Capabilities(),
 	}
 }
 
-func (d *Driver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver.Runtime, error) {
+func (d *Driver) OpenRuntime(ctx context.Context, env driver.RuntimeEnv) (driver.Runtime, error) {
 	return &Runtime{env: env, caps: d.Capabilities()}, nil
 }
 
-func (d *Driver) ColdDiscover(ctx context.Context, env driver.AccountEnv) ([]model.FactSessionDiscovered, error) {
+func (d *Driver) ColdDiscover(ctx context.Context, env driver.RuntimeEnv) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
-}
-
-func (d *Driver) PortHistory(ctx context.Context, req driver.PortHistoryReq) (driver.PortHistoryResult, error) {
-	return driver.PortHistoryResult{PortedNativeID: req.NativeID, Attempted: true, Result: "ok"}, nil
 }
 
 func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {}
 
 type Runtime struct {
-	env  driver.AccountEnv
+	env  driver.RuntimeEnv
 	caps model.Capabilities
 	mu   sync.Mutex
 	sink driver.FactSink
 }
-
-func (r *Runtime) AccountID() string { return r.env.AccountID }
 
 func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 	r.mu.Lock()
@@ -91,10 +84,6 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 }
 
 func (r *Runtime) Stop() error { return nil }
-
-func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, string, string) {
-	return model.AccountStateReady, "", "devfake", r.env.Label
-}
 
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
 	return nil, nil
@@ -126,17 +115,17 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	go func() {
 		now := time.Now().UnixMilli()
 		sink(model.FactTurnStarted{
-			FactMeta:        model.FactMeta{SID: req.SessionID, TsMs: now},
+			FactMeta:        model.FactMeta{SID: req.SessionID, AgentID: r.env.AgentID, SourceID: r.env.StandardSourceID, NativeID: req.NativeID, TsMs: now},
 			TurnID:          req.TurnID,
 			NativeTurnID:    nativeTurnID,
 			ClientTurnToken: req.ClientTurnToken,
-			AccountID:       r.env.AccountID,
-			PromptPreview:   req.Text,
+
+			PromptPreview: req.Text,
 		})
 		itemID := ids.NewPrefixed("item")
-		reply := fmt.Sprintf("Echo(%s): %s", r.env.AccountID, strings.TrimSpace(req.Text))
+		reply := fmt.Sprintf("Echo(%s): %s", r.env.AgentID, strings.TrimSpace(req.Text))
 		sink(model.FactItemUpsert{
-			FactMeta: model.FactMeta{SID: req.SessionID, TsMs: time.Now().UnixMilli()},
+			FactMeta: model.FactMeta{SID: req.SessionID, AgentID: r.env.AgentID, SourceID: r.env.StandardSourceID, NativeID: req.NativeID, TsMs: time.Now().UnixMilli()},
 			Item: model.Item{
 				ItemID:      itemID,
 				TurnID:      req.TurnID,
@@ -148,7 +137,7 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 			},
 		})
 		sink(model.FactTurnCompleted{
-			FactMeta:     model.FactMeta{SID: req.SessionID, TsMs: time.Now().UnixMilli()},
+			FactMeta:     model.FactMeta{SID: req.SessionID, AgentID: r.env.AgentID, SourceID: r.env.StandardSourceID, NativeID: req.NativeID, TsMs: time.Now().UnixMilli()},
 			TurnID:       req.TurnID,
 			NativeTurnID: nativeTurnID,
 			Outcome:      "completed",
@@ -162,16 +151,19 @@ func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error 
 func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string) error {
 	return nil
 }
+
 func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {
 	return nil
 }
+
 func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
 	return driver.HistoryPageResult{}, nil
 }
+
 func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot string) (*model.ControlCatalog, error) {
 	return &model.ControlCatalog{
-		AgentID:    "fake",
-		AccountID:  r.env.AccountID,
+		AgentID: "fake",
+
 		Revision:   "1",
 		ModelScope: model.ControlScopeNextTurn,
 		Models: []model.ModelDescriptor{
@@ -179,23 +171,25 @@ func (r *Runtime) GetControlCatalog(ctx context.Context, nativeID, workspaceRoot
 		},
 	}, nil
 }
+
 func (r *Runtime) SetSessionConfig(ctx context.Context, nativeID string, cfg model.SessionConfig) error {
 	return nil
 }
+
 func (r *Runtime) ExecuteSlashCommand(ctx context.Context, nativeID, cmdName, args string) (string, error) {
 	return "Executed /" + cmdName, nil
 }
+
 func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLimit int) (*model.SubagentGraph, error) {
 	return nil, nil
 }
+
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) { return nil, nil }
 func (r *Runtime) DeleteSession(ctx context.Context, nativeID string) error      { return nil }
 func (r *Runtime) ListAutomations(ctx context.Context) ([]model.AutomationJob, error) {
 	return nil, nil
 }
+
 func (r *Runtime) TriggerAutomation(ctx context.Context, automationID string) (string, error) {
 	return "", model.NewError(model.ErrorCodeUnsupported, "fake automations unsupported")
-}
-func (r *Runtime) StartLogin(ctx context.Context, req driver.LoginStartReq) (driver.LoginSession, error) {
-	return nil, model.NewError(model.ErrorCodeUnsupported, "fake login unsupported")
 }

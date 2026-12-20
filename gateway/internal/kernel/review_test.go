@@ -13,7 +13,7 @@ func TestInvalidAttachmentRejectsBeforeDraftMutation(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true}
 	k, rt, clk, _ := newInvariantKernel(t, caps)
 	const sid = "inv:s"
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "s", Capabilities: &caps})
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs(), AgentID: "inv", NativeID: "s", SourceID: k.agents.Standard("inv")}, Capabilities: &caps})
 	if _, _, err := k.PutDraft(sid, "device", "keep", nil, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestInvalidAttachmentRejectsBeforeDraftMutation(t *testing.T) {
 		if _, _, err := k.PutDraft(sid, "device", "replace", ids, 0); err == nil {
 			t.Fatal("invalid draft")
 		}
-		if _, _, err := k.EditQueueItem(sid, "missing", 0, "edit", ids, 0, nil, ""); err == nil {
+		if _, _, err := k.EditQueueItem(sid, "missing", 0, "edit", ids, 0, nil); err == nil {
 			t.Fatal("invalid edit")
 		}
 	}
@@ -51,7 +51,7 @@ func TestInvalidAttachmentRejectsBeforeDraftMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := res.Queue.Items[0]
-	if _, _, err := k.EditQueueItem(sid, item.ItemID, 0, "edit", []string{foreign}, 0, nil, ""); err == nil {
+	if _, _, err := k.EditQueueItem(sid, item.ItemID, 0, "edit", []string{foreign}, 0, nil); err == nil {
 		t.Fatal("accepted foreign attachment on queue edit")
 	}
 	if err := os.Remove(item.Attachments[0].FilePath); err != nil {
@@ -66,8 +66,8 @@ func TestChildAndWaitingSlashGates(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true, Steer: true, Interrupt: model.InterruptCapabilityGracefulRPC, InteractiveInput: model.InputCapabilityNativeRPC}
 	k, _, clk, _ := newInvariantKernel(t, caps)
 	ctx := context.Background()
-	meta := model.FactMeta{SID: "inv:child", TsMs: clk.NowMs()}
-	f := model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "child", Kind: model.SessionKindSubagent}
+	meta := model.FactMeta{AgentID: "inv", SourceID: k.agents.Standard("inv"), NativeID: "child", SID: "inv:child", TsMs: clk.NowMs()}
+	f := model.FactSessionDiscovered{FactMeta: meta, Kind: model.SessionKindSubagent}
 	k.IngestFact(f)
 	f.Capabilities = &caps
 	k.IngestFact(f)
@@ -90,6 +90,7 @@ func TestChildAndWaitingSlashGates(t *testing.T) {
 		t.Fatal("writable child")
 	}
 	meta.SID = "inv:parent"
+	meta.NativeID = "parent"
 	f.FactMeta = meta
 	f.Kind = model.SessionKindUser
 	f.NativeID = "parent"
@@ -106,8 +107,8 @@ func TestChildAndWaitingSlashGates(t *testing.T) {
 
 func TestInputNotificationRecoveryAndDelete(t *testing.T) {
 	k, _, clk, st := newInvariantKernel(t, model.Capabilities{SendMessage: true})
-	meta := model.FactMeta{SID: "agy:demo", TsMs: clk.NowMs()}
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "antigravity", AccountID: "inv/acc1", NativeID: "demo"})
+	meta := model.FactMeta{AgentID: "inv", SourceID: k.agents.Standard("inv"), NativeID: "demo", SID: "agy:demo", TsMs: clk.NowMs()}
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta})
 	for _, id := range []string{"live", "stale"} {
 		if err := st.SaveNotification(&model.HostNotification{SessionID: meta.SID, NotifID: "input:agy:demo:" + id, Kind: model.NotificationKindNeedsInput}); err != nil {
 			t.Fatal(err)
@@ -146,7 +147,7 @@ func TestInputNotificationRecoveryAndDelete(t *testing.T) {
 func TestOverflowAndReplayGap(t *testing.T) {
 	k, _, clk, st := newInvariantKernel(t, model.Capabilities{SendMessage: true})
 	const sid = "inv:replay"
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "replay"})
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs(), AgentID: "inv", NativeID: "replay", SourceID: k.agents.Standard("inv")}})
 	a, _ := k.getActor(sid)
 	sub := a.Subscribe("slow")
 	for i := 0; i <= cap(sub.Ch); i++ {
@@ -195,7 +196,7 @@ func TestAutomaticAttachmentFailureAndResend(t *testing.T) {
 			caps := model.Capabilities{SendMessage: true}
 			k, rt, clk, st := newInvariantKernel(t, caps)
 			const sid = "inv:badfile"
-			k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "badfile", Capabilities: &caps})
+			k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs(), AgentID: "inv", NativeID: "badfile", SourceID: k.agents.Standard("inv")}, Capabilities: &caps})
 			a, _ := k.getActor(sid)
 			a.mu.Lock()
 			a.state.Queue = model.QueueState{SessionID: sid, Items: []model.QueueItem{
@@ -245,7 +246,7 @@ func TestChildWritesForbidden(t *testing.T) {
 	k, rt, clk, st := newInvariantKernel(t, caps)
 	const sid = "inv:child"
 	ctx := context.Background()
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs()}, AgentID: "inv", AccountID: "inv/acc1", NativeID: "child", Kind: model.SessionKindSubagent, Capabilities: &caps})
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: sid, TsMs: clk.NowMs(), AgentID: "inv", NativeID: "child", SourceID: k.agents.Standard("inv")}, Kind: model.SessionKindSubagent, Capabilities: &caps})
 	a, _ := k.getActor(sid)
 	a.mu.Lock()
 	a.state.Queue.Items = []model.QueueItem{{ItemID: "item", State: model.QueueItemStateQueued, Text: "keep"}}
@@ -270,7 +271,7 @@ func TestChildWritesForbidden(t *testing.T) {
 	check(err)
 	_, err = k.SubmitInput(ctx, SubmitInputParams{SessionID: sid, Mode: model.SubmitInputModeEnqueue, Text: "changed"})
 	check(err)
-	_, _, err = k.EditQueueItem(sid, "item", 0, "changed", nil, 0, nil, "")
+	_, _, err = k.EditQueueItem(sid, "item", 0, "changed", nil, 0, nil)
 	check(err)
 	_, _, err = k.MoveQueueItem(sid, "item", 0, 0)
 	check(err)
@@ -320,7 +321,7 @@ func TestReconnectBeforeInputScan(t *testing.T) {
 			caps := model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityObserveOnly}
 			k, _, clk, st := newInvariantKernel(t, caps)
 			if err := st.UpsertSession(&model.SessionRecord{
-				SessionID: sid, AgentID: "inv", AccountID: "inv/acc1", NativeID: "recover",
+				SessionID: sid, AgentID: "inv", SourceID: k.agents.Standard("inv"), NativeID: "recover",
 				Kind: model.SessionKindUser, Capabilities: caps,
 			}); err != nil {
 				t.Fatal(err)
@@ -386,8 +387,8 @@ func TestRecoveredInputBlocksDispatchUntilScan(t *testing.T) {
 	k, rt, clk, st := newInvariantKernel(t, caps)
 	ctx := context.Background()
 	const sid = "inv:recover"
-	meta := model.FactMeta{SID: sid, TsMs: clk.NowMs()}
-	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, AgentID: "inv", AccountID: "inv/acc1", NativeID: "recover", Capabilities: &caps})
+	meta := model.FactMeta{AgentID: "inv", SourceID: k.agents.Standard("inv"), NativeID: "recover", SID: sid, TsMs: clk.NowMs()}
+	k.IngestFact(model.FactSessionDiscovered{FactMeta: meta, Capabilities: &caps})
 	if err := st.SaveNotification(&model.HostNotification{SessionID: sid, NotifID: "input:" + sid + ":pending", Kind: model.NotificationKindNeedsInput}); err != nil {
 		t.Fatal(err)
 	}

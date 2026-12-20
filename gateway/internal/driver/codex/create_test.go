@@ -143,7 +143,7 @@ func TestDynamicWindowsAndPackageVersions(t *testing.T) {
 		t.Fatal("numeric order")
 	}
 	for mins, id := range map[int64]string{45: "45m", 300: "5h", 1440: "1d", 10080: "7d"} {
-		w := convertRateLimitPayload(&rateLimitPayload{Primary: &rateLimitWindowRaw{WindowMinutes: mins}}, 1)
+		w := convertRateLimitPayload(&rateLimitPayload{Primary: &rateLimitWindowRaw{WindowMinutes: mins, UsedPercent: new(float64)}}, 1)
 		if len(w) != 1 || w[0].WindowID != id || w[0].Label != id {
 			t.Fatal(w)
 		}

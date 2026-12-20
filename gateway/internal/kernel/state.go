@@ -64,7 +64,7 @@ type ForegroundSlot struct {
 	TurnID                   string
 	NativeTurnID             string
 	ClientTurnToken          string
-	AccountID                string
+	SourceID                 string
 	ModelID                  string
 	DispatchedModelKnown     bool
 	QueueItemID              string
@@ -106,35 +106,34 @@ type SessionState struct {
 	QueuePausedBySystem     bool
 	Draft                   model.SessionDraft
 	LastPullRev             uint64
-	PendingAccountSwitch    *model.PendingAccountSwitch
-	SwitchInFlight          bool
-	Items                   []model.Item
-	ItemIndex               map[string]int
-	AbsorbedUserItems       map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
-	ReferencedFiles         map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
-	ReferencedScanMtimeNs   int64               // #557: mtime cache for lazy transcript referenced-file scan
-	Usage                   model.UsageMetrics
-	ContextUsage            *model.ContextUsage
-	SubagentGraph           *model.SubagentGraph
-	History                 model.HistoryWindow
-	Hydrated                bool
-	AccountBlocked          bool
-	AccountBlockKind        string
-	AccountBlockReason      string
-	AccountSwitchSugg       *model.AccountSwitchSuggestion
+
+	Items                 []model.Item
+	ItemIndex             map[string]int
+	AbsorbedUserItems     map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
+	ReferencedFiles       map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
+	ReferencedScanMtimeNs int64               // #557: mtime cache for lazy transcript referenced-file scan
+	Usage                 model.UsageMetrics
+	ContextUsage          *model.ContextUsage
+	SubagentGraph         *model.SubagentGraph
+	History               model.HistoryWindow
+	Hydrated              bool
+	RuntimeBlocked        bool
+	RuntimeBlockKind      string
+	RuntimeBlockReason    string
+	BlockedModel          string
 
 	Phase            model.SessionPhase
 	PhaseSinceMs     int64
 	AttentionFlags   model.AttentionFlag
 	AttentionSummary string
 	SettleUntilMs    int64
-	AccountLabel     string
-	WorkspaceName    string
-	BranchCount      int32
-	PortPendingCheck bool // true after PORT switch until first turn succeeds or downgrades to REBIND
-	RemotePinned     bool
-	RemoteStarred    bool
-	RemoteArchived   bool
+
+	WorkspaceName string
+	BranchCount   int32
+
+	RemotePinned   bool
+	RemoteStarred  bool
+	RemoteArchived bool
 }
 
 func NewSessionState(rec model.SessionRecord) *SessionState {
@@ -180,7 +179,7 @@ type ReduceResult struct {
 	QueueDirty         bool
 	Events             []model.SessionEvent
 	Notification       *model.HostNotification
-	TriggerSwitchCheck bool
+
 	TriggerFlushOnIdle bool
 }
 
@@ -207,14 +206,14 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	// on first attach (5s timeout, outside lock) so opening any existing session shows history immediately!
 	actor.mu.Lock()
 	needHydrate := !actor.state.Hydrated && len(actor.state.Items) == 0 && actor.state.Record.NativeID != ""
-	accID := actor.state.Record.AccountID
+	rec := actor.state.Record
 	nativeID := actor.state.Record.NativeID
 	actor.mu.Unlock()
 
 	if needHydrate {
 		hCtx, hCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if rt, err := k.accounts.AcquireRuntime(hCtx, accID); err == nil {
-			if page, pErr := rt.FetchHistoryPage(hCtx, driver.HistoryPageReq{
+		{
+			if page, pErr := k.page(hCtx, rec, driver.HistoryPageReq{
 				SessionID: sessionID,
 				NativeID:  nativeID,
 				Limit:     40,
@@ -224,11 +223,15 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 					actor.state.Items = append([]model.Item(nil), page.Items...)
 					for i, it := range actor.state.Items {
 						actor.state.ItemIndex[it.ItemID] = i
-						recordReferencedFilesFromItem(actor.state, it)
+						if !actor.state.Record.SourceReadOnly {
+							recordReferencedFilesFromItem(actor.state, it)
+						}
 					}
 				} else {
 					for _, it := range page.Items {
-						recordReferencedFilesFromItem(actor.state, it)
+						if !actor.state.Record.SourceReadOnly {
+							recordReferencedFilesFromItem(actor.state, it)
+						}
 					}
 				}
 				actor.state.History = model.HistoryWindow{
@@ -243,6 +246,13 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	}
 
 	actor.mu.Lock()
+	if !k.currentActorLocked(actor) {
+		actor.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeNotFound, "session hidden")
+	}
+	if rec.SourceReadOnly {
+		preferSnapshot = true
+	}
 	sub := &SessionSubscriber{
 		ID:   subID,
 		Ch:   make(chan model.SessionEvent, 256),
@@ -345,23 +355,27 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 		return driver.HistoryPageResult{}, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
 	actor.mu.Lock()
-	accID := actor.state.Record.AccountID
+	rec := actor.state.Record
 	nativeID := actor.state.Record.NativeID
 	actor.mu.Unlock()
-	rt, err := k.accounts.AcquireRuntime(ctx, accID)
-	if err != nil {
-		return driver.HistoryPageResult{}, err
-	}
-	page, err := rt.FetchHistoryPage(ctx, driver.HistoryPageReq{
+	page, err := k.page(ctx, rec, driver.HistoryPageReq{
 		SessionID:    sessionID,
 		NativeID:     nativeID,
 		BeforeCursor: beforeCursor,
 		Limit:        limit,
 	})
+	if active, ok := k.getActor(sessionID); !ok || active != actor {
+		return driver.HistoryPageResult{}, model.NewError(model.ErrorCodeNotFound, "session hidden")
+	}
+	if rec.SourceReadOnly {
+		return page, err
+	}
 	if err == nil && len(page.Items) > 0 {
 		actor.mu.Lock()
 		for _, it := range page.Items {
-			recordReferencedFilesFromItem(actor.state, it)
+			if !actor.state.Record.SourceReadOnly {
+				recordReferencedFilesFromItem(actor.state, it)
+			}
 		}
 		actor.mu.Unlock()
 	}
@@ -519,7 +533,7 @@ func capabilitiesEqual(a, b model.Capabilities) bool {
 		a.ModelScope != b.ModelScope ||
 		a.SlashCommandScope != b.SlashCommandScope ||
 		a.PermissionScope != b.PermissionScope ||
-		a.AccountSwitchMode != b.AccountSwitchMode ||
+
 		a.TurnLifecycleEvents != b.TurnLifecycleEvents ||
 		len(a.SupportedAttachments) != len(b.SupportedAttachments) {
 		return false

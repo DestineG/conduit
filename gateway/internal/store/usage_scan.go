@@ -13,9 +13,11 @@ import (
 // to Cursor. Rows belong to ScanGeneration. Publish a rebuilt file by
 // advancing ActiveGeneration to ScanGeneration in its final batch.
 type UsageBatch struct {
-	Previous     *model.UsageScanCursor
-	Cursor       model.UsageScanCursor
-	Observations []model.UsageObservation
+	ReplaceLimits bool
+	Sample        *model.QuotaSample
+	Previous      *model.UsageScanCursor
+	Cursor        model.UsageScanCursor
+	Observations  []model.UsageObservation
 }
 
 const cursorColumns = `source_id,file_key,purpose,rel_path,file_identity,size_bytes,mtime_ns,prefix_hash,
@@ -100,6 +102,22 @@ func (s *Store) CommitUsageBatch(b UsageBatch) (int64, error) {
 		if err != nil {
 			return err
 		}
+		if b.ReplaceLimits {
+			if c.ActiveGeneration != c.ScanGeneration {
+				return ErrConflict
+			}
+			if _, err := tx.Exec("DELETE FROM quota_samples WHERE source_id=? AND origin='rollout' AND file_key=?", c.SourceID, c.FileKey); err != nil {
+				return err
+			}
+			if q := b.Sample; q != nil {
+				if q.SourceID != c.SourceID || q.FileKey != c.FileKey || q.Origin != "rollout" {
+					return ErrConflict
+				}
+				if err := upsertQuota(tx, *q); err != nil {
+					return err
+				}
+			}
+		}
 		if c.Purpose == "limits" {
 			// S-only readers fence against session_gen. Usage readers use usage_gen.
 			gen := sg
@@ -179,4 +197,23 @@ output_tokens,reasoning_tokens,calls) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
 		return 0, err
 	}
 	return count, nil
+}
+
+// UsageFiles returns the known disk partition keys without reading parser
+// state. Disappearance is a coverage gap, never an instruction to erase rows.
+func (s *Store) UsageFiles(source string) (map[string]bool, error) {
+	rows, e := s.readDB.Query("SELECT file_key FROM usage_scan_cursors WHERE source_id=? AND purpose='usage' AND file_key NOT GLOB '@rpc/*'", source)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	keys := map[string]bool{}
+	for rows.Next() {
+		var key string
+		if e := rows.Scan(&key); e != nil {
+			return nil, e
+		}
+		keys[key] = true
+	}
+	return keys, rows.Err()
 }

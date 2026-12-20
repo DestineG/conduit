@@ -392,7 +392,11 @@ type ParsedTranscriptLine struct {
 }
 
 // ParseTranscriptLine parses real Antigravity transcript.jsonl entries (#400 #3).
-func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string) ParsedTranscriptLine {
+func ParseTranscriptLine(sid, sourceID, convID string, lineNum int, line string) ParsedTranscriptLine {
+	return decodeLine(sid, sourceID, convID, lineNum, line, true)
+}
+
+func decodeLine(sid, sourceID, convID string, lineNum int, line string, local bool) ParsedTranscriptLine {
 	var out ParsedTranscriptLine
 	var raw map[string]any
 	if json.Unmarshal([]byte(line), &raw) != nil {
@@ -428,10 +432,18 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 			return out
 		}
 		// Extract desktop media[] + ADDITIONAL_METADATA uploaded paths + mobile Attached local files!
-		desktopAtts := extractDesktopMediaAttachments(raw, rawContent)
-		cleaned := cleanUserRequestText(rawContent)
-		finalText, mobileAtts := ExtractUserAttachments(cleaned)
-		allAtts := append(desktopAtts, mobileAtts...)
+		finalText := cleanUserRequestText(rawContent)
+		var allAtts []model.AttachmentRef
+		if local {
+			var mobile []model.AttachmentRef
+			finalText, mobile = ExtractUserAttachments(finalText)
+			allAtts = append(extractDesktopMediaAttachments(raw, rawContent), mobile...)
+		} else {
+			for _, marker := range []string{"Attached local files:\n", "[用户上传的本地附件]\n"} {
+				finalText, _, _ = strings.Cut(finalText, marker)
+			}
+			finalText = strings.TrimSpace(finalText)
+		}
 
 		// #400 #3: Emit UserMessage whenever text != "" OR len(attachments) > 0 (never drop pure-image messages!).
 		if finalText != "" || len(allAtts) > 0 {
@@ -530,23 +542,7 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		}
 		if inTok > 0 || outTok > 0 || cacheTok > 0 {
 			mdl := strField(raw, "model")
-			mdlLabel := mdl
-			if ms := UnfoldModelName(mdl); ms != nil && ms.DisplayLabel != "" {
-				mdlLabel = ms.DisplayLabel
-			}
-			out.UsageFact = &model.FactUsageObserved{
-				FactMeta:        model.FactMeta{SID: sid, TsMs: tsMs},
-				AgentID:         AgentID,
-				AccountID:       accountID,
-				ModelID:         mdl,
-				ModelLabel:      mdlLabel,
-				ModelGroup:      classifyModelGroup(mdl),
-				InputTokens:     inTok,
-				CacheReadTokens: cacheTok,
-				OutputTokens:    outTok,
-				ReasoningTokens: thinkTok,
-				Calls:           1,
-			}
+			out.UsageFact = &model.FactUsageObserved{FactMeta: model.FactMeta{SID: sid, AgentID: AgentID, SourceID: sourceID, NativeID: convID, TsMs: tsMs}}
 			used := inTok + cacheTok + outTok
 			win := estimateContextWindow(mdl)
 			pct := float64(used) * 100 / float64(win)
@@ -554,7 +550,7 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 				pct = 100
 			}
 			out.ContextFact = &model.FactContextUsageUpdated{
-				FactMeta: model.FactMeta{SID: sid, TsMs: tsMs},
+				FactMeta: model.FactMeta{SID: sid, AgentID: AgentID, SourceID: sourceID, NativeID: convID, TsMs: tsMs},
 				Usage: model.ContextUsage{
 					ContextWindowTokens:      win,
 					UsedTokens:               used,
@@ -602,7 +598,7 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		msg := extractTextFromEntry(raw, "message", "error", "text")
 		if att, maxAtt, ok := ParseRetryAttempt(msg); ok {
 			out.RetryFact = &model.FactAttemptFailed{
-				FactMeta:     model.FactMeta{SID: sid, TsMs: tsMs},
+				FactMeta:     model.FactMeta{SID: sid, AgentID: AgentID, SourceID: sourceID, NativeID: convID, TsMs: tsMs},
 				ItemID:       baseID,
 				Attempt:      att,
 				MaxAttempts:  maxAtt,

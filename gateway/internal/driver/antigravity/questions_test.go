@@ -19,7 +19,7 @@ import (
 
 func TestDriverCompliance(t *testing.T) {
 	drv := New(Config{DataDir: t.TempDir(), ConfigDir: t.TempDir()})
-	rt, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "test"})
+	rt, err := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestPollWaitingQuestion(t *testing.T) {
 	}))
 	defer srv.Close()
 	drv := New(Config{DataDir: t.TempDir(), ConfigDir: t.TempDir(), LSAddress: strings.TrimPrefix(srv.URL, "http://"), CSRFToken: "test"})
-	iface, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "test"})
+	iface, err := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}

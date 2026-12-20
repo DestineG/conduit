@@ -117,7 +117,7 @@ func TestOldArtifactsDoNotEmitUpsertOnInitialTailSeed(t *testing.T) {
 	_ = os.Chtimes(artPath, oldTime, oldTime)
 
 	drv := New(Config{DataDir: dataDir, ConfigDir: t.TempDir()})
-	rtIface, err := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	rtIface, err := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: ""})
 	if err != nil {
 		t.Fatalf("OpenRuntime: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestV316CommandSlidingTTLHardCapAndLogRenewal(t *testing.T) {
 
 		// Cached stat throttle & deadline-crossing bypass:
 		drv := New(Config{DataDir: t.TempDir(), ConfigDir: t.TempDir()})
-		rtIface, _ := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+		rtIface, _ := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: ""})
 		rt := rtIface.(*Runtime)
 
 		// Initial stat at T0 + 11h59m30s (log still at T0 -> deadline = T0 + 12h)
@@ -370,7 +370,7 @@ func TestV316LSFastRestartTransientZeroAnd72hColdWindow(t *testing.T) {
 
 	// 6a. Transient 0 return from lsStartTimeFn MUST preserve existing valid lsStartTimeMs when addr is unchanged
 	drv := New(Config{DataDir: t.TempDir(), ConfigDir: t.TempDir(), LSAddress: "127.0.0.1:54321"})
-	rtIface, _ := drv.OpenRuntime(context.Background(), driver.AccountEnv{AccountID: "antigravity/default"})
+	rtIface, _ := drv.OpenRuntime(context.Background(), driver.RuntimeEnv{StandardSourceID: ""})
 	rt := rtIface.(*Runtime)
 	lsRet := baseMs - 60_000
 	rt.lsStartTimeFn = func(addr string) int64 { return lsRet }

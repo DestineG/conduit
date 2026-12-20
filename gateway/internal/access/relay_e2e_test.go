@@ -204,7 +204,7 @@ func (f *e2e) hello(c *websocket.Conn, d p.Device, priv ed25519.PrivateKey) *Cip
 	t := f.t
 	host := f.e.hostID
 	x, _ := GenerateX25519Key()
-	h := &w.ClientHello{DeviceId: d.DeviceID, ProtocolVersion: 3, CipherSuite: 1, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), ClientX25519EphemeralPub: x.PublicKey().Bytes()}
+	h := &w.ClientHello{ClientVersion: "conduit-mobile/3.7.0", DeviceId: d.DeviceID, ProtocolVersion: 3, CipherSuite: 1, TsMs: time.Now().UnixMilli(), ClientNonce: make([]byte, 24), ClientX25519EphemeralPub: x.PublicKey().Bytes()}
 	ct := BuildHelloClientTranscript(host.HostID, d.DeviceID, 3, 1, h.ClientX25519EphemeralPub, h.ClientNonce, h.TsMs)
 	h.ClientSignature = ed25519.Sign(priv, ct)
 	sendEnvelope(t, c, &w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: h}})

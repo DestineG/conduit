@@ -7,6 +7,7 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/sources"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -28,7 +29,7 @@ type NewSessionParams struct {
 	AgentID       string
 	WorkspaceID   string
 	WorkspaceRoot string
-	AccountID     string
+
 	Title         string
 	InitialConfig model.SessionConfig
 }
@@ -51,7 +52,7 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 			return nil, createError(model.NewError(model.ErrorCodeInvalidArgument, "请先创建会话，再上传附件"), true)
 		}
 		if p.Mode == model.SubmitInputModeSteer {
-			if drv, ok := k.accounts.Pool().Driver(p.NewSession.AgentID); ok && !drv.Capabilities().Steer {
+			if drv, ok := k.agents.Driver(p.NewSession.AgentID); ok && !drv.Capabilities().Steer {
 				return nil, createError(model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer"), true)
 			}
 		}
@@ -99,17 +100,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		actor.mu.Unlock()
 		return nil, model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer")
 	}
-	switchDeferred := false
-	if actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil {
-		if mode == model.SubmitInputModeDispatchNow {
-			actor.mu.Unlock()
-			return nil, &model.DomainError{Code: model.ErrorCodeConflict, Message: "正在切换账号，请稍后重试", PreEffect: p.NewSession == nil}
-		}
-		if mode == model.SubmitInputModeAuto {
-			switchDeferred = true
-			mode = model.SubmitInputModeEnqueue
-		}
-	}
+
 	if mode == model.SubmitInputModeDispatchNow && !CanAcceptForegroundTurn(actor.state) {
 		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法立即发送")
 		actor.mu.Unlock()
@@ -166,8 +157,8 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	if actor.state.AttentionFlags&model.AttentionError == 0 {
 		actor.state.AttentionSummary = ""
 	}
-	// #373 P1-8: Resume auto-paused queue on AUTO submit when account is not blocked.
-	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.AccountBlocked {
+	// #373 P1-8: Resume auto-paused queue on AUTO submit when the runtime is healthy.
+	if mode == model.SubmitInputModeAuto && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.RuntimeBlocked {
 		actor.state.Queue.Paused = false
 		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
@@ -189,12 +180,12 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			nativeTurnID := actor.state.Foreground.NativeTurnID
 			turnID := actor.state.Foreground.TurnID
 			nativeID := actor.state.Record.NativeID
-			accID := actor.state.Record.AccountID
+			sourceID := actor.state.Record.SourceID
 			cfg := actor.state.Record.ActiveConfig
 			isLifecycle := caps.TurnLifecycleEvents
 			actor.mu.Unlock()
 
-			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, accID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, "", p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, "", p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
 			if sErr != nil {
 				return nil, sErr
 			}
@@ -251,7 +242,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			}, nil
 		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
 			// Do NOT clear draft until cancelTurnSync succeeds!
-			item, needCancel, accID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
+			item, needCancel, sourceID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
 			row := BuildSessionRow(actor.state)
 			canSend := caps.SendMessage
 			cancelSaved := actor.state.Foreground.Saved
@@ -259,7 +250,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			k.proj.UpsertSessionRow(row, canSend, true)
 			actor.mu.Unlock()
 			if needCancel {
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, accID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
 					return nil, cErr
 				}
 			}
@@ -346,9 +337,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		CreatedAtMs:     now,
 		UpdatedAtMs:     now,
 	}
-	if switchDeferred || (mode == model.SubmitInputModeAuto && (actor.state.SwitchInFlight || actor.state.PendingAccountSwitch != nil)) {
-		item.State = model.QueueItemStateNeedsConfirm
-	}
+
 	q := actor.state.Queue
 	q.Items = append(q.Items, item)
 	q.Version++
@@ -358,16 +347,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	}
 	actor.state.Queue = q
 	draftCopy := clearDraft()
-	target := actor.inFlightSwitchTarget
-	if pas := actor.state.PendingAccountSwitch; pas != nil {
-		target = pas.TargetAccountID
-	}
-	if item.State == model.QueueItemStateNeedsConfirm && target != "" && target != actor.state.Record.AccountID {
-		if actor.switchDeferred == nil {
-			actor.switchDeferred = make(map[string]string)
-		}
-		actor.switchDeferred[item.ItemID] = target
-	}
+
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 	actor.appendEventsLocked([]model.SessionEvent{{
@@ -406,28 +386,21 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	if err != nil {
 		return nil, false, err
 	}
-	accID := p.AccountID
-	if accID == "" {
-		accID = k.accounts.DefaultAccountID(p.AgentID)
+	sourceID := k.agents.Standard(p.AgentID)
+	release, err := k.reserve(sourceID)
+	if err != nil {
+		return nil, false, err
 	}
-	acc, err := k.accounts.GetAccount(accID)
-	if err != nil || acc.AgentID != p.AgentID {
-		return nil, false, model.NewError(model.ErrorCodeInvalidArgument, "所选账号与智能体不匹配")
-	}
-	if acc.State == model.AccountStateQuotaExhausted || k.accounts.Ledger().BuildAccountBrief(*acc).State == model.AccountStateQuotaExhausted {
-		return nil, false, model.NewError(model.ErrorCodeQuotaExhausted, "账号额度已用尽")
-	}
-	if acc.Disabled || acc.State == model.AccountStateDisabled || acc.State == model.AccountStateExpired || acc.State == model.AccountStateLoggedOut || acc.State == model.AccountStateLoggingIn {
-		return nil, false, model.NewError(model.ErrorCodeAccountAuthRequired, "账号已停用或需要重新登录")
-	}
-	drv, ok := k.accounts.Pool().Driver(p.AgentID)
+	defer release()
+	d, _ := k.source(sourceID)
+	drv, ok := k.agents.Driver(p.AgentID)
 	if !ok {
 		return nil, false, model.NewError(model.ErrorCodeAgentUnavailable, "智能体不可用")
 	}
 	if caps := drv.Capabilities(); !caps.CreateSession || !caps.SendMessage {
 		return nil, false, model.NewError(model.ErrorCodeUnsupported, "该智能体不支持创建并发送消息")
 	}
-	rt, err := k.accounts.AcquireRuntime(ctx, accID)
+	rt, err := k.agents.AcquireRuntime(ctx, sourceID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -478,6 +451,9 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	}
 	now := k.clk.NowMs()
 	sid := firstNonEmpty(created.SessionID, p.AgentID+":"+created.NativeID)
+	if existing, e := k.st.GetSession(sid); e == nil && existing.SourceID != sourceID {
+		sid = sources.SessionID(p.AgentID, sourceID, created.NativeID)
+	}
 	cfg := p.InitialConfig
 	if created.Model != nil && created.Model.ModelID != "" {
 		resolved := *created.Model
@@ -487,9 +463,9 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		cfg.Model = &resolved
 	}
 	rec := model.SessionRecord{
-		SessionID:     sid,
-		AgentID:       p.AgentID,
-		AccountID:     accID,
+		SessionID: sid,
+		AgentID:   p.AgentID,
+		SourceID:  sourceID, SessionGen: d.SessionGen, SourceLabel: d.Label,
 		NativeID:      created.NativeID,
 		WorkspaceID:   ws.WorkspaceID,
 		WorkspaceRoot: ws.execRoot,
@@ -536,7 +512,7 @@ func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*
 		actor.mu.Lock()
 		defer actor.mu.Unlock()
 		next := actor.state.Record
-		if !k.currentActorLocked(actor) || next.AgentID != rec.AgentID || next.AccountID != rec.AccountID || next.NativeID != rec.NativeID {
+		if !k.currentActorLocked(actor) || next.AgentID != rec.AgentID || next.SourceID != rec.SourceID || next.NativeID != rec.NativeID {
 			return nil, conflict
 		}
 		next.Origin, next.Kind = rec.Origin, rec.Kind
@@ -555,7 +531,7 @@ func (k *Kernel) registerManagedSession(rec model.SessionRecord, name string) (*
 		}
 		var stub *SessionActor
 		var stubID string
-		existing, err := k.st.FindSessionByNative(rec.AgentID, rec.AccountID, rec.NativeID)
+		existing, err := k.st.FindSessionByNative(rec.AgentID, rec.SourceID, rec.NativeID)
 		if err != nil && err != store.ErrNotFound {
 			return nil, err
 		}

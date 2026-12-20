@@ -4,14 +4,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
 func TestTightestOfficialQuotaSummary(t *testing.T) {
-	b := model.AccountBrief{Label: "Codex", HasH5Official: true, H5RemainingPercent: 60, HasD7Official: true, D7RemainingPercent: 10}
-	if got := quotaSummaryLine([]model.AccountBrief{b}); got != "Codex 7d 剩余 10%" {
+	b := model.AgentInfo{DisplayName: "Codex", Quota: &model.AgentQuota{Windows: []model.QuotaWindow{{WindowID: "5h", HasOfficialQuota: true, RemainingPercent: 60}, {WindowID: "7d", HasOfficialQuota: true, RemainingPercent: 10}}}}
+	if got := quotaSummaryLine(map[string]model.AgentInfo{"a": b}); got != "Codex 7d 剩余 10%" {
 		t.Fatal(got)
 	}
 }
@@ -22,7 +21,7 @@ func TestWorkspaceSortKeyRecencyAndActivityFirst(t *testing.T) {
 		t.Fatalf("store.Open: %v", err)
 	}
 	defer st.Close()
-	eng, err := NewEngine(st, 10*time.Millisecond, nil)
+	eng, err := NewEngine(st, 10*time.Millisecond)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -72,11 +71,9 @@ func TestComputeSectionRunningBackgroundAndSummaryTop5(t *testing.T) {
 	// 4. HostSummary TopRows 3-tier fill (Attention > Pinned > Recent) up to 5 + 5h local fallback QuotaSummaryLine.
 	st, _ := store.Open(":memory:")
 	defer st.Close()
-	eng, _ := NewEngine(st, 10*time.Millisecond, func(accs []model.Account) []model.AccountBrief {
-		return []model.AccountBrief{{AccountID: "antigravity/default", Label: "Antigravity", H5LocalTokens: 794_400_000}}
-	})
+	eng, _ := NewEngine(st, 10*time.Millisecond)
 	defer eng.Close()
-	eng.SetAccounts([]model.Account{{AccountID: "antigravity/default", Label: "桌面端账号"}}, nil)
+	eng.SetAgent(model.AgentInfo{AgentID: "a", DisplayName: "Antigravity", Quota: &model.AgentQuota{Windows: []model.QuotaWindow{{WindowID: "5h", InputTokens: 794400000}}}})
 
 	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_att", Kind: model.SessionKindUser, Phase: model.SessionPhaseRunningBackground, UpdatedAtMs: 1000}, true, true)
 	eng.UpsertSessionRow(model.SessionRow{SessionID: "s_pin", Kind: model.SessionKindUser, Phase: model.SessionPhaseIdle, Pinned: true, UpdatedAtMs: 2000}, true, true)
@@ -106,7 +103,7 @@ func TestUpsertSessionRowIdempotentNoRevBump(t *testing.T) {
 		t.Fatalf("store.Open: %v", err)
 	}
 	defer st.Close()
-	eng, err := NewEngine(st, 10*time.Millisecond, nil)
+	eng, err := NewEngine(st, 10*time.Millisecond)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -143,28 +140,11 @@ func TestUpsertSessionRowIdempotentNoRevBump(t *testing.T) {
 	}
 }
 
-func TestQuotaSummaryPriority(t *testing.T) {
-	if got := quotaSummaryLine([]model.AccountBrief{{Label: "Codex", D7LocalTokens: 12300000, Stale: true, AsOfMs: 123}}); got != "Codex 7d 本地消耗 12.3M (已过期)" {
+func TestQuotaSummaryOrder(t *testing.T) {
+	a := model.AgentInfo{DisplayName: "A", Quota: &model.AgentQuota{Windows: []model.QuotaWindow{{WindowID: "5h", InputTokens: 12300000}}}}
+	b := a
+	b.DisplayName = "B"
+	if got := quotaSummaryLine(map[string]model.AgentInfo{"b": b, "a": a}); got != "A 5h 本地消耗 12.3M · B 5h 本地消耗 12.3M" {
 		t.Fatal(got)
 	}
-	q := account.NewQuotaLedger(nil)
-	local := model.Account{AgentID: "antigravity", Label: "桌面端账号", QuotaWindows: []model.QuotaWindow{{WindowID: "5h", InputTokens: 12300000}}}
-	a := model.Account{AgentID: "codex", Label: "默认账号", IdentityHint: "work", QuotaWindows: []model.QuotaWindow{{WindowID: "5h", HasOfficialQuota: true, RemainingPercent: 95}}}
-	check := func(want string, as ...model.Account) {
-		t.Helper()
-		if got := quotaSummaryLine(q.BuildAccountBriefs(as)); got != want {
-			t.Fatalf("%q want %q", got, want)
-		}
-	}
-	check("Antigravity 5h 本地消耗 12.3M", local)
-	check("Codex 5h 剩余 95%", local, a)
-	b := a
-	b.IsDefault = true
-	b.IdentityHint = "other"
-	b.Stale = true
-	check("Codex · other 5h 剩余 95% (已过期)", local, a, b)
-	a.QuotaWindows = []model.QuotaWindow{{WindowID: "5h", HasOfficialQuota: true}}
-	check("Codex · work 5h 额度已用尽", local, b, a)
-	local.QuotaWindows = []model.QuotaWindow{{WindowID: "5h", GroupLabel: "A", HasOfficialQuota: true, Blocked: true, RemainingPercent: 40}, {WindowID: "5h", GroupLabel: "B", HasOfficialQuota: true, RemainingPercent: 90}}
-	check("Antigravity · 1 组受限", b, local)
 }

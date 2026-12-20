@@ -57,6 +57,7 @@ func TestDispatchAcceptanceNeedsEvidence(t *testing.T) {
 		})
 	}
 }
+
 func TestUndatedUserInputIsDisplayOnly(t *testing.T) {
 	for _, queued := range []bool{false, true} {
 		s := NewSessionState(model.SessionRecord{})
@@ -186,7 +187,7 @@ func TestInterruptWithDelayedStart(t *testing.T) {
 			t.Run(source+"/"+mode, func(t *testing.T) {
 				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
 				k.dispatchTurnEffect(a, dr)
-				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs() - 1}
+				meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s", TsMs: clk.NowMs() - 1}
 				oldIdle := model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle, SourceQuality: model.ActivityQualityLifecycle}
 				native := "nt_" + dr.TurnID
 				clk.Advance(time.Millisecond)
@@ -290,7 +291,7 @@ func TestStartingDeadlineDuringInterrupt(t *testing.T) {
 			}
 			check()
 			clk.Advance(time.Second)
-			meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+			meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s", TsMs: clk.NowMs()}
 			k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle, SourceQuality: model.ActivityQualityLifecycle})
 			// Simulate restoring the stale flag persisted by older versions.
 			a.mu.Lock()
@@ -311,7 +312,7 @@ func TestStaleLifecycleBeforeDispatchReply(t *testing.T) {
 		for _, mode := range []string{"sending", "unknown", "cancel", "unknown-cancel"} {
 			t.Run(source+"/"+mode, func(t *testing.T) {
 				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
-				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				meta := model.FactMeta{SID: "s", AgentID: "inv", SourceID: rt.accID, NativeID: "s"}
 				cancel := mode == "cancel" || mode == "unknown-cancel"
 				unknown := mode == "unknown" || mode == "unknown-cancel"
 				clk.Advance(2 * time.Millisecond)
@@ -542,8 +543,8 @@ func TestLateOutputIsHistoryOnly(t *testing.T) {
 func TestRuntimeLostBeforeDispatchTimeout(t *testing.T) {
 	for _, mode := range []string{"direct", "queued", "accepted", "cancelling"} {
 		t.Run(mode, func(t *testing.T) {
-			k, a, rt := switchFixture(t)
-			lost := model.FactRuntimeLost{AgentID: "inv", AccountID: rt.accID}
+			k, a, rt := dispatchFixture(t)
+			lost := model.FactRuntimeLost{FactMeta: model.FactMeta{AgentID: "inv", SourceID: rt.accID}}
 			spec := dispatchSpec{Text: "preserve"}
 			a.mu.Lock()
 			if mode != "direct" {
@@ -580,48 +581,12 @@ func TestRuntimeLostBeforeDispatchTimeout(t *testing.T) {
 	}
 }
 
-func TestInterruptSwitchRetiresApprovalsAndDequeues(t *testing.T) {
-	caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, AccountSwitchMode: model.AccountSwitchModeRebind}
-	k, rt, clk, st := newInvariantKernel(t, caps)
-	f := auditFact("s", rt.accID)
-	f.Capabilities = &caps
-	k.IngestFact(f)
-	meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
-	k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "t", NativeTurnID: "t"})
-	for _, id := range []string{"a", "b"} {
-		k.IngestFact(model.FactApprovalRequested{FactMeta: meta, Approval: model.Approval{ApprovalID: id, TurnID: "t", Version: 1, State: model.ApprovalStatePending}})
-	}
-	a, _ := k.getActor("s")
-	a.mu.Lock()
-	a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: "next"}}
-	a.mu.Unlock()
-	sent := make(chan driver.SendTurnReq, 1)
-	rt.onSend = func(req driver.SendTurnReq) { sent <- req }
-	if _, err := k.SwitchSessionAccount(t.Context(), "s", "inv/acc2", model.SwitchAccountModeInterrupt, true, false); err != nil || rt.cancelCalls.Load() != 1 {
-		t.Fatal(err)
-	}
-	k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "t", Outcome: "cancelled"})
-	clk.Advance(time.Minute)
-	req := waitSwitchSignal(t, sent)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if req.Text != "next" || a.state.Record.AccountID != "inv/acc2" || len(a.state.PendingApprovals) != 0 {
-		t.Fatal(req, a.state.PendingApprovals)
-	}
-	for _, id := range []string{"a", "b"} {
-		ap, err := st.GetApproval(id)
-		if err != nil || ap.State != model.ApprovalStateExpired || ap.Version != 2 {
-			t.Fatal(ap, err)
-		}
-	}
-}
-
 func TestAmbiguousDispatchLossOrdering(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
 		for _, first := range []string{"loss", "error"} {
 			t.Run(source+"/"+first, func(t *testing.T) {
-				k, a, rt := switchFixture(t)
-				lost := model.FactRuntimeLost{AgentID: "inv", AccountID: rt.accID}
+				k, a, rt := dispatchFixture(t)
+				lost := model.FactRuntimeLost{FactMeta: model.FactMeta{AgentID: "inv", SourceID: rt.accID}}
 				spec := dispatchSpec{Text: "preserve"}
 				a.mu.Lock()
 				if source == "queued" {

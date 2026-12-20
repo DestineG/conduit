@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,19 +86,23 @@ func newRPCClient(stdin io.WriteCloser, stdout io.Reader, proc *procx.Process, o
 }
 
 // StartStdioAppServer launches `codex app-server --listen stdio://` via procx
-// with neutral working directory (~/.conduit/run/codex) and isolated CODEX_HOME.
-func StartStdioAppServer(ctx context.Context, binary, codexHome string, extraEnv []string, onNotif NotificationHandler, onReq ServerRequestHandler) (*RPCClient, error) {
-	env := make([]string, 0, len(extraEnv)+1)
+// with neutral working directory (~/.conduit/run/codex) and the resolved standard desktop home.
+func StartStdioAppServer(ctx context.Context, binary, codexHome string, onNotif NotificationHandler, onReq ServerRequestHandler) (*RPCClient, error) {
+	var env []string
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(v), "CODEX_HOME=") {
+			env = append(env, v)
+		}
+	}
 	if codexHome != "" {
 		env = append(env, "CODEX_HOME="+codexHome)
 	}
-	env = append(env, extraEnv...)
 
 	p, err := procx.StartPipes(ctx, procx.Spec{
 		Path:    binary,
 		Args:    []string{"app-server", "--listen", "stdio://"},
 		AgentID: "codex",
-		Env:     env,
+		Env:     env, ReplaceEnv: true,
 	})
 	if err != nil {
 		return nil, err

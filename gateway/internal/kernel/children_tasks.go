@@ -14,9 +14,11 @@ import (
 func (k *Kernel) propagateChildBusy(childSID string) {
 	k.propagateChildBusyWithLookup(childSID, k.findParentActor)
 }
+
 func (k *Kernel) propagateChildBusyWithLookup(childSID string, lookup func(string, string, string) (*SessionActor, bool)) {
 	k.propagateBusyFrom(childSID, nil, lookup)
 }
+
 func (k *Kernel) propagateBusyFrom(childSID string, first *SessionActor, lookup func(string, string, string) (*SessionActor, bool)) {
 	now := k.clk.NowMs()
 	visited := map[string]bool{childSID: true}
@@ -34,19 +36,19 @@ func (k *Kernel) propagateBusyFrom(childSID string, first *SessionActor, lookup 
 		curBusy := curActor.state.IsExternallyBusy()
 		curTitle := effectiveTitle(curActor.state)
 		agentID := curActor.state.Record.AgentID
-		accountID := curActor.state.Record.AccountID
+		sourceID := curActor.state.Record.SourceID
 		parentRef := strings.TrimSpace(curActor.state.Lineage.ParentSessionID)
 		curActor.mu.Unlock()
 
 		if parentRef == "" || parentRef == "swarm" {
 			return
 		}
-		parentActor, ok := lookup(agentID, accountID, parentRef)
+		parentActor, ok := lookup(agentID, sourceID, parentRef)
 		if !ok {
 			return
 		}
 		parentActor.mu.Lock()
-		if !k.currentActorLocked(parentActor) || !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
+		if !k.currentActorLocked(parentActor) || !ownsParent(parentActor.state.Record, agentID, sourceID, parentRef) {
 			parentActor.mu.Unlock()
 			return
 		}
@@ -102,9 +104,11 @@ func (k *Kernel) propagateBusyFrom(childSID string, first *SessionActor, lookup 
 func (k *Kernel) propagateChildTasks(childSID string) {
 	k.propagateChildTasksWithLookup(childSID, k.findParentActor)
 }
+
 func (k *Kernel) propagateChildTasksWithLookup(childSID string, lookup func(string, string, string) (*SessionActor, bool)) {
 	k.propagateTasksFrom(childSID, nil, lookup)
 }
+
 func (k *Kernel) propagateTasksFrom(childSID string, first *SessionActor, lookup func(string, string, string) (*SessionActor, bool)) {
 	now := k.clk.NowMs()
 	visited := map[string]bool{childSID: true}
@@ -127,19 +131,19 @@ func (k *Kernel) propagateTasksFrom(childSID string, first *SessionActor, lookup
 			}
 		}
 		agentID := curActor.state.Record.AgentID
-		accountID := curActor.state.Record.AccountID
+		sourceID := curActor.state.Record.SourceID
 		parentRef := strings.TrimSpace(curActor.state.Lineage.ParentSessionID)
 		curActor.mu.Unlock()
 
 		if parentRef == "" || parentRef == "swarm" {
 			return
 		}
-		parentActor, ok := lookup(agentID, accountID, parentRef)
+		parentActor, ok := lookup(agentID, sourceID, parentRef)
 		if !ok {
 			return
 		}
 		parentActor.mu.Lock()
-		if !k.currentActorLocked(parentActor) || !ownsParent(parentActor.state.Record, agentID, accountID, parentRef) {
+		if !k.currentActorLocked(parentActor) || !ownsParent(parentActor.state.Record, agentID, sourceID, parentRef) {
 			parentActor.mu.Unlock()
 			return
 		}
@@ -188,23 +192,23 @@ func (k *Kernel) propagateTasksFrom(childSID string, first *SessionActor, lookup
 	}
 }
 
-func ownsParent(r model.SessionRecord, agentID, accountID, ref string) bool {
-	return r.AgentID == agentID && r.AccountID == accountID && (r.SessionID == ref || r.NativeID == ref)
+func ownsParent(r model.SessionRecord, agentID, sourceID, ref string) bool {
+	return r.AgentID == agentID && r.SourceID == sourceID && (r.SessionID == ref || r.NativeID == ref)
 }
 
-func (k *Kernel) findParentActor(agentID, accountID, ref string) (*SessionActor, bool) {
+func (k *Kernel) findParentActor(agentID, sourceID, ref string) (*SessionActor, bool) {
 	if a, ok := k.getActor(ref); ok {
 		a.mu.Lock()
-		match := a.state.Record.AgentID == agentID && a.state.Record.AccountID == accountID
+		match := a.state.Record.AgentID == agentID && a.state.Record.SourceID == sourceID
 		a.mu.Unlock()
 		if match {
 			return a, true
 		}
 	}
-	return k.findActorByNativeAccount(agentID, accountID, ref)
+	return k.findActorByNativeSource(agentID, sourceID, ref)
 }
 
-func (k *Kernel) findActorByNativeAccount(agentID, accountID, nativeID string) (*SessionActor, bool) {
+func (k *Kernel) findActorByNativeSource(agentID, sourceID, nativeID string) (*SessionActor, bool) {
 	k.mu.RLock()
 	actors := make([]*SessionActor, 0, len(k.actors))
 	for _, a := range k.actors {
@@ -213,7 +217,7 @@ func (k *Kernel) findActorByNativeAccount(agentID, accountID, nativeID string) (
 	k.mu.RUnlock()
 	for _, a := range actors {
 		a.mu.Lock()
-		match := a.state.Record.AgentID == agentID && a.state.Record.NativeID == nativeID && a.state.Record.AccountID == accountID
+		match := a.state.Record.AgentID == agentID && a.state.Record.NativeID == nativeID && a.state.Record.SourceID == sourceID
 		a.mu.Unlock()
 		if match {
 			return a, true

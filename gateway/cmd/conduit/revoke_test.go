@@ -80,7 +80,7 @@ func TestLiveRevoke(t *testing.T) {
 	defer ws.Close()
 	ts := time.Now().UnixMilli()
 	sig := ed25519.Sign(priv, access.BuildHelloClientTranscript(h.HostID, id, 3, 2, nil, nil, ts))
-	raw, _ := proto.Marshal(&w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: &w.ClientHello{ProtocolVersion: 3, CipherSuite: 2, TsMs: ts, DeviceId: id, ClientSignature: sig}}})
+	raw, _ := proto.Marshal(&w.WireEnvelope{V: 3, Message: &w.WireEnvelope_ClientHello{ClientHello: &w.ClientHello{ClientVersion: "conduit-mobile/3.7.0", ProtocolVersion: 3, CipherSuite: 2, TsMs: ts, DeviceId: id, ClientSignature: sig}}})
 	if err := ws.WriteMessage(websocket.BinaryMessage, raw); err != nil {
 		t.Fatal(err)
 	}

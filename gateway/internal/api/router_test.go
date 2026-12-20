@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/access"
-	"github.com/conduit-dev/conduit/gateway/internal/account"
+	"github.com/conduit-dev/conduit/gateway/internal/agent"
 	conduitv3 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3"
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
 	"github.com/conduit-dev/conduit/gateway/internal/kernel"
@@ -39,16 +39,17 @@ func TestUploadBlobChunkRejectsChildBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	proj, err := projection.NewEngine(st, time.Millisecond, nil)
+	proj, err := projection.NewEngine(st, time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := account.NewRuntimePool(1, time.Minute, nil)
+	pool := agent.New(dir, nil)
 	box, _ := secrets.NewEphemeralBox()
-	acc := account.NewService(st, pool, account.NewQuotaLedger(st), box, dir)
-	k := kernel.New(st, nil, nil, acc, proj, vfs.NewService(st, dir), nil)
+
+	k := kernel.New(st, nil, nil, pool, proj, vfs.NewService(st, dir), nil)
 	defer k.Close()
-	bridge := NewBridge(k, nil, nil, "")
+	seedAPI(t, k, "inv")
+	bridge := NewBridge(k, nil, nil, "", box)
 	upload := func(sid string) *conduitv3.CommandResult {
 		return (&commandAttempt{Bridge: bridge}).serviceCommand(context.Background(), nil, &conduitv3.Command{
 			Body: &conduitv3.Command_UploadBlobChunk{UploadBlobChunk: &conduitv3.UploadBlobChunkRequest{
@@ -57,8 +58,9 @@ func TestUploadBlobChunkRejectsChildBeforeWriting(t *testing.T) {
 		})
 	}
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta: model.FactMeta{SID: "inv:child"}, AgentID: "inv", AccountID: "inv/acc1",
-		NativeID: "child", Kind: model.SessionKindSubagent,
+		FactMeta: model.FactMeta{SID: "inv:child", AgentID: "inv",
+			NativeID: "child", SourceID: k.Agents().Standard("inv")},
+		Kind: model.SessionKindSubagent,
 	})
 	for sid, want := range map[string]model.ErrorCode{"inv:child": model.ErrorCodeForbidden, "inv:missing": model.ErrorCodeNotFound} {
 		if res := upload(sid); res.Ok || model.ErrorCode(res.Error.GetCode()) != want {
@@ -73,8 +75,9 @@ func TestUploadBlobChunkRejectsChildBeforeWriting(t *testing.T) {
 		t.Fatalf("unexpected blob bindings: %d, %v", count, err)
 	}
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta: model.FactMeta{SID: "inv:user"}, AgentID: "inv", AccountID: "inv/acc1",
-		NativeID: "user", Kind: model.SessionKindUser,
+		FactMeta: model.FactMeta{SID: "inv:user", AgentID: "inv",
+			NativeID: "user", SourceID: k.Agents().Standard("inv")},
+		Kind: model.SessionKindUser,
 	})
 	if res := upload("inv:user"); !res.Ok || !res.GetUploadBlobChunk().GetCompleted() {
 		t.Fatalf("writable session upload failed: %v", res)
@@ -97,22 +100,24 @@ func TestAttachSessionStrictWireFrameOrder(t *testing.T) {
 	devID := store.DeriveID(devPub)
 	_ = st.UpsertDevice(&store.Device{DeviceID: devID, DeviceName: "Phone", Platform: "android", Ed25519Pub: devPub, PairedAtMs: 1000, LastSeenAtMs: 1000})
 
-	ledger := account.NewQuotaLedger(st)
-	proj, _ := projection.NewEngine(st, 10*time.Millisecond, nil)
-	pool := account.NewRuntimePool(3, time.Minute, nil)
+	proj, _ := projection.NewEngine(st, 10*time.Millisecond)
+	pool := agent.New(t.TempDir(), nil)
 	box, _ := secrets.NewEphemeralBox()
-	accSvc := account.NewService(st, pool, ledger, box, t.TempDir())
+
 	vfsSvc := vfs.NewService(st, t.TempDir())
-	k := kernel.New(st, clock.Real(), workspace.NewResolver(), accSvc, proj, vfsSvc, nil)
+	k := kernel.New(st, clock.Real(), workspace.NewResolver(), pool, proj, vfsSvc, nil)
 	defer k.Close()
+	seedAPI(t, k, "codex")
 
 	// Seed one session via FactSessionDiscovered
 	k.IngestFact(model.FactSessionDiscovered{
-		FactMeta: model.FactMeta{SID: "codex:thr1", TsMs: time.Now().UnixMilli()},
-		AgentID:  "codex", AccountID: "codex/default", NativeID: "thr1", Title: "Order Test",
+		FactMeta: model.FactMeta{SID: "codex:thr1", TsMs: time.Now().UnixMilli(),
+			AgentID: "codex", NativeID: "thr1",
+			SourceID: k.Agents().Standard("codex")},
+		Title: "Order Test",
 	})
 
-	bridge := NewBridge(k, hid, nil, "3.0.0")
+	bridge := NewBridge(k, hid, nil, "3.7.0", box)
 	srv := access.NewServer(access.ServerConfig{Addr: "127.0.0.1:0", AllowInsecureLoopback: true}, st, hid, bridge)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -138,7 +143,7 @@ func TestAttachSessionStrictWireFrameOrder(t *testing.T) {
 		V: access.ProtocolVersion,
 		Message: &conduitwirev1.WireEnvelope_ClientHello{
 			ClientHello: &conduitwirev1.ClientHello{
-				ProtocolVersion: access.ProtocolVersion, DeviceId: devID, CipherSuite: suite,
+				ProtocolVersion: access.ProtocolVersion, ClientVersion: "conduit-mobile/3.7.0", DeviceId: devID, CipherSuite: suite,
 				ClientNonce: cliNonce, TsMs: tsMs, ClientSignature: sig,
 			},
 		},

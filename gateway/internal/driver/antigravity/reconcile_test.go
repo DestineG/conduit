@@ -52,7 +52,7 @@ func TestReconcileRPCLimitAndEmptySnapshot(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +82,7 @@ func TestReconcileRPCLimitAndEmptySnapshot(t *testing.T) {
 		t.Fatal(snapshots)
 	}
 }
+
 func TestHotMissingSchedulesFullList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if strings.HasSuffix(req.URL.Path, "/GetConversation") {
@@ -92,7 +93,7 @@ func TestHotMissingSchedulesFullList(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	rt, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	rt, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestPollHotDuringBlockedList(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +201,7 @@ func TestPagedRoundsKeepContinuation(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestRejectedContinuationRestartsWithoutUnknown(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +305,7 @@ func TestOldListBusyAfterHotIdleAndDispatch(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}

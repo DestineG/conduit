@@ -4,6 +4,9 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"math"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	conduitwirev1 "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/wire/v1"
@@ -136,7 +139,7 @@ func (s *SessionEngine) handleHello(conn *Conn, req *conduitwirev1.ClientHello) 
 	}
 
 	// #363 #4: Reject protocol_version < 3 BEFORE key derivation with readable Chinese guidance!
-	if req.ProtocolVersion < ProtocolVersion {
+	if req.ProtocolVersion < ProtocolVersion || !supportedClient(req.ClientVersion) {
 		return fail(
 			conduitwirev1.ErrorCode_ERROR_CODE_UPGRADE_REQUIRED,
 			"网关已升级 v3，请更新 Conduit App（无需重新配对）",
@@ -231,6 +234,7 @@ func (s *SessionEngine) baseHello() *conduitwirev1.ServerHello {
 
 func (s *SessionEngine) hostHello() *conduitwirev1.ServerHello {
 	h := s.baseHello()
+	h.MinClientVersion = MinClientVersion
 	h.ServerNowMs = time.Now().UnixMilli()
 	if s.handler != nil {
 		h.HostInfo = s.handler.HostInfo()
@@ -238,4 +242,31 @@ func (s *SessionEngine) hostHello() *conduitwirev1.ServerHello {
 		h.CurrentHostRev = s.handler.CurrentHostRev()
 	}
 	return h
+}
+
+var mobileVersion = regexp.MustCompile("^conduit-mobile/(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)(-[0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?([+][0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?$")
+
+func supportedClient(value string) bool {
+	m := mobileVersion.FindStringSubmatch(value)
+	if m == nil {
+		return false
+	}
+	if m[4] != "" {
+		for _, part := range strings.Split(m[4][1:], ".") {
+			if len(part) > 1 && part[0] == '0' && strings.Trim(part, "0123456789") == "" {
+				return false
+			}
+		}
+	}
+	for i, component := range strings.Split(MinClientVersion, ".") {
+		min, _ := strconv.Atoi(component)
+		n, e := strconv.Atoi(m[i+1])
+		if e != nil {
+			return false
+		}
+		if n != min {
+			return n > min
+		}
+	}
+	return m[4] == ""
 }

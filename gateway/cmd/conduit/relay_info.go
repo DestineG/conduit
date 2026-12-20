@@ -15,7 +15,7 @@ func runRelayInfo(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	_, path := profilePaths(*dir, *db)
+	dataDir, path := profilePaths(*dir, *db)
 	canonical, err := canonicalDBPath(path)
 	if err != nil {
 		return err
@@ -33,7 +33,7 @@ func runRelayInfo(args []string) error {
 		if !*initialize {
 			return fmt.Errorf("cannot read host identity (use -init or start conduit serve first): %w", err)
 		}
-		st, err := store.Open(canonical)
+		st, err := store.Open(canonical, storeOptions(dataDir)...)
 		if err != nil {
 			return err
 		}

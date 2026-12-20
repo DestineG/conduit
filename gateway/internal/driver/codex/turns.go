@@ -13,36 +13,6 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
-func (r *Runtime) Health(ctx context.Context) (model.AccountState, string, string, string) {
-	rpc, err := r.acquireRPC(ctx)
-	if err != nil {
-		return model.AccountStateError, err.Error(), "", ""
-	}
-	var resp accountResponse
-	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	if err := rpc.Call(callCtx, "account/read", map[string]any{}, &resp); err != nil {
-		if r.env.Kind == model.AccountKindAPIKey && r.env.APIKey != "" {
-			return model.AccountStateReady, "", "api_key", r.env.BaseURL
-		}
-		return model.AccountStateError, err.Error(), "", ""
-	}
-	if resp.Account == nil {
-		if r.env.Kind == model.AccountKindAPIKey && r.env.APIKey != "" {
-			return model.AccountStateReady, "", "api_key", r.env.BaseURL
-		}
-		if resp.RequiresOpenaiAuth {
-			return model.AccountStateLoggedOut, "需要登录 Codex 账号", "", ""
-		}
-		return model.AccountStateReady, "", "", ""
-	}
-	hint := resp.Account.Email
-	if hint == "" {
-		hint = resp.Account.WorkspaceName
-	}
-	return model.AccountStateReady, "", resp.Account.PlanType, hint
-}
-
 func (r *Runtime) Discover(ctx context.Context) ([]model.FactSessionDiscovered, error) {
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
@@ -544,8 +514,6 @@ func classifyErrorMessage(msg string) string {
 		return "quota"
 	case strings.Contains(low, "401") || strings.Contains(low, "unauthorized") || strings.Contains(low, "login") || strings.Contains(low, "auth"):
 		return "auth"
-	case strings.Contains(low, "encrypted") || strings.Contains(low, "account_scoped") || strings.Contains(low, "403") || strings.Contains(low, "400"):
-		return "scope"
 	case strings.Contains(low, "timeout") || strings.Contains(low, "temporarily") || strings.Contains(low, "502") || strings.Contains(low, "503"):
 		return "transient"
 	default:
@@ -562,7 +530,7 @@ func classifyCodexError(err error) error {
 	case "quota":
 		return model.NewError(model.ErrorCodeQuotaExhausted, err.Error())
 	case "auth":
-		return model.NewError(model.ErrorCodeAccountAuthRequired, err.Error())
+		return model.NewError(model.ErrorCodeDesktopAuthRequired, err.Error())
 	default:
 		return err
 	}

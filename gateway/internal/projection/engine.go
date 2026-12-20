@@ -2,7 +2,9 @@ package projection
 
 import (
 	"fmt"
+	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,10 +62,9 @@ type Engine struct {
 	sessions          map[string]model.SessionRow
 	emittedWorkspaces map[string]bool
 	workspaces        map[string]model.Workspace
-	accounts          map[string]model.Account
-	agents            map[string]model.AgentInfo
-	automations       []model.AutomationJob
-	accountBriefsFn   func([]model.Account) []model.AccountBrief
+
+	agents      map[string]model.AgentInfo
+	automations []model.AutomationJob
 
 	// Coalesced pending directory changes flushed at most once per coalesce window (1s)
 	// unless an urgent transition (phase/attention/delete) flushes immediately.
@@ -74,7 +75,7 @@ type Engine struct {
 	subs map[string]*HostSubscriber
 }
 
-func NewEngine(st *store.Store, coalesce time.Duration, briefsFn func([]model.Account) []model.AccountBrief) (*Engine, error) {
+func NewEngine(st *store.Store, coalesce time.Duration) (*Engine, error) {
 	ep, err := st.HostEpoch()
 	if err != nil {
 		return nil, err
@@ -94,12 +95,12 @@ func NewEngine(st *store.Store, coalesce time.Duration, briefsFn func([]model.Ac
 		sessions:          make(map[string]model.SessionRow),
 		emittedWorkspaces: make(map[string]bool),
 		workspaces:        make(map[string]model.Workspace),
-		accounts:          make(map[string]model.Account),
-		agents:            make(map[string]model.AgentInfo),
-		accountBriefsFn:   briefsFn,
-		pendingUpserts:    make(map[string]model.SessionRow),
-		pendingRemoves:    make(map[string]bool),
-		subs:              make(map[string]*HostSubscriber),
+
+		agents: make(map[string]model.AgentInfo),
+
+		pendingUpserts: make(map[string]model.SessionRow),
+		pendingRemoves: make(map[string]bool),
+		subs:           make(map[string]*HostSubscriber),
 	}
 	return e, nil
 }
@@ -252,36 +253,21 @@ func (e *Engine) SetWorkspace(w model.Workspace) {
 
 func (e *Engine) SetAgent(a model.AgentInfo) uint64 {
 	e.mu.Lock()
+	if reflect.DeepEqual(e.agents[a.AgentID], a) {
+		e.mu.Unlock()
+		return e.CurrentRev()
+	}
+	before := quotaSummaryLine(e.agents)
 	e.agents[a.AgentID] = a
 	delta := e.appendLocked(model.HostDelta{
 		Kind:   model.HostDeltaAgents,
 		Agents: &model.AgentsPatch{UpsertedAgents: []model.AgentInfo{a}},
 	})
+	if before != quotaSummaryLine(e.agents) {
+		delta = e.appendLocked(model.HostDelta{Kind: model.HostDeltaSummary, Summary: e.buildSummaryLocked()})
+	}
 	e.mu.Unlock()
 	return delta.Rev
-}
-
-func (e *Engine) SetAccounts(upserted []model.Account, removed []string) uint64 {
-	e.mu.Lock()
-	for _, a := range upserted {
-		e.accounts[a.AccountID] = a
-	}
-	for _, id := range removed {
-		delete(e.accounts, id)
-	}
-	e.appendLocked(model.HostDelta{
-		Kind: model.HostDeltaAccounts,
-		Accounts: &model.AccountsPatch{
-			UpsertedAccounts:  upserted,
-			RemovedAccountIDs: removed,
-		},
-	})
-	sumDelta := e.appendLocked(model.HostDelta{
-		Kind:    model.HostDeltaSummary,
-		Summary: e.buildSummaryLocked(),
-	})
-	e.mu.Unlock()
-	return sumDelta.Rev
 }
 
 func (e *Engine) SetAutomations(jobs []model.AutomationJob) {
@@ -389,16 +375,6 @@ func (e *Engine) PublishNotificationAcked(ack model.NotificationAcked) uint64 {
 	return delta.Rev
 }
 
-func (e *Engine) PublishAccountLogin(ch model.AccountLoginChallenge) uint64 {
-	e.mu.Lock()
-	delta := e.appendLocked(model.HostDelta{
-		Kind:         model.HostDeltaAccountLogin,
-		AccountLogin: &ch,
-	})
-	e.mu.Unlock()
-	return delta.Rev
-}
-
 func (e *Engine) PublishApproval(ap model.ApprovalUpdated) uint64 {
 	e.mu.Lock()
 	delta := e.appendLocked(model.HostDelta{
@@ -440,12 +416,6 @@ func (e *Engine) snapshotLocked(includeArchived bool) model.DirectorySnapshot {
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].SortKey < sessions[j].SortKey })
 
-	accounts := make([]model.Account, 0, len(e.accounts))
-	for _, a := range e.accounts {
-		accounts = append(accounts, a)
-	}
-	sort.Slice(accounts, func(i, j int) bool { return accounts[i].AccountID < accounts[j].AccountID })
-
 	agents := make([]model.AgentInfo, 0, len(e.agents))
 	for _, ag := range e.agents {
 		agents = append(agents, ag)
@@ -454,11 +424,11 @@ func (e *Engine) snapshotLocked(includeArchived bool) model.DirectorySnapshot {
 
 	unread, _ := e.st.ListUnreadNotifications(0)
 	return model.DirectorySnapshot{
-		HostEpoch:           e.hostEpoch,
-		Rev:                 e.rev,
-		Sessions:            sessions,
-		Workspaces:          wsList,
-		Accounts:            accounts,
+		HostEpoch:  e.hostEpoch,
+		Rev:        e.rev,
+		Sessions:   sessions,
+		Workspaces: wsList,
+
 		Agents:              agents,
 		Summary:             *e.buildSummaryLocked(),
 		UnreadNotifications: unread,
@@ -476,7 +446,8 @@ func (e *Engine) Resume(clientEpoch string, afterRev uint64, includeArchived boo
 }
 
 func (e *Engine) resumeLocked(epoch string, after uint64, archived bool) []model.HostDelta {
-	if !e.persistFailed && epoch == e.hostEpoch && after <= e.rev {
+	barrier, err := e.st.SourceBarrierRev()
+	if err == nil && (barrier == 0 || after > barrier) && !e.persistFailed && epoch == e.hostEpoch && after <= e.rev {
 		ds, err := e.st.ListProjectionDeltasAfter(epoch, after, 501)
 		valid := err == nil && len(ds) <= 500 && uint64(len(ds)) == e.rev-after
 		for i, d := range ds {
@@ -558,15 +529,7 @@ func (e *Engine) buildSummaryLocked() *model.HostSummary {
 	}
 	sum.TopRows = top
 
-	accs := make([]model.Account, 0, len(e.accounts))
-	for _, a := range e.accounts {
-		accs = append(accs, a)
-	}
-	sort.Slice(accs, func(i, j int) bool { return accs[i].AccountID < accs[j].AccountID })
-	if e.accountBriefsFn != nil {
-		sum.Accounts = e.accountBriefsFn(accs)
-	}
-	sum.QuotaSummaryLine = quotaSummaryLine(sum.Accounts)
+	sum.QuotaSummaryLine = quotaSummaryLine(e.agents)
 	return sum
 }
 
@@ -606,58 +569,57 @@ func (e *Engine) appendLocked(d model.HostDelta) model.HostDelta {
 	return d
 }
 
-func quotaSummaryLine(accounts []model.AccountBrief) string {
-	var best model.AccountBrief
-	rank := 0
-	for _, b := range accounts {
-		r := 0
-		switch {
-		case b.State == model.AccountStateQuotaExhausted || b.RestrictedGroups > 0 || b.HasH5Official && b.H5RemainingPercent <= 0 || b.HasD7Official && b.D7RemainingPercent <= 0:
-			r = 4
-		case b.HasOfficial || b.HasH5Official || b.HasD7Official:
-			r = 2
-			if b.IsDefault {
-				r = 3
+func quotaSummaryLine(agents map[string]model.AgentInfo) string {
+	var ids, parts []string
+	for id := range agents {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		a := agents[id]
+		q := a.Quota
+		if q == nil || len(q.Windows) == 0 {
+			continue
+		}
+		w := q.Windows[0]
+		for _, v := range q.Windows {
+			if v.HasOfficialQuota && v.RemainingPercent < w.RemainingPercent {
+				w = v
 			}
-		case b.H5LocalTokens > 0 || b.D7LocalTokens > 0:
-			r = 1
 		}
-		if r > rank || r == 1 && rank == 1 && b.H5LocalTokens > best.H5LocalTokens {
-			best, rank = b, r
+		label := a.DisplayName + " " + w.WindowID + " "
+		if w.HasOfficialQuota {
+			label += fmt.Sprintf("剩余 %.0f%%", w.RemainingPercent)
+		} else {
+			label += "本地消耗 " + formatCompactTokens(w.InputTokens+w.OutputTokens+w.CacheReadTokens)
+		}
+		if q.Stale || w.Stale {
+			label += " (已过期)"
+		}
+		parts = append(parts, label)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (e *Engine) ApplySources(u store.DataSourceUpdate) (store.DataSourceResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	u.BarrierRev = e.rev
+	result, err := e.st.ApplyDataSourceUpdate(u)
+	if err != nil {
+		return result, err
+	}
+	enabled := map[string]bool{}
+	for _, d := range result.State.Sources {
+		enabled[d.SourceID] = d.SessionsEnabled
+	}
+	for id, row := range e.sessions {
+		if row.AgentID == u.AgentID && !enabled[row.SourceID] {
+			delete(e.sessions, id)
+			delete(e.pendingUpserts, id)
+			e.pendingRemoves[id] = true
 		}
 	}
-	if rank == 0 {
-		return ""
-	}
-	suffix := ""
-	if best.Stale {
-		suffix = " (已过期)"
-	}
-	label := best.Label
-	if rank == 4 {
-		if best.OfficialGroups > 1 && best.RestrictedGroups > 0 {
-			return fmt.Sprintf("%s · %d 组受限", label, best.RestrictedGroups) + suffix
-		}
-		if best.HasH5Official && best.H5RemainingPercent <= 0 {
-			label += " 5h"
-		} else if best.HasD7Official && best.D7RemainingPercent <= 0 {
-			label += " 7d"
-		}
-		return label + " 额度已用尽" + suffix
-	}
-	if rank == 1 {
-		if best.H5LocalTokens == 0 {
-			return label + " 7d 本地消耗 " + formatCompactTokens(best.D7LocalTokens) + suffix
-		}
-		return label + " 5h 本地消耗 " + formatCompactTokens(best.H5LocalTokens) + suffix
-	}
-	rem := best.LowestRemaining
-	if best.HasH5Official && (!best.HasD7Official || best.H5RemainingPercent <= best.D7RemainingPercent) {
-		label += " 5h"
-		rem = best.H5RemainingPercent
-	} else if best.HasD7Official {
-		label += " 7d"
-		rem = best.D7RemainingPercent
-	}
-	return fmt.Sprintf("%s 剩余 %.0f%%", label, rem) + suffix
+	e.flushDirectoryLocked()
+	return result, nil
 }

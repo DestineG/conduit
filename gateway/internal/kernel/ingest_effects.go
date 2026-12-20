@@ -1,9 +1,9 @@
 package kernel
 
 import (
-	"github.com/conduit-dev/conduit/gateway/internal/account"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/platform/ids"
+	"github.com/conduit-dev/conduit/gateway/internal/sources"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
@@ -17,39 +17,33 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 	// Host-level facts
 	switch f := fact.(type) {
 	case model.FactUsageObserved:
-		if _, _, _, bound := factOwner(f); bound {
-			a, ok := k.lockOwnedActor(f)
-			if !ok {
-				return
+		k.collector.Wake()
+		if f.SourceID == k.agents.Standard(f.AgentID) {
+			k.collector.RPC(f)
+			if f.Observation.EventID != "" {
+				k.quotas.Activity(f.AgentID, now, false)
 			}
-			defer a.mu.Unlock()
-			f.SID = a.state.Record.SessionID
 		}
-		_ = k.accounts.Ledger().Record(f)
 		return
 	case model.FactQuotaUpdated:
-		_ = k.accounts.UpdateAccountQuota(f)
-		return
-	case model.FactAccountStatusChanged:
-		acc, err := k.accounts.UpdateHealth(f, now)
-		var label string
-		if err == nil {
-			label = account.EffectiveSwitchLabel(*acc, 1)
-			k.proj.SetAccounts([]model.Account{*acc}, nil)
+		if f.SourceID == k.agents.Standard(f.AgentID) && !f.Stale {
+			k.quotas.Push(f.AgentID, f.Windows, f.AsOfMs)
 		}
-		// #373 P2: Propagate account health to bound sessions' AccountBlocked state + level-triggered dequeue check.
-		blocked := f.State == model.AccountStateQuotaExhausted ||
-			f.State == model.AccountStateLoggedOut ||
-			f.State == model.AccountStateExpired ||
-			f.State == model.AccountStateDisabled
-		k.mu.RLock()
-		actors := make([]*SessionActor, 0, len(k.actors))
-		for _, a := range k.actors {
-			actors = append(actors, a)
-		}
-		k.mu.RUnlock()
-		k.applyAccountStatus(actors, f, now, blocked, label, err == nil)
 		return
+	case model.FactAgentHealthChanged:
+		if f.SourceID == k.agents.Standard(f.AgentID) {
+			k.reviewDesktopQueues(f.AgentID, now)
+			k.quotas.Activity(f.AgentID, now, true)
+			k.scheduleQuota(f.AgentID, false)
+		}
+		return
+	case model.FactTurnStarted, model.FactTurnCompleted:
+		k.collector.Wake()
+		id, src, _, _ := factOwner(fact)
+		if src != "" && src == k.agents.Standard(id) {
+			k.quotas.Activity(id, now, false)
+		}
+
 	case model.FactSessionDiscovered:
 		k.handleSessionDiscovered(f, now)
 		return
@@ -64,7 +58,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 			return
 		}
 		a.mu.Lock()
-		if !k.currentActorLocked(a) || !matchesOwner(a.state.Record, f) {
+		if !k.currentActorLocked(a) || a.state.Record.SourceReadOnly || !matchesOwner(a.state.Record, f) {
 			a.mu.Unlock()
 			return
 		}
@@ -74,11 +68,11 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		k.enqueueSnapshot(f)
 		return
 	case model.FactRuntimeLost:
-		k.handleAccountScopedFact(f.AccountID, f.AgentID, f, now)
+		k.handleRuntimeFact(f.SourceID, f.AgentID, f, now)
 		return
 	case model.FactActivityObserved:
-		if f.SID == "" && (f.AccountID != "" || f.AgentID != "") {
-			k.handleAccountScopedFact(f.AccountID, f.AgentID, f, now)
+		if f.SID == "" && (f.SourceID != "" || f.AgentID != "") {
+			k.handleRuntimeFact(f.SourceID, f.AgentID, f, now)
 			return
 		}
 	}
@@ -111,35 +105,10 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 		fact = f
 	}
 
-	// If TurnCompleted with quota_exhausted, precompute fallback suggestion before Reduce.
-	if tc, isTC := fact.(model.FactTurnCompleted); isTC && tc.Outcome == "quota_exhausted" {
-		agID := actor.state.Record.AgentID
-		accID := actor.state.Record.AccountID
-		fg := &actor.state.Foreground
-		for !fg.DispatchedModelKnown && fg.ModelID == "" && fg.Saved != nil {
-			fg = fg.Saved
-		}
-		modelID := fg.ModelID
-		if m := actor.state.Record.ActiveConfig.Model; !fg.DispatchedModelKnown && modelID == "" && m != nil {
-			modelID = m.ModelID
-		}
-		sugg := k.accounts.FindFallbackAccountForModel(agID, accID, modelID)
-		actor.state.AccountSwitchSugg = sugg
-	}
-	hadForeground := !SlotFree(actor.state)
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
 	res := Reduce(actor.state, fact, now)
-	if tc, ok := fact.(model.FactTurnCompleted); ok && hadForeground && SlotFree(actor.state) && tc.Outcome == "failed" && tc.ErrorClass == "scope" && actor.state.PortPendingCheck {
-		s := actor.state
-		s.PortPendingCheck = false
-		if s.PendingAccountSwitch == nil && !s.SwitchInFlight {
-			r := &portReservation{s.Record.AccountID, s.Record.NativeID}
-			actor.portReservation = r
-			s.SwitchInFlight = true
-			go k.downgradePortToRebind(actor, r)
-		}
-	}
+
 	obs, observed := fact.(model.FactInputsObserved)
 	if observed {
 		k.reconcileInputNotificationsLocked(actor, res.PreviousInputs)
@@ -167,7 +136,7 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 	}
 	nowExtBusy := actor.state.IsExternallyBusy()
 	nowTasks := collectDisplayTasks(actor.state)
-	shouldSwitch := res.TriggerSwitchCheck || (actor.state.PendingAccountSwitch != nil && CanSwitchAccountNow(actor.state))
+
 	shouldFlushOnIdle := res.TriggerFlushOnIdle
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
@@ -182,7 +151,7 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 
 	for _, ev := range res.Events {
 		if ev.Kind == model.EventTurnCompleted {
-			k.scheduleQuota(row.AccountID, true)
+			k.scheduleQuota(row.AgentID, true)
 			break
 		}
 	}
@@ -192,30 +161,35 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 	if !liveTaskSliceEqual(wasTasks, nowTasks) {
 		k.propagateChildTasks(sid)
 	}
-	if shouldSwitch {
-		go k.executePendingAccountSwitch(actor)
-	} else if shouldFlushOnIdle {
+	if shouldFlushOnIdle {
 		go k.tryFlushPendingOnIdle(actor)
 	}
 }
 
 func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int64) {
+	if f.Kind == model.SessionKindBackground {
+		return
+	}
 	k.bindingMu.Lock()
 	defer k.bindingMu.Unlock()
-	accID := f.AccountID
-	if accID == "" && f.AgentID != "" {
-		accID = k.accounts.DefaultAccountID(f.AgentID)
+	sourceID := f.SourceID
+	if sourceID == "" && f.AgentID != "" {
+		sourceID = k.agents.Standard(f.AgentID)
+	}
+	d, ok := k.source(sourceID)
+	if !ok || !d.SessionsEnabled || d.AgentID != f.AgentID || d.ReadOnly {
+		return
 	}
 	actor, exists := k.getActor(f.SID)
 	collision := false
 	if exists {
 		actor.mu.Lock()
-		collision = (f.NativeID != "" && actor.state.Record.NativeID != f.NativeID) || (accID != "" && actor.state.Record.AccountID != accID) || (f.AgentID != "" && actor.state.Record.AgentID != f.AgentID)
+		collision = (f.NativeID != "" && actor.state.Record.NativeID != f.NativeID) || (sourceID != "" && actor.state.Record.SourceID != sourceID) || (f.AgentID != "" && actor.state.Record.AgentID != f.AgentID)
 		actor.mu.Unlock()
 		exists = !collision
 	}
 	if !exists && f.NativeID != "" {
-		actor, exists = k.findActorByNativeAccount(f.AgentID, accID, f.NativeID)
+		actor, exists = k.findActorByNativeSource(f.AgentID, sourceID, f.NativeID)
 	}
 	if !exists && f.PartialUpdate {
 		return
@@ -226,15 +200,15 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		if err != nil && err != store.ErrNotFound {
 			return
 		}
-		if rec != nil && ((f.NativeID != "" && rec.NativeID != f.NativeID) || (accID != "" && rec.AccountID != accID) || (f.AgentID != "" && rec.AgentID != f.AgentID)) {
+		if rec != nil && ((f.NativeID != "" && rec.NativeID != f.NativeID) || (sourceID != "" && rec.SourceID != sourceID) || (f.AgentID != "" && rec.AgentID != f.AgentID)) {
 			collision = true
 			rec = nil
 		}
-		// A retired switch stub can share its canonical SID with the incoming fact.
+		// A retired discovery stub can share its canonical SID with the incoming fact.
 		// Prefer a surviving (possibly detached) binding over that tombstone.
 		tombstone := rec != nil && rec.DeletedAtMs != 0
 		if (rec == nil || tombstone) && f.NativeID != "" {
-			rec, err = k.st.FindSessionByNative(f.AgentID, accID, f.NativeID)
+			rec, err = k.st.FindSessionByNative(f.AgentID, sourceID, f.NativeID)
 			if err != nil && err != store.ErrNotFound {
 				return
 			}
@@ -258,10 +232,10 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			}
 			actor = k.hydrateSession(*rec, anns)
 			exists, revived = true, true
-		} else if deleted, err := k.st.IsNativeSessionDeleted(f.AgentID, accID, f.NativeID); err != nil || deleted {
+		} else if deleted, err := k.st.IsNativeSessionDeleted(f.AgentID, sourceID, f.NativeID); err != nil || deleted {
 			return
 		} else if collision {
-			f.SID = ids.NewPrefixed("ses")
+			f.SID = sources.SessionID(f.AgentID, sourceID, f.NativeID)
 		}
 	}
 	var wsID, wsRoot, wsName string
@@ -295,10 +269,10 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 			updatedAt = createdAt
 		}
 		rec := model.SessionRecord{
-			SessionID:       f.SID,
-			RemoteArchived:  f.HasRemoteAnnotations && f.Archived,
-			AgentID:         f.AgentID,
-			AccountID:       accID,
+			SessionID:      f.SID,
+			RemoteArchived: f.HasRemoteAnnotations && f.Archived,
+			AgentID:        f.AgentID,
+			SourceID:       sourceID, SessionGen: d.SessionGen, SourceLabel: d.Label,
 			NativeID:        f.NativeID,
 			WorkspaceID:     wsID,
 			WorkspaceRoot:   wsRoot,
@@ -320,14 +294,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 		if err := k.st.UpsertSession(&rec); err != nil {
 			return
 		}
-		_ = k.st.AddSessionBinding(&model.SessionBinding{
-			SessionID:   rec.SessionID,
-			Ordinal:     0,
-			AccountID:   rec.AccountID,
-			NativeID:    rec.NativeID,
-			Active:      true,
-			CreatedAtMs: now,
-		})
+
 		lin := model.SessionLineage{
 			SessionID:       rec.SessionID,
 			ParentSessionID: f.ParentNativeID,
@@ -378,7 +345,7 @@ func (k *Kernel) handleSessionDiscovered(f model.FactSessionDiscovered, now int6
 	}
 	if wsID != "" && (actor.state.Record.WorkspaceID == "" || (f.TitleAuthoritative && actor.state.Record.WorkspaceID != wsID)) {
 		actor.state.Record.WorkspaceID = wsID
-		// Managed sessions need their original working directory for account rebinds.
+		// Managed sessions need their original working directory for subsequent turns.
 		if actor.state.Record.Origin != model.SessionOriginManaged || actor.state.Record.WorkspaceRoot == "" {
 			actor.state.Record.WorkspaceRoot = wsRoot
 		}
@@ -488,6 +455,12 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 	actor, _ := k.getActor(sessionID)
 	if actor != nil {
 		actor.mu.Lock()
+		if actor.state.Record.SourceReadOnly {
+			actor.mu.Unlock()
+			return
+		}
+	} else if r, e := k.st.GetSession(sessionID); e == nil && (r.SourceReadOnly || !k.StandardEnabled(r.AgentID)) {
+		return
 	}
 	k.deleteSessionAndUnlock(sessionID, now, actor)
 }
@@ -497,9 +470,11 @@ func (k *Kernel) handleSessionDeleted(sessionID string, now int64) {
 func (k *Kernel) deleteSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) bool {
 	return k.unloadSessionAndUnlock(sessionID, now, loaded, true)
 }
+
 func (k *Kernel) detachSessionAndUnlock(sessionID string, now int64, loaded *SessionActor) bool {
 	return k.unloadSessionAndUnlock(sessionID, now, loaded, false)
 }
+
 func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *SessionActor, deleting bool) bool {
 	persist := k.st.SetSessionDetached
 	if deleting {
@@ -574,7 +549,7 @@ func factOwner(f model.Fact) (string, string, string, bool) {
 
 func matchesOwner(r model.SessionRecord, f model.Fact) bool {
 	a, b, n, ok := factOwner(f)
-	return !ok || r.AgentID == a && r.AccountID == b && r.NativeID == n
+	return !ok || r.AgentID == a && r.SourceID == b && r.NativeID == n
 }
 
 // lockOwnedActor holds the binding stable until the actor lock protects the record.
@@ -586,7 +561,7 @@ func (k *Kernel) lockOwnedActor(f model.Fact) (*SessionActor, bool) {
 		return nil, false
 	}
 	a.mu.Lock()
-	if !k.currentActorLocked(a) || !matchesOwner(a.state.Record, f) {
+	if !k.currentActorLocked(a) || a.state.Record.SourceReadOnly || !matchesOwner(a.state.Record, f) {
 		a.mu.Unlock()
 		return nil, false
 	}
@@ -595,52 +570,7 @@ func (k *Kernel) lockOwnedActor(f model.Fact) (*SessionActor, bool) {
 
 func (k *Kernel) resolveOwnedActor(f model.Fact) (*SessionActor, bool) {
 	if a, b, n, ok := factOwner(f); ok {
-		return k.findActorByNativeAccount(a, b, n)
+		return k.findActorByNativeSource(a, b, n)
 	}
 	return k.getActor(f.SessionID())
-}
-
-func (k *Kernel) applyAccountStatus(actors []*SessionActor, f model.FactAccountStatusChanged, now int64, blocked bool, label string, hasLabel bool) {
-	for _, a := range actors {
-		a.mu.Lock()
-		if !k.currentActorLocked(a) || a.state.Record.AccountID != f.AccountID {
-			a.mu.Unlock()
-			continue
-		}
-		prevBlocked := a.state.AccountBlocked
-		prevFlags := a.state.AttentionFlags
-		if f.State == model.AccountStateReady {
-			a.state.AttentionFlags &^= model.AttentionAuthRequired
-			if a.state.AccountBlockKind == "auth" && a.state.AttentionSummary == a.state.AccountBlockReason {
-				a.state.AttentionSummary = ""
-			}
-		}
-		if f.State != model.AccountStateReady || a.state.AccountBlockKind != "quota" {
-			a.state.AccountBlocked = blocked
-			a.state.AccountBlockKind = ""
-			if blocked {
-				a.state.AccountBlockKind = "auth"
-				if f.State == model.AccountStateQuotaExhausted {
-					a.state.AccountBlockKind = "quota"
-				}
-				a.state.AccountBlockReason = f.Reason
-			} else {
-				a.state.AccountBlockReason = ""
-			}
-		}
-		labelChanged := hasLabel && a.state.AccountLabel != label
-		if labelChanged {
-			a.state.AccountLabel = label
-		}
-		changed := labelChanged || prevBlocked != a.state.AccountBlocked || prevFlags != a.state.AttentionFlags
-		var r ReduceResult
-		updatePhase(a.state, now, &r)
-		a.ensureDequeueScheduledLocked(now)
-		row := BuildSessionRow(a.state)
-		canSend := a.state.Record.Capabilities.SendMessage
-		if changed || r.DirectoryDirty {
-			k.proj.UpsertSessionRow(row, canSend, true)
-		}
-		a.mu.Unlock()
-	}
 }

@@ -27,11 +27,11 @@ func TestBatchReconcileRevival(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := k.accounts.Pool().Acquire(t.Context(), driver.AccountEnv{AccountID: rt.accID, AgentID: "inv"})
+	_, err := k.agents.AcquireRuntime(t.Context(), rt.accID)
 	check(err)
 	now := clk.NowMs()
 	fact := func(id string) model.FactSessionDiscovered {
-		return model.FactSessionDiscovered{HasRemoteAnnotations: true, FactMeta: model.FactMeta{SID: id}, AgentID: "inv", NativeID: id, AccountID: rt.accID, Kind: model.SessionKindUser, CreatedAtMs: now - 60000}
+		return model.FactSessionDiscovered{HasRemoteAnnotations: true, FactMeta: model.FactMeta{SID: id, AgentID: "inv", NativeID: id, SourceID: rt.accID}, Kind: model.SessionKindUser, CreatedAtMs: now - 60000}
 	}
 	title, off := "retained", false
 	for _, id := range []string{"archive", "detach"} {
@@ -72,9 +72,13 @@ func TestBatchReconcileRevival(t *testing.T) {
 		a.mu.Unlock()
 	}
 	other := fact("other")
+	k.agents.RegisterDriver(&invFakeDriver{id: "other", rt: &invFakeRuntime{}})
+	if e := k.LoadSources(t.Context()); e != nil {
+		t.Fatal(e)
+	}
 	other.AgentID = "other"
 	other.NativeID = "delete"
-	other.AccountID = "inv/acc2"
+	other.SourceID = k.agents.Standard("other")
 	k.IngestFact(other)
 	check(st.SaveSessionSnapshot(&model.SessionSnapshot{Detail: model.SessionDetail{Row: model.SessionRow{SessionID: "detach"}}, Items: []model.Item{{ItemID: "saved"}}}))
 	calls := 0
@@ -92,7 +96,7 @@ func TestBatchReconcileRevival(t *testing.T) {
 			"keep":    {Action: driver.ReconcileKeep},
 		}
 	}
-	snapshot := model.FactTopLevelSnapshot{FactMeta: model.FactMeta{TsMs: now + 1}, AgentID: "inv", AccountID: rt.accID, TopLevelNativeIDs: []string{"listed"}}
+	snapshot := model.FactTopLevelSnapshot{FactMeta: model.FactMeta{TsMs: now + 1, AgentID: "inv", SourceID: rt.accID}, TopLevelNativeIDs: []string{"listed"}}
 	k.reconcileTopLevelSnapshot(snapshot, &reconcileSlot{}, 0)
 	if calls != 1 {
 		t.Fatal(calls)
@@ -109,7 +113,7 @@ func TestBatchReconcileRevival(t *testing.T) {
 	if ann.Archived != nil || *ann.Title != title {
 		t.Fatal(ann)
 	}
-	if _, err := st.FindSessionByNative("other", "inv/acc2", "delete"); err != nil {
+	if _, err := st.FindSessionByNative("other", k.agents.Standard("other"), "delete"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := k.getActor("detach"); ok || get("detach").DetachedAtMs != now || get("detach").DeletedAtMs != 0 {
@@ -160,7 +164,7 @@ func TestBatchReconcileRevival(t *testing.T) {
 
 func TestBootstrapRemoteArchived(t *testing.T) {
 	k, rt, _, st := newInvariantKernel(t, model.Capabilities{})
-	if err := st.UpsertSession(&model.SessionRecord{SessionID: "s", AccountID: rt.accID, AgentID: "inv", RemoteArchived: true}); err != nil {
+	if err := st.UpsertSession(&model.SessionRecord{SessionID: "s", SourceID: rt.accID, AgentID: "inv", RemoteArchived: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.UpsertWorkspace(&model.Workspace{WorkspaceID: "gone", CanonicalPath: t.TempDir() + "/gone"}); err != nil {
@@ -185,9 +189,10 @@ func TestBootstrapRemoteArchived(t *testing.T) {
 		t.Fatal("archive lost")
 	}
 }
+
 func TestDiscoveryPresenceAndConflict(t *testing.T) {
 	k, rt, clk, st := newInvariantKernel(t, model.Capabilities{})
-	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "s"}, AgentID: "inv", AccountID: rt.accID, NativeID: "n", PartialUpdate: true}
+	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "s", AgentID: "inv", NativeID: "n", SourceID: rt.accID}, PartialUpdate: true}
 	for _, v := range []bool{true, false} {
 		f.ArchivedOverride = &v
 		k.IngestFact(f)
@@ -206,7 +211,7 @@ func TestDiscoveryPresenceAndConflict(t *testing.T) {
 	f.Pinned = true
 	f.Starred = true
 	k.IngestFact(f)
-	update := model.FactSessionDiscovered{FactMeta: f.FactMeta, AgentID: f.AgentID, NativeID: f.NativeID, AccountID: f.AccountID, PartialUpdate: true, Title: "rename", TitleAuthoritative: true}
+	update := model.FactSessionDiscovered{FactMeta: f.FactMeta, PartialUpdate: true, Title: "rename", TitleAuthoritative: true}
 	k.IngestFact(update)
 	update.PartialUpdate = false
 	update.UpdatedAtMs = clk.NowMs() + 10
@@ -232,72 +237,12 @@ func TestDiscoveryPresenceAndConflict(t *testing.T) {
 	}
 }
 
-func TestSwitchRacingDiscoveryAndOldOwner(t *testing.T) {
-	k, rt, _, st := newInvariantKernel(t, model.Capabilities{SendMessage: true, AccountSwitchMode: model.AccountSwitchModeRebind})
-	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "original"}, AgentID: "inv", AccountID: rt.accID, NativeID: "old", Kind: model.SessionKindUser}
-	k.IngestFact(f)
-	rt.onCreate = func(driver.CreateSessionReq) driver.CreateSessionResult {
-		stub := f
-		stub.SID = "stub"
-		stub.AccountID = "inv/acc2"
-		stub.NativeID = "new"
-		k.IngestFact(stub)
-		return driver.CreateSessionResult{SessionID: "stub", NativeID: "new"}
-	}
-	a, _ := k.getActor(f.SID)
-	target, err := st.GetAccount("inv/acc2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := k.getActor("stub"); ok {
-		t.Fatal("duplicate actor")
-	}
-	if rec, err := st.FindSessionByNative("inv", target.AccountID, "new"); err != nil || rec.SessionID != f.SID {
-		t.Fatal(rec, err)
-	}
-	bindings, err := st.ListSessionBindings(f.SID)
-	if err != nil || len(bindings) != 2 || bindings[0].Active || !bindings[1].Active {
-		t.Fatal(bindings, err)
-	}
-	meta := model.FactMeta{SID: f.SID, OwnerAgentID: f.AgentID, OwnerAccountID: f.AccountID, OwnerNativeID: f.NativeID}
-	item := model.FactItemUpsert{FactMeta: meta, Item: model.Item{ItemID: "late"}}
-	k.IngestFact(item)
-	k.IngestFact(model.FactSessionDeleted{FactMeta: meta})
-	k.IngestFact(f)
-	old, ok := k.findActorByNativeAccount("inv", rt.accID, "old")
-	if !ok || old == a {
-		t.Fatal("old account missing")
-	}
-	k.IngestFact(item)
-	old.mu.Lock()
-	_, routed := old.state.ItemIndex["late"]
-	old.mu.Unlock()
-	if !routed {
-		t.Fatal("stale SID failed to route")
-	}
-	k.IngestFact(model.FactSessionDeleted{FactMeta: meta})
-	if _, ok := k.getActor(old.SessionID()); ok {
-		t.Fatal("wrong actor retained")
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if _, bad := a.state.ItemIndex["late"]; bad || a.state.Record.AccountID != target.AccountID {
-		t.Fatal("cross-account mutation")
-	}
-	if rec, err := st.GetSession(f.SID); err != nil || rec.DeletedAtMs != 0 {
-		t.Fatal(rec, err)
-	}
-}
-
 func TestSerializedSnapshots(t *testing.T) {
 	k, rt, clk, st := newInvariantKernel(t, model.Capabilities{})
-	if _, err := k.accounts.Pool().Acquire(t.Context(), driver.AccountEnv{AccountID: rt.accID, AgentID: "inv"}); err != nil {
+	if _, err := k.agents.AcquireRuntime(t.Context(), rt.accID); err != nil {
 		t.Fatal(err)
 	}
-	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "s"}, AgentID: "inv", AccountID: rt.accID, NativeID: "n", Kind: model.SessionKindUser, CreatedAtMs: clk.NowMs() - 60000}
+	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "s", AgentID: "inv", NativeID: "n", SourceID: rt.accID}, Kind: model.SessionKindUser, CreatedAtMs: clk.NowMs() - 60000}
 	k.IngestFact(f)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -308,7 +253,7 @@ func TestSerializedSnapshots(t *testing.T) {
 		}
 		return map[string]driver.ReconcileResult{"n": {Action: driver.ReconcileDetach}}
 	}
-	snap := model.FactTopLevelSnapshot{FactMeta: model.FactMeta{TsMs: clk.NowMs()}, AgentID: "inv", AccountID: rt.accID, AuthGen: 1}
+	snap := model.FactTopLevelSnapshot{FactMeta: model.FactMeta{TsMs: clk.NowMs(), AgentID: "inv", SourceID: rt.accID}, AuthGen: 1}
 	k.IngestFact(snap)
 	<-started
 	snap.AuthGen = 2
@@ -332,51 +277,6 @@ func TestSerializedSnapshots(t *testing.T) {
 	}
 	if rec, err := st.GetSession("s"); err != nil || rec.DetachedAtMs != 0 || calls.Load() != 2 {
 		t.Fatal(rec, err, calls.Load())
-	}
-}
-
-type portDriver struct{ *invFakeDriver }
-
-func (d portDriver) PortHistory(_ context.Context, req driver.PortHistoryReq) (driver.PortHistoryResult, error) {
-	return driver.PortHistoryResult{Attempted: true, PortedNativeID: req.NativeID}, nil
-}
-
-func TestPortIdenticalNativeAcrossAccounts(t *testing.T) {
-	k, rt, clk, st := newInvariantKernel(t, model.Capabilities{})
-	k.accounts.Pool().RegisterDriver(portDriver{&invFakeDriver{id: "codex", rt: rt}})
-	for _, id := range []string{"a", "b"} {
-		if err := st.UpsertAccount(&model.Account{AgentID: "codex", AccountID: id, HomeDir: t.TempDir(), SwitchMode: model.AccountSwitchModePort}); err != nil {
-			t.Fatal(err)
-		}
-		k.IngestFact(model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: id}, AgentID: "codex", AccountID: id, NativeID: "n", Kind: model.SessionKindUser})
-	}
-	a, _ := k.getActor("a")
-	target, err := st.GetAccount("b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := k.performAccountSwitchNow(t.Context(), a, target, false, true); err != nil {
-		t.Fatal(err)
-	}
-	k.IngestFact(model.FactSessionDeleted{FactMeta: model.FactMeta{SID: "a", OwnerAgentID: "codex", OwnerAccountID: "a", OwnerNativeID: "n"}})
-	if current, ok := k.findActorByNativeAccount("codex", "b", "n"); !ok || current == a || current.SessionID() != "b" {
-		t.Fatal("live B binding lost")
-	}
-	bindings, err := st.ListSessionBindings("a")
-	if err != nil || len(bindings) != 2 || bindings[1].SwitchMode != model.AccountSwitchModeRebind || bindings[1].NativeID != "new" {
-		t.Fatal(bindings, err)
-	}
-	a.mu.Lock()
-	k.detachSessionAndUnlock("a", clk.NowMs(), a)
-	f := model.FactSessionDiscovered{FactMeta: model.FactMeta{SID: "a"}, AgentID: "codex", AccountID: "b", NativeID: "new"}
-	k.IngestFact(f)
-	if _, ok := k.getActor("a"); ok {
-		t.Fatal("offline revival")
-	}
-	f.AllowRevive = true
-	k.IngestFact(f)
-	if _, ok := k.getActor("a"); !ok {
-		t.Fatal("authoritative revival lost rebound session")
 	}
 }
 

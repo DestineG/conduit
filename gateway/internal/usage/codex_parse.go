@@ -1,0 +1,158 @@
+package usage
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/sources"
+)
+
+type parser struct {
+	Native, Parent, Model, Turn, Header string
+	Total                               counters
+	Epoch, Ordinal                      int64
+	Gap                                 bool
+	Limits                              *model.QuotaSample
+}
+
+type counters struct{ Input, Cache, Output, Reasoning, Total int64 }
+
+func (x counters) valid() bool {
+	return min(x.Input, x.Cache, x.Output, x.Reasoning, x.Total) >= 0 && x.Input <= math.MaxInt64-x.Output
+}
+
+func (x counters) id() string {
+	return fmt.Sprintf("%d/%d/%d/%d/%d", x.Input, x.Cache, x.Output, x.Reasoning, x.Total)
+}
+
+type object map[string]json.RawMessage
+
+func obj(raw []byte) object { var o object; _ = json.Unmarshal(raw, &o); return o }
+func (o object) str(keys ...string) string {
+	for _, k := range keys {
+		if v := o[k]; len(v) > 0 {
+			var s string
+			if json.Unmarshal(v, &s) == nil && len(s) <= 512 && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func (o object) n(keys ...string) int64 {
+	for _, k := range keys {
+		if v := o[k]; len(v) > 0 && string(v) != "null" {
+			n, e := strconv.ParseInt(strings.Trim(string(v), "\""), 10, 64)
+			if e != nil {
+				return -1
+			}
+			return n
+		}
+	}
+	return 0
+}
+
+func (o object) ts() int64 {
+	for _, k := range []string{"timestamp", "created_at", "createdAt", "ts"} {
+		if t, e := time.Parse(time.RFC3339Nano, o.str(k)); e == nil {
+			return t.UnixMilli()
+		}
+		if t := o.n(k); t > 1e12 {
+			return t
+		} else if t > 1e9 {
+			return t * 1000
+		}
+	}
+	return 0
+}
+
+func tuple(o object) counters {
+	return counters{o.n("input_tokens"), o.n("cached_input_tokens", "cache_read_tokens"), o.n("output_tokens"), o.n("reasoning_output_tokens"), o.n("total_tokens")}
+}
+
+func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *model.UsageObservation {
+	if !v.valid() || ts <= 0 || p.Native == "" || v.Input > math.MaxInt64-v.Cache || v.Input+v.Cache > math.MaxInt64-v.Output {
+		p.Gap = true
+		return nil
+	}
+	if v.Input+v.Cache+v.Output == 0 {
+		return nil
+	}
+	return &model.UsageObservation{AgentID: d.AgentID, NativeID: p.Native, SourceID: d.SourceID, ParentNativeID: p.Parent, TurnID: p.Turn, TsMs: ts, ModelID: p.Model, ModelLabel: p.Model, Calls: 1, InputTokens: v.Input, OutputTokens: v.Output, CacheReadTokens: v.Cache, ReasoningTokens: v.Reasoning,
+		EventID: sources.Hash("event-v1", d.AgentID, d.SourceID, p.Native, disc), CopyKey: sources.Hash("copy-v1", d.AgentID, p.Native, p.Header, fmt.Sprint(ts), disc, v.id())}
+}
+
+func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64) []model.QuotaWindow) *model.UsageObservation {
+	v := obj(o["payload"])
+	ts := o.ts()
+	switch o.str("type") {
+	case "session_meta":
+		p.Native = v.str("id")
+		p.Header = v.str("timestamp")
+		if p.Header == "" {
+			p.Header = o.str("timestamp")
+		}
+		p.Parent = v.str("parent_thread_id")
+		if p.Parent == "" {
+			p.Parent = obj(obj(obj(v["source"])["subagent"])["thread_spawn"]).str("parent_thread_id")
+		}
+		p.Model = v.str("model")
+	case "turn_context":
+		p.Model = v.str("model")
+		p.Turn = v.str("turn_id")
+	case "event_msg":
+		if v.str("type") != "token_count" {
+			return nil
+		}
+		if limits != nil && ts > 0 && (p.Limits == nil || p.Limits.ActivityMs <= ts) {
+			if w := limits(o["payload"], ts); len(w) > 0 {
+				p.Limits = &model.QuotaSample{Origin: "rollout", SourceID: d.SourceID, ObservedMs: ts, ActivityMs: ts, Windows: w}
+			}
+		}
+		info := obj(v["info"])
+		if info == nil {
+			return nil
+		}
+		last := tuple(obj(info["last_token_usage"]))
+		total := tuple(obj(info["total_token_usage"]))
+		if !last.valid() || !total.valid() {
+			p.Gap = true
+			return nil
+		}
+		if m := v.str("model"); m != "" {
+			p.Model = m
+		}
+		var disc string
+		if total != (counters{}) {
+			prev := p.Total
+			if total == prev {
+				return nil
+			}
+			if total.Input < prev.Input || total.Output < prev.Output || total.Cache < prev.Cache || total.Total < prev.Total {
+				p.Epoch++
+				prev = counters{}
+			}
+			if last == (counters{}) {
+				last = counters{total.Input - prev.Input, total.Cache - prev.Cache, total.Output - prev.Output, total.Reasoning - prev.Reasoning, total.Total - prev.Total}
+			}
+			p.Total = total
+			disc = fmt.Sprintf("cdx-total/%d/%s", p.Epoch, total.id())
+		} else {
+			p.Ordinal++
+			disc = sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, last.id(), fmt.Sprint(p.Ordinal))
+		}
+		if last.Input < last.Cache {
+			p.Gap = true
+			return nil
+		}
+		last.Input -= last.Cache
+		return p.event(d, ts, disc, last)
+	}
+	return nil
+}

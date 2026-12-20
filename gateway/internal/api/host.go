@@ -7,16 +7,16 @@ import (
 
 func toProtoNotification(n model.HostNotification) *conduitv3.HostNotification {
 	return &conduitv3.HostNotification{
-		NotifId:                 n.NotifID,
-		Kind:                    conduitv3.NotificationKind(n.Kind),
-		SessionId:               n.SessionID,
-		Title:                   n.Title,
-		Body:                    n.Body,
-		CollapseKey:             n.CollapseKey,
-		HighPriority:            n.HighPriority,
-		SwitchAccountSuggestion: toProtoSwitchSuggestion(n.SwitchAccountSuggestion),
-		CreatedAtMs:             n.CreatedAtMs,
-		Acked:                   n.Acked,
+		NotifId:      n.NotifID,
+		Kind:         conduitv3.NotificationKind(n.Kind),
+		SessionId:    n.SessionID,
+		Title:        n.Title,
+		Body:         n.Body,
+		CollapseKey:  n.CollapseKey,
+		HighPriority: n.HighPriority,
+
+		CreatedAtMs: n.CreatedAtMs,
+		Acked:       n.Acked,
 	}
 }
 
@@ -45,25 +45,7 @@ func toProtoHostSummary(s model.HostSummary) *conduitv3.HostSummary {
 	for _, r := range s.TopRows {
 		top = append(top, toProtoSessionRow(r))
 	}
-	accs := make([]*conduitv3.AccountBrief, 0, len(s.Accounts))
-	for _, a := range s.Accounts {
-		accs = append(accs, &conduitv3.AccountBrief{
-			AccountId:          a.AccountID,
-			AgentId:            a.AgentID,
-			Label:              a.Label,
-			State:              conduitv3.AccountState(a.State),
-			HasH5Official:      a.HasH5Official,
-			H5RemainingPercent: a.H5RemainingPercent,
-			H5ResetAtMs:        a.H5ResetAtMs,
-			H5LocalTokens:      a.H5LocalTokens,
-			HasD7Official:      a.HasD7Official,
-			D7RemainingPercent: a.D7RemainingPercent,
-			D7ResetAtMs:        a.D7ResetAtMs,
-			D7LocalTokens:      a.D7LocalTokens,
-			AsOfMs:             a.AsOfMs,
-			Stale:              a.Stale,
-		})
-	}
+
 	return &conduitv3.HostSummary{
 		RunningCount:         s.RunningCount,
 		WaitingApprovalCount: s.WaitingApprovalCount,
@@ -71,8 +53,8 @@ func toProtoHostSummary(s model.HostSummary) *conduitv3.HostSummary {
 		QueueTotal:           s.QueueTotal,
 		TopRows:              top,
 		QuotaSummaryLine:     s.QuotaSummaryLine,
-		Accounts:             accs,
-		UpdatedAtMs:          s.UpdatedAtMs,
+
+		UpdatedAtMs: s.UpdatedAtMs,
 	}
 }
 
@@ -89,9 +71,7 @@ func toProtoDirectorySnapshot(snap model.DirectorySnapshot) *conduitv3.Directory
 	for _, w := range snap.Workspaces {
 		out.Workspaces = append(out.Workspaces, toProtoWorkspaceRow(w))
 	}
-	for _, a := range snap.Accounts {
-		out.Accounts = append(out.Accounts, toProtoAccountRow(a))
-	}
+
 	for _, ag := range snap.Agents {
 		out.Agents = append(out.Agents, toProtoAgentRow(ag))
 	}
@@ -129,14 +109,7 @@ func toProtoHostDelta(d model.HostDelta) *conduitv3.HostDelta {
 			}
 			out.Body = &conduitv3.HostDelta_Directory{Directory: dp}
 		}
-	case model.HostDeltaAccounts:
-		if d.Accounts != nil {
-			ap := &conduitv3.AccountsPatch{RemovedAccountIds: d.Accounts.RemovedAccountIDs}
-			for _, a := range d.Accounts.UpsertedAccounts {
-				ap.UpsertedAccounts = append(ap.UpsertedAccounts, toProtoAccountRow(a))
-			}
-			out.Body = &conduitv3.HostDelta_Accounts{Accounts: ap}
-		}
+
 	case model.HostDeltaAgents:
 		if d.Agents != nil {
 			ap := &conduitv3.AgentsPatch{}
@@ -165,12 +138,7 @@ func toProtoHostDelta(d model.HostDelta) *conduitv3.HostDelta {
 				},
 			}
 		}
-	case model.HostDeltaAccountLogin:
-		if d.AccountLogin != nil {
-			out.Body = &conduitv3.HostDelta_AccountLoginUpdated{
-				AccountLoginUpdated: &conduitv3.AccountLoginUpdatedEvent{Challenge: toProtoLoginChallenge(*d.AccountLogin)},
-			}
-		}
+
 	case model.HostDeltaSubagentGraph:
 		if d.SubagentGraph != nil {
 			out.Body = &conduitv3.HostDelta_SubagentGraph{
@@ -212,9 +180,9 @@ func toProtoControlCatalog(c *model.ControlCatalog) *conduitv3.ControlCatalog {
 		return nil
 	}
 	out := &conduitv3.ControlCatalog{
-		AgentId:             c.AgentID,
-		SessionId:           c.SessionID,
-		AccountId:           c.AccountID,
+		AgentId:   c.AgentID,
+		SessionId: c.SessionID,
+
 		Revision:            c.Revision,
 		NotModified:         c.NotModified,
 		ModelScope:          conduitv3.ControlScope(c.ModelScope),
@@ -273,76 +241,6 @@ func toProtoControlCatalog(c *model.ControlCatalog) *conduitv3.ControlCatalog {
 			})
 		}
 		out.Settings = append(out.Settings, psd)
-	}
-	return out
-}
-
-func toProtoUsageReport(r *model.UsageStatsReport) *conduitv3.UsageStatsReport {
-	if r == nil {
-		return nil
-	}
-	out := &conduitv3.UsageStatsReport{
-		Range:           r.Range,
-		AgentIdFilter:   r.AgentIDFilter,
-		AccountIdFilter: r.AccountIDFilter,
-		TotalTokens:     r.TotalTokens,
-		InputTokens:     r.InputTokens,
-		CacheReadTokens: r.CacheReadTokens,
-		OutputTokens:    r.OutputTokens,
-		Calls:           r.Calls,
-		CacheHitRate:    r.CacheHitRate,
-		AvailableAgents: r.AvailableAgents,
-		GeneratedAtMs:   r.GeneratedAtMs,
-	}
-	for _, a := range r.AvailableAccounts {
-		out.AvailableAccounts = append(out.AvailableAccounts, &conduitv3.AccountUsageSummary{
-			AccountId:       a.AccountID,
-			AgentId:         a.AgentID,
-			Label:           a.Label,
-			TotalTokens:     a.TotalTokens,
-			InputTokens:     a.InputTokens,
-			CacheReadTokens: a.CacheReadTokens,
-			OutputTokens:    a.OutputTokens,
-			Calls:           a.Calls,
-			CacheHitRate:    a.CacheHitRate,
-		})
-	}
-	for _, b := range r.Buckets {
-		out.Buckets = append(out.Buckets, &conduitv3.UsageBucket{
-			Label:           b.Label,
-			BucketStartMs:   b.BucketStartMs,
-			TotalTokens:     b.TotalTokens,
-			InputTokens:     b.InputTokens,
-			CacheReadTokens: b.CacheReadTokens,
-			OutputTokens:    b.OutputTokens,
-			Calls:           b.Calls,
-		})
-	}
-	for _, m := range r.ByModel {
-		out.ByModel = append(out.ByModel, &conduitv3.ModelUsageBreakdown{
-			ModelId:         m.ModelID,
-			DisplayLabel:    m.DisplayLabel,
-			Group:           m.Group,
-			Calls:           m.Calls,
-			InputTokens:     m.InputTokens,
-			CacheReadTokens: m.CacheReadTokens,
-			OutputTokens:    m.OutputTokens,
-			CacheHitRate:    m.CacheHitRate,
-			AgentId:         m.AgentID,
-			AccountId:       m.AccountID,
-		})
-	}
-	for _, s := range r.TopSessions {
-		out.TopSessions = append(out.TopSessions, &conduitv3.SessionUsageSummary{
-			SessionId:   s.SessionID,
-			AgentId:     s.AgentID,
-			AccountId:   s.AccountID,
-			Title:       s.Title,
-			ModelLabel:  s.ModelLabel,
-			TotalTokens: s.TotalTokens,
-			Calls:       s.Calls,
-			UpdatedAtMs: s.UpdatedAtMs,
-		})
 	}
 	return out
 }

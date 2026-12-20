@@ -26,7 +26,7 @@ func missingCandidate(s *SessionState, f model.FactTopLevelSnapshot, top map[str
 	r := s.Record
 	ann := s.Annotation
 	staleOverride := ann != nil && ann.Archived != nil && !*ann.Archived && now-ann.UpdatedAtMs > 5000
-	return r.AgentID == f.AgentID && r.AccountID == f.AccountID && r.Kind == model.SessionKindUser &&
+	return !r.SourceReadOnly && r.AgentID == f.AgentID && r.SourceID == f.SourceID && r.Kind == model.SessionKindUser &&
 		r.NativeID != "" && !top[r.NativeID] && (!s.RemoteArchived || f.IncludeArchived || staleOverride) &&
 		s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && len(s.LiveTasks) == 0 && len(s.ChildrenTasks) == 0 && len(s.PendingApprovals) == 0 && len(s.PendingInputs) == 0 &&
 		len(s.Queue.Items) == 0 && strings.TrimSpace(s.Draft.Text) == "" && len(s.Draft.Attachments) == 0 && now-r.CreatedAtMs >= 30000
@@ -38,7 +38,10 @@ type reconcileSlot struct {
 }
 
 func (k *Kernel) enqueueSnapshot(f model.FactTopLevelSnapshot) {
-	key := [2]string{f.AgentID, f.AccountID}
+	if !k.StandardEnabled(f.AgentID) || f.SourceID != k.agents.Standard(f.AgentID) {
+		return
+	}
+	key := [2]string{f.AgentID, f.SourceID}
 	k.reconcileMu.Lock()
 	defer k.reconcileMu.Unlock()
 	if k.reconcileSlots == nil {
@@ -70,7 +73,7 @@ func (k *Kernel) runSnapshots(key [2]string, slot *reconcileSlot) {
 }
 
 func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *reconcileSlot, seq uint64) {
-	rt, ok := k.accounts.Pool().ListActiveRuntimes()[f.AccountID].(driver.TopLevelReconciler)
+	rt, ok := k.agents.ListActiveRuntimes()[f.SourceID].(driver.TopLevelReconciler)
 	if !ok {
 		return
 	}

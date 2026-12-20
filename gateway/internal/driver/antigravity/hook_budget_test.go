@@ -124,6 +124,7 @@ func TestHookHeaderAndSingleDelivery(t *testing.T) {
 		t.Fatal(delivered.Load(), w.Body)
 	}
 }
+
 func TestSessionStartHeaderPolls(t *testing.T) {
 	calls := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +133,7 @@ func TestSessionStartHeaderPolls(t *testing.T) {
 	}))
 	defer server.Close()
 	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
-	runtime, err := d.OpenRuntime(t.Context(), driver.AccountEnv{AccountID: "test"})
+	runtime, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +153,7 @@ func TestSessionStartHeaderPolls(t *testing.T) {
 	rt.listMu.Lock()
 	rt.listMu.Unlock()
 }
+
 func TestSendMessageContextErrors(t *testing.T) {
 	c := &SidecarClient{}
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
@@ -164,6 +166,7 @@ func TestSendMessageContextErrors(t *testing.T) {
 		}
 	}
 }
+
 func TestSecondaryProjectRootAuthorized(t *testing.T) {
 	d := New(Config{ConfigDir: t.TempDir(), DataDir: t.TempDir()})
 	d.projects.projectsByID["p"] = ProjectInfo{WorkspacePath: "first", WorkspacePaths: []string{"first", "second"}}
@@ -174,8 +177,9 @@ func TestSecondaryProjectRootAuthorized(t *testing.T) {
 		t.Fatal(f.AuthorizedRoots)
 	}
 }
+
 func TestStaleCatalogMissOnSend(t *testing.T) {
-	r := &Runtime{client: &SidecarClient{dataDir: t.TempDir(), configDir: t.TempDir()}, env: driver.AccountEnv{CacheDir: t.TempDir(), AccountID: "a"}}
+	r := &Runtime{client: &SidecarClient{dataDir: t.TempDir(), configDir: t.TempDir()}, env: driver.RuntimeEnv{CacheDir: t.TempDir(), AgentID: AgentID}}
 	defer r.catalog.stop()
 	r.cachedModels([]model.ModelDescriptor{{ModelID: "old", Available: true}})
 	cat, err := r.GetControlCatalog(t.Context(), "", "")

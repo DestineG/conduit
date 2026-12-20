@@ -51,19 +51,18 @@ var nextActorGeneration atomic.Uint64
 // SessionActor is the single-writer owner of one SessionState, its monotonic seq allocator,
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
-	generation           uint64
-	mu                   sync.Mutex
-	retired              bool
-	superseded           atomic.Bool // Set under the registry lock when hydration replaces this actor.
-	inFlightSwitchTarget string
-	inFlightApprovals    int
-	approvalsDone        chan struct{}
-	switchDeferred       map[string]string
-	portReservation      *portReservation
-	state                *SessionState
-	deferredIdleFlush    bool     // Idle observed while awaiting the startup input scan.
-	staleInputs          []string // Pre-restart notification IDs awaiting first authoritative scan.
-	st                   *store.Store
+	generation uint64
+	mu         sync.Mutex
+	retired    bool
+	superseded atomic.Bool // Set under the registry lock when hydration replaces this actor.
+
+	inFlightApprovals int
+	approvalsDone     chan struct{}
+
+	state             *SessionState
+	deferredIdleFlush bool     // Idle observed while awaiting the startup input scan.
+	staleInputs       []string // Pre-restart notification IDs awaiting first authoritative scan.
+	st                *store.Store
 
 	subs map[string]*SessionSubscriber
 
@@ -104,7 +103,7 @@ func (a *SessionActor) lockForWrite() error {
 		a.mu.Unlock()
 		return model.NewError(model.ErrorCodeNotFound, "session unavailable")
 	}
-	if a.state.Record.Kind == model.SessionKindSubagent {
+	if a.state.Record.SourceReadOnly || a.state.Record.Kind == model.SessionKindSubagent {
 		a.mu.Unlock()
 		return model.NewError(model.ErrorCodeForbidden, "子代理会话只读，无法执行写操作")
 	}
@@ -284,15 +283,15 @@ func sessionDetail(s *SessionState) model.SessionDetail {
 	row := BuildSessionRow(s)
 	runs := DeriveRunsFromChildrenBusy(s)
 	return model.SessionDetail{
-		PendingInputs:        sortedInputs(s),
-		Row:                  row,
-		NativeID:             s.Record.NativeID,
-		Capabilities:         s.Record.Capabilities,
-		ReadonlyHint:         s.Record.ReadonlyHint,
-		Config:               s.Record.ActiveConfig,
-		PendingAccountSwitch: s.PendingAccountSwitch,
-		Runs:                 runs,
-		History:              s.History,
+		PendingInputs: sortedInputs(s),
+		Row:           row,
+		NativeID:      s.Record.NativeID,
+		Capabilities:  s.Record.Capabilities,
+		ReadonlyHint:  s.Record.ReadonlyHint,
+		Config:        s.Record.ActiveConfig,
+
+		Runs:    runs,
+		History: s.History,
 		Collaboration: model.CollaborationSummary{
 			HasSubagentGraph: s.SubagentGraph != nil,
 			BranchCount:      s.BranchCount,
@@ -300,11 +299,11 @@ func sessionDetail(s *SessionState) model.SessionDetail {
 			RootSessionID:    s.Lineage.RootSessionID,
 			ParentTitle:      s.Lineage.ParentTitle,
 		},
-		Usage:                   s.Usage,
-		ContextUsage:            s.ContextUsage,
-		Tags:                    append([]string(nil), s.Record.Tags...),
-		AccountSwitchSuggestion: s.AccountSwitchSugg,
-		HeadSeq:                 s.Record.HeadSeq,
+		Usage:        s.Usage,
+		ContextUsage: s.ContextUsage,
+		Tags:         append([]string(nil), s.Record.Tags...),
+
+		HeadSeq: s.Record.HeadSeq,
 	}
 }
 

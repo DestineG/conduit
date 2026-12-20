@@ -33,14 +33,7 @@ func isIdempotentWrite(cmd *v3.Command) bool {
 		*v3.Command_ExecuteSlashCommand,
 		*v3.Command_AnnotateSession,
 		*v3.Command_DeleteSession,
-		*v3.Command_AddAccount,
-		*v3.Command_UpdateAccount,
-		*v3.Command_RemoveAccount,
-		*v3.Command_StartAccountLogin,
-		*v3.Command_CancelAccountLogin,
-		*v3.Command_SetAgentDefaultAccount,
-		*v3.Command_SwitchSessionAccount,
-		*v3.Command_RefreshAccountQuota,
+		*v3.Command_SetDataSources,
 		*v3.Command_TriggerAutomation,
 		*v3.Command_UploadBlobChunk,
 		*v3.Command_RespondInput:
@@ -151,7 +144,7 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 				return flight.result
 			}
 		} else {
-			data, err := b.kernel.Accounts().OpenReceipt(string(raw))
+			data, err := b.receipts.OpenReceipt(string(raw))
 			var rec receipt
 			if err != nil || json.Unmarshal(data, &rec) != nil || rec.Key != key {
 				return flight.result
@@ -161,7 +154,7 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 				return flight.result
 			}
 			var res v3.CommandResult
-			if proto.Unmarshal(rec.Result, &res) != nil || res.CmdId != cmd.CmdId {
+			if (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(rec.Result, &res) != nil || res.CmdId != cmd.CmdId {
 				return flight.result
 			}
 			flight.result = replay(&res)
@@ -194,7 +187,7 @@ func (b *Bridge) once(ctx context.Context, device string, cmd *v3.Command, execu
 	if err != nil {
 		return flight.result
 	}
-	sealed, err := b.kernel.Accounts().SealReceipt(data)
+	sealed, err := b.receipts.SealReceipt(data)
 	if err != nil {
 		return flight.result
 	}

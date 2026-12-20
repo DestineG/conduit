@@ -18,7 +18,7 @@ type blockedOpenDriver struct {
 	entered, resume chan struct{}
 }
 
-func (d *blockedOpenDriver) OpenRuntime(ctx context.Context, env driver.AccountEnv) (driver.Runtime, error) {
+func (d *blockedOpenDriver) OpenRuntime(ctx context.Context, env driver.RuntimeEnv) (driver.Runtime, error) {
 	close(d.entered)
 	select {
 	case <-d.resume:
@@ -32,7 +32,7 @@ func TestSteerDeletedDuringAcquire(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true, Steer: true}
 	k, rt, clk, _ := newInvariantKernel(t, caps)
 	d := &blockedOpenDriver{&invFakeDriver{id: "inv", caps: caps, rt: rt}, make(chan struct{}), make(chan struct{})}
-	k.accounts.Pool().RegisterDriver(d)
+	k.agents.RegisterDriver(d)
 	k.IngestFact(auditFact("s", rt.accID))
 	a, _ := k.getActor("s")
 	a.mu.Lock()
@@ -90,7 +90,7 @@ func TestUnloadWaitsForRowPublication(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				if op == "dispatch" {
-					k.dispatchTurnEffect(a, dispatchResult{Generation: a.generation, DeadlineMs: clk.NowMs() + 15000, AgentID: "inv", OwnerAccountID: rt.accID, AccountID: rt.accID, SendReq: driver.SendTurnReq{SessionID: "s", NativeID: "s", TurnID: "turn"}})
+					k.dispatchTurnEffect(a, dispatchResult{Generation: a.generation, DeadlineMs: clk.NowMs() + 15000, AgentID: "inv", OwnerSourceID: rt.accID, SourceID: rt.accID, SendReq: driver.SendTurnReq{SessionID: "s", NativeID: "s", TurnID: "turn"}})
 					done <- nil
 					return
 				}
@@ -142,7 +142,7 @@ func TestApprovalExpiresDuringRuntimeAcquisition(t *testing.T) {
 	caps := model.Capabilities{SendMessage: true}
 	k, rt, clk, st := newInvariantKernel(t, caps)
 	d := &blockedOpenDriver{&invFakeDriver{id: "inv", caps: caps, rt: rt}, make(chan struct{}), make(chan struct{})}
-	k.accounts.Pool().RegisterDriver(d)
+	k.agents.RegisterDriver(d)
 	k.IngestFact(auditFact("s", rt.accID))
 	meta := model.FactMeta{SID: "s", TsMs: clk.NowMs()}
 	ap := model.Approval{SessionID: "s", ApprovalID: "a", State: model.ApprovalStatePending, Version: 1}

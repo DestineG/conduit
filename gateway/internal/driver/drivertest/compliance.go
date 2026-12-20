@@ -14,7 +14,7 @@ import (
 func RunDriverComplianceSuite(t *testing.T, drv driver.Driver, rt driver.Runtime) {
 	t.Helper()
 	c := drv.Capabilities()
-	if c.InteractiveApproval == 0 || c.InteractiveInput == 0 || c.StreamingGranularity == 0 || c.Interrupt == 0 || c.ModelScope == 0 || c.SlashCommandScope == 0 || c.PermissionScope == 0 || c.AccountSwitchMode == 0 {
+	if c.InteractiveApproval == 0 || c.InteractiveInput == 0 || c.StreamingGranularity == 0 || c.Interrupt == 0 || c.ModelScope == 0 || c.SlashCommandScope == 0 || c.PermissionScope == 0 {
 		t.Fatalf("unspecified capability: %+v", c)
 	}
 	_, responder := rt.(driver.InputResponder)

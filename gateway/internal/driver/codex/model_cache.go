@@ -16,11 +16,11 @@ const unavailableModels = "未能拉取最新模型列表，当前保留默认/�
 
 // Store only verified live responses. A missing or malformed cache is unverified.
 func (r *Runtime) cachedModels(live []model.ModelDescriptor) []model.ModelDescriptor {
-	if r.env.CacheDir == "" || r.env.AccountID == "" {
+	if r.env.CacheDir == "" || r.env.AgentID == "" {
 		return live
 	}
-	hash := sha256.Sum256([]byte(r.env.AccountID))
-	path := filepath.Join(r.env.CacheDir, fmt.Sprintf("models_%x.json", hash[:16]))
+	hash := sha256.Sum256([]byte(r.env.AgentID))
+	path := filepath.Join(r.env.CacheDir, fmt.Sprintf("models_v7_%x.json", hash[:16]))
 	if len(live) > 0 {
 		if b, err := json.Marshal(live); err == nil {
 			_ = fsx.WriteFileAtomic(path, b, 0600)

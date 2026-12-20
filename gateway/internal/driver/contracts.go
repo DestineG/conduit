@@ -7,14 +7,12 @@ import (
 )
 
 type RuntimeLifecycle interface {
-	AccountID() string
 	Start(ctx context.Context, sink FactSink) error
 	Stop() error
-	Health(ctx context.Context) (state model.AccountState, reason, plan, identityHint string)
+
 	Discover(ctx context.Context) ([]model.FactSessionDiscovered, error)
 	CreateSession(ctx context.Context, req CreateSessionReq) (CreateSessionResult, error)
 	DeleteSession(ctx context.Context, nativeID string) error
-	StartLogin(ctx context.Context, req LoginStartReq) (LoginSession, error)
 }
 
 type TurnWriter interface {
@@ -50,7 +48,7 @@ type AutomationProvider interface {
 	TriggerAutomation(ctx context.Context, automationID string) (string, error)
 }
 
-// Runtime preserves the account pool contract. InputResponder remains opt-in.
+// Runtime is the standard desktop process contract. InputResponder remains opt-in.
 type Runtime interface {
 	RuntimeLifecycle
 	TurnWriter
