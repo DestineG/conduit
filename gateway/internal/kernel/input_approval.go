@@ -369,12 +369,16 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 		v := attempt.version
 		receipt = s.receipts[v]
 		if receipt == nil {
-			receipt = &deliveryReceipt{inserted: existingItemID == "", clearDraft: p.ClearDraft, baseRev: p.BaseDraftRev, deviceID: p.DeviceID}
+			receipt = &deliveryReceipt{
+				inserted: existingItemID == "", clearDraft: p.ClearDraft, expectedDraftRev: s.Draft.Rev,
+				baseRev: p.BaseDraftRev, deviceID: p.DeviceID,
+			}
 			s.receipts[v] = receipt
 		}
 		// Only a queued revision can start a new stop. Any earlier
 		// reservation (including a confirmed retry) no longer applies.
 		receipt.disposition, receipt.turnID = model.SubmitDispositionUnspecified, ""
+		attempt.rollbackEpoch = receipt.rollbackEpoch
 		receipt.waiters++
 		err := k.cancelTurnSync(ctx, actor, s.Foreground.NativeTurnID, attempt)
 		receipt.waiters--
@@ -383,9 +387,7 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 			return nil, err
 		}
 		receipt.acknowledge()
-		// A rolled-back dispatch already settled this draft atomically.
-		// A retry must not clear an identical draft saved afterwards.
-		p.ClearDraft = p.ClearDraft && receipt.clearDraft
+		p.ClearDraft = p.ClearDraft && receipt.ownsDraft(s.Draft)
 		now = k.clk.NowMs()
 	} else if existingItemID != "" {
 		// Acknowledging an existing revision gives it an independent
@@ -403,7 +405,7 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 	// draft saved while the original stop was still returning.
 	out := &SubmitInputResult{SessionID: s.Record.SessionID, Queue: cloneQueue(s.Queue),
 		Draft: s.Draft, AppliedRev: k.proj.CurrentRev()}
-	if receipt != nil && receipt.disposition != model.SubmitDispositionUnspecified {
+	if receipt != nil && receipt.rollbackEpoch == attempt.rollbackEpoch && receipt.disposition != model.SubmitDispositionUnspecified {
 		out.Disposition, out.TurnID = receipt.disposition, receipt.turnID
 		return out, nil
 	}
@@ -522,8 +524,11 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, turnID
 	}
 	fg := s.Foreground.unwrapUnknown()
 	// Natural completion or a committed send already satisfied the stop.
-	if owner != nil && s.receipts[owner.version].disposition != model.SubmitDispositionUnspecified {
-		return nil
+	if owner != nil {
+		r := s.receipts[owner.version]
+		if r.rollbackEpoch != owner.rollbackEpoch || r.disposition != model.SubmitDispositionUnspecified {
+			return nil
+		}
 	}
 	if fg.Kind == FGNone && (owner == nil || !s.receipts[owner.version].rollbackPending) {
 		return nil
@@ -565,9 +570,11 @@ func (k *Kernel) settleCancelLocked(actor *SessionActor, saved *ForegroundSlot, 
 		v := queueVersion{it.ItemID, it.EditRev}
 		a := s.cancels[v]
 		r := s.receipts[v]
-		// The newer RPC may already have rejected and relinquished
-		// priority. The last stop still owns the deferred rollback.
-		if a == nil && owner != nil && v == owner.version && r.rollbackPending && r.waiters == 1 && it.State == model.QueueItemStateQueued {
+		// A newer stop may have rejected and left only a durable fence.
+		// The first acknowledgement retires it, even with older waiters.
+		// Otherwise the last rejection completes the deferred rollback.
+		if a == nil && owner != nil && v == owner.version && it.State == model.QueueItemStateQueued &&
+			it.CancelRev != nil && (!rejected || r.waiters == 1) {
 			a = owner
 		}
 		if a == nil || a.saved != saved {
@@ -584,9 +591,9 @@ func (k *Kernel) settleCancelLocked(actor *SessionActor, saved *ForegroundSlot, 
 				removeQueueItemByID(&q, it.ItemID)
 				continue
 			}
-			// Fence idle dispatch and restart until the last peer returns.
-			// A committed steer already has its own durable fence.
-			if it.SteerRev == nil {
+			// A steer can outlive the last stop, but cannot replace the
+			// independent crash fence of another outstanding waiter.
+			if r.waiters > 1 || it.SteerRev == nil {
 				it.CancelRev = new(it.EditRev)
 			}
 			q.Version++
@@ -618,8 +625,11 @@ func (k *Kernel) settleCancelLocked(actor *SessionActor, saved *ForegroundSlot, 
 		for _, i := range affected {
 			it := &s.Queue.Items[i]
 			switch {
-			case it.SteerRev != nil:
-				it.CancelRev, it.FlushOnIdle = nil, false
+			case it.SteerRev != nil && rejected:
+				it.FlushOnIdle = false
+				if r := s.receipts[queueVersion{it.ItemID, it.EditRev}]; r == nil || !r.rollbackPending || r.waiters == 1 {
+					it.CancelRev = nil
+				}
 			case same && !joined:
 				// Mirror the committed version and markers until the active
 				// turn ends or the user resolves the confirmation. Neither

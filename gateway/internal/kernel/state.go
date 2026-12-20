@@ -94,28 +94,38 @@ type queueVersion struct {
 }
 
 type cancelAttempt struct {
-	version  queueVersion
-	inserted bool
-	shared   bool
-	saved    *ForegroundSlot // Identifies the stop RPC shared by priority flushes.
+	version       queueVersion
+	rollbackEpoch uint64 // receipt epoch when this stop started
+	inserted      bool
+	shared        bool
+	saved         *ForegroundSlot // Identifies the stop RPC shared by priority flushes.
 }
 
 // The reservation in cancels belongs to one stop. Insertion ownership and
 // draft settlement belong to the revision, even after a new stop replaces it.
 type deliveryReceipt struct {
-	waiters         int  // synchronous stops still awaiting a reply
-	inserted        bool // no caller has acknowledged the insertion yet
-	rollbackPending bool
-	disposition     model.SubmitDisposition
-	turnID          string
-	clearDraft      bool
-	baseRev         uint64
-	deviceID        string
+	waiters          int  // synchronous stops still awaiting a reply
+	inserted         bool // no caller has acknowledged the insertion yet
+	rollbackPending  bool
+	rollbackEpoch    uint64 // advances when a committed dispatch returns to the queue
+	disposition      model.SubmitDisposition
+	turnID           string
+	clearDraft       bool
+	expectedDraftRev uint64
+	baseRev          uint64
+	deviceID         string
+}
+
+// Same-device autosave matching is valid at submission, never across an
+// intervening edit, pull or clear while the stop or delivery is in flight.
+func (r *deliveryReceipt) ownsDraft(cur model.SessionDraft) bool {
+	return r != nil && r.clearDraft && cur.Rev == r.expectedDraftRev &&
+		(cur.LastPullRev == 0 || cur.Rev > cur.LastPullRev)
 }
 
 func (r *deliveryReceipt) draftClear(cur model.SessionDraft, text string, now int64) *model.SessionDraft {
-	if r != nil && r.disposition == model.SubmitDispositionUnspecified {
-		if d, ok := ClearDraftOnSubmit(cur, r.clearDraft, r.baseRev, r.deviceID, text, now); ok {
+	if r.ownsDraft(cur) && r.disposition == model.SubmitDispositionUnspecified {
+		if d, ok := ClearDraftOnSubmit(cur, true, r.baseRev, r.deviceID, text, now); ok {
 			return &d
 		}
 	}
@@ -530,6 +540,9 @@ func (s *SessionState) restoreQueueItemQueued(fg ForegroundSlot, nowMs int64) bo
 		if it.ItemID == fg.QueueItemID && it.TurnID == fg.TurnID {
 			r := s.receipts[queueVersion{it.ItemID, it.EditRev}]
 			if r != nil && r.disposition == model.SubmitDispositionDispatching && r.turnID == fg.TurnID {
+				// Existing waiters keep the committed queue write. A stop
+				// starting after restoration must earn its own result.
+				r.rollbackEpoch++
 				r.disposition, r.turnID = model.SubmitDispositionUnspecified, ""
 			}
 			q.Items[i].State = model.QueueItemStateQueued

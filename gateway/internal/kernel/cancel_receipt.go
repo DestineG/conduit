@@ -17,7 +17,7 @@ func (s *SessionState) releaseReceipt(v queueVersion) {
 	if r == nil || r.waiters != 0 {
 		return
 	}
-	if (r.clearDraft || r.rollbackPending) && slices.ContainsFunc(s.Queue.Items, func(it model.QueueItem) bool {
+	if (r.ownsDraft(s.Draft) || r.rollbackPending) && slices.ContainsFunc(s.Queue.Items, func(it model.QueueItem) bool {
 		return it.ItemID == v.itemID && it.EditRev == v.editRev && it.State != model.QueueItemStateDispatching
 	}) {
 		return

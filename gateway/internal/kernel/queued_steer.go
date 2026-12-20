@@ -62,9 +62,20 @@ func (k *Kernel) resolveSteerFailure(actor *SessionActor, target *queuedSteer, r
 	rejected := isSteerDowngradeable(rpcErr) || errors.As(rpcErr, &de) && de.PreEffect && !de.AmbiguousDelivery
 	if !rejected && idx >= 0 {
 		k.requireQueueConfirmationLocked(actor, idx, steerConfirmationReason, k.clk.NowMs())
-	} else if idx >= 0 && k.finishSteerRollbackLocked(actor, queueVersion{target.item.ItemID, target.item.EditRev}) {
 		return
-	} else if err := k.st.SaveQueueState(*q); err != nil {
+	}
+	if idx >= 0 {
+		v := queueVersion{target.item.ItemID, target.item.EditRev}
+		if k.finishSteerRollbackLocked(actor, v) {
+			return
+		}
+		// Release the steer and preserve any outstanding insertion in
+		// the same write. Recovery must never see a gap between fences.
+		if r := actor.state.receipts[v]; r != nil && r.inserted && r.waiters > 0 {
+			q.Items[idx].CancelRev = new(v.editRev)
+		}
+	}
+	if err := k.st.SaveQueueState(*q); err != nil {
 		k.logger.Printf("persist queued steer release: %v", err)
 	}
 }
