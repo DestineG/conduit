@@ -128,7 +128,10 @@ func TestCancelTimeoutPreservesUnconfirmedDispatch(t *testing.T) {
 
 func TestAcceptedDispatchDuringCancel(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
-		for _, event := range []string{"idle", "unrelated-start", "unrelated-completion"} {
+		for _, event := range []string{
+			"idle", "unrelated-start", "unrelated-completion", "after-timeout",
+			"old-start", "old-start-complete", "old-completion", "stale-time", "history", "disconnect",
+		} {
 			t.Run(source+"/accepted-"+event, func(t *testing.T) {
 				caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, TurnLifecycleEvents: true}
 				k, rt, clk, st := newInvariantKernel(t, caps)
@@ -147,9 +150,13 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
 				rt.onSend = func(driver.SendTurnReq) {
 					if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
 						t.Fatal(ok, err)
+					}
+					if event == "disconnect" {
+						k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityUnknown})
 					}
 				}
 				k.dispatchTurnEffect(a, dr)
@@ -160,11 +167,53 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 				}
 				native := "nt_" + dr.TurnID
 				fg := foreground()
+				if event == "disconnect" {
+					if fg.Kind != FGUnknown || fg.Saved == nil {
+						t.Fatal(fg)
+					}
+					fg = *fg.Saved
+				}
 				if fg.Kind != FGCancelling || !fg.Dispatched || fg.NativeTurnID != native ||
 					fg.Saved == nil || !fg.Saved.Dispatched || fg.Saved.NativeTurnID != native {
 					t.Fatal(fg, fg.Saved)
 				}
-				clk.Advance(10 * time.Second)
+				clk.Advance(9 * time.Second)
+				meta.TsMs = clk.NowMs()
+				oldStart := model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"}
+				oldEnd := model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"}
+				switch event {
+				case "old-start":
+					k.IngestFact(oldStart)
+				case "old-start-complete":
+					k.IngestFact(oldStart)
+					k.IngestFact(oldEnd)
+				case "old-completion":
+					k.IngestFact(oldEnd)
+				case "stale-time":
+					stale := meta
+					stale.TsMs = fg.Saved.SendStartedAtMs - 1
+					k.IngestFact(model.FactTurnStarted{FactMeta: stale, TurnID: dr.TurnID, NativeTurnID: native})
+					k.IngestFact(model.FactTurnCompleted{FactMeta: stale, TurnID: dr.TurnID, NativeTurnID: native, Outcome: "completed"})
+					k.IngestFact(model.FactActivityObserved{FactMeta: stale, State: model.ActivityIdle})
+				case "history":
+					for _, kind := range []model.ItemKind{model.ItemKindUserMessage, model.ItemKindMarkdown, model.ItemKindArtifact} {
+						k.IngestFact(model.FactItemUpsert{FactMeta: meta, Item: model.Item{ItemID: "past", TurnID: "old", Kind: kind, Text: "preserve", StartedAtMs: meta.TsMs}})
+					}
+					k.IngestFact(model.FactItemDelta{FactMeta: meta, ItemID: "past", TurnID: "old", Kind: model.ItemKindMarkdown, TextDelta: "late"})
+					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityBusy})
+				case "disconnect":
+					k.IngestFact(oldStart)
+					k.IngestFact(oldEnd)
+					if foreground().Kind != FGUnknown {
+						t.Fatal("unrelated event restored connectivity")
+					}
+					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityBusy})
+				}
+				if mid := foreground(); mid.Kind != FGCancelling || mid.NativeTurnID != native || mid.HasEvidenceAfterDispatch ||
+					mid.Saved == nil || mid.Saved.NativeTurnID != native || mid.Saved.HasEvidenceAfterDispatch {
+					t.Fatal(mid, mid.Saved)
+				}
+				clk.Advance(time.Second)
 				k.reapLeases(clk.NowMs())
 				checkDispatch := func() {
 					t.Helper()
@@ -175,11 +224,13 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 					}
 				}
 				checkDispatch()
-				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				meta.TsMs = clk.NowMs()
 				switch event {
 				case "idle":
 					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle})
 				case "unrelated-start":
+					k.IngestFact(model.FactTurnStarted{FactMeta: meta, NativeTurnID: "old"})
+				case "after-timeout":
 					k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"})
 				case "unrelated-completion":
 					k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"})
@@ -194,6 +245,52 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCancellingTurnIdentity(t *testing.T) {
+	for _, mode := range []string{"no-saved", "saved-only", "outer-only", "both"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewSessionState(model.SessionRecord{})
+			s.Foreground = ForegroundSlot{Kind: FGCancelling, TurnID: "local", NativeTurnID: "native", StartedAtMs: 20, QueueItemID: "q"}
+			s.Queue.Items = []model.QueueItem{{ItemID: "q"}}
+			if mode != "no-saved" {
+				s.Foreground.Saved = &ForegroundSlot{Kind: FGDispatching, TurnID: "local", NativeTurnID: "native",
+					QueueItemID: "q", SendStarted: true, SendStartedAtMs: 15, StartedAtMs: 10}
+			}
+			switch mode {
+			case "saved-only":
+				s.Foreground.NativeTurnID = ""
+			case "outer-only":
+				s.Foreground.Saved.NativeTurnID = ""
+			}
+			s.DriverUnhealthy = true
+			stale := model.FactMeta{TsMs: 14}
+			for _, fact := range []model.Fact{
+				model.FactTurnStarted{TurnID: "local", NativeTurnID: "other"},
+				model.FactTurnCompleted{TurnID: "local", NativeTurnID: "other", Outcome: "completed"},
+				model.FactTurnStarted{TurnID: "other", NativeTurnID: "native"},
+				model.FactTurnCompleted{TurnID: "other", NativeTurnID: "native", Outcome: "completed"},
+				model.FactTurnStarted{FactMeta: stale, TurnID: "local"},
+				model.FactTurnCompleted{FactMeta: stale, TurnID: "local", Outcome: "completed"},
+				model.FactActivityObserved{FactMeta: stale, State: model.ActivityIdle},
+			} {
+				res := Reduce(s, fact, 30)
+				if s.Foreground.Kind != FGCancelling || len(s.Queue.Items) != 1 || !s.DriverUnhealthy || len(res.Events) != 0 {
+					t.Fatal(fact, s.Foreground, res)
+				}
+			}
+			Reduce(s, model.FactTurnStarted{FactMeta: model.FactMeta{TsMs: 30}, TurnID: "native", NativeTurnID: "native"}, 30)
+			if fg := s.Foreground; fg.Kind != FGActive || !fg.HasEvidenceAfterDispatch || fg.TurnID != "local" ||
+				fg.NativeTurnID != "native" || len(s.Queue.Items) != 0 || s.DriverUnhealthy {
+				t.Fatal(fg, s.Queue)
+			}
+			BeginCancel(s, 40)
+			res := Reduce(s, model.FactTurnCompleted{FactMeta: model.FactMeta{TsMs: 41}, TurnID: "local", Outcome: "cancelled"}, 41)
+			if s.Foreground.Kind != FGNone || res.Notification != nil {
+				t.Fatal(s.Foreground, res)
+			}
+		})
 	}
 }
 

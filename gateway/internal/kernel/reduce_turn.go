@@ -53,6 +53,48 @@ func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool 
 	return false
 }
 
+// A disconnect can suspend an in-flight cancellation until activity resumes.
+func (fg *ForegroundSlot) unwrapUnknownCancel() *ForegroundSlot {
+	if fg.Kind == FGUnknown && fg.Saved != nil && fg.Saved.Kind == FGCancelling {
+		return fg.Saved
+	}
+	return fg
+}
+
+// Cancellation can race SendTurn's reply. Use both copies of the identity,
+// but never the dispatching wildcard while waiting for cancellation.
+func cancellingTurn(fg ForegroundSlot, turnID, nativeTurnID string, ts int64) (ForegroundSlot, bool) {
+	if saved := fg.Saved; saved != nil {
+		if fg.TurnID != "" && saved.TurnID != "" && fg.TurnID != saved.TurnID ||
+			fg.NativeTurnID != "" && saved.NativeTurnID != "" && fg.NativeTurnID != saved.NativeTurnID {
+			return fg, false
+		}
+		fg.TurnID = firstNonEmpty(fg.TurnID, saved.TurnID)
+		fg.NativeTurnID = firstNonEmpty(fg.NativeTurnID, saved.NativeTurnID)
+		fg.SendStartedAtMs = max(fg.SendStartedAtMs, saved.SendStartedAtMs)
+		fg.StartedAtMs = max(fg.StartedAtMs, saved.StartedAtMs)
+	}
+	if ts > 0 && ts < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+		return fg, false
+	}
+	// Codex reports its native ID in both fields. A matching local ID
+	// cannot authorize replacing an already accepted native ID.
+	if nativeTurnID != "" && fg.NativeTurnID != "" && nativeTurnID != fg.NativeTurnID ||
+		turnID != "" && turnID != fg.TurnID && turnID != fg.NativeTurnID {
+		return fg, false
+	}
+	if !matchesForegroundTurn(fg, turnID, nativeTurnID) {
+		return fg, false
+	}
+	if saved := fg.Saved; saved != nil {
+		restored := *saved
+		restored.TurnID, restored.NativeTurnID = fg.TurnID, fg.NativeTurnID
+		restored.Dispatched = saved.Dispatched || fg.Dispatched
+		return restored, true
+	}
+	return fg, true
+}
+
 func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg string, usage *model.UsageMetrics, nowMs int64, res *ReduceResult) {
 	fg := s.Foreground
 	if fg.Kind == FGCancelling && fg.Saved != nil {
@@ -271,12 +313,13 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		if s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 {
 			return
 		}
-		saved := s.Foreground.clone()
+		// Keep the inner dispatch when connectivity is lost during cancellation.
+		saved := s.Foreground
 		s.Foreground = ForegroundSlot{
 			Kind:        FGUnknown,
 			StartedAtMs: nowMs,
 			Reason:      firstNonEmpty(f.Reason, "桌面端未连接"),
-			Saved:       saved,
+			Saved:       &saved,
 		}
 		res.DirectoryDirty = true
 		res.DirectoryImmediate = true
@@ -290,6 +333,16 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 	}
 	if fg.Kind == FGDispatching && f.TsMs > 0 && (f.TsMs < fg.StartedAtMs || f.TsMs <= fg.SendStartedAtMs) {
 		return
+	}
+	if fg.Kind == FGCancelling && f.TsMs > 0 {
+		// A snapshot taken before cancellation cannot acknowledge it.
+		sent := fg.SendStartedAtMs
+		if fg.Saved != nil {
+			sent = max(sent, fg.Saved.SendStartedAtMs)
+		}
+		if f.TsMs < fg.StartedAtMs || f.TsMs <= sent {
+			return
+		}
 	}
 
 	// Driver is healthy again (received Busy or Idle).

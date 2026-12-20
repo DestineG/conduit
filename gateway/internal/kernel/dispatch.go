@@ -341,9 +341,9 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	accID, req := dr.AccountID, dr.SendReq
 	matches := func(a *SessionActor) bool {
 		s := a.state
-		fg := s.Foreground
+		fg := s.Foreground.unwrapUnknownCancel()
 		if fg.Kind == FGCancelling && fg.Saved != nil {
-			fg = *fg.Saved
+			fg = fg.Saved
 		}
 		return a == actor && a.generation == dr.Generation && k.currentActorLocked(a) &&
 			s.Record.AgentID == dr.AgentID && s.Record.AccountID == dr.OwnerAccountID &&
@@ -450,7 +450,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		timedOut := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 		if ambiguous || timedOut && (delivery == nil || !delivery.PreEffect) {
 			actor.mu.Lock()
-			fg := s.Foreground
+			fg := *s.Foreground.unwrapUnknownCancel()
 			if fg.Kind == FGCancelling && fg.Saved != nil {
 				fg = *fg.Saved
 			}
@@ -500,7 +500,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			}
 			slot.Dispatched = true
 		}
-		fg := &actor.state.Foreground
+		fg := actor.state.Foreground.unwrapUnknownCancel()
 		markAccepted(fg)
 		if fg.Kind == FGCancelling && fg.Saved != nil && fg.Saved.TurnID == dr.TurnID {
 			markAccepted(fg.Saved)

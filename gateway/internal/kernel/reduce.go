@@ -131,8 +131,14 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		if (fg.Kind == FGActive || fg.Kind == FGDispatching && fg.SendStarted) && !matchesForegroundTurn(*fg, f.TurnID, f.NativeTurnID) {
 			return res
 		}
-		if s.Foreground.Kind == FGUnknown && s.Foreground.Saved != nil {
-			s.Foreground = *s.Foreground.Saved
+		if fg.Kind == FGCancelling {
+			turn, ok := cancellingTurn(*fg, f.TurnID, f.NativeTurnID, f.TsMs)
+			if !ok {
+				return res
+			}
+			s.Foreground = turn
+		} else if s.Foreground.Kind == FGUnknown && s.Foreground.Saved != nil {
+			s.Foreground = *fg
 		}
 		s.DriverUnhealthy = false
 		if preemptUnsent(s, nowMs, &res) {
@@ -183,7 +189,14 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryImmediate = true
 
 	case model.FactTurnCompleted:
-		if s.Foreground.Kind != FGNone && !matchesForegroundTurn(s.Foreground, f.TurnID, f.NativeTurnID) {
+		fg := s.Foreground.unwrapUnknownCancel()
+		if fg.Kind == FGCancelling {
+			turn, ok := cancellingTurn(*fg, f.TurnID, f.NativeTurnID, f.TsMs)
+			if !ok {
+				return res
+			}
+			s.Foreground = turn
+		} else if !matchesForegroundTurn(*fg, f.TurnID, f.NativeTurnID) {
 			return res
 		}
 		s.DriverUnhealthy = false
