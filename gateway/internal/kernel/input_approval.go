@@ -520,9 +520,10 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 	// #539 P1-GW4-2: ONLY roll back Foreground and Queue if STILL in FGCancelling!
 	// If the old turn already finished naturally while CancelTurn was in flight, never delete
 	// a newly-dispatched item or return an error when the cancel goal is already achieved.
-	if actor.state.Foreground.Kind != FGCancelling {
-		alreadySatisfied := actor.state.Foreground.Kind == FGNone ||
-			(removeItemIDOnRollback != "" && actor.state.Foreground.QueueItemID == removeItemIDOnRollback)
+	fg := actor.state.Foreground.unwrapUnknown()
+	if fg.Kind != FGCancelling {
+		alreadySatisfied := fg.Kind == FGNone ||
+			(removeItemIDOnRollback != "" && fg.QueueItemID == removeItemIDOnRollback)
 		actor.mu.Unlock()
 		if alreadySatisfied {
 			return nil
@@ -530,13 +531,14 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 		return err
 	}
 	// BeginCancel clones the slot once per reservation, even for a retry.
-	rec, fg := actor.state.Record, actor.state.Foreground
+	rec := actor.state.Record
 	if cancelSaved == nil || fg.Saved != cancelSaved || fg.TurnID != cancelSaved.TurnID ||
 		rec.AgentID != agentID || rec.AccountID != accID || rec.NativeID != nativeID {
 		actor.mu.Unlock()
 		return err
 	}
-	actor.state.Foreground = *cancelSaved
+	// Roll back only the cancellation, preserving any disconnect during the RPC.
+	*fg = *cancelSaved
 	queueChanged := false
 	if removeItemIDOnRollback != "" {
 		if removeQueueItemByID(&actor.state.Queue, removeItemIDOnRollback) {

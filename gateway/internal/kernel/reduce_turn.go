@@ -352,6 +352,11 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 	if fg.Kind == FGDispatching && f.TsMs > 0 && (f.TsMs < fg.StartedAtMs || f.TsMs <= fg.SendStartedAtMs) {
 		return
 	}
+	// An active turn already has delivery evidence. Allow same-tick idle,
+	// but reject observations from before the send even after cancel rollback.
+	if fg.Kind == FGActive && f.TsMs > 0 && f.TsMs < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+		return
+	}
 	if fg.Kind == FGCancelling && f.TsMs > 0 {
 		// A snapshot taken before cancellation cannot acknowledge it.
 		sent := fg.SendStartedAtMs
@@ -516,23 +521,25 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 // Restore the saved slot without treating timeout as delivery evidence.
 func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
-	if s.Foreground.Kind != FGCancelling || s.Foreground.DeadlineMs <= 0 || nowMs < s.Foreground.DeadlineMs {
+	// A disconnect neither suspends the deadline nor ends when it expires.
+	fg := s.Foreground.unwrapUnknown()
+	if fg.Kind != FGCancelling || fg.DeadlineMs <= 0 || nowMs < fg.DeadlineMs {
 		return res
 	}
-	if cancelling := s.Foreground; cancelling.Saved != nil {
-		s.Foreground = *cancelling.Saved
+	if cancelling := *fg; cancelling.Saved != nil {
+		*fg = *cancelling.Saved
 		// SendTurn may have returned after the cancellation snapshot.
-		if s.Foreground.TurnID == cancelling.TurnID {
-			if s.Foreground.NativeTurnID == "" {
-				s.Foreground.NativeTurnID = cancelling.NativeTurnID
+		if fg.TurnID == cancelling.TurnID {
+			if fg.NativeTurnID == "" {
+				fg.NativeTurnID = cancelling.NativeTurnID
 			}
-			s.Foreground.Dispatched = s.Foreground.Dispatched || cancelling.Dispatched
+			fg.Dispatched = fg.Dispatched || cancelling.Dispatched
 		}
-		if s.Foreground.Kind == FGDispatching && s.Foreground.HasEvidenceAfterDispatch {
-			s.Foreground.Kind = FGActive
+		if fg.Kind == FGDispatching && fg.HasEvidenceAfterDispatch {
+			fg.Kind = FGActive
 		}
 	} else {
-		s.Foreground = ForegroundSlot{
+		*fg = ForegroundSlot{
 			Kind:           FGActive,
 			Provenance:     ProvenanceObserved,
 			StartedAtMs:    nowMs,
@@ -540,9 +547,9 @@ func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 			Reason:         "运行中",
 		}
 	}
-	s.Foreground.IdleConfirmCount = 0
-	if s.Foreground.Kind == FGActive {
-		s.Foreground.LastEvidenceMs = nowMs
+	fg.IdleConfirmCount = 0
+	if fg.Kind == FGActive {
+		fg.LastEvidenceMs = nowMs
 	}
 	// #520 Cancel-Then-Dispatch boundary rule 6: on 10s cancel timeout, clear FlushOnIdle so the item
 	// stays safely queued at #1 without unexpectedly firing later.
