@@ -16,23 +16,29 @@ func (p *parser) transcript(d model.DataSource, o object) *model.UsageObservatio
 	if u == nil {
 		u = obj(pr["usageMetadata"])
 	}
-	v := counters{Input: o.n("input_tokens"), Cache: o.n("cache_read_tokens"), Output: o.n("output_tokens"), Reasoning: o.n("reasoning_tokens")}
-	if v.Cache == 0 {
-		v.Cache = u.n("cachedContentTokenCount", "cacheReadTokens")
-	}
-	if v.Input == 0 {
-		in := u.n("promptTokenCount", "inputTokens")
-		if in < 0 {
-			p.Gap = true
-			return nil
+	var flags uint8
+	counter := func(bit uint8, field string, aliases ...string) int64 {
+		if raw := o[field]; len(raw) > 0 && string(raw) != "null" {
+			return o.n(field)
 		}
-		v.Input = max(0, in-v.Cache)
+		for _, key := range aliases {
+			if raw := u[key]; len(raw) > 0 && string(raw) != "null" {
+				return u.n(key)
+			}
+		}
+		flags |= bit
+		return 0
 	}
-	if v.Output == 0 {
-		v.Output = u.n("candidatesTokenCount", "outputTokens")
+	v := counters{
+		Input:     counter(model.MissingInput, "input_tokens", "promptTokenCount", "inputTokens"),
+		Cache:     counter(model.MissingCache, "cache_read_tokens", "cachedContentTokenCount", "cacheReadTokens"),
+		Output:    counter(model.MissingOutput, "output_tokens", "candidatesTokenCount", "outputTokens"),
+		Reasoning: counter(model.MissingReasoning, "reasoning_tokens", "thoughtsTokenCount", "reasoningTokens"),
 	}
-	if v.Reasoning == 0 {
-		v.Reasoning = u.n("thoughtsTokenCount", "reasoningTokens")
+	// Nested prompt totals include cache reads. Flat input_tokens excludes them.
+	if flags&model.MissingInput == 0 && (len(o["input_tokens"]) == 0 || string(o["input_tokens"]) == "null") && v.Input >= 0 && v.Cache >= 0 {
+		flags |= model.NestedPrompt
+		v.Input = max(0, v.Input-v.Cache)
 	}
 	if m := o.str("model"); m != "" {
 		p.Model = m
@@ -51,5 +57,9 @@ func (p *parser) transcript(d model.DataSource, o object) *model.UsageObservatio
 		p.Ordinal++
 		step = fmt.Sprintf("%d/%d", ts, p.Ordinal)
 	}
-	return p.event(d, ts, "step/"+step, v)
+	row := p.event(d, ts, "step/"+step, v)
+	if row != nil {
+		row.CounterFlags = flags
+	}
+	return row
 }

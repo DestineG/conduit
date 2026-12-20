@@ -13,6 +13,20 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
+// Serialize admission with Stop for ticker, hook, send and steer polls alike.
+func (r *Runtime) requestPoll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ctx := r.rtCtx
+	if ctx == nil {
+		ctx = context.Background()
+	} // Hooks can precede Start.
+	if r.stopped || ctx.Err() != nil {
+		return
+	}
+	r.wg.Go(func() { r.pollOnce(ctx) })
+}
+
 // pollOnce implements stateless T1 LS RunState polling + T3 Swarm topology discovery (#459):
 // 1. Sole T1 running truth: Language Server Conversation.State.RunState (main + children + swarm workers).
 // 2. members.json is T3 topology ONLY (skipping coordinator & killed); never used as running truth.

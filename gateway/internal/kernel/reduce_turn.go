@@ -166,13 +166,15 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.RuntimeBlockReason = firstNonEmpty(errMsg, "桌面额度已耗尽")
 		s.AttentionFlags |= model.AttentionQuota
 		s.AttentionSummary = s.RuntimeBlockReason
-		if len(s.Queue.Items) > 0 && !s.Queue.Paused {
+		// Persist the failed turn even when the first queued item arrives later.
+		s.Queue.BlockedModel = fg.ModelID
+		if !s.Queue.Paused {
 			s.Queue.Paused = true
 			s.setQueuePauseSource(true, true)
 			s.Queue.PausedReason = "桌面额度受限，队列已暂停"
-			s.Queue.Version++
-			res.QueueDirty = true
 		}
+		s.Queue.Version++
+		res.QueueDirty = true
 		res.Notification = &model.HostNotification{
 			Kind:         model.NotificationKindQuotaExhausted,
 			SessionID:    s.Record.SessionID,

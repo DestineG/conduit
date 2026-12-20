@@ -168,6 +168,27 @@ func (h *History) Page(ctx context.Context, rec model.SessionRecord, req driver.
 	return empty, model.NewError(model.ErrorCodeNotFound, "history unavailable")
 }
 
+// previousBoundary skips the payload of an oversized line. end excludes
+// its terminating newline, so the returned cursor strictly decreases.
+func previousBoundary(ctx context.Context, f *os.File, end int64) (int64, error) {
+	var buf [64 << 10]byte
+	for end > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		start := max(int64(0), end-int64(len(buf)))
+		part := buf[:end-start]
+		if _, err := f.ReadAt(part, start); err != nil {
+			return 0, ErrUnsafe
+		}
+		if pos := bytes.LastIndexByte(part, 10); pos >= 0 {
+			return start + int64(pos) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
+}
+
 func readPage(ctx context.Context, f *os.File, id string, l driver.SourceLayout, rec model.SessionRecord, req driver.HistoryPageReq) (driver.HistoryPageResult, error) {
 	var out driver.HistoryPageResult
 	i, e := f.Stat()
@@ -188,12 +209,30 @@ func readPage(ctx context.Context, f *os.File, id string, l driver.SourceLayout,
 		limit = 40
 	}
 	limit = min(limit, 256)
-	start := max(int64(0), end-(2<<20))
-	data := make([]byte, end-start)
-	if _, e = f.ReadAt(data, start); e != nil {
-		return out, ErrUnsafe
+	// Reuse one window across oversized records, including a partial EOF.
+	// Skip directly to older content so the client need not page through
+	// empty results when the file ends in a large tool output.
+	data := make([]byte, min(end, 2<<20))
+	var start int64
+	var at int
+	for {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		start = max(int64(0), end-int64(len(data)))
+		data = data[:end-start]
+		if _, e = f.ReadAt(data, start); e != nil {
+			return out, ErrUnsafe
+		}
+		at = bytes.LastIndexByte(data, 10)
+		if start == 0 || at >= 0 && (at < len(data)-1 || bytes.LastIndexByte(data[:at], 10) >= 0) {
+			break
+		}
+		end, e = previousBoundary(ctx, f, start)
+		if e != nil || end == 0 {
+			return out, e
+		}
 	}
-	at := bytes.LastIndexByte(data, 10)
 	before := start
 	for at >= 0 && len(out.Items) < limit {
 		if ctx.Err() != nil {

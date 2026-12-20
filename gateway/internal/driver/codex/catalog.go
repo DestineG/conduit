@@ -180,7 +180,7 @@ func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLi
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) {
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
-		return nil, err
+		return nil, classifyCodexError(err)
 	}
 	return r.quotaWithRPC(ctx, rpc)
 }
@@ -194,6 +194,8 @@ func (r *Runtime) quotaWithRPC(ctx context.Context, rpc rpcSnapshot) ([]model.Qu
 		if wins := limits(resp, now); len(wins) > 0 {
 			return wins, nil
 		}
+	} else if classifyErrorMessage(err.Error()) == "auth" {
+		return nil, classifyCodexError(err)
 	}
 	select {
 	case <-rpc.Done():

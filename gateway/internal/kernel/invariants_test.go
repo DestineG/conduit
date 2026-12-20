@@ -50,6 +50,7 @@ type invFakeRuntime struct {
 	catalogRoot      func(string)
 	catalog          model.ControlCatalog
 	quota            []model.QuotaWindow
+	quotaErr         error
 	onQuota          func()
 	onCatalog        func()
 	accID            string
@@ -175,7 +176,7 @@ func (r *invFakeRuntime) RefreshQuota(context.Context) ([]model.QuotaWindow, err
 	if r.onQuota != nil {
 		r.onQuota()
 	}
-	return r.quota, nil
+	return r.quota, r.quotaErr
 }
 
 func (r *invFakeRuntime) DeleteSession(context.Context, string) error { return nil }

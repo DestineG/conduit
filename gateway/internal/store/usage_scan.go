@@ -162,9 +162,9 @@ WHERE l.agent_id=? AND l.native_id=? AND l.file_key NOT GLOB '@rpc/*')`, agent, 
 			}
 			res, err := tx.Exec(`INSERT INTO usage_ledger(source_id,file_key,generation,event_id,copy_key,agent_id,native_id,
 parent_native_id,session_id,turn_id,ts_ms,model_id,model_label,model_group,input_tokens,cache_read_tokens,
-output_tokens,reasoning_tokens,calls) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
 				c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, e.CopyKey, agent, e.NativeID, e.ParentNativeID, e.SessionID, e.TurnID,
-				e.TsMs, e.ModelID, e.ModelLabel, e.ModelGroup, e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls)
+				e.TsMs, e.ModelID, e.ModelLabel, e.ModelGroup, e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls, e.CounterFlags)
 			if err != nil {
 				return err
 			}

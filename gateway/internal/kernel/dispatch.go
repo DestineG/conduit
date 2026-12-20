@@ -213,7 +213,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	needsConfirm := actor.state.Queue.Paused && slices.ContainsFunc(actor.state.Queue.Items, func(it model.QueueItem) bool {
 		return it.State == model.QueueItemStateNeedsConfirm
 	})
-	if needsConfirm || !CanAcceptForegroundTurn(actor.state) {
+	if actor.state.Queue.NeedsReview || needsConfirm || !CanAcceptForegroundTurn(actor.state) {
 		if clearFlushOnIdle(&actor.state.Queue, now) {
 			_ = k.st.SaveQueueState(actor.state.Queue)
 			qCopy := actor.state.Queue

@@ -13,14 +13,34 @@ import (
 // Follow only live, same-source ancestors and bound malformed lineage cycles.
 const selectedUsage = `WITH RECURSIVE streams AS (
  SELECT l.agent_id,l.source_id,l.native_id,l.ts_ms,l.model_id,l.model_label,l.model_group,
- l.input_tokens,l.cache_read_tokens,l.output_tokens,l.calls,l.file_key,d.label,d.sessions_enabled,
- l.copy_key,d.kind,l.event_id,ROW_NUMBER() OVER (PARTITION BY l.source_id,l.event_id ORDER BY c.rel_path,l.file_key) AS stream_rank
+ CASE WHEN l.counter_flags & 1 THEN lead(l.input_tokens,1,0) OVER step ELSE l.input_tokens END AS base_input,
+ -- For nested prompt totals, undo the input provider's cache deduction
+ -- and apply the reconciled cache count once. Flat input is already net.
+ CASE WHEN l.counter_flags & 1 THEN lead(CASE WHEN l.counter_flags & 16 THEN l.cache_read_tokens END) OVER step
+      WHEN l.counter_flags & 16 THEN l.cache_read_tokens END AS deducted_cache,
+ CASE WHEN l.counter_flags & 2 THEN lead(l.cache_read_tokens,1,0) OVER step ELSE l.cache_read_tokens END AS cache_read_tokens,
+ CASE WHEN l.counter_flags & 4 THEN lead(l.output_tokens,1,0) OVER step ELSE l.output_tokens END AS output_tokens,
+ CASE WHEN l.counter_flags & 8 THEN lead(l.reasoning_tokens,1,0) OVER step ELSE l.reasoning_tokens END AS reasoning_tokens,
+ l.calls,l.file_key,d.label,d.sessions_enabled,l.copy_key AS base_key,d.kind,l.event_id,
+ ROW_NUMBER() OVER step AS stream_rank
  FROM usage_ledger l ` + activeFile + `
  JOIN data_sources d ON d.source_id=l.source_id AND d.usage_enabled=1
  WHERE l.ts_ms BETWEEN ?1 AND ?2 AND (?3='' OR l.agent_id=?3)
+ -- Compact sorts before full. Only active generations participate, so a
+ -- late append or replacement updates the result without rewriting its sibling.
+ WINDOW step AS (PARTITION BY l.source_id,l.event_id ORDER BY c.rel_path,l.file_key)
+), merged AS (
+ SELECT *,CASE WHEN deducted_cache IS NULL THEN base_input
+    ELSE max(0,base_input+deducted_cache-cache_read_tokens) END AS input_tokens
+ FROM streams WHERE stream_rank=1
+), reconciled AS (
+ SELECT *,CASE WHEN base_key GLOB 'step/*'
+    THEN printf('%s/%d/%d/%d/%d',base_key,input_tokens,cache_read_tokens,output_tokens,reasoning_tokens)
+    ELSE base_key END AS copy_key
+ FROM merged WHERE base_key NOT GLOB 'step/*' OR input_tokens+cache_read_tokens+output_tokens>0
 ), ranked AS (
  SELECT *,ROW_NUMBER() OVER (PARTITION BY copy_key ORDER BY CASE WHEN kind='standard' THEN 0 ELSE 1 END,
- source_id,file_key,event_id) AS n FROM streams WHERE stream_rank=1
+ source_id,file_key,event_id) AS n FROM reconciled
 ), chosen AS (
  SELECT * FROM ranked WHERE n=1 AND (?4='' OR source_id=?4)
 ), owners AS (

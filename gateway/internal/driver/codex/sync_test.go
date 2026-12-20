@@ -556,3 +556,45 @@ func TestRestartRejectedCodexContinuation(t *testing.T) {
 		t.Fatal(snap)
 	}
 }
+
+func TestS4StopDrainsPollCallback(t *testing.T) {
+	r, _ := scriptedRuntime(t, chat, syncCall{"thread/list", active, `{"data":[]}`})
+	entered, release, done := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	if err := r.Start(t.Context(), func(model.Fact) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		r.Stop()
+		t.Fatal("no poll callback")
+	}
+	go func() { r.Stop(); close(done) }()
+	<-r.stopCh
+	select {
+	case <-done:
+		t.Error("Stop returned during callback")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not drain")
+	}
+}
+
+func TestQuotaAuthRequired(t *testing.T) {
+	r, _ := scriptedRuntime(t, syncCall{"account/rateLimits/read", "{}", "!401 unauthorized"})
+	_, err := r.RefreshQuota(t.Context())
+	if de, ok := err.(*model.DomainError); !ok || de.Code != model.ErrorCodeDesktopAuthRequired {
+		t.Fatal(err)
+	}
+}

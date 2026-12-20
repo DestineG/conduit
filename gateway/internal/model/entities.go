@@ -283,6 +283,8 @@ type QueueState struct {
 	PausedReason   string
 	PausedBySystem bool
 	PausedForQuota bool
+	NeedsReview    bool
+	BlockedModel   string
 	Version        uint64
 }
 

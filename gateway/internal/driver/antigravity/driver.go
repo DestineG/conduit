@@ -180,6 +180,7 @@ type Runtime struct {
 	mu                sync.Mutex
 	rtCtx             context.Context
 	sink              driver.FactSink
+	wg                sync.WaitGroup
 	stopCh            chan struct{}
 	stopped           bool
 	transcriptOffsets map[string]int64
@@ -220,26 +221,36 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 		return nil
 	}
 	r.rtCtx = ctx
-	r.sink = sink
-	r.mu.Unlock()
+	if sink != nil {
+		r.sink = func(f model.Fact) {
+			select {
+			case <-ctx.Done():
+			case <-r.stopCh:
+			default:
+				sink(f)
+			}
+		}
+	}
 	// #400 #4: Execute initial pollOnce immediately on Start() and poll every 2s (online OR offline).
-	go r.pollLoop(ctx)
+	r.wg.Go(func() { r.pollLoop(ctx) })
+	r.mu.Unlock()
 	return nil
 }
 
 func (r *Runtime) Stop() error {
-	r.catalog.stop()
 	r.mu.Lock()
 	if !r.stopped {
 		r.stopped = true
 		close(r.stopCh)
 	}
 	r.mu.Unlock()
+	r.catalog.stop()
+	r.wg.Wait()
 	return nil
 }
 
 func (r *Runtime) pollLoop(ctx context.Context) {
-	go r.pollOnce(ctx)
+	r.requestPoll()
 	ticker := time.NewTicker(PollInterval)
 	defer ticker.Stop()
 	for {
@@ -249,7 +260,7 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 		case <-r.stopCh:
 			return
 		case <-ticker.C:
-			go r.pollOnce(ctx)
+			r.requestPoll()
 		}
 	}
 }
@@ -325,7 +336,7 @@ func (d *Driver) RegisterHooks(mux driver.HTTPRegistrar, sink driver.FactSink) {
 			rt := d.activeRuntime
 			d.hookMu.Unlock()
 			if rt != nil {
-				go rt.pollOnce(context.Background())
+				rt.requestPoll()
 			}
 		}
 
@@ -475,13 +486,7 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		return "", err
 	}
 	// #432 P0-2: Immediately trigger async pollOnce after successful send instead of waiting 2s.
-	r.mu.Lock()
-	pollCtx := r.rtCtx
-	r.mu.Unlock()
-	if pollCtx == nil {
-		pollCtx = context.Background()
-	}
-	go r.pollOnce(pollCtx)
+	r.requestPoll()
 	return req.TurnID, nil
 }
 
@@ -499,13 +504,7 @@ func (r *Runtime) SteerTurn(ctx context.Context, req driver.SteerTurnReq) error 
 	if err := r.client.SendMessageAsUser(ctx, req.NativeID, effectivePrompt, foldedModel); err != nil {
 		return err
 	}
-	r.mu.Lock()
-	pollCtx := r.rtCtx
-	r.mu.Unlock()
-	if pollCtx == nil {
-		pollCtx = context.Background()
-	}
-	go r.pollOnce(pollCtx)
+	r.requestPoll()
 	return nil
 }
 

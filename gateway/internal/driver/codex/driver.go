@@ -187,6 +187,7 @@ type Runtime struct {
 	activeRPCTurns      map[string]bool
 	hotSessions         map[string]bool
 	rolloutOffsets      map[string]int64
+	wg                  sync.WaitGroup
 	stopCh              chan struct{}
 	stopped             bool
 	authGen             uint64
@@ -224,20 +225,35 @@ func (r *Runtime) Start(ctx context.Context, sink driver.FactSink) error {
 		r.syncTriggerCh = make(chan struct{}, 1)
 	}
 	r.rtCtx = ctx
-	r.sink = sink
 	if r.stopped {
 		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeAgentUnavailable, "codex runtime stopped")
 	}
+	// Account for both loops before Stop can begin waiting. RPC callbacks
+	// run on the transport reader independently of those loops.
+	r.wg.Add(2)
+	if sink != nil {
+		r.sink = func(f model.Fact) {
+			r.mu.Lock()
+			if r.stopped || ctx.Err() != nil {
+				r.mu.Unlock()
+				return
+			}
+			r.wg.Add(1)
+			r.mu.Unlock()
+			defer r.wg.Done()
+			sink(f)
+		}
+	}
 	r.mu.Unlock()
 	// #459 M5: Start lightweight 2s rollout tailer to observe desktop-initiated Codex turns.
-	go r.rolloutPollLoop(ctx)
+	go func() { defer r.wg.Done(); r.rolloutPollLoop(ctx) }()
 	// Queue startup and connection triggers before the loop consumes either.
 	err := r.ensureRPC(ctx)
 	if err == nil {
 		r.triggerSync(true)
 	}
-	go r.syncLoop(ctx)
+	go func() { defer r.wg.Done(); r.syncLoop(ctx) }()
 	return err
 }
 
@@ -370,6 +386,7 @@ func (r *Runtime) ReleaseIdle() error {
 }
 
 func (r *Runtime) Stop() error {
+	defer r.wg.Wait()
 	r.mu.Lock()
 	if !r.stopped {
 		r.stopped = true

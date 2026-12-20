@@ -137,7 +137,6 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 	if err := k.LoadSources(ctx); err != nil {
 		return err
 	}
-	k.quota.wg.Go(func() { k.collector.Run(k.baseCtx) })
 	// 3. Load persisted sessions
 	annotations, _ := k.st.ListAnnotations()
 	sessions, err := k.st.ListSessions(false)
@@ -229,23 +228,17 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		}
 	}
 
-	k.quota.wg.Go(k.discoverLoop)
 	k.mu.Lock()
 	if k.closed {
 		k.mu.Unlock()
 		return context.Canceled
 	}
-	k.quota.wg.Add(2)
-	k.mu.Unlock()
-	go func() {
-		defer k.quota.wg.Done()
-
-		k.quotaLoop()
-	}()
-	// 5. Lease reaper ticker.
-	go k.leaseReaperLoop()
-	go func() {
-		defer k.quota.wg.Done()
+	// Admit background loops together, after hydration and before Close can wait.
+	k.quota.wg.Go(func() { k.collector.Run(k.baseCtx) })
+	k.quota.wg.Go(k.discoverLoop)
+	k.quota.wg.Go(k.quotaLoop)
+	k.quota.wg.Go(k.leaseReaperLoop)
+	k.quota.wg.Go(func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {
@@ -259,7 +252,8 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 				return
 			}
 		}
-	}()
+	})
+	k.mu.Unlock()
 	return nil
 }
 
@@ -272,16 +266,18 @@ func (k *Kernel) Close() {
 	k.closed = true
 	close(k.stopCh)
 	k.quota.cancel()
+	k.mu.Unlock()
+	k.quota.wg.Wait()
+	k.agents.Close()
+	k.mu.RLock()
 	actors := make([]*SessionActor, 0, len(k.actors))
 	for _, a := range k.actors {
 		actors = append(actors, a)
 	}
-	k.mu.Unlock()
-	k.quota.wg.Wait()
+	k.mu.RUnlock()
 	for _, a := range actors {
 		a.Close()
 	}
-	k.agents.Close()
 	k.proj.Close()
 }
 
@@ -445,7 +441,8 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	if qs, err := k.st.LoadQueueState(rec.SessionID); !rec.SourceReadOnly && err == nil {
 		st.Queue = qs
 		st.QueuePausedBySystem = qs.PausedBySystem
-		if qs.Paused && qs.PausedBySystem && qs.PausedForQuota {
+		if qs.BlockedModel != "" || qs.Paused && qs.PausedBySystem && qs.PausedForQuota {
+			st.BlockedModel = qs.BlockedModel
 			st.RuntimeBlocked = true
 			st.RuntimeBlockKind = "quota"
 			st.RuntimeBlockReason = qs.PausedReason

@@ -143,6 +143,10 @@ func TestFreshV7SelectionSurvivesReopen(t *testing.T) {
 	opts := WithStandardRoots(map[string]string{"agent": std.RootPath})
 	s, err := Open(path, opts)
 	mustOK(t, err)
+	backups, err := filepath.Glob(path + ".v6-*.bak")
+	if err != nil || len(backups) > 0 {
+		t.Fatal("unexpected fresh backup", backups, err)
+	}
 	if s.tableExists("accounts") || s.tableExists("usage_daily") || !s.tableExists("history_locators") {
 		t.Fatal("legacy schema")
 	}
@@ -227,5 +231,27 @@ func TestConcurrentSelectionCAS(t *testing.T) {
 	a, b := <-done, <-done
 	if !(a == nil && b == ErrConflict || b == nil && a == ErrConflict) {
 		t.Fatal(a, b)
+	}
+}
+
+func TestReadyRestoresAvailabilityOnce(t *testing.T) {
+	s, err := Open(":memory:")
+	mustOK(t, err)
+	defer s.Close()
+	d := testSource(t, "standard")
+	d.Available = false
+	mustOK(t, s.EnsureStandardSource(d))
+	before, err := s.ListDataSources(d.AgentID)
+	mustOK(t, err)
+	for i := range 2 {
+		mustOK(t, s.SetUsageScanState(d.SourceID, before.Sources[0].UsageGen, model.ScanStateReady, "", int64(i+1)))
+		after, err := s.ListDataSources(d.AgentID)
+		mustOK(t, err)
+		if !after.Sources[0].Available || after.ConfigRev != before.ConfigRev+1 || after.UsageRev != before.UsageRev+1 || stats(t, s, "").Incomplete {
+			t.Fatal(before, after)
+		}
+		if after.Sources[0].PathHint != "…/"+filepath.Base(d.RootPath) {
+			t.Fatal("missing or unredacted path hint")
+		}
 	}
 }

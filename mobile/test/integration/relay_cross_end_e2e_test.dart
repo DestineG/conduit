@@ -33,9 +33,24 @@ late Directory _bin;
 String _exe(String name) =>
     '${_bin.path}/$name${Platform.isWindows ? ".exe" : ""}';
 
+Future<void> _deleteTemp(Directory dir) async {
+  for (var attempt = 0; ; attempt++) {
+    try {
+      await dir.delete(recursive: true);
+      return;
+    } on FileSystemException catch (e) {
+      // Windows can briefly retain the executable handle after process exit.
+      if (!Platform.isWindows || e.osError?.errorCode != 32 || attempt == 5) {
+        rethrow;
+      }
+      await Future<void>.delayed(Duration(milliseconds: 50 * (attempt + 1)));
+    }
+  }
+}
+
 Future<void> _build() async {
   _bin = Directory.systemTemp.createTempSync('conduit-cross-bin-');
-  addTearDown(() => _bin.delete(recursive: true));
+  addTearDown(() => _deleteTemp(_bin));
   for (final name in ['conduit-relay', 'conduit']) {
     final result = await Process.run('go', [
       'build',
@@ -173,7 +188,7 @@ class _Stack {
   }
 
   Future<void> pair() async {
-    addTearDown(() => root.delete(recursive: true));
+    addTearDown(() => _deleteTemp(root));
     final hostKey = await cli(['relay-info', '-init', '-data-dir', data.path]);
     relayPort = await _port();
     await start(

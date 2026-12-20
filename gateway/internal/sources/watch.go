@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -13,17 +14,27 @@ import (
 
 // Watch caches metadata paths only. Every visit revalidates its path under
 // the current root. Session and usage readers hold separate instances.
-type Watch struct{ bySource sync.Map }
+type Watch struct {
+	bySource sync.Map
+	signal   atomic.Uint64
+}
+
+// DiscoverTranscripts invalidates the path list on each active transcript
+// root. A signal during a walk remains pending for the next hot pass.
+func (w *Watch) DiscoverTranscripts() { w.signal.Add(1) }
+
 type recent struct {
-	gen   uint64
-	swept time.Time
-	paths []string
+	gen, signal uint64
+	swept       time.Time
+	paths       []string
 }
 
 func (w *Watch) Walk(ctx context.Context, x *Root, d model.DataSource, gen uint64, full bool, visit func(string, os.FileInfo) bool) error {
 	cached, _ := w.bySource.Load(d.SourceID)
 	prior, _ := cached.(recent)
-	if full || prior.gen != gen || time.Since(prior.swept) >= 30*time.Second {
+	signal := w.signal.Load()
+	discover := x.l.Transcript && d.UsageEnabled && prior.signal != signal
+	if full || discover || prior.gen != gen || time.Since(prior.swept) >= 30*time.Second {
 		type stamp struct {
 			path string
 			ms   int64
@@ -37,7 +48,7 @@ func (w *Watch) Walk(ctx context.Context, x *Root, d model.DataSource, gen uint6
 			return e
 		}
 		sort.Slice(files, func(i, j int) bool { return files[i].ms > files[j].ms })
-		next := recent{gen: gen, swept: time.Now()}
+		next := recent{gen: gen, signal: signal, swept: time.Now()}
 		for i, info := range files {
 			if i >= 64 && info.ms < next.swept.Add(-time.Hour).UnixMilli() {
 				break

@@ -435,6 +435,7 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 	actor.state.Queue.PausedReason = reason
 	actor.state.Queue.Version++
 	if !paused {
+		actor.state.Queue.NeedsReview = false
 		actor.state.AttentionFlags &^= (model.AttentionError | model.AttentionQueuePaused)
 	}
 	_ = k.st.SaveQueueState(actor.state.Queue)
@@ -513,6 +514,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	// if CanAcceptForegroundTurn is true (otherwise leave QUEUED at head and schedule dequeue).
 	if actor.state.QueuePausedBySystem {
 		actor.state.Queue.Paused = false
+		actor.state.Queue.NeedsReview = false
 		actor.state.setQueuePauseSource(false, false)
 		actor.state.Queue.PausedReason = ""
 	}

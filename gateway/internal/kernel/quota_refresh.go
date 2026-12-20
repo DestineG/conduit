@@ -56,7 +56,7 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 			continue
 		}
 		id := s.BlockedModel
-		if id == "" && s.Record.ActiveConfig.Model != nil {
+		if !quotaBlocked && id == "" && s.Record.ActiveConfig.Model != nil {
 			id = s.Record.ActiveConfig.Model.ModelID
 		}
 		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) {
@@ -74,13 +74,17 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		}
 		s.RuntimeBlockReason = ""
 		s.AttentionFlags &^= model.AttentionQuota
-		if quotaBlocked && s.Queue.Paused && s.QueuePausedBySystem && s.Queue.PausedForQuota && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
+		dirty := s.Queue.BlockedModel != ""
+		s.Queue.BlockedModel = ""
+		if quotaBlocked && !s.Queue.NeedsReview && s.Queue.Paused && s.QueuePausedBySystem && s.Queue.PausedForQuota && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
 			s.Queue.Paused = false
 			s.setQueuePauseSource(false, false)
 			s.Queue.PausedReason = ""
+			dirty = true
+		}
+		if dirty {
 			s.Queue.Version++
 			_ = k.st.SaveQueueState(s.Queue)
-
 		}
 		updatePhase(s, now, &ReduceResult{})
 		detail := a.DetailLocked()
@@ -111,11 +115,16 @@ func (k *Kernel) reviewDesktopQueues(agent string, now int64) {
 	for _, a := range actors {
 		a.mu.Lock()
 		s := a.state
-		if k.currentActorLocked(a) && s.Record.SourceID == source && len(s.Queue.Items) > 0 && (!s.Queue.Paused || s.QueuePausedBySystem) {
+		if k.currentActorLocked(a) && s.Record.SourceID == source && len(s.Queue.Items) > 0 {
+			if !s.Queue.Paused || s.QueuePausedBySystem {
+				s.Queue.PausedReason = "桌面登录状态已变化，请确认后继续"
+			}
 			s.Queue.Paused = true
+			s.Queue.NeedsReview = true
 			s.setQueuePauseSource(false, false)
-			s.Queue.Version++
-			s.Queue.PausedReason = "桌面登录状态已变化，请确认后继续"
+			if !clearFlushOnIdle(&s.Queue, now) {
+				s.Queue.Version++
+			}
 			_ = k.st.SaveQueueState(s.Queue)
 			q := s.Queue
 			q.Items = append([]model.QueueItem(nil), q.Items...)

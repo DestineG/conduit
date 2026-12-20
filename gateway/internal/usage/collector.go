@@ -38,6 +38,7 @@ func New(db *store.Store, r *agent.Registry, changed func(string)) *Collector {
 }
 
 func (c *Collector) Wake() {
+	c.watch.DiscoverTranscripts()
 	select {
 	case c.wake <- true:
 	default:
@@ -236,6 +237,9 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 		return false, e
 	}
 	cur := model.UsageScanCursor{SourceID: d.SourceID, SourceGen: gen, FileKey: key, Purpose: purpose, FileIdentity: id, RelPath: path, ParserVersion: 1, ScanGeneration: 1, ActiveGeneration: 1}
+	if l.Transcript {
+		cur.ParserVersion = 2
+	}
 	var state parser
 	if prev != nil {
 		same := prev.FileIdentity == id && prev.ParserVersion == cur.ParserVersion && prev.SourceGen == gen

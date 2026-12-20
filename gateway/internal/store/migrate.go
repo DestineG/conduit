@@ -27,12 +27,12 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("database schema version %d is newer than supported version %d; refusing downgrade", v, CurrentSchemaVersion)
 	}
 	if v == CurrentSchemaVersion {
-		return nil
+		return s.write(ensureV7Columns)
 	}
 	if v == 1 {
 		return fmt.Errorf("unsupported database version 1")
 	}
-	if !s.isMemory {
+	if v > 0 && !s.isMemory {
 		if err := s.backup(6); err != nil {
 			return err
 		}

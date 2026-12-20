@@ -22,6 +22,29 @@ func (s *Store) write(fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+func ensureV7Columns(tx *sql.Tx) error {
+	for _, col := range v7Columns {
+		var present bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", col.table, col.name).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.definition); err != nil {
+				return err
+			}
+			if col.name == "needs_review" {
+				// Pre-release v7 represented these review pauses by reason alone.
+				if _, err := tx.Exec(`UPDATE queue_meta SET needs_review=1 WHERE paused AND
+                paused_reason IN ('Review queue before resuming','桌面登录状态已变化，请确认后继续');
+                UPDATE queue_items SET flush_on_idle=0 WHERE session_id IN (SELECT session_id FROM queue_meta WHERE needs_review);`); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Store) migrateV7(fresh bool) error {
 	standards, owners, err := s.preflight(fresh)
 	if err != nil {
@@ -41,6 +64,9 @@ CREATE TEMP TABLE owner_map (
 		}
 		if _, err := tx.Exec(setup + schemaV7); err != nil {
 			return fmt.Errorf("create v7 schema: %w", err)
+		}
+		if err := ensureV7Columns(tx); err != nil {
+			return err
 		}
 		for _, d := range standards {
 			if err := insertSource(tx, d); err != nil {
@@ -170,15 +196,16 @@ INSERT INTO usage_legacy_archive
 const pauseQueueConflict = `
  ON CONFLICT(session_id) DO UPDATE SET paused=1,
  paused_reason=CASE WHEN paused=1 AND paused_by_system=0 AND paused_reason<>'' THEN paused_reason ELSE excluded.paused_reason END,
- paused_by_system=0,paused_for_quota=0,version=version+1;`
+ paused_by_system=0,paused_for_quota=0,needs_review=1,version=version+1;`
 
 const retireV6 = `
-INSERT INTO queue_meta(session_id,paused,paused_reason,version)
- SELECT session_id,1,'Review queue before resuming',1 FROM (
+INSERT INTO queue_meta(session_id,paused,paused_reason,needs_review,version)
+ SELECT session_id,1,'Review queue before resuming',1,1 FROM (
   SELECT session_id FROM queue_items WHERE state=2 OR pinned_account_id<>''
   UNION SELECT session_id FROM sessions JOIN data_sources USING(source_id) WHERE data_sources.kind='history'
   AND (session_id IN (SELECT session_id FROM queue_items) OR session_id IN (SELECT session_id FROM queue_meta))
  ) WHERE 1 ` + pauseQueueConflict + `
+UPDATE queue_items SET flush_on_idle=0 WHERE session_id IN (SELECT session_id FROM queue_meta WHERE needs_review);
 UPDATE queue_items SET state=3 WHERE state=2 OR pinned_account_id<>'';
 ALTER TABLE queue_items DROP COLUMN pinned_account_id;
 UPDATE notifications SET title='Check desktop sign-in',body='',collapse_key=''

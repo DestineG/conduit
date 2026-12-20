@@ -96,9 +96,19 @@ func Recovery(q *model.AgentQuota, standard, id string, now int64) bool {
 		return false
 	}
 	ok := false
+	var grouped, gemini, thirdParty bool
 	for _, w := range q.Windows {
 		if w.GroupLabel != "" && id == "" {
-			continue
+			// Without the original model, require every supported family.
+			grouped = true
+			switch quotaFamily(w.GroupLabel) {
+			case "gemini":
+				gemini = true
+			case "3p":
+				thirdParty = true
+			default:
+				return false
+			}
 		}
 		if w.GroupLabel != "" && id != "" && !strings.EqualFold(w.GroupLabel, id) && (quotaFamily(id) == "" || quotaFamily(w.GroupLabel) != quotaFamily(id)) {
 			continue
@@ -108,5 +118,5 @@ func Recovery(q *model.AgentQuota, standard, id string, now int64) bool {
 		}
 		ok = true
 	}
-	return ok
+	return ok && (!grouped || gemini && thirdParty)
 }

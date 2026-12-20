@@ -20,6 +20,12 @@ func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error)
 	defer cancel()
 	raw, err := r.client.runAgy(ctx, "usage", "--json")
 	if err != nil {
+		message := strings.ToLower(string(raw))
+		for _, hint := range []string{"unauthorized", "unauthenticated", "login required", "not logged in", "please sign in", "please log in", "auth_required"} {
+			if strings.Contains(message, hint) {
+				return nil, model.NewError(model.ErrorCodeDesktopAuthRequired, "desktop login required")
+			}
+		}
 		return nil, err
 	}
 	return parseAgyUsage(raw, time.Now().UnixMilli())

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -102,6 +103,24 @@ func (s *Store) ListDataSources(agent string) (model.AgentSources, error) {
 	return s.listSources(tx, agent)
 }
 
+// Expose a bounded leaf only, independent of host path separator.
+func pathHint(root string) string {
+	parts := strings.FieldsFunc(root, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) < 2 {
+		return ""
+	}
+	leaf := []rune(parts[len(parts)-1])
+	if len(leaf) > 24 {
+		leaf = leaf[len(leaf)-24:]
+	}
+	return "…/" + strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_.- ", r) {
+			return r
+		}
+		return '_'
+	}, string(leaf))
+}
+
 func (s *Store) listSources(q queryer, agent string) (model.AgentSources, error) {
 	a, err := state(q, agent)
 	out := model.AgentSources{AgentID: agent, ConfigRev: a.ConfigRev, UsageRev: a.UsageRev}
@@ -127,6 +146,7 @@ func (s *Store) listSources(q queryer, agent string) (model.AgentSources, error)
 				d.ScanState = model.ScanStatePending
 			}
 		}
+		d.PathHint = pathHint(d.RootPath)
 		d.ReadOnly = d.Kind != model.SourceKindStandard
 		d.SupportsUsage = d.Kind != model.SourceKindHistory
 		out.Sources = append(out.Sources, d)
@@ -362,13 +382,17 @@ WHERE source_id=? AND state=2) OR EXISTS(
 	if busy {
 		return ErrConflict
 	}
-	_, err := tx.Exec(`INSERT INTO queue_meta(session_id,paused,paused_reason,version)
-SELECT DISTINCT session_id,1,'Review queue before resuming',1 FROM queue_items JOIN sessions USING(session_id)
+	if _, err := tx.Exec(`UPDATE queue_items SET flush_on_idle=0
+    WHERE flush_on_idle<>0 AND session_id IN (SELECT session_id FROM sessions WHERE source_id=?)`, id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO queue_meta(session_id,paused,paused_reason,needs_review,version)
+SELECT DISTINCT session_id,1,'Review queue before resuming',1,1 FROM queue_items JOIN sessions USING(session_id)
 WHERE source_id=?`+pauseQueueConflict, id)
 	return err
 }
 
-// SetUsageScanState publishes progress without invalidating selection CAS.
+// Scan progress preserves selection CAS. Restored availability changes the catalog.
 func (s *Store) SetUsageScanState(id string, gen uint64, status model.ScanState, code string, ms int64) error {
 	switch status {
 	case model.ScanStateReady, model.ScanStateScanning, model.ScanStatePending, model.ScanStateUnavailable, model.ScanStateError, model.ScanStateIdle:
@@ -380,13 +404,22 @@ func (s *Store) SetUsageScanState(id string, gen uint64, status model.ScanState,
 	}
 	err := s.write(func(tx *sql.Tx) error {
 		var agent string
-		var changed bool
-		err := tx.QueryRow("SELECT agent_id,scan_status<>? OR error_code<>? FROM data_sources WHERE source_id=? AND usage_gen=? AND usage_enabled", status, code, id, gen).Scan(&agent, &changed)
+		var changed, unavailable bool
+		err := tx.QueryRow("SELECT agent_id,scan_status<>? OR error_code<>?,availability='unavailable' FROM data_sources WHERE source_id=? AND usage_gen=? AND usage_enabled", status, code, id, gen).Scan(&agent, &changed, &unavailable)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrConflict
 		}
 		if err != nil {
 			return err
+		}
+		if unavailable && status == model.ScanStateReady {
+			if _, err = tx.Exec("UPDATE data_sources SET availability='available',updated_at_ms=? WHERE source_id=?", ms, id); err != nil {
+				return err
+			}
+			if err = bumpConfig(tx, agent); err != nil {
+				return err
+			}
+			changed = true
 		}
 		if _, err = tx.Exec("UPDATE data_sources SET scan_status=?,error_code=?,last_scan_ms=? WHERE source_id=?", status, code, ms, id); err != nil {
 			return err

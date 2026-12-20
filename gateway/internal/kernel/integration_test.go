@@ -467,12 +467,12 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	pool = agent.New(t.TempDir(), nil)
 	pool.RegisterDriver(agyDrv2)
 	proj, _ = projection.NewEngine(st, time.Millisecond)
-	k = New(st, clock.Real(), workspace.NewResolver(), pool, proj, vfsSvc, nil)
-	defer k.Close()
-	if err := k.LoadSources(ctx); err != nil {
+	k2 := New(st, clock.Real(), workspace.NewResolver(), pool, proj, vfsSvc, nil)
+	defer k2.Close()
+	if err := k2.LoadSources(ctx); err != nil {
 		t.Fatal(err)
 	}
-	createdActor, _, err := k.createManagedSession(ctx, NewSessionParams{
+	createdActor, _, err := k2.createManagedSession(ctx, NewSessionParams{
 		AgentID: antigravity.AgentID,
 
 		Title: "New Mobile AGY",
@@ -483,7 +483,7 @@ func TestMigratedAntigravitySessionDesktopMediaThumbnailE2E(t *testing.T) {
 	if createdActor.state.Record.SessionID != "agy:created-999" {
 		t.Fatalf("expected canonical session ID agy:created-999, got %q", createdActor.state.Record.SessionID)
 	}
-	k.IngestFact(model.FactItemUpsert{
+	k2.IngestFact(model.FactItemUpsert{
 		FactMeta: model.FactMeta{SID: "agy:created-999", TsMs: time.Now().UnixMilli()},
 		Item:     model.Item{ItemID: "reply1", Kind: model.ItemKindMarkdown, Status: model.ItemStatusCompleted, Text: "OK"},
 	})

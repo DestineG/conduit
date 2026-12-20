@@ -343,3 +343,47 @@ func TestOldListBusyAfterHotIdleAndDispatch(t *testing.T) {
 		t.Fatal(busy.Load(), idle.Load())
 	}
 }
+
+func TestS4StopDrainsPollCallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"conversations":[{"id":"c","state":{"runState":"RUN_STATE_IDLE"}}]}`))
+	}))
+	defer server.Close()
+	d := New(Config{DataDir: t.TempDir(), LSAddress: server.URL, CSRFToken: "test"})
+	rt, err := d.OpenRuntime(t.Context(), driver.RuntimeEnv{StandardSourceID: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rt.(*Runtime)
+	r.lsStartTimeFn = func(string) int64 { return 1 }
+	entered, release, done := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+	if err := r.Start(t.Context(), func(model.Fact) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		r.Stop()
+		t.Fatal("no poll callback")
+	}
+	go func() { r.Stop(); close(done) }()
+	<-r.stopCh
+	select {
+	case <-done:
+		t.Error("Stop returned during callback")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not drain")
+	}
+}

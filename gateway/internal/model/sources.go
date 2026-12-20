@@ -79,7 +79,18 @@ type AgentQuota struct {
 	StatusCode, SourceNote string
 }
 
+// Persisted counter_flags bits distinguish an explicit zero in a compact
+// transcript from a field that may be supplied by the full sibling.
+const (
+	MissingInput = 1 << iota
+	MissingCache
+	MissingOutput
+	MissingReasoning
+	NestedPrompt // The provider's original input total included cache hits.
+)
+
 type UsageObservation struct {
+	CounterFlags                                uint8
 	EventID, CopyKey                            string
 	TsMs                                        int64
 	AgentID, SourceID, NativeID, ParentNativeID string

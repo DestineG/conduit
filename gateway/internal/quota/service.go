@@ -2,6 +2,7 @@ package quota
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,13 +13,14 @@ import (
 )
 
 type flight struct {
-	done       chan struct{}
-	last       time.Time
-	generation uint64
-	startGen   uint64
-	activity   int64
-	failed     bool
-	latest     model.QuotaSample
+	done         chan struct{}
+	last         time.Time
+	generation   uint64
+	startGen     uint64
+	activity     int64
+	failed       bool
+	authRequired bool
+	latest       model.QuotaSample
 }
 
 type Service struct {
@@ -50,11 +52,15 @@ func (s *Service) Current(state model.AgentSources) *model.AgentQuota {
 	if len(f.latest.Windows) > 0 {
 		samples = append(samples, f.latest)
 	}
-	if q := Elect(state, samples, f.activity, now.UnixMilli(), f.failed); q != nil {
-		return q
+	q := Elect(state, samples, f.activity, now.UnixMilli(), f.failed)
+	if q == nil {
+		w, _ := s.db.LocalUsageWindows(state.AgentID, now)
+		q = &model.AgentQuota{Windows: w, Signal: model.QuotaSignalLocal, ObservedMs: now.UnixMilli(), SourceNote: "本地统计"}
 	}
-	w, _ := s.db.LocalUsageWindows(state.AgentID, now)
-	return &model.AgentQuota{Windows: w, Signal: model.QuotaSignalLocal, ObservedMs: now.UnixMilli(), SourceNote: "本地统计"}
+	if f.authRequired {
+		q.StatusCode = "DESKTOP_AUTH_REQUIRED"
+	}
+	return q
 }
 
 func (s *Service) Activity(id string, at int64, reset bool) {
@@ -64,6 +70,7 @@ func (s *Service) Activity(id string, at int64, reset bool) {
 	if reset {
 		f.generation++
 		f.latest = model.QuotaSample{}
+		f.authRequired = false
 		f.failed = true
 		_ = s.db.ClearStandardQuotaSamples(id)
 	} else {
@@ -94,11 +101,13 @@ func (s *Service) Push(id string, w []model.QuotaWindow, at int64) {
 	}
 	f.generation++
 	s.accept(id, f, w, at)
+	gen := f.generation
 	s.mu.Unlock()
-	s.notify(id)
+	s.notify(id, gen)
 }
 
 func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) {
+	f.authRequired = false
 	f.failed = len(w) == 0
 	if f.failed {
 		return
@@ -111,10 +120,22 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) 
 	_ = s.db.UpsertQuotaSample(f.latest)
 }
 
-func (s *Service) notify(id string) {
+func (s *Service) notify(id string, generation uint64) {
 	s.publish(id)
-	state, _ := s.db.ListDataSources(id)
-	s.recover(id, s.Current(state))
+	// Display election may favor an external rollout. Recovery uses only
+	// the accepted desktop observation, unless superseded during publication.
+	s.mu.Lock()
+	f := *s.get(id)
+	s.mu.Unlock()
+	if f.generation != generation || f.failed {
+		return
+	}
+	sample := f.latest
+	signal := model.QuotaSignalDesktopRPC
+	if sample.Origin == "cli" {
+		signal = model.QuotaSignalDesktopCLI
+	}
+	s.recover(id, &model.AgentQuota{Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
 }
 
 func (s *Service) Refresh(ctx context.Context, id string, post bool) {
@@ -148,18 +169,22 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var w []model.QuotaWindow
-	if rt, e := s.reg.AcquireRuntime(ctx, s.reg.Standard(id)); e == nil {
-		if v, e := rt.RefreshQuota(ctx); e == nil {
-			w = v
-		}
+	rt, err := s.reg.AcquireRuntime(ctx, s.reg.Standard(id))
+	if err == nil {
+		w, err = rt.RefreshQuota(ctx)
+	}
+	if err != nil {
+		w = nil
 	}
 	s.mu.Lock()
 	valid := gen == f.generation
 	if valid {
 		s.accept(id, f, w, time.Now().UnixMilli())
+		var de *model.DomainError
+		f.authRequired = errors.As(err, &de) && de.Code == model.ErrorCodeDesktopAuthRequired
 	}
 	s.mu.Unlock()
 	if valid {
-		s.notify(id)
+		s.notify(id, gen)
 	}
 }
