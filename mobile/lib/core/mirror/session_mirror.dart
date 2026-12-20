@@ -423,10 +423,15 @@ class SessionMirror extends ChangeNotifier {
 
   // Preserve accumulated content when a partial live update promotes a row.
   bool _promoteOlder(String id) {
-    if (!_olderIds.remove(id)) return false;
+    if (!_olderIds.contains(id)) return false;
     final index = _olderItems.indexWhere((item) => item.itemId == id);
-    _liveIndexById[id] = _liveItems.length;
-    _liveItems.add(_olderItems.removeAt(index));
+    // Promote the suffix together so every established neighbour stays in order.
+    _liveItems.insertAll(0, _olderItems.getRange(index, _olderItems.length));
+    _olderIds.removeAll(_olderItems.skip(index).map((item) => item.itemId));
+    _olderItems.removeRange(index, _olderItems.length);
+    for (var i = 0; i < _liveItems.length; i++) {
+      _liveIndexById[_liveItems[i].itemId] = i;
+    }
     return true;
   }
 

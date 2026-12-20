@@ -531,8 +531,8 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	if st.Queue.QuotaBlocked {
 		st.BlockedAtEvidenceRev = actor.currentEvidence()
 	}
-	rt := k.agents.ListActiveRuntimes()[rec.SourceID]
 	k.mu.Lock()
+	rt := k.agents.ObserveStartup(rec.SourceID, func(rt driver.Runtime) { k.reconcileStartup(rec.SessionID, actor, rt) })
 	// Publish with ownership already installed. Runtime loss takes
 	// the same registry lock when snapshotting its target actors.
 	st.importLiveTurns(rt, k.clk.NowMs())
@@ -608,4 +608,43 @@ func (k *Kernel) restoreInputNotifications() error {
 		}
 	}
 	return nil
+}
+
+func (k *Kernel) reconcileStartup(id string, a *SessionActor, rt driver.Runtime) {
+	// Wait for publication, then recheck ownership under the actor lock.
+	k.mu.RLock()
+	current := k.actors[id] == a
+	k.mu.RUnlock()
+	if !current {
+		return
+	}
+	a.mu.Lock()
+	s := a.state
+	if !k.currentActorLocked(a) || s.Record.SourceReadOnly {
+		a.mu.Unlock()
+		return
+	}
+	now := k.clk.NowMs()
+	s.importLiveTurns(rt, now)
+	var effects []func()
+	if reporter, ok := rt.(driver.LiveApprovalReporter); ok {
+		for _, ap := range reporter.LiveApprovals(s.Record.NativeID) {
+			if _, exists := s.PendingApprovals[ap.ApprovalID]; !exists {
+				ap.SessionID = s.Record.SessionID
+				effects = append(effects, k.applyFactLocked(a, model.FactApprovalRequested{Approval: ap}, now))
+			}
+		}
+	}
+	if reporter, ok := rt.(driver.LiveInputReporter); ok {
+		for _, in := range reporter.LiveInputs(s.Record.NativeID) {
+			if prev, exists := s.PendingInputs[in.RequestID]; !exists || prev.Generation != in.Generation {
+				effects = append(effects, k.applyFactLocked(a, model.FactInputRequested{Input: in}, now))
+			}
+		}
+	}
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	a.mu.Unlock()
+	for _, effect := range effects {
+		effect()
+	}
 }

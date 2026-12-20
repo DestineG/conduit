@@ -150,6 +150,10 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		return "", turnTransportError(model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开"), false)
 	}
 	r.threadToSession[req.NativeID] = req.SessionID
+	if r.connectionDone == nil {
+		r.connectionDone = make(chan struct{})
+	}
+	connection := r.connectionDone
 	token := r.beginSendLocked(req.NativeID)
 	_, seeded := r.rolloutOffsets[req.NativeID]
 	var accepted string
@@ -159,6 +163,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	}
 	r.mu.Unlock()
 
+	if req.BindConnection != nil && !req.BindConnection(connection) {
+		return "", turnTransportError(context.Canceled, false)
+	}
 	if !seeded {
 		r.captureSendBoundary(req.NativeID, token)
 	}

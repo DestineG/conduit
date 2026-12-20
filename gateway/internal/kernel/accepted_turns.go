@@ -15,6 +15,11 @@ func (a *SessionActor) bindAcceptedUserLocked(native string, now int64) {
 	if fg.QueueItemID != "" && s.rememberAccepted(*fg, false) {
 		_ = a.st.SaveQueueState(s.Queue)
 	}
+	a.bindUserLocked(fg, native, now)
+}
+
+func (a *SessionActor) bindUserLocked(fg *ForegroundSlot, native string, now int64) {
+	s := a.state
 	idx, ok := s.ItemIndex[fg.UserItemID]
 	if !ok || native == "" || native == fg.TurnID || s.Items[idx].TurnID != fg.TurnID || s.Items[idx].ProviderItemID != "" {
 		return
@@ -172,4 +177,109 @@ func preserveDispatchForConfirmation(s *SessionState, nowMs int64) bool {
 func confirmationPatch(q model.QueueState, now int64) model.SessionEvent {
 	q.Items = append([]model.QueueItem(nil), q.Items...)
 	return model.SessionEvent{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}
+}
+
+// Capture identity before entering the driver. Never keep an actor lock
+// across transport acquisition, which may itself report an earlier loss.
+func (a *SessionActor) bindTransportLocked(req *driver.SendTurnReq, matches func(*SessionActor) bool) ForegroundSlot {
+	req.BindConnection = func(conn model.Retirement) bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if !matches(a) || conn.Retired() {
+			return false
+		}
+		a.state.Foreground.underlyingTurn().Connection = conn
+		return true
+	}
+	return *a.state.Foreground.underlyingTurn()
+}
+
+// The driver can return an exact receipt after loss preserved the send.
+// A resend or edit invalidates this particular attempt, even for equal text.
+func (a *SessionActor) acceptLateLocked(sent ForegroundSlot, native string, now int64) {
+	if native == "" || native == sent.TurnID || sent.ClientTurnToken == "" {
+		return
+	}
+	for _, it := range a.state.Queue.Items {
+		if it.State != model.QueueItemStateNeedsConfirm || it.ClientTurnToken != sent.ClientTurnToken || it.TurnID != sent.TurnID || it.Accepted != nil {
+			continue
+		}
+		sent.NativeTurnID, sent.Dispatched = native, true
+		if a.state.rememberAccepted(sent, false) {
+			_ = a.st.SaveQueueState(a.state.Queue)
+			a.bindUserLocked(&sent, native, now)
+		}
+		return
+	}
+}
+
+func (s *SessionState) markQueueConfirmation(idx int, reason string) {
+	it := &s.Queue.Items[idx]
+	it.State = model.QueueItemStateNeedsConfirm
+	v := queueVersion{it.ItemID, it.EditRev}
+	if r := s.receipts[v]; r != nil {
+		// Only explicit confirmation may resolve an uncertain delivery.
+		r.acknowledge()
+		s.releaseReceipt(v)
+	}
+	if !s.Queue.Paused {
+		s.Queue.Paused = true
+		s.setQueuePauseSource(true, false)
+		s.Queue.PausedReason = reason
+	}
+	s.AttentionFlags |= model.AttentionError
+	s.AttentionSummary = reason
+	RefreshDerivedFlags(s)
+}
+
+func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, reason string, now int64) {
+	s := actor.state
+	it := &s.Queue.Items[idx]
+	delete(s.cancels, queueVersion{it.ItemID, it.EditRev})
+	it.CancelRev = nil
+	it.FlushOnIdle = false
+	it.UpdatedAtMs = now
+	s.Queue.Version++
+	s.markQueueConfirmation(idx, reason)
+	if err := k.st.SaveQueueState(s.Queue); err != nil {
+		k.logger.Printf("persist dispatch confirmation: %v", err)
+	}
+	actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(s.Queue, now)})
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+}
+
+// releaseUnsentDispatchLocked returns whether child busy propagation is needed.
+func (k *Kernel) releaseUnsentDispatchLocked(actor *SessionActor, review bool) bool {
+	s := actor.state
+	now := k.clk.NowMs()
+	wasBusy := s.IsExternallyBusy()
+	var res ReduceResult
+	if review {
+		cleared := clearFlushOnIdle(&s.Queue, now)
+		restoreUnsent(s, now, &res)
+		// Review itself is a durable change, even if the reservation vanished.
+		if !res.QueueDirty {
+			if !cleared {
+				s.Queue.Version++
+			}
+			res.QueueDirty = true
+			res.Events = append(res.Events, confirmationPatch(s.Queue, now))
+		}
+	} else if preserveDispatchForConfirmation(s, now) {
+		res.QueueDirty = true
+		res.Events = append(res.Events, confirmationPatch(s.Queue, now))
+	}
+	if res.QueueDirty {
+		if saveErr := k.st.SaveQueueState(s.Queue); saveErr != nil {
+			k.logger.Printf("save interrupted dispatch: %v", saveErr)
+		}
+	}
+	s.Foreground = ForegroundSlot{Kind: FGNone}
+	if review {
+		actor.ensureDequeueScheduledLocked(now)
+	}
+	updatePhase(s, now, &res)
+	actor.appendEventsLocked(res.Events)
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	return wasBusy != s.IsExternallyBusy()
 }

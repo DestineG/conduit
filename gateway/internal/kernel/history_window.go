@@ -58,9 +58,7 @@ func (k *Kernel) restoreWindow(s *SessionState) {
 			if it := ev.ItemUpsert; it != nil {
 				idx, ok := s.ItemIndex[it.ItemID]
 				if !ok {
-					idx = len(s.Items)
-					s.ItemIndex[it.ItemID] = idx
-					s.Items = append(s.Items, *it)
+					idx = s.insertDisplayItem(*it)
 				} else {
 					s.Items[idx] = *it
 				}
@@ -115,7 +113,7 @@ func messageAlias(s *SessionState, it model.Item) int {
 	}
 	for i, old := range s.Items {
 		if old.FallbackID != it.FallbackID && old.MessageOccurrence == it.MessageOccurrence && old.Kind == it.Kind &&
-			old.TurnID == it.TurnID && strings.TrimSpace(old.Text) == strings.TrimSpace(it.Text) {
+			old.TurnID == it.TurnID && sameMessageText(old, it) {
 			return i
 		}
 	}
@@ -145,7 +143,7 @@ func liveOccurrence(s *SessionState, it model.Item) int {
 	}
 	n := 1
 	for _, row := range s.Items {
-		if row.TurnID != it.TurnID || row.Kind != it.Kind || strings.TrimSpace(row.Text) != strings.TrimSpace(it.Text) {
+		if row.TurnID != it.TurnID || row.Kind != it.Kind || !sameMessageText(row, it) {
 			continue
 		}
 		if row.ItemID == it.ItemID || row.ProviderItemID == it.ItemID {
@@ -163,7 +161,7 @@ func liveOccurrence(s *SessionState, it model.Item) int {
 
 func protectsStream(prev, it model.Item, page driver.HistoryPageResult, floor uint64) bool {
 	if prev.Status == model.ItemStatusCompleted && page.TerminalTurns != nil && !page.TerminalTurns[it.TurnID] &&
-		len(it.Text) < len(prev.Text) && strings.HasPrefix(prev.Text, it.Text) {
+		truncatesContent(prev, it) {
 		return true
 	}
 	if prev.Status == model.ItemStatusCompleted && (it.Status == model.ItemStatusInProgress || it.Kind == model.ItemKindUserMessage && strings.TrimSpace(it.Text) == "" && strings.TrimSpace(prev.Text) != "") {
@@ -220,7 +218,11 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 				}
 			}
 		}
+		if !ok && !it.FallbackID && it.Kind == model.ItemKindMarkdown && page.TerminalTurns != nil && !page.TerminalTurns[it.TurnID] && s.holdStream(it) {
+			continue
+		}
 		if ok {
+			delete(s.provisional, it.ItemID)
 			// Prefer a newer provider revision, preserving local display IDs,
 			// journal sequence and attachments omitted by history readers.
 			prev := s.Items[idx]
@@ -311,4 +313,78 @@ func bindPageAlias(s *SessionState, it model.Item, head uint64) int {
 	s.AbsorbedUserItems[row.ItemID] = true
 	s.ItemIndex[it.ItemID] = i
 	return i
+}
+
+func sameMessageText(a, b model.Item) bool {
+	left, right := strings.TrimSpace(a.Text), strings.TrimSpace(b.Text)
+	if left == right {
+		return true
+	}
+	if a.Kind != model.ItemKindUserMessage {
+		return false
+	}
+	if len(left) > len(right) {
+		left, right = right, left
+	}
+	return strings.HasPrefix(right, left+"\n\n<attachments>") && strings.HasSuffix(right, "</attachments>")
+}
+
+func truncatesContent(prev, it model.Item) bool {
+	shorter := func(old, new string) bool { return len(new) < len(old) && strings.HasPrefix(old, new) }
+	return shorter(prev.Text, it.Text) ||
+		prev.Terminal != nil && (it.Terminal == nil || shorter(prev.Terminal.ChunkText, it.Terminal.ChunkText)) ||
+		prev.FileDiff != nil && (it.FileDiff == nil || shorter(prev.FileDiff.UnifiedDiff, it.FileDiff.UnifiedDiff))
+}
+
+// Record adjacency across cursor pages without retaining their bodies.
+// The provider can later announce the same rows in any order.
+func (s *SessionState) indexPage(items []model.Item) {
+	if s.pagedNext == nil {
+		s.pagedNext = make(map[string]string)
+	}
+	next := s.pageFront
+	if next == "" && len(s.Items) > 0 {
+		next = s.Items[0].ItemID
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		id := items[i].ItemID
+		if id == "" {
+			continue
+		}
+		if _, known := s.pagedNext[id]; !known && id != next {
+			s.pagedNext[id] = next
+		}
+		next = id
+	}
+	s.pageFront = next
+}
+
+func (s *SessionState) nextVisible(id string) string {
+	for n := 0; n < len(s.pagedNext); n++ {
+		id = s.pagedNext[id]
+		if id == "" {
+			break
+		}
+		if idx, ok := s.ItemIndex[id]; ok {
+			return s.Items[idx].ItemID
+		}
+	}
+	return ""
+}
+
+func (s *SessionState) insertDisplayItem(it model.Item) int {
+	if idx, ok := s.ItemIndex[it.BeforeItemID]; it.BeforeItemID != "" && ok {
+		s.Items = slices.Insert(s.Items, idx, it)
+		for id, pos := range s.ItemIndex {
+			if pos >= idx {
+				s.ItemIndex[id] = pos + 1
+			}
+		}
+		s.ItemIndex[it.ItemID] = idx
+		return idx
+	}
+	idx := len(s.Items)
+	s.ItemIndex[it.ItemID] = idx
+	s.Items = append(s.Items, it)
+	return idx
 }

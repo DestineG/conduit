@@ -59,6 +59,7 @@ const (
 
 // ForegroundSlot is the single unified foreground state machine replacing ActiveTurn + Runs[ExternalTurn].
 type ForegroundSlot struct {
+	Connection               model.Retirement
 	Kind                     ForegroundKind
 	Provenance               TurnProvenance
 	TurnID                   string
@@ -180,6 +181,7 @@ type SessionState struct {
 	liveNative              []model.FactTurnStarted
 	observed                *model.FactActivityObserved
 	provisional             map[string]model.Item
+	fileEndModels           map[string]string
 	streamFloor             uint64                      // Last sequence before this runtime could mutate items.
 	ForegroundGen           uint64                      // Distinguishes successive turns even without driver IDs.
 	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
@@ -199,6 +201,8 @@ type SessionState struct {
 	Items                 []model.Item
 	ItemIndex             map[string]int
 	pagedMessages         map[messageIdentity]string
+	pagedNext             map[string]string
+	pageFront             string
 	AbsorbedUserItems     map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
 	ReferencedFiles       map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
 	ReferencedScanMtimeNs int64               // #557: mtime cache for lazy transcript referenced-file scan
@@ -462,6 +466,11 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 	}
 	if err == nil && len(page.Items) > 0 {
 		actor.mu.Lock()
+		if !k.currentActorLocked(actor) {
+			actor.mu.Unlock()
+			return driver.HistoryPageResult{}, model.NewError(model.ErrorCodeNotFound, "session hidden")
+		}
+		actor.state.indexPage(page.Items)
 		// Cursors describe the provider page. Only remap the display ID.
 		page.Items = append([]model.Item(nil), page.Items...)
 		for i, it := range page.Items {
@@ -484,6 +493,7 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 				recordReferencedFilesFromItem(actor.state, it)
 			}
 		}
+		k.settleHistoryLocked(actor, page, k.clk.NowMs())
 		actor.mu.Unlock()
 	}
 	return page, err

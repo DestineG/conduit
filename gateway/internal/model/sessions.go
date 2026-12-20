@@ -18,6 +18,8 @@ type Item struct {
 	Attachments []AttachmentRef
 	RetryInfo   *StepRetryInfo
 
+	// Journal placement of a live update to a previously paged item.
+	BeforeItemID string `json:"before_item_id,omitempty"`
 	// Match idless transcript rows to paginated provider history one-to-one.
 	MessageOccurrence int  `json:"message_occurrence,omitempty"`
 	FallbackID        bool `json:"fallback_id,omitempty"`

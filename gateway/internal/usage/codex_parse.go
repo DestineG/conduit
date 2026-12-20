@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -209,10 +210,11 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 		if disc != "" {
 			row := p.event(d, ts, disc, last)
 			if row != nil {
-				// Keep reset epochs in EventID. Copies can start at different
-				// offsets, so use the epoch-zero namespace across files.
-				row.CopyKey = p.rolloutCopyKey(d.AgentID, ts, "cdx-total/0/"+total.id(), last)
+				// The raw observation is shared across copies. Neither the local
+				// reset epoch nor a delta inferred from the local prefix identifies it.
+				row.CopyKey = "total/" + sources.Hash("copy-total-v1", d.AgentID, p.Native, p.Header, fmt.Sprint(ts), total.id())
 				row.CounterFlags |= model.CumulativeUsage
+				row.RecoveredTotalKeys = p.totalAliases(d.AgentID, ts, total)
 			}
 			return row
 		}
@@ -229,7 +231,7 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 					if p.PendingDeltas == nil {
 						p.PendingDeltas = make(map[string]*pendingDelta)
 					}
-					p.PendingDeltas[key] = &pendingDelta{Search: p.DeltaSearch, Header: p.Header, Ordinal: p.Ordinal, Gross: gross, Net: last}
+					p.PendingDeltas[key] = &pendingDelta{Aliases: row.DeltaAliases, Search: p.DeltaSearch, Header: p.Header, Ordinal: p.Ordinal, Gross: gross, Net: last}
 					p.DeltaSearch = nil
 				}
 			}
@@ -239,9 +241,12 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 				p.DeltaCounts = make(map[string]uint64)
 			}
 			p.DeltaCounts[key] = ordinal
-			if wait := p.PendingDeltas[key]; wait != nil && len(wait.Rows) < wait.Search.Unresolved {
-				wait.Rows = append(wait.Rows, *row)
-				return nil
+			if wait := p.PendingDeltas[key]; wait != nil {
+				if len(wait.Rows) < wait.Search.Unresolved {
+					wait.Rows = append(wait.Rows, *row)
+					return nil
+				}
+				row.DeltaAliases = wait.Aliases
 			}
 		}
 		return row
@@ -260,7 +265,7 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 	var limit int64
 	var hints []int64
 	for _, r := range p.retainedDeltas[ts] {
-		if r.Header != "" && r.Header != p.Header || r.Turn != p.Turn || r.Input != net.Input || r.Cache != net.Cache || r.Output != net.Output || r.Reasoning != net.Reasoning {
+		if r.Cumulative || r.Header != "" && r.Header != p.Header || r.Turn != p.Turn || r.Input != net.Input || r.Cache != net.Cache || r.Output != net.Output || r.Reasoning != net.Reasoning {
 			continue
 		}
 		// Older ledgers lost the class bit. A matching cumulative event
@@ -368,6 +373,7 @@ type deltaSearch struct {
 // uncertain peer. Published surplus and later releases share a DeltaGroup,
 // so the ledger ranks them together when aliases arrive.
 type pendingDelta struct {
+	Aliases    []string
 	Search     *deltaSearch
 	Header     string
 	Ordinal    int64
@@ -385,10 +391,20 @@ func (p *parser) resumeDeltas(agent string) []model.UsageObservation {
 		}
 		first := &group.Rows[0]
 		verifier := parser{Native: first.NativeID, Turn: first.TurnID, Header: group.Header, Ordinal: group.Ordinal, DeltaSearch: group.Search, retainedDeltas: p.retainedDeltas}
-		first.DeltaAliases = verifier.deltaAliases(agent, first.TsMs, key, group.Gross, group.Net)
+		// Old checkpoints retained proofs only on the first withheld row.
+		if group.Aliases == nil {
+			group.Aliases = first.DeltaAliases
+		}
+		for _, alias := range verifier.deltaAliases(agent, first.TsMs, key, group.Gross, group.Net) {
+			if !slices.Contains(group.Aliases, alias) {
+				group.Aliases = append(group.Aliases, alias)
+			}
+		}
+		first.DeltaAliases = group.Aliases
 		if verifier.DeltaSearch != nil {
 			group.Search = verifier.DeltaSearch
 			if n := group.Search.Unresolved; n < len(group.Rows) {
+				group.Rows[n].DeltaAliases = group.Aliases
 				ready = append(ready, group.Rows[n:]...)
 				group.Rows = group.Rows[:n]
 			}
@@ -414,4 +430,24 @@ func (p *parser) initialTotal(agent string, r store.RetainedDelta, gross counter
 		}
 	}
 	return false
+}
+
+// Offline v7 peers cannot rebuild immediately. Verify the old event's
+// cumulative discriminator and header against the incoming raw tuple.
+// A local subtraction or coincident timestamp alone is never a match.
+func (p *parser) totalAliases(agent string, ts int64, total counters) []string {
+	var aliases []string
+	for _, r := range p.retainedDeltas[ts] {
+		if !r.Cumulative || r.Header == "" || r.Header != p.Header {
+			continue
+		}
+		for epoch := int64(0); epoch <= r.Epoch && epoch <= r.Position; epoch++ {
+			disc := fmt.Sprintf("cdx-total/%d/%s", epoch, total.id())
+			if sources.Hash("event-v1", agent, r.Source, p.Native, disc) == r.Event {
+				aliases = append(aliases, r.Key)
+				break
+			}
+		}
+	}
+	return aliases
 }

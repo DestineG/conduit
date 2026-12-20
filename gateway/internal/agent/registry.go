@@ -13,9 +13,10 @@ import (
 )
 
 type startup struct {
-	done chan struct{}
-	rt   driver.Runtime
-	err  error
+	observers []func(driver.Runtime)
+	done      chan struct{}
+	rt        driver.Runtime
+	err       error
 }
 
 type slot struct {
@@ -168,6 +169,13 @@ func (r *Registry) start(s *slot, env driver.RuntimeEnv, job *startup) {
 		r.mu.Lock()
 	} else {
 		s.rt = rt
+		// Complete restoration before releasing existing waiters. Observers
+		// may enter the kernel and must never run under the registry mutex.
+		r.mu.Unlock()
+		for _, observe := range job.observers {
+			observe(rt)
+		}
+		r.mu.Lock()
 		// The registry context owns successful starts.
 		context.AfterFunc(r.ctx, stop)
 	}
@@ -217,4 +225,20 @@ func (r *Registry) Close() {
 			_ = rt.Stop()
 		}
 	})
+}
+
+// ObserveStartup atomically returns a published runtime or subscribes
+// to the startup overlapping this actor's restoration.
+func (r *Registry) ObserveStartup(source string, ready func(driver.Runtime)) driver.Runtime {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.slots {
+		if source != "" && s.env.StandardSourceID == source {
+			if s.rt == nil && s.ready != nil {
+				s.ready.observers = append(s.ready.observers, ready)
+			}
+			return s.rt
+		}
+	}
+	return nil
 }

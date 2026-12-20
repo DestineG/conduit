@@ -162,35 +162,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 
 	switch outcome {
 	case "quota_exhausted":
-		resolveActiveRetryNotices(s, false, nowMs, res)
-		s.RuntimeBlocked = true
-		s.BlockedModel = fg.ModelID
-		s.RuntimeBlockKind = "quota"
-		s.RuntimeBlockReason = firstNonEmpty(errMsg, "桌面额度已耗尽")
-		s.AttentionFlags |= model.AttentionQuota
-		s.AttentionSummary = s.RuntimeBlockReason
-		// Persist the failed turn even when the first queued item arrives later.
-		res.QuotaExhausted = true
-		s.Queue.QuotaBlocked = true
-		s.Queue.BlockedAtMs = nowMs
-		s.Queue.BlockedModel = fg.ModelID
-		if !s.Queue.Paused {
-			s.Queue.Paused = true
-			s.setQueuePauseSource(true, true)
-			s.Queue.PausedReason = "桌面额度受限，队列已暂停"
-		}
-		s.Queue.Version++
-		res.QueueDirty = true
-		res.Notification = &model.HostNotification{
-			Kind:         model.NotificationKindQuotaExhausted,
-			SessionID:    s.Record.SessionID,
-			Title:        s.Record.AgentID,
-			Body:         blockedBody(s, "额度已用尽"),
-			CollapseKey:  "quota:" + s.Record.SessionID,
-			HighPriority: true,
-
-			CreatedAtMs: nowMs,
-		}
+		applyQuotaBlock(s, fg.ModelID, errMsg, nowMs, res)
 	case "auth_required":
 		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.RuntimeBlocked = true
@@ -438,6 +410,12 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		}
 
 	case model.ActivityIdle:
+		if fg := s.Foreground.underlyingTurn(); f.NativeTurnID != "" && fg.NativeTurnID == f.NativeTurnID && fg.ModelID != "" {
+			if s.fileEndModels == nil || len(s.fileEndModels) >= 256 {
+				s.fileEndModels = make(map[string]string)
+			}
+			s.fileEndModels[f.NativeTurnID] = fg.ModelID
+		}
 		s.retireObserved(f.NativeTurnID)
 		if id := s.Foreground.underlyingTurn().NativeTurnID; id != "" && f.NativeTurnID != "" && id != f.NativeTurnID {
 			return
@@ -665,4 +643,37 @@ func blockedBody(s *SessionState, reason string) string {
 		return reason + "，队列为空"
 	}
 	return reason + "，队列未暂停"
+}
+
+func applyQuotaBlock(s *SessionState, modelID, errMsg string, nowMs int64, res *ReduceResult) {
+	resolveActiveRetryNotices(s, false, nowMs, res)
+	s.RuntimeBlocked = true
+	s.BlockedModel = modelID
+	s.RuntimeBlockKind = "quota"
+	s.RuntimeBlockReason = firstNonEmpty(errMsg, "桌面额度已耗尽")
+	s.AttentionFlags |= model.AttentionQuota
+	s.AttentionSummary = s.RuntimeBlockReason
+	// Persist the failed turn even when the first queued item arrives later.
+	res.DirectoryDirty, res.DirectoryImmediate = true, true
+	res.QuotaExhausted = true
+	s.Queue.QuotaBlocked = true
+	s.Queue.BlockedAtMs = nowMs
+	s.Queue.BlockedModel = modelID
+	if !s.Queue.Paused {
+		s.Queue.Paused = true
+		s.setQueuePauseSource(true, true)
+		s.Queue.PausedReason = "桌面额度受限，队列已暂停"
+	}
+	s.Queue.Version++
+	res.QueueDirty = true
+	res.Notification = &model.HostNotification{
+		Kind:         model.NotificationKindQuotaExhausted,
+		SessionID:    s.Record.SessionID,
+		Title:        s.Record.AgentID,
+		Body:         blockedBody(s, "额度已用尽"),
+		CollapseKey:  "quota:" + s.Record.SessionID,
+		HighPriority: true,
+
+		CreatedAtMs: nowMs,
+	}
 }

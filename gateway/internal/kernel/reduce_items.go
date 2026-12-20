@@ -277,6 +277,12 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
 		item := f.Item.Clone()
+		if item.Kind == model.ItemKindUserMessage && !item.FallbackID && item.Status == model.ItemStatusInProgress && strings.TrimSpace(item.Text) == "" && s.holdStream(item) {
+			return
+		}
+		if item.Kind == model.ItemKindUserMessage {
+			delete(s.provisional, item.ItemID)
+		}
 		if item.Kind == model.ItemKindMarkdown && !item.FallbackID {
 			if held, ok := s.provisional[item.ItemID]; ok && held.TurnID == item.TurnID && item.Text == "" && item.Status == model.ItemStatusCompleted {
 				item.Text = held.Text
@@ -372,8 +378,8 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			prev.UpdatedAtMs = nowMs
 			item = *prev
 		} else {
-			s.ItemIndex[item.ItemID] = len(s.Items)
-			s.Items = append(s.Items, item)
+			item.BeforeItemID = s.nextVisible(item.ItemID)
+			s.insertDisplayItem(item)
 			// #476 #4 + #477 #3: Advance UpdatedAtMs monotonically from item's real timestamp,
 			// never blindly clobbering with nowMs (prevents old artifacts from bumping recency).
 			itemTs := item.UpdatedAtMs
@@ -427,6 +433,16 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 		}
 		if f.Kind == model.ItemKindMarkdown {
 			if idx, ok := s.ItemIndex[f.ItemID]; ok {
+				if partial, ok := s.provisional[f.ItemID]; ok && partial.TurnID == f.TurnID {
+					partial.Text += f.TextDelta
+					partial.UpdatedAtMs = nowMs
+					if s.holdStream(partial) {
+						return
+					}
+					// Replace the replay baseline only once the stream diverges.
+					reduceItems(s, model.FactItemUpsert{FactMeta: f.FactMeta, Item: partial}, nowMs, res)
+					return
+				}
 				f.ItemID = s.Items[idx].ItemID
 			} else {
 				partial, held := s.provisional[f.ItemID]
@@ -568,11 +584,9 @@ func (s *SessionState) holdStream(it model.Item) bool {
 	if it.TurnID == "" || it.ItemID == "" {
 		return false
 	}
-	if _, known := s.ItemIndex[it.ItemID]; known {
-		return false
-	}
-	for _, row := range s.Items {
-		if row.FallbackID && row.ProviderItemID == "" && row.TurnID == it.TurnID && row.Kind == it.Kind &&
+	idx, known := s.ItemIndex[it.ItemID]
+	for i, row := range s.Items {
+		if (known && i == idx && row.Status == model.ItemStatusCompleted || !known && row.FallbackID && row.ProviderItemID == "") && row.TurnID == it.TurnID && row.Kind == it.Kind &&
 			strings.HasPrefix(strings.TrimSpace(row.Text), strings.TrimSpace(it.Text)) {
 			if s.provisional == nil {
 				s.provisional = make(map[string]model.Item)

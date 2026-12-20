@@ -15,21 +15,23 @@ type sendToken struct {
 }
 
 type turnOwnership struct {
-	pendingItems   []model.Item
-	pendingEnds    []model.FactActivityObserved
-	superseded     chan struct{}
-	pendingSession string
-	sends          map[*sendToken]bool
-	native         map[string]bool
-	confirmed      map[string]bool
-	replay         []string
-	epoch          uint64
-	latest         string
-	order          []string
-	messages       []rpcMessage
-	recent         []string
-	rolloutTurn    string
-	occurrences    messageOccurrences
+	pendingItems      []model.Item
+	pendingBoundaries []model.FactActivityObserved
+	superseded        chan struct{}
+	busyTurn          string
+	rpcEnds           []string
+	pendingSession    string
+	sends             map[*sendToken]bool
+	native            map[string]bool
+	confirmed         map[string]bool
+	replay            []string
+	epoch             uint64
+	latest            string
+	order             []string
+	messages          []rpcMessage
+	recent            []string
+	rolloutTurn       string
+	occurrences       messageOccurrences
 }
 
 func (r *Runtime) ownersLocked(id string) *turnOwnership {
@@ -101,6 +103,14 @@ func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 		}
 	} else {
 		delete(o.confirmed, turn)
+		if turn == o.busyTurn {
+			retireGeneration(&o.superseded)
+			o.busyTurn = ""
+		}
+		o.rpcEnds = append(o.rpcEnds, turn)
+		if len(o.rpcEnds) > 256 {
+			o.rpcEnds = o.rpcEnds[1:]
+		}
 		if turn != "" {
 			// The rollout can lag behind both RPC lifecycle notifications.
 			o.remember(turn)
@@ -152,6 +162,7 @@ func (o *turnOwnership) remember(turn string) {
 }
 
 func (o *turnOwnership) start(id string) {
+	o.rpcEnds = slices.DeleteFunc(o.rpcEnds, func(key string) bool { return key == id })
 	o.native[id] = true
 	o.order = slices.DeleteFunc(o.order, func(old string) bool { return old == id })
 	o.order = append(o.order, id)
@@ -220,7 +231,9 @@ func (c *rolloutCursor) consume(turn, id string, kind model.ItemKind, text strin
 
 func (o *turnOwnership) advance() {
 	o.epoch++
-	retireGeneration(&o.superseded)
+	if o.busyTurn == "" {
+		retireGeneration(&o.superseded)
+	}
 }
 
 func (o *turnOwnership) replayTurns() map[string]bool {
@@ -243,18 +256,18 @@ func sameRolloutSession(previous, current string) bool {
 	return previous == "" || previous == current
 }
 
-// Only exact ends can be safely retried after a change in RPC ownership.
-// A stale start must never resurrect the previous owner.
-func (r *Runtime) deferEnds(id, session string, owner *turnOwnership, events []model.FactActivityObserved) {
+// The cursor has advanced. Retry exact ends and only the still-open
+// keyed owner. Publication checks the end history again after waiting.
+func (r *Runtime) deferBoundaries(id, session string, owner *turnOwnership, events []model.FactActivityObserved) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.turnOwners[id] != owner || !sameRolloutSession(session, r.threadToSession[id]) {
 		return
 	}
 	for _, act := range events {
-		if act.State == model.ActivityIdle && act.NativeTurnID != "" {
+		if act.NativeTurnID != "" && (act.State == model.ActivityIdle || act.State == model.ActivityBusy && owner.rolloutTurn == act.NativeTurnID && !slices.Contains(owner.recent, act.NativeTurnID)) {
 			owner.pendingSession = r.threadToSession[id]
-			owner.pendingEnds = append(owner.pendingEnds, act)
+			owner.pendingBoundaries = append(owner.pendingBoundaries, act)
 		}
 	}
 }

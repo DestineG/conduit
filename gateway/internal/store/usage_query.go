@@ -30,7 +30,8 @@ const selectedUsage = `WITH RECURSIVE streams AS (
  -- Compact sorts first and owns the step timestamp. Include its full
  -- sibling even across a day boundary, then filter the elected copy.
  WINDOW step AS (PARTITION BY l.source_id,l.native_id,l.event_id,
- CASE WHEN k.equiv_key IS NOT NULL THEN l.file_key END ORDER BY c.rel_path,l.file_key)
+ CASE WHEN k.equiv_key IS NOT NULL THEN l.file_key END ORDER BY
+ CASE WHEN l.copy_key GLOB 'total/*' THEN l.input_tokens+l.cache_read_tokens+l.output_tokens END,c.rel_path,l.file_key)
 ), merged AS (
  SELECT *,CASE WHEN deducted_cache IS NULL THEN base_input
     ELSE max(0,base_input+deducted_cache-cache_read_tokens) END AS input_tokens
@@ -47,8 +48,18 @@ const selectedUsage = `WITH RECURSIVE streams AS (
  ROW_NUMBER() OVER (PARTITION BY source_id,file_key,copy_key ORDER BY event_id) END AS occurrence
  FROM reconciled
 ), ranked AS (
- SELECT *,ROW_NUMBER() OVER (PARTITION BY copy_key,occurrence ORDER BY CASE WHEN kind='standard' THEN 0 ELSE 1 END,
- source_id,file_key,event_id) AS n FROM occurrences
+ -- Attribute the observation to the preferred source independently of
+ -- which copy has the most complete prefix for computing its contribution.
+ SELECT *,ROW_NUMBER() OVER preference AS n,
+ first_value(input_tokens) OVER contribution AS elected_input,
+ first_value(cache_read_tokens) OVER contribution AS elected_cache,
+ first_value(output_tokens) OVER contribution AS elected_output
+ FROM occurrences
+ WINDOW preference AS (PARTITION BY copy_key,occurrence ORDER BY
+ CASE WHEN kind='standard' THEN 0 ELSE 1 END,source_id,file_key,event_id),
+ contribution AS (PARTITION BY copy_key,occurrence ORDER BY
+ CASE WHEN copy_key GLOB 'total/*' THEN input_tokens+cache_read_tokens+output_tokens END,
+ CASE WHEN kind='standard' THEN 0 ELSE 1 END,source_id,file_key,event_id)
 ), chosen AS (
  SELECT * FROM ranked WHERE n=1 AND ts_ms BETWEEN ?1 AND ?2 AND (?4='' OR source_id=?4)
 ), owners AS (
@@ -68,7 +79,7 @@ const selectedUsage = `WITH RECURSIVE streams AS (
  FROM ancestry
 )
 SELECT u.agent_id,u.source_id,u.label,u.ts_ms,u.model_id,u.model_label,u.model_group,
-u.input_tokens,u.cache_read_tokens,u.output_tokens,u.calls,u.file_key GLOB '@rpc/*',
+u.elected_input,u.elected_cache,u.elected_output,u.calls,u.file_key GLOB '@rpc/*',
 coalesce(s.session_id,''),coalesce(nullif(trim(a.title),''),nullif(s.title,s.native_id),'')
 FROM chosen u LEFT JOIN roots r ON r.source_id=u.source_id AND r.native_id=u.native_id AND r.rank=1
 LEFT JOIN sessions s ON s.session_id=r.sid LEFT JOIN session_annotations a ON a.session_id=s.session_id

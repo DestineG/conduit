@@ -169,13 +169,14 @@ func (r *Runtime) notification(gen uint64, method string, params json.RawMessage
 			// A replay from before a newly arrived question cannot retire it,
 			// even if the next start has not supplied its owner yet.
 			o := r.turnOwners[p.ThreadID]
-			if o != nil && !o.native[p.Turn.ID] && slices.Contains(o.recent, p.Turn.ID) {
+			fileFirst := o != nil && !o.native[p.Turn.ID] && slices.Contains(o.recent, p.Turn.ID)
+			if o != nil && slices.Contains(o.rpcEnds, p.Turn.ID) {
 				r.mu.Unlock()
 				r.inputMu.Unlock()
 				return
 			}
 			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, false)
-			expired, inputs := r.retireRequestsLocked(p.ThreadID, p.Turn.ID)
+			expired, inputs := r.retireTurnRequestsLocked(p.ThreadID, p.Turn.ID, fileFirst)
 			r.approvalWG.Add(len(expired))
 			r.mu.Unlock()
 			for _, in := range inputs {
@@ -203,7 +204,7 @@ func (r *Runtime) notification(gen uint64, method string, params json.RawMessage
 					outcome = "auth_required"
 				}
 			}
-			r.emitFact(model.FactTurnCompleted{
+			r.emitFact(model.FactTurnCompleted{AfterFileEnd: fileFirst,
 				FactMeta:     r.sessionMeta(p.ThreadID, now),
 				TurnID:       p.Turn.ID,
 				NativeTurnID: p.Turn.ID,

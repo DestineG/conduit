@@ -13,7 +13,7 @@ func (s *Store) UpsertQuotaSample(q model.QuotaSample) error {
 
 // UpsertDesktopQuota rechecks ownership after waiting for the writer.
 // A selection transaction may have committed before its callbacks ran.
-func (s *Store) UpsertDesktopQuota(q model.QuotaSample, selection uint64, desktop model.Retirement) error {
+func (s *Store) UpsertDesktopQuota(q model.QuotaSample, selection uint64, lifetimes ...model.Retirement) error {
 	return s.write(func(tx *sql.Tx) error {
 		if selection != 0 {
 			var rev uint64
@@ -27,8 +27,10 @@ func (s *Store) UpsertDesktopQuota(q model.QuotaSample, selection uint64, deskto
 		if err := upsertQuota(tx, q); err != nil {
 			return err
 		}
-		if desktop.Retired() {
-			return ErrInvalidSource
+		for _, done := range lifetimes {
+			if done.Retired() {
+				return ErrInvalidSource
+			}
 		}
 		return nil
 	})

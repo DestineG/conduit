@@ -259,6 +259,9 @@ func applyTurnStart(s *SessionState, f model.FactTurnStarted, nowMs int64, res *
 		turn.LastEvidenceMs = nowMs
 		turn.Reason = "正在回复"
 	}
+	if f.Connection != nil {
+		s.Foreground.evidenceTurn().Connection = f.Connection
+	}
 	s.AttentionFlags &^= (model.AttentionError | model.AttentionQuota | model.AttentionAuthRequired)
 	s.AttentionSummary = ""
 	s.Record.UpdatedAtMs = nowMs

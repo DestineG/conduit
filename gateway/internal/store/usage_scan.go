@@ -281,6 +281,12 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 			}
 			count += n
 			if !strings.HasPrefix(e.CopyKey, "step/") {
+				for _, old := range e.RecoveredTotalKeys {
+					if _, err := tx.Exec(`UPDATE usage_ledger SET copy_key=?
+ WHERE agent_id=? AND native_id=? AND ts_ms=? AND copy_key=? AND counter_flags & ?`, e.CopyKey, agent, e.NativeID, e.TsMs, old, model.CumulativeUsage); err != nil {
+						return err
+					}
+				}
 				if e.DeltaGroup != "" {
 					deltas = true
 					for _, key := range append(e.DeltaAliases, e.CopyKey, e.LegacyCopyKey) {

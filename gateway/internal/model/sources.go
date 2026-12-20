@@ -71,6 +71,7 @@ type CustomSource struct {
 }
 
 type AgentQuota struct {
+	Transport              Retirement `json:"-"`
 	Desktop                Retirement `json:"-"`
 	SelectionRev           uint64     // Standard selection at desktop push capture.
 	EvidenceRev            uint64     // Process-local revision of standard desktop evidence.
@@ -95,6 +96,7 @@ const (
 )
 
 type UsageObservation struct {
+	RecoveredTotalKeys                          []string // Verified cumulative copies from legacy indexes.
 	DeltaGroup                                  string   // Header, turn, time and exact counters without an occurrence number.
 	DeltaAliases                                []string // Verified retained copies of this delta.
 	RecoveredStepKeys                           []string // Reconstructed aliases of retained pre-release siblings.

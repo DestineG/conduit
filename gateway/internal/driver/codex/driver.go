@@ -281,6 +281,12 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 			return nil
 		}
 	}
+	// The pointer is cleared before loss delivery. Cross the publication
+	// barrier before starting a replacement, in connectMu -> inputMu -> mu order.
+	r.mu.Unlock()
+	r.inputMu.Lock()
+	r.mu.Lock()
+	r.inputMu.Unlock()
 	if r.stopped {
 		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeAgentUnavailable, "codex runtime stopped")
@@ -365,6 +371,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	if r.connectionDone == nil {
 		r.connectionDone = make(chan struct{})
 	}
+	generation := r.rpcGen
 	connection := r.connectionDone
 	retireGeneration(&r.connectionDone)
 	retireGeneration(&r.desktopDone)
@@ -391,7 +398,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	}
 	r.mu.Unlock()
 	if unexpected || pending || len(approvals) > 0 {
-		r.emitFact(model.FactRuntimeLost{Connection: connection, FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli(), AgentID: AgentID, SourceID: r.env.StandardSourceID}, Reason: "Codex 进程已断开"})
+		r.emitFact(model.FactRuntimeLost{Generation: generation, Connection: connection, FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli(), AgentID: AgentID, SourceID: r.env.StandardSourceID}, Reason: "Codex 进程已断开"})
 	}
 	for _, p := range approvals {
 		r.emitExpiredApproval(p)

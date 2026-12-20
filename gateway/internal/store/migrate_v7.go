@@ -78,6 +78,15 @@ func ensureV7Columns(tx *sql.Tx) error {
 			return err
 		}
 	}
+	// Older cumulative keys encode a file-local epoch and subtraction.
+	// Rebuild only affected rollout cursors. Keep the active generation
+	// available until its complete replacement is published.
+	if _, err := tx.Exec(`UPDATE usage_scan_cursors AS c SET parser_version=0
+ WHERE purpose='usage' AND parser_version=2 AND EXISTS (
+ SELECT 1 FROM usage_ledger l WHERE (l.source_id,l.file_key,l.generation)=(c.source_id,c.file_key,c.scan_generation)
+ AND l.counter_flags & ? AND l.copy_key NOT GLOB 'total/*')`, model.CumulativeUsage); err != nil {
+		return err
+	}
 	// Keep the shared queue_meta layout compatible with legacy v7 writers.
 	_, err := tx.Exec(stepAliasSchema + `CREATE TABLE IF NOT EXISTS queue_quota_blocks (
  session_id TEXT PRIMARY KEY REFERENCES queue_meta(session_id) ON DELETE CASCADE,

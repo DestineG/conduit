@@ -137,6 +137,8 @@ type CreateSessionResult struct {
 }
 
 type SendTurnReq struct {
+	// BindConnection validates the dispatch on the selected transport before writing.
+	BindConnection  func(model.Retirement) bool
 	SessionID       string
 	NativeID        string
 	TurnID          string

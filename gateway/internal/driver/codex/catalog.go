@@ -195,7 +195,7 @@ func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error)
 	if r.desktopDone == nil {
 		r.desktopDone = make(chan struct{})
 	}
-	driver.BindQuotaRead(ctx, r.desktopDone)
+	driver.BindQuotaRead(ctx, r.desktopDone, rpc.Done())
 	r.mu.Unlock()
 	return r.quotaWithRPC(ctx, rpc)
 }

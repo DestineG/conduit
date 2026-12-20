@@ -127,7 +127,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	if inputID == "" {
 		inputID = ids.NewPrefixed("qi")
 		actor.state.Foreground.Unsent = &model.QueueItem{
-			ItemID: inputID, SessionID: actor.state.Record.SessionID,
+			TurnID: turnID, ClientTurnToken: clientToken, ItemID: inputID, SessionID: actor.state.Record.SessionID,
 			Text: text, Attachments: atts, ConfigMode: model.QueueConfigModeInherit,
 			State: model.QueueItemStateQueued, CreatedAtMs: now,
 		}
@@ -492,11 +492,13 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 
 		return
 	}
+	var sent ForegroundSlot
 	if valid && err == nil {
 		defer actor.beginWriteLocked()()
 		actor.state.Foreground.pendingNative = &pendingNativeTurns{}
 		actor.state.Foreground.SendStarted = true
 		actor.state.Foreground.SendStartedAtMs = k.clk.NowMs()
+		sent = actor.bindTransportLocked(&req, matches)
 	}
 	actor.mu.Unlock()
 	if !valid {
@@ -578,6 +580,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		actor.bindAcceptedUserLocked(nativeTurnID, k.clk.NowMs())
 		echoes = actor.state.Foreground.takeEchoes()
 		pending = actor.state.Foreground.takeNative()
+	} else if actor.generation == dr.Generation && k.currentActorLocked(actor) {
+		actor.acceptLateLocked(sent, nativeTurnID, k.clk.NowMs())
 	}
 	k.replayNativeAndUnlock(actor, pending, echoes, nativeTurnID)
 }
@@ -620,75 +624,4 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 	actor.mu.Unlock()
 	go k.dispatchTurnEffect(actor, dr)
-}
-
-func (s *SessionState) markQueueConfirmation(idx int, reason string) {
-	it := &s.Queue.Items[idx]
-	it.State = model.QueueItemStateNeedsConfirm
-	v := queueVersion{it.ItemID, it.EditRev}
-	if r := s.receipts[v]; r != nil {
-		// Only explicit confirmation may resolve an uncertain delivery.
-		r.acknowledge()
-		s.releaseReceipt(v)
-	}
-	if !s.Queue.Paused {
-		s.Queue.Paused = true
-		s.setQueuePauseSource(true, false)
-		s.Queue.PausedReason = reason
-	}
-	s.AttentionFlags |= model.AttentionError
-	s.AttentionSummary = reason
-	RefreshDerivedFlags(s)
-}
-
-func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, reason string, now int64) {
-	s := actor.state
-	it := &s.Queue.Items[idx]
-	delete(s.cancels, queueVersion{it.ItemID, it.EditRev})
-	it.CancelRev = nil
-	it.FlushOnIdle = false
-	it.UpdatedAtMs = now
-	s.Queue.Version++
-	s.markQueueConfirmation(idx, reason)
-	if err := k.st.SaveQueueState(s.Queue); err != nil {
-		k.logger.Printf("persist dispatch confirmation: %v", err)
-	}
-	actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(s.Queue, now)})
-	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
-}
-
-// releaseUnsentDispatchLocked returns whether child busy propagation is needed.
-func (k *Kernel) releaseUnsentDispatchLocked(actor *SessionActor, review bool) bool {
-	s := actor.state
-	now := k.clk.NowMs()
-	wasBusy := s.IsExternallyBusy()
-	var res ReduceResult
-	if review {
-		cleared := clearFlushOnIdle(&s.Queue, now)
-		restoreUnsent(s, now, &res)
-		// Review itself is a durable change, even if the reservation vanished.
-		if !res.QueueDirty {
-			if !cleared {
-				s.Queue.Version++
-			}
-			res.QueueDirty = true
-			res.Events = append(res.Events, confirmationPatch(s.Queue, now))
-		}
-	} else if preserveDispatchForConfirmation(s, now) {
-		res.QueueDirty = true
-		res.Events = append(res.Events, confirmationPatch(s.Queue, now))
-	}
-	if res.QueueDirty {
-		if saveErr := k.st.SaveQueueState(s.Queue); saveErr != nil {
-			k.logger.Printf("save interrupted dispatch: %v", saveErr)
-		}
-	}
-	s.Foreground = ForegroundSlot{Kind: FGNone}
-	if review {
-		actor.ensureDequeueScheduledLocked(now)
-	}
-	updatePhase(s, now, &res)
-	actor.appendEventsLocked(res.Events)
-	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
-	return wasBusy != s.IsExternallyBusy()
 }

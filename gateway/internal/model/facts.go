@@ -105,6 +105,7 @@ func (FactActivityObserved) factMarker() {}
 // FactRuntimeLost notifies the kernel that a stateful driver runtime (e.g. Codex app-server)
 // exited unexpectedly so Dispatching/Active(Ours) turns fail cleanly instead of hanging (#459 M4).
 type FactRuntimeLost struct {
+	Generation uint64
 	Connection Retirement `json:"-"`
 	FactMeta
 	Reason string
@@ -139,6 +140,7 @@ type FactTurnStarted struct {
 func (FactTurnStarted) factMarker() {}
 
 type FactTurnCompleted struct {
+	AfterFileEnd bool
 	FactMeta
 	TurnID       string
 	NativeTurnID string

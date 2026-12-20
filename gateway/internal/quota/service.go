@@ -129,13 +129,13 @@ func (s *Service) PushDesktop(push model.FactQuotaUpdated) {
 		return
 	}
 	f.generation++
-	s.accept(id, f, w, at, selection, push.Desktop)
+	s.accept(id, f, w, at, selection, push.Desktop, nil)
 	rev := f.evidence.Load()
 	s.mu.Unlock()
 	s.notify(id, rev, 0, selection, push.Desktop)
 }
 
-func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64, selection uint64, desktop model.Retirement) {
+func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64, selection uint64, desktop, transport model.Retirement) {
 	f.evidence.Add(1) // A failed refresh also supersedes earlier recovery.
 	f.authRequired = false
 	f.failed = len(w) == 0
@@ -147,7 +147,7 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64, 
 		origin = "cli"
 	}
 	sample := model.QuotaSample{SourceID: s.reg.Standard(id), Origin: origin, Windows: w, ObservedMs: at, ActivityMs: f.activity}
-	if err := s.db.UpsertDesktopQuota(sample, selection, desktop); err != nil {
+	if err := s.db.UpsertDesktopQuota(sample, selection, desktop, transport); err != nil {
 		f.failed = true
 		return
 	}
@@ -155,13 +155,17 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64, 
 }
 
 func (s *Service) notify(id string, rev uint64, startedAtMs int64, selection uint64, desktop model.Retirement) {
+	s.notifyRead(id, rev, startedAtMs, selection, desktop, nil)
+}
+
+func (s *Service) notifyRead(id string, rev uint64, startedAtMs int64, selection uint64, desktop, transport model.Retirement) {
 	s.publish(id)
 	// Display election may favor an external rollout. Recovery uses only
 	// the accepted desktop observation, unless superseded during publication.
 	s.mu.Lock()
 	f := *s.get(id)
 	s.mu.Unlock()
-	if desktop.Retired() || !s.CurrentSelection(id, selection) || f.evidence.Load() != rev || f.failed || !s.db.StandardQuotaEnabled(id) {
+	if desktop.Retired() || transport.Retired() || !s.CurrentSelection(id, selection) || f.evidence.Load() != rev || f.failed || !s.db.StandardQuotaEnabled(id) {
 		return
 	}
 	sample := f.latest
@@ -169,7 +173,7 @@ func (s *Service) notify(id string, rev uint64, startedAtMs int64, selection uin
 	if sample.Origin == "cli" {
 		signal = model.QuotaSignalDesktopCLI
 	}
-	s.recover(id, &model.AgentQuota{Desktop: desktop, SelectionRev: selection, EvidenceRev: rev, StartedAtMs: startedAtMs, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
+	s.recover(id, &model.AgentQuota{Desktop: desktop, Transport: transport, SelectionRev: selection, EvidenceRev: rev, StartedAtMs: startedAtMs, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
 }
 
 func (s *Service) Refresh(ctx context.Context, id string, post bool) {
@@ -211,26 +215,27 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	defer func() { s.mu.Lock(); close(f.done); f.done = nil; s.mu.Unlock() }()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	var desktop model.Retirement
+	var read driver.QuotaRead
 	var w []model.QuotaWindow
 	rt, err := s.reg.AcquireRuntime(ctx, s.reg.Standard(id))
 	if err == nil && s.db.StandardQuotaEnabled(id) {
-		w, err = rt.RefreshQuota(driver.CaptureQuotaRead(ctx, &desktop))
+		w, err = rt.RefreshQuota(driver.CaptureQuotaRead(ctx, &read))
 	}
 	if err != nil {
 		w = nil
 	}
 	s.mu.Lock()
-	valid := gen == f.generation && s.db.StandardQuotaEnabled(id) && !desktop.Retired() && s.CurrentSelection(id, selection)
+	desktop, transport := read.Desktop, read.Transport
+	valid := gen == f.generation && s.db.StandardQuotaEnabled(id) && !desktop.Retired() && !transport.Retired() && s.CurrentSelection(id, selection)
 	if valid {
-		s.accept(id, f, w, time.Now().UnixMilli(), selection, desktop)
+		s.accept(id, f, w, time.Now().UnixMilli(), selection, desktop, transport)
 		var de *model.DomainError
 		f.authRequired = errors.As(err, &de) && de.Code == model.ErrorCodeDesktopAuthRequired
 	}
 	rev := f.evidence.Load()
 	s.mu.Unlock()
 	if valid {
-		s.notify(id, rev, startedAtMs, selection, desktop)
+		s.notifyRead(id, rev, startedAtMs, selection, desktop, transport)
 	}
 }
 

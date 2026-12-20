@@ -73,6 +73,15 @@ func (r *Runtime) rolloutPollOnce() {
 			valid := r.turnOwners[id] == owner && owner.epoch == epoch && !r.activeRPCTurns[id] && sameRolloutSession(session, r.threadToSession[id])
 			if act, ok := f.(model.FactActivityObserved); valid && ok {
 				if act.State == model.ActivityBusy {
+					if act.NativeTurnID != "" && slices.Contains(owner.recent, act.NativeTurnID) {
+						r.mu.Unlock()
+						return true
+					}
+					// A keyed open file owner survives unrelated epoch changes.
+					if owner.busyTurn != act.NativeTurnID {
+						retireGeneration(&owner.superseded)
+					}
+					owner.busyTurn = act.NativeTurnID
 					if owner.superseded == nil {
 						owner.superseded = make(chan struct{})
 					}
@@ -133,12 +142,12 @@ func (r *Runtime) rolloutPollOnce() {
 		}
 		// The file cursor owns parsed occurrences. Keep unpublished
 		// content separately so an epoch change cannot replay lifecycle.
-		retry, ends := owner.pendingItems, owner.pendingEnds
+		retry, ends := owner.pendingItems, owner.pendingBoundaries
 		if !sameRolloutSession(owner.pendingSession, session) {
 			ends = nil
 			retry = nil
 		}
-		owner.pendingItems, owner.pendingEnds = nil, nil
+		owner.pendingItems, owner.pendingBoundaries = nil, nil
 		cursor := rolloutCursor{occurrences: maps.Clone(owner.occurrences), turn: owner.rolloutTurn, lifecycle: make(map[string]bool, len(owner.recent)), messages: slices.Clone(owner.messages)}
 		for _, turn := range owner.recent {
 			cursor.lifecycle[turn] = true
@@ -163,14 +172,14 @@ func (r *Runtime) rolloutPollOnce() {
 			for i, act := range events {
 				act.FactMeta = r.sessionMeta(id, act.TsMs)
 				if !emit(act) {
-					r.deferEnds(id, session, owner, events[i:])
+					r.deferBoundaries(id, session, owner, events[i:])
 					return false
 				}
 			}
 			return true
 		}
 		if !publish(retry) {
-			r.deferEnds(id, session, owner, ends)
+			r.deferBoundaries(id, session, owner, ends)
 			continue
 		}
 		if !publishBoundaries(ends) {
@@ -204,7 +213,7 @@ func (r *Runtime) rolloutPollOnce() {
 			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
 		}
 		if !publish(items) {
-			r.deferEnds(id, session, owner, cursor.boundaries)
+			r.deferBoundaries(id, session, owner, cursor.boundaries)
 			continue
 		}
 		publishBoundaries(cursor.boundaries)

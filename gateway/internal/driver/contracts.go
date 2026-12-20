@@ -81,14 +81,16 @@ type Runtime interface {
 
 type quotaReadKey struct{}
 
-// CaptureQuotaRead carries the lifetime of the actual RPC through runtime
-// decorators. It is written synchronously by the driver before the request.
-func CaptureQuotaRead(ctx context.Context, lifetime *model.Retirement) context.Context {
-	return context.WithValue(ctx, quotaReadKey{}, lifetime)
+// QuotaRead binds the provider login and the transport independently.
+// The pipe can close while its disconnect callback is still waiting.
+type QuotaRead struct{ Desktop, Transport model.Retirement }
+
+func CaptureQuotaRead(ctx context.Context, read *QuotaRead) context.Context {
+	return context.WithValue(ctx, quotaReadKey{}, read)
 }
 
-func BindQuotaRead(ctx context.Context, lifetime model.Retirement) {
-	if out, ok := ctx.Value(quotaReadKey{}).(*model.Retirement); ok {
-		*out = lifetime
+func BindQuotaRead(ctx context.Context, desktop, transport model.Retirement) {
+	if read, ok := ctx.Value(quotaReadKey{}).(*QuotaRead); ok {
+		*read = QuotaRead{Desktop: desktop, Transport: transport}
 	}
 }

@@ -152,12 +152,19 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			}
 		}
 		s.liveNative = live
-		if current {
-			return res
+		for id, input := range s.PendingInputs {
+			if input.Source == model.InputSourceLiveRPC && (f.Connection == nil || input.Generation == f.Generation) {
+				delete(s.PendingInputs, id)
+			}
+		}
+		fg := s.Foreground.underlyingTurn()
+		// Until the transport is selected the dispatch has made no write.
+		// A retiring stream owns neither that reservation nor another stream.
+		if current || f.Connection != nil && fg.Connection != f.Connection && (fg.Kind == FGDispatching || fg.Connection != nil) {
+			break
 		}
 		clear(s.provisional)
 		s.streamFloor = s.Record.HeadSeq
-		clearInputs(s, model.InputSourceLiveRPC)
 		// #459 M4: Only fail Dispatching / Active(Ours) / Cancelling(Ours); NEVER touch Active(Observed)!
 		failOurs := false
 		switch s.Foreground.Kind {
@@ -217,6 +224,15 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		applyTurnStart(s, f, nowMs, &res)
 
 	case model.FactTurnCompleted:
+		// The file already closed this turn. Classify the first authoritative
+		// outcome without completing a subsequent foreground or its requests.
+		if f.AfterFileEnd && s.Foreground.underlyingTurn().NativeTurnID != f.NativeTurnID {
+			if f.Outcome == "quota_exhausted" {
+				applyQuotaBlock(s, s.fileEndModels[f.NativeTurnID], f.ErrorMessage, nowMs, &res)
+			}
+			delete(s.fileEndModels, f.NativeTurnID)
+			break
+		}
 		if f.NativeTurnID != "" {
 			s.retireObserved(f.NativeTurnID)
 		}
