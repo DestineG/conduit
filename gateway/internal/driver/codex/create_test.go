@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -129,7 +130,7 @@ func TestExpiredResumeDoesNotStart(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if err != context.DeadlineExceeded || rpc.nextID.Load() != 1 || rt.activeRPCTurns["id"] {
+		if de, ok := err.(*model.DomainError); !ok || !errors.Is(err, context.DeadlineExceeded) || !de.PreEffect || de.AmbiguousDelivery || rpc.nextID.Load() != 1 || rt.activeRPCTurns["id"] {
 			t.Fatal(err, rpc.nextID.Load())
 		}
 	case <-time.After(2 * time.Second):
@@ -153,5 +154,57 @@ func TestLargeJSONLContinuation(t *testing.T) {
 	s := newJSONLines(strings.NewReader(strings.Repeat("x", 4<<20+1) + "\nlast"))
 	if !s.Scan() || s.Text() != "" || !s.Scan() || s.Text() != "last" || s.Scan() || s.err != nil {
 		t.Fatal("lost continuation")
+	}
+}
+
+func TestTurnStartTransportLoss(t *testing.T) {
+	for _, mode := range []string{"before write", "after write", "rejected"} {
+		t.Run(mode, func(t *testing.T) {
+			requests, stdin := io.Pipe()
+			stdout, replies := io.Pipe()
+			rpc := NewRPCClientFromStreams(stdin, stdout, nil, nil)
+			defer rpc.Close()
+			defer requests.Close()
+			defer replies.Close()
+			rt := &Runtime{driver: New(Config{}), rpc: rpc, threadToSession: map[string]string{}, activeRPCTurns: map[string]bool{}}
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := rt.SendTurn(ctx, driver.SendTurnReq{NativeID: "a", Text: "preserve"}); done <- err }()
+			var req rpcEnvelope
+			decoder := json.NewDecoder(requests)
+			if err := decoder.Decode(&req); err != nil || req.Method != "thread/resume" {
+				t.Fatal(req, err)
+			}
+			if mode == "before write" {
+				requests.Close()
+			}
+			if err := json.NewEncoder(replies).Encode(rpcEnvelope{ID: req.ID, Result: json.RawMessage("{}")}); err != nil {
+				t.Fatal(err)
+			}
+			if mode != "before write" {
+				if err := decoder.Decode(&req); err != nil || req.Method != "turn/start" {
+					t.Fatal(req, err)
+				}
+				if mode == "rejected" {
+					if err := json.NewEncoder(replies).Encode(rpcEnvelope{ID: req.ID, Error: &RPCError{Code: -32602, Message: "invalid"}}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					replies.Close()
+				}
+			}
+			err := <-done
+			if mode == "rejected" {
+				if _, ok := err.(*RPCError); !ok {
+					t.Fatal(err)
+				}
+				return
+			}
+			de, ok := err.(*model.DomainError)
+			if !ok || de.Code != model.ErrorCodeAgentUnavailable || de.AmbiguousDelivery != (mode == "after write") || de.PreEffect != (mode == "before write") || ctx.Err() != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

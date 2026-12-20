@@ -286,6 +286,7 @@ type Runtime struct {
 	rpc                 *RPCClient
 	sink                driver.FactSink
 	pendingApprovals    map[string]*pendingApproval
+	terminalReplies     map[*pendingApproval]context.CancelFunc
 	pendingInputs       map[inputKey]*pendingInput
 	rpcGen              uint64
 	connectMu           sync.Mutex
@@ -464,9 +465,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	r.rpcGen++
 	pending := len(r.pendingInputs) > 0
 	clear(r.policies)
-	approvals := r.pendingApprovals
-	r.pendingApprovals = make(map[string]*pendingApproval)
-	clear(r.pendingInputs)
+	approvals := r.retireRequestsLocked("", "")
 	clear(r.activeRPCTurns)
 	r.mu.Unlock()
 	if unexpected || pending || len(approvals) > 0 {

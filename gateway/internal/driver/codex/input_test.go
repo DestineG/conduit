@@ -259,7 +259,7 @@ func TestRespondDeadlineRetiresBlockedPipe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- rpc.Respond(ctx, []byte("1"), "decision", nil) }()
+	go func() { result <- rpc.Respond(ctx, []byte("1"), "decision", nil, nil) }()
 	select {
 	case err := <-result:
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -284,11 +284,11 @@ func TestRespondDeadlineWaitingForWriter(t *testing.T) {
 	rpc.writeSem <- struct{}{}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	if err := rpc.Respond(ctx, []byte("1"), "late", nil); !errors.Is(err, context.DeadlineExceeded) {
+	if err := rpc.Respond(ctx, []byte("1"), "late", nil, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	<-rpc.writeSem
-	if err := rpc.Respond(t.Context(), []byte("2"), "fresh", nil); err != nil || strings.Contains(w.String(), "late") {
+	if err := rpc.Respond(t.Context(), []byte("2"), "fresh", nil, nil); err != nil || strings.Contains(w.String(), "late") {
 		t.Fatal(err, w)
 	}
 }
@@ -302,6 +302,9 @@ func TestServerReplyDeadlines(t *testing.T) {
 				var facts []model.Fact
 				r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 1, sink: func(f model.Fact) { facts = append(facts, f) }}
 				// Hold the writer so even a live connection cannot send a late reply.
+				if mode == "expires while waiting" {
+					r.driver = New(Config{ApprovalTimeout: time.Second})
+				}
 				if mode != "expired" {
 					rpc.writeSem <- struct{}{}
 				}
@@ -316,22 +319,20 @@ func TestServerReplyDeadlines(t *testing.T) {
 					}
 				} else {
 					r.handleServerRequest(1, []byte("1"), "item/commandExecution/requestApproval", []byte(`{"threadId":"a","turnId":"t"}`))
+					r.mu.Lock()
 					id := facts[0].(model.FactApprovalRequested).Approval.ApprovalID
-					p := r.pendingApprovals[id]
-					switch mode {
-					case "expired":
-						p.fact.Approval.ExpiresAtMs = start.UnixMilli() - 1
-					case "expires while waiting":
-						p.fact.Approval.ExpiresAtMs = start.Add(time.Second).UnixMilli()
+					if mode == "expired" {
+						r.pendingApprovals[id].fact.Approval.ExpiresAtMs = start.UnixMilli() - 1
 					}
+					r.mu.Unlock()
 					err = r.DecideApproval(ctx, id, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce})
-					if mode == "approval" {
-						if r.pendingApprovals[id] != p || p.inFlight {
-							t.Fatal("approval not retryable")
-						}
-					} else {
+					synctest.Wait()
+					if len(r.pendingApprovals) != 0 || len(facts) != 2 || facts[1].(model.FactApprovalResolved).Approval.State != model.ApprovalStateExpired {
+						t.Fatal(err, facts)
+					}
+					if mode != "approval" {
 						de, ok := err.(*model.DomainError)
-						if !ok || de.Code != model.ErrorCodeConflict || len(r.pendingApprovals) != 0 || len(facts) != 2 || facts[1].(model.FactApprovalResolved).Approval.State != model.ApprovalStateExpired || time.Since(start) > time.Second {
+						if !ok || de.Code != model.ErrorCodeConflict || time.Since(start) > time.Second {
 							t.Fatal(err, facts)
 						}
 					}
@@ -345,8 +346,8 @@ func TestServerReplyDeadlines(t *testing.T) {
 					<-rpc.writeSem
 				}
 				synctest.Wait()
-				if w.Len() != 0 {
-					t.Fatal("late reply", w)
+				if mode == "input" && w.Len() != 0 || mode != "input" && (!strings.Contains(w.String(), "Approval expired") || strings.Contains(w.String(), "accept")) {
+					t.Fatal("unexpected reply", w)
 				}
 			})
 		})
@@ -366,5 +367,126 @@ func TestTurnCompletionExpiresItsApprovals(t *testing.T) {
 	r.rpc.dispatch(rpcEnvelope{Method: "turn/completed", Params: []byte(`{"threadId":"a","turn":{"id":"t","status":"interrupted"}}`)})
 	if len(r.pendingApprovals) != 2 || len(facts) != 5 || facts[3].(model.FactApprovalResolved).Approval.ApprovalID != facts[0].(model.FactApprovalRequested).Approval.ApprovalID {
 		t.Fatal(facts)
+	}
+}
+
+func TestTurnRetiresWaitingReplies(t *testing.T) {
+	for _, retire := range []string{"complete", "disconnect"} {
+		t.Run(retire, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &testOutput{}
+				rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+				var facts []model.Fact
+				r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 1, sink: func(f model.Fact) { facts = append(facts, f) }}
+				r.handleServerRequest(1, []byte("1"), "item/commandExecution/requestApproval", []byte(`{"threadId":"a","turnId":"t"}`))
+				id := facts[0].(model.FactApprovalRequested).Approval.ApprovalID
+				r.handleServerRequest(1, []byte("2"), "item/tool/requestUserInput", []byte(`{"threadId":"a","turnId":"t","itemId":"i","questions":[{"id":"q","question":"Name?"}]}`))
+				rpc.writeSem <- struct{}{}
+				replies := make(chan error, 2)
+				go func() {
+					replies <- r.DecideApproval(t.Context(), id, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce})
+				}()
+				go func() { replies <- r.RespondInput(t.Context(), "a", "rpc:1:i", "answer") }()
+				synctest.Wait()
+				if !r.pendingApprovals[id].inFlight || !r.pendingInputs[inputKey{"a", "i"}].inFlight {
+					t.Fatal("missing waiters")
+				}
+				if retire == "complete" {
+					r.handleNotification("turn/completed", []byte(`{"threadId":"a","turn":{"id":"t"}}`))
+				} else {
+					r.disconnect(rpc, true)
+				}
+				synctest.Wait()
+				count := len(replies)
+				<-rpc.writeSem
+				synctest.Wait()
+				if count != 2 || <-replies == nil || <-replies == nil || len(r.pendingApprovals)+len(r.pendingInputs)+w.Len() != 0 {
+					t.Fatal(count, w.String())
+				}
+				expired := 0
+				for _, fact := range facts {
+					if f, ok := fact.(model.FactApprovalResolved); ok && f.Approval.State == model.ApprovalStateExpired {
+						expired++
+					}
+				}
+				if expired != 1 {
+					t.Fatal(facts)
+				}
+			})
+		})
+	}
+}
+
+func TestApprovalExpiryRace(t *testing.T) {
+	for _, mode := range []string{"unanswered", "success across deadline", "wedged", "completed during terminal wait"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &testOutput{}
+				rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+				var id string
+				resolved := make(chan model.Approval, 4)
+				r := &Runtime{driver: New(Config{ApprovalTimeout: 80 * time.Millisecond}), rpc: rpc, rpcGen: 1, sink: func(f model.Fact) {
+					if req, ok := f.(model.FactApprovalRequested); ok {
+						id = req.Approval.ApprovalID
+					}
+					if result, ok := f.(model.FactApprovalResolved); ok {
+						resolved <- result.Approval
+					}
+				}}
+				r.handleServerRequest(1, []byte("7"), "item/commandExecution/requestApproval", []byte(`{"threadId":"a","turnId":"t"}`))
+
+				decide := func() error {
+					return r.DecideApproval(t.Context(), id, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce})
+				}
+				if mode == "success across deadline" {
+					reader, writer := io.Pipe()
+					defer reader.Close()
+					rpc.stdin = writer
+					result := make(chan error, 1)
+					go func() { result <- decide() }()
+					synctest.Wait()
+					time.Sleep(81 * time.Millisecond)
+					synctest.Wait()
+					buf := make([]byte, 1024)
+					n, err := reader.Read(buf)
+					if err != nil || !strings.Contains(string(buf[:n]), `"decision":"accept"`) || <-result != nil || len(resolved) != 0 || len(r.pendingApprovals) != 0 {
+						t.Fatal(err, string(buf[:n]), len(resolved))
+					}
+					return
+				}
+				if mode != "unanswered" {
+					rpc.writeSem <- struct{}{}
+				}
+				time.Sleep(81 * time.Millisecond)
+				synctest.Wait()
+				if decide() == nil || len(r.pendingApprovals) != 0 || len(resolved) != 1 || (<-resolved).State != model.ApprovalStateExpired {
+					t.Fatal("missing expiry or accepted late decision")
+				}
+				switch mode {
+				case "unanswered":
+					var reply rpcEnvelope
+					if json.Unmarshal(w.Bytes(), &reply) != nil || reply.Error == nil || string(reply.ID) != "7" {
+						t.Fatal(w)
+					}
+				case "wedged":
+					time.Sleep(2 * time.Second)
+					synctest.Wait()
+					if r.rpc != nil {
+						t.Fatal("wedged peer still connected")
+					}
+				case "completed during terminal wait":
+					r.handleNotification("turn/completed", []byte(`{"threadId":"a","turn":{"id":"t"}}`))
+					<-rpc.writeSem
+					synctest.Wait()
+					if w.Len() != 0 || r.rpc == nil {
+						t.Fatal("stale terminal reply", w)
+					}
+				}
+				r.disconnect(rpc, true)
+				if len(resolved) != 0 {
+					t.Fatal("duplicate expiry")
+				}
+			})
+		})
 	}
 }

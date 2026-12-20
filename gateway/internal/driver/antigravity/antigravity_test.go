@@ -563,3 +563,18 @@ func TestV316ScanTranscriptReferencedFilesWithFullHydrationAndMtimeCache(t *test
 		t.Fatalf("expected mtime cache hit, got scanned=%v mtime=%d paths=%+v", scanned2, mtime2, paths2)
 	}
 }
+
+func TestPlannerResponseSourceTime(t *testing.T) {
+	for field, want := range map[string]int64{`"created_at":1700000000000,`: 1700000000000, `"metadata":{"ts":1700000000},`: 1700000000000, "": 0} {
+		line := `{` + field + `"type":"PLANNER_RESPONSE","plannerResponse":{"thought":"thinking","response":"late","toolCalls":[{"id":"tool","name":"read_file","argumentsJson":"{}"}]}}`
+		parsed := ParseTranscriptLine("s", "a", "c", 1, line)
+		if len(parsed.Items) != 3 {
+			t.Fatal(parsed.Items)
+		}
+		for _, item := range parsed.Items {
+			if item.StartedAtMs != want || item.UpdatedAtMs != want {
+				t.Fatal(item, want)
+			}
+		}
+	}
+}

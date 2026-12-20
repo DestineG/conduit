@@ -136,8 +136,8 @@ func (c *RPCClient) closeInternal() error {
 	return nil
 }
 
-func (c *RPCClient) writeJSON(v any) error { return c.writeContext(context.Background(), v) }
-func (c *RPCClient) writeContext(ctx context.Context, v any) error {
+func (c *RPCClient) writeJSON(v any) error { return c.writeContext(context.Background(), v, nil, nil) }
+func (c *RPCClient) writeContext(ctx context.Context, v any, beforeWrite func() error, wrote *bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -167,6 +167,11 @@ func (c *RPCClient) writeContext(ctx context.Context, v any) error {
 	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 		return context.DeadlineExceeded
 	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return err
+		}
+	}
 	// Only the owner can retire a stalled pipe. A cancelled waiter must
 	// never interrupt another caller's write.
 	stop := context.AfterFunc(ctx, func() {
@@ -179,7 +184,13 @@ func (c *RPCClient) writeContext(ctx context.Context, v any) error {
 		stop()
 		return err
 	}
-	_, err = c.stdin.Write(raw)
+	n, err := c.stdin.Write(raw)
+	if wrote != nil {
+		*wrote = n > 0
+	}
+	if err == nil && n != len(raw) {
+		err = io.ErrShortWrite
+	}
 	if !stop() {
 		return ctx.Err()
 	}
@@ -193,9 +204,19 @@ func (c *RPCClient) writeContext(ctx context.Context, v any) error {
 	return err
 }
 
-func (c *RPCClient) Call(ctx context.Context, method string, params any, resultOut any) error {
+func (c *RPCClient) Call(ctx context.Context, method string, params any, resultOut any) (err error) {
 	if !VerifiedRPCMethods[method] {
 		return model.NewError(model.ErrorCodeUnsupported, fmt.Sprintf("unverified Codex RPC method %q", method))
+	}
+	// Only turn/start can deliver this dispatch. A peer rejection is
+	// conclusive even when the request reached stdin.
+	var wrote bool
+	if method == "turn/start" {
+		defer func() {
+			if _, rejected := err.(*RPCError); err != nil && !rejected {
+				err = turnTransportError(err, wrote)
+			}
+		}()
 	}
 	idNum := c.nextID.Add(1)
 	idKey := fmt.Sprintf("%d", idNum)
@@ -222,7 +243,7 @@ func (c *RPCClient) Call(ctx context.Context, method string, params any, resultO
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := c.writeContext(ctx, req); err != nil {
+	if err := c.writeContext(ctx, req, nil, &wrote); err != nil {
 		return err
 	}
 
@@ -255,7 +276,7 @@ func (c *RPCClient) Notify(method string, params any) error {
 	return c.writeJSON(req)
 }
 
-func (c *RPCClient) Respond(ctx context.Context, id json.RawMessage, result any, rpcErr *RPCError) error {
+func (c *RPCClient) Respond(ctx context.Context, id json.RawMessage, result any, rpcErr *RPCError, beforeWrite func() error) error {
 	resp := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
@@ -265,7 +286,7 @@ func (c *RPCClient) Respond(ctx context.Context, id json.RawMessage, result any,
 	} else {
 		resp["result"] = result
 	}
-	return c.writeContext(ctx, resp)
+	return c.writeContext(ctx, resp, beforeWrite, nil)
 }
 
 func (c *RPCClient) notifyUnexpectedExit(err error) {

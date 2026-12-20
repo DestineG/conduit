@@ -158,14 +158,14 @@ func TestLateOutputIsHistoryOnly(t *testing.T) {
 			model.FactItemDelta{FactMeta: meta, Kind: model.ItemKindMarkdown, ItemID: "other", TurnID: "previous"},
 			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "different", TurnID: "previous", StartedAtMs: 25}},
 			model.FactItemUpsert{FactMeta: model.FactMeta{TsMs: 16}, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "stale", StartedAtMs: 25}},
-			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "unknown"}},
+			model.FactItemUpsert{FactMeta: meta, Item: model.Item{Kind: model.ItemKindMarkdown, ItemID: "unknown", Text: "undated"}},
 		} {
 			Reduce(s, fact, 35)
 			if s.Foreground.Kind != FGDispatching || queued && len(s.Queue.Items) != 1 || !queued && s.Foreground.Unsent == nil {
 				t.Fatal(fact, s.Foreground)
 			}
 		}
-		if len(s.Items) != 6 || s.Items[0].Text != "late delta" || s.Items[1].Kind != model.ItemKindArtifact {
+		if len(s.Items) != 6 || s.Items[0].Text != "late delta" || s.Items[1].Kind != model.ItemKindArtifact || s.Items[5].Text != "undated" || s.Items[5].StartedAtMs != 0 || s.Items[5].UpdatedAtMs != 0 {
 			t.Fatal(s.Items)
 		}
 		CheckStartingTimeout(s, 50)
@@ -248,6 +248,50 @@ func TestInterruptSwitchRetiresApprovalsAndDequeues(t *testing.T) {
 		ap, err := st.GetApproval(id)
 		if err != nil || ap.State != model.ApprovalStateExpired || ap.Version != 2 {
 			t.Fatal(ap, err)
+		}
+	}
+}
+
+func TestAmbiguousDispatchLossOrdering(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		for _, first := range []string{"loss", "error"} {
+			t.Run(source+"/"+first, func(t *testing.T) {
+				k, a, rt := switchFixture(t)
+				lost := model.FactRuntimeLost{AgentID: "inv", AccountID: rt.accID}
+				spec := dispatchSpec{Text: "preserve"}
+				a.mu.Lock()
+				if source == "queued" {
+					a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: spec.Text}}
+					spec = dispatchSpec{QueueItemID: "q"}
+				}
+				dr, err := k.beginDispatchLocked(a, spec, k.clk.NowMs())
+				a.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				check := func() {
+					t.Helper()
+					q, err := k.st.LoadQueueState("s")
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					if err != nil || !SlotFree(a.state) || ShouldScheduleDequeue(a.state) || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" || q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
+						t.Fatal(err, q, a.state.Foreground)
+					}
+				}
+				rt.sendErr = &model.DomainError{Code: model.ErrorCodeAgentUnavailable, Message: "EOF", AmbiguousDelivery: true}
+				if first == "loss" {
+					rt.onSend = func(driver.SendTurnReq) { k.IngestFact(lost); check() }
+				}
+				k.dispatchTurnEffect(a, dr)
+				check()
+				if first == "error" {
+					k.IngestFact(lost)
+					check()
+				}
+				if rt.sendCalls.Load() != 1 {
+					t.Fatal("unexpected retry")
+				}
+			})
 		}
 	}
 }

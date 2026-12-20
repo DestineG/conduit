@@ -444,11 +444,26 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	nativeTurnID, err := rt.SendTurn(ctx, req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		var delivery *model.DomainError
+		errors.As(err, &delivery)
+		ambiguous := delivery != nil && delivery.AmbiguousDelivery
+		timedOut := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
+		if ambiguous || timedOut && (delivery == nil || !delivery.PreEffect) {
 			actor.mu.Lock()
-			if matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.HasEvidenceAfterDispatch {
+			fg := s.Foreground
+			if fg.Kind == FGCancelling && fg.Saved != nil {
+				fg = *fg.Saved
+			}
+			if matches(actor) && fg.Kind == FGDispatching && !fg.HasEvidenceAfterDispatch {
 				now := k.clk.NowMs()
-				res := expireDispatch(s, now)
+				s.Foreground = fg
+				var res ReduceResult
+				if ambiguous {
+					failLostForeground(s, "连接中断，请确认消息是否已送达后再重试", now, &res)
+					updatePhase(s, now, &res)
+				} else {
+					res = expireDispatch(s, now)
+				}
 				if res.QueueDirty {
 					_ = k.st.SaveQueueState(s.Queue)
 				}

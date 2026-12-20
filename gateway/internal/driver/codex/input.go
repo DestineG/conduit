@@ -19,6 +19,10 @@ type inputKey struct{ thread, item string }
 type pendingApproval struct {
 	id       json.RawMessage
 	fact     model.FactApprovalRequested
+	gen      uint64
+	timer    *time.Timer
+	cancel   context.CancelFunc
+	writing  bool
 	inFlight bool
 }
 
@@ -35,6 +39,7 @@ func (r *Runtime) emitExpiredApproval(p *pendingApproval) {
 type pendingInput struct {
 	id       json.RawMessage
 	input    model.PendingInput
+	cancel   context.CancelFunc
 	gen      uint64
 	inFlight bool
 }
@@ -69,12 +74,22 @@ func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer 
 	default:
 	}
 	p.inFlight = true
+	p.cancel = cancel
 	r.mu.Unlock()
 
 	qid := p.input.Questions[0].ID
-	err := rpc.Respond(ctx, p.id, map[string]any{"answers": map[string]any{qid: map[string][]string{"answers": {answer}}}}, nil)
+	err := rpc.Respond(ctx, p.id, map[string]any{"answers": map[string]any{qid: map[string][]string{"answers": {answer}}}}, nil, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.pendingInputs[key] != p || p.gen != r.rpcGen || r.rpc != rpc || r.stopped {
+			return model.NewError(model.ErrorCodeConflict, "请求已失效")
+		}
+		p.cancel = nil
+		return nil
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	p.cancel = nil
 	if err != nil && ctx.Err() != nil {
 		p.inFlight = false
 		return ctx.Err()
@@ -145,9 +160,15 @@ func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method str
 		if r.pendingApprovals == nil {
 			r.pendingApprovals = make(map[string]*pendingApproval)
 		}
-		r.pendingApprovals[apID] = &pendingApproval{id: id, fact: fact}
+		ap := &pendingApproval{id: bytes.Clone(id), fact: fact, gen: gen}
+		r.pendingApprovals[apID] = ap
 		r.mu.Unlock()
 		r.emitFact(fact)
+		r.mu.Lock()
+		if expires := fact.Approval.ExpiresAtMs; expires > 0 && r.pendingApprovals[apID] == ap {
+			ap.timer = time.AfterFunc(time.Until(time.UnixMilli(expires)), func() { r.expireApproval(ap) })
+		}
+		r.mu.Unlock()
 	case "item/tool/requestUserInput":
 		r.requestInput(gen, id, params, now)
 	}
@@ -174,7 +195,7 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 		// error lets the planner recover without fabricating an answer.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := rpc.Respond(ctx, id, nil, &RPCError{Code: code, Message: reason}); err != nil {
+		if err := rpc.Respond(ctx, id, nil, &RPCError{Code: code, Message: reason}, nil); err != nil {
 			r.disconnect(rpc.RPCClient, true)
 			_ = rpc.Close()
 		}

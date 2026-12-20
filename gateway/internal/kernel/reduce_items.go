@@ -210,21 +210,23 @@ func observeOutput(s *SessionState, item model.Item, observed, now int64, res *R
 	if now < start || observed > 0 && observed < start {
 		return
 	}
+	bound := fg.SendStarted || fg.Kind == FGActive
 	fresh := func(it model.Item) bool {
 		return (it.StartedAtMs <= 0 || it.StartedAtMs >= start) &&
 			(it.UpdatedAtMs <= 0 || it.UpdatedAtMs >= start) &&
-			(it.TurnID == "" || it.TurnID == fg.TurnID || it.TurnID == fg.NativeTurnID)
+			(!bound || it.TurnID == "" || it.TurnID == fg.TurnID || it.TurnID == fg.NativeTurnID)
 	}
-	if fg.SendStarted || fg.Kind == FGActive {
-		if fg.SendStarted && !fg.HasEvidenceAfterDispatch && item.TurnID == "" && item.StartedAtMs <= 0 && item.UpdatedAtMs <= 0 {
-			return
-		}
-		if !fresh(item) {
-			return
-		}
-		if idx, ok := s.ItemIndex[item.ItemID]; ok && !fresh(s.Items[idx]) {
-			return
-		}
+	// A live delta may signal external activity before sending. Read time
+	// alone never identifies a transcript upsert as output of this send.
+	undated := item.TurnID == "" && item.StartedAtMs <= 0 && item.UpdatedAtMs <= 0
+	if undated && !fg.HasEvidenceAfterDispatch && (bound || isAgentOutputItemKind(item.Kind)) {
+		return
+	}
+	if !fresh(item) {
+		return
+	}
+	if idx, ok := s.ItemIndex[item.ItemID]; ok && !fresh(s.Items[idx]) {
+		return
 	}
 	if preemptUnsent(s, now, res) {
 		s.Foreground.TurnID = item.TurnID
@@ -249,12 +251,13 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 		item := f.Item
 		if isAgentOutputItemKind(item.Kind) {
 			observeOutput(s, item, f.TsMs, nowMs, res)
-		}
-		if item.UpdatedAtMs == 0 {
-			item.UpdatedAtMs = nowMs
-		}
-		if item.StartedAtMs == 0 {
-			item.StartedAtMs = nowMs
+		} else {
+			if item.UpdatedAtMs == 0 {
+				item.UpdatedAtMs = nowMs
+			}
+			if item.StartedAtMs == 0 {
+				item.StartedAtMs = nowMs
+			}
 		}
 		if confirmsUserDispatch(s, item, f.TsMs) {
 			fg := &s.Foreground

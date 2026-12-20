@@ -154,19 +154,30 @@ func (r *Runtime) CreateSession(ctx context.Context, req driver.CreateSessionReq
 	}, nil
 }
 
+func turnTransportError(err error, wrote bool) error {
+	de := model.NewError(model.ErrorCodeAgentUnavailable, err.Error())
+	if original, ok := err.(*model.DomainError); ok {
+		*de = *original
+	} else {
+		de.Cause = err
+	}
+	de.PreEffect, de.AmbiguousDelivery = !wrote, wrote
+	return de
+}
+
 func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string, error) {
 	input, err := buildCodexInput(req.Text, req.Attachments)
 	if err != nil {
-		return "", err
+		return "", turnTransportError(err, false)
 	}
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
-		return "", err
+		return "", turnTransportError(err, false)
 	}
 	r.mu.Lock()
 	if r.rpcGen != rpc.gen {
 		r.mu.Unlock()
-		return "", model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+		return "", turnTransportError(model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开"), false)
 	}
 	r.threadToSession[req.NativeID] = req.SessionID
 	// #466 P2: Mark activeRPCTurns BEFORE turn/start to prevent rollout tail from duplicating items
@@ -188,7 +199,7 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 			delete(r.activeRPCTurns, req.NativeID)
 		}
 		r.mu.Unlock()
-		return "", err
+		return "", turnTransportError(err, false)
 	}
 
 	params := map[string]any{
@@ -236,10 +247,10 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 			delete(r.activeRPCTurns, req.NativeID)
 		}
 		r.mu.Unlock()
-		if ctx.Err() != nil {
-			return "", ctx.Err()
+		if _, rejected := err.(*RPCError); rejected {
+			return "", classifyCodexError(err)
 		}
-		return "", classifyCodexError(err)
+		return "", err
 	}
 	nativeTurnID := firstNonEmpty(resp.Turn.ID, resp.TurnID)
 	if nativeTurnID == "" {
@@ -289,20 +300,27 @@ func (r *Runtime) CancelTurn(ctx context.Context, nativeID, nativeTurnID string)
 }
 
 func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decision model.ApprovalDecision) error {
+	ctx, cancel := context.WithTimeout(ctx, replyTimeout)
+	defer cancel()
 	r.mu.Lock()
-	p := r.pendingApprovals[approvalID]
-	ok := p != nil && !p.inFlight && r.rpc != nil
-	if ok {
-		p.inFlight = true
-	}
-	rpc := r.rpc
-	r.mu.Unlock()
+	p, rpc := r.pendingApprovals[approvalID], r.rpc
 	if rpc == nil {
+		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
 	}
-	if !ok {
+	if p == nil || p.gen != r.rpcGen || p.inFlight || r.stopped {
+		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeConflict, "审批已失效")
 	}
+	expires := p.fact.Approval.ExpiresAtMs
+	if expires > 0 && time.Now().UnixMilli() >= expires {
+		r.startExpiryLocked(p)
+		r.mu.Unlock()
+		r.emitExpiredApproval(p)
+		return model.NewError(model.ErrorCodeConflict, "审批已过期")
+	}
+	p.inFlight, p.cancel = true, cancel
+	r.mu.Unlock()
 	decStr := "decline"
 	switch decision.Action {
 	case model.ApprovalActionApproveOnce:
@@ -312,32 +330,37 @@ func (r *Runtime) DecideApproval(ctx context.Context, approvalID string, decisio
 	case model.ApprovalActionReject:
 		decStr = "decline"
 	}
-	deadline := time.Now().Add(replyTimeout)
-	expires := p.fact.Approval.ExpiresAtMs
-	if expires > 0 && expires <= deadline.UnixMilli() {
-		deadline = time.UnixMilli(expires)
-	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	err := ctx.Err()
-	if err == nil {
-		err = rpc.Respond(ctx, p.id, map[string]any{"decision": decStr}, nil)
-	}
-	expired := expires > 0 && time.Now().UnixMilli() >= expires
+	err := rpc.Respond(ctx, p.id, map[string]any{"decision": decStr}, nil, func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.pendingApprovals[approvalID] != p || r.rpc != rpc || r.rpcGen != p.gen || r.stopped || expires > 0 && time.Now().UnixMilli() >= expires {
+			return model.NewError(model.ErrorCodeConflict, "审批已失效")
+		}
+		// Once admitted to stdin, the write result decides the outcome.
+		p.writing, p.cancel = true, nil
+		return nil
+	})
 	r.mu.Lock()
+	expired := err != nil && expires > 0 && time.Now().UnixMilli() >= expires
 	owned := r.pendingApprovals[approvalID] == p
+	detachedWrite := !owned && p.writing
+	p.writing, p.cancel = false, nil
+	timedOut := errors.Is(err, context.DeadlineExceeded)
 	if owned {
-		if err == nil || expired {
-			delete(r.pendingApprovals, approvalID)
-		} else {
+		switch {
+		case err == nil:
+			r.removeApprovalLocked(p)
+		case expired || timedOut:
+			r.startExpiryLocked(p)
+		default:
 			p.inFlight = false
 		}
 	}
 	r.mu.Unlock()
+	if detachedWrite && err != nil || owned && (expired || timedOut) {
+		r.emitExpiredApproval(p)
+	}
 	if expired {
-		if owned {
-			r.emitExpiredApproval(p)
-		}
 		return model.NewError(model.ErrorCodeConflict, "审批已过期")
 	}
 	return err

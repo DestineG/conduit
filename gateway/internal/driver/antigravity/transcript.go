@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -400,12 +399,7 @@ func ParseTranscriptLine(sid, accountID, convID string, lineNum int, line string
 		return out
 	}
 
-	tsMs := time.Now().UnixMilli()
-	if tsStr := strField(raw, "created_at", "timestamp"); tsStr != "" {
-		if parsed := parseRFC3339Ms(tsStr); parsed > 0 {
-			tsMs = parsed
-		}
-	}
+	tsMs := parseStepTimestampMs(raw)
 	baseID := convID + "-L" + strconv.Itoa(lineNum)
 	typ := strings.ToUpper(strings.TrimSpace(strField(raw, "type")))
 

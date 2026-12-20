@@ -25,12 +25,17 @@ const (
 // DomainError is a structured error returned across gateway packages and mapped to ProtocolError in api.
 type DomainError struct {
 	// PreEffect certifies that the command was rejected before any mutation.
-	PreEffect  bool `json:"-"`
-	Code       ErrorCode
-	Message    string
-	Retryable  bool
-	DetailJSON string
+	PreEffect bool `json:"-"`
+	// AmbiguousDelivery means a dispatch may have reached the peer.
+	AmbiguousDelivery bool  `json:"-"`
+	Cause             error `json:"-"`
+	Code              ErrorCode
+	Message           string
+	Retryable         bool
+	DetailJSON        string
 }
+
+func (e *DomainError) Unwrap() error { return e.Cause }
 
 func (e *DomainError) Error() string {
 	if e == nil {
