@@ -251,7 +251,8 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 		same := prev.FileIdentity == id && prev.ParserVersion == cur.ParserVersion && prev.SourceGen == gen
 		// Rebuild once if the old reader only matched other sources by copy key.
 		same = same && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil &&
-			(!l.Transcript || state.CrossSourceSteps && state.SourceEventIDs)
+			(!l.Transcript || state.CrossSourceSteps && state.SourceEventIDs) &&
+			(l.Transcript || purpose != "usage" || state.DeltaAliases)
 		if same && prev.SizeBytes == size && prev.MtimeNs == mtime && prev.ActiveGeneration == prev.ScanGeneration {
 			return state.Gap, nil
 		}
@@ -263,6 +264,10 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 			cur.ScanGeneration = prev.ScanGeneration + 1
 			state = parser{}
 		}
+	}
+	if !l.Transcript && purpose == "usage" {
+		// Early v2 cursors did not retain file ordinals for v1 aliases.
+		state.DeltaAliases = true
 	}
 	if l.Transcript {
 		state.Native = strings.Split(filepath.ToSlash(path), "/")[1]

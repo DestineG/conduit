@@ -21,8 +21,8 @@ type DataSourceUpdate struct {
 	ForgetCustomIDs []string
 	// BarrierRev is the pre-change projection revision held by the coordinator.
 	BarrierRev uint64
-	// Live session cursors can lead SQLite while group commits are pending.
-	WithdrawalHeads map[string]uint64
+	// Snapshots by source include items and cursors ahead of buffered commits.
+	WithdrawalSnapshots map[string][]model.SessionSnapshot
 }
 type DataSourceResult struct {
 	State              model.AgentSources
@@ -312,7 +312,7 @@ func (s *Store) ApplyDataSourceUpdate(u DataSourceUpdate) (DataSourceResult, err
 			visibility = visibility || ds || du
 			if ds && !p.SessionsEnabled {
 				barrier = true
-				if err := pauseSourceQueues(tx, id, u.WithdrawalHeads); err != nil {
+				if err := pauseSourceQueues(tx, id, u.WithdrawalSnapshots[id]); err != nil {
 					return err
 				}
 			}
@@ -373,12 +373,12 @@ WHERE host_epoch=(SELECT value FROM meta WHERE key='host_epoch')),0)) WHERE key=
 	return result, nil
 }
 
-func pauseSourceQueues(tx *sql.Tx, id string, heads map[string]uint64) error {
+func pauseSourceQueues(tx *sql.Tx, id string, snapshots []model.SessionSnapshot) error {
 	var busy bool
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM queue_items JOIN sessions USING(session_id)
-WHERE source_id=? AND state=2) OR EXISTS(
+WHERE source_id=? AND sessions.deleted_at_ms=0 AND state=2) OR EXISTS(
  SELECT 1 FROM approvals JOIN sessions USING(session_id) JOIN data_sources USING(source_id)
- WHERE source_id=? AND data_sources.kind='standard' AND approvals.state=?)`, id, id, model.ApprovalStatePending).Scan(&busy); err != nil {
+ WHERE source_id=? AND sessions.deleted_at_ms=0 AND data_sources.kind='standard' AND approvals.state=?)`, id, id, model.ApprovalStatePending).Scan(&busy); err != nil {
 		return err
 	}
 	if busy {
@@ -387,8 +387,12 @@ WHERE source_id=? AND state=2) OR EXISTS(
 	// Reserve a sequence without an event for each queue being changed.
 	// AttachSession detects the gap and snapshots even if a buffered batch
 	// up to the old live head is committed after this transaction.
-	for sid, head := range heads {
-		if _, err := tx.Exec(`UPDATE sessions SET head_seq=MAX(head_seq,?) WHERE source_id=? AND session_id=?`, head, id, sid); err != nil {
+	for i := range snapshots {
+		snap := &snapshots[i]
+		if err := saveSessionSnapshot(tx, snap); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE sessions SET head_seq=MAX(head_seq,?) WHERE source_id=? AND session_id=?`, snap.SnapshotSeq, id, snap.Detail.Row.SessionID); err != nil {
 			return err
 		}
 	}

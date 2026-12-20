@@ -105,7 +105,7 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 		}
 	}()
 	if len(disabled) > 0 {
-		u.WithdrawalHeads = make(map[string]uint64)
+		u.WithdrawalSnapshots = make(map[string][]model.SessionSnapshot)
 		for _, id := range ids {
 			a, ok := k.getActor(id)
 			if !ok {
@@ -122,8 +122,11 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 				(!SlotFree(s) || len(s.PendingInputs) > 0 || len(s.PendingApprovals) > 0)) {
 				return zero, store.ErrConflict
 			}
-			if len(s.Queue.Items) > 0 {
-				u.WithdrawalHeads[id] = s.Record.HeadSeq
+			// The provider cannot reconstruct local rejections. Capture the live
+			// window under the same lock as the head, before retiring the actor.
+			if !s.Record.SourceReadOnly && (len(s.Queue.Items) > 0 || len(s.Items) > 0) {
+				source := s.Record.SourceID
+				u.WithdrawalSnapshots[source] = append(u.WithdrawalSnapshots[source], a.SnapshotLocked(k.clk.NowMs()))
 			}
 		}
 	}

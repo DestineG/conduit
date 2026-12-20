@@ -95,7 +95,7 @@ type UsageObservation struct {
 	RecoveredStepKeys                           []string // Reconstructed aliases of retained pre-release siblings.
 	CounterFlags                                uint8
 	EventID, CopyKey                            string
-	LegacyCopyKey                               string // Equivalent v2 transcript key, for reconciliation on ingest.
+	LegacyCopyKey                               string // Equivalent v2 transcript or v1 rollout key for reconciliation.
 	TsMs                                        int64
 	AgentID, SourceID, NativeID, ParentNativeID string
 	SessionID, TurnID                           string

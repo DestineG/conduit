@@ -14,6 +14,7 @@ import (
 )
 
 type parser struct {
+	DeltaAliases                        bool            `json:",omitempty"`
 	CrossSourceSteps                    bool            `json:",omitempty"`
 	SourceEventIDs                      bool            `json:",omitempty"`
 	retainedStepTimes                   store.StepTimes // Rebuilt from the active ledger, never serialized.
@@ -125,10 +126,14 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 		if v.Input+v.Cache+v.Output == 0 {
 			return nil
 		}
-		copyKey = sources.Hash("copy-v1", d.AgentID, p.Native, p.Header, fmt.Sprint(ts), disc, v.id())
+		copyKey = p.rolloutCopyKey(d.AgentID, ts, disc, v)
 	}
 	return &model.UsageObservation{AgentID: d.AgentID, NativeID: p.Native, SourceID: d.SourceID, ParentNativeID: p.Parent, TurnID: p.Turn, TsMs: ts, ModelID: p.Model, ModelLabel: p.Model, Calls: 1, InputTokens: v.Input, OutputTokens: v.Output, CacheReadTokens: v.Cache, ReasoningTokens: v.Reasoning,
 		EventID: eventID, CopyKey: copyKey, LegacyCopyKey: legacyCopyKey, RecoveredStepKeys: recovered}
+}
+
+func (p *parser) rolloutCopyKey(agent string, ts int64, disc string, net counters) string {
+	return sources.Hash("copy-v1", agent, p.Native, p.Header, fmt.Sprint(ts), disc, net.id())
 }
 
 func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64) []model.QuotaWindow) *model.UsageObservation {
@@ -186,11 +191,15 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 			}
 			p.Total = total
 			disc = fmt.Sprintf("cdx-total/%d/%s", p.Epoch, total.id())
+		} else {
+			// v1 advanced the file ordinal even for zero or invalid cache deltas.
+			p.Ordinal++
 		}
 		if last.Input < last.Cache {
 			p.Gap = true
 			return nil
 		}
+		gross := last
 		last.Input -= last.Cache
 		if disc != "" {
 			return p.event(d, ts, disc, last)
@@ -201,6 +210,10 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 		ordinal := p.DeltaCounts[key] + 1
 		row := p.event(d, ts, sources.Hash(key, fmt.Sprint(ordinal)), last)
 		if row != nil {
+			// The v1 discriminator used gross input, but its copy key used
+			// net input. Retain that exact alias for offline copies at swap.
+			old := sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, gross.id(), fmt.Sprint(p.Ordinal))
+			row.LegacyCopyKey = p.rolloutCopyKey(d.AgentID, ts, old, last)
 			if p.DeltaCounts == nil {
 				p.DeltaCounts = make(map[string]uint64)
 			}

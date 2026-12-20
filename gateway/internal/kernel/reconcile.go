@@ -27,9 +27,12 @@ func missingCandidate(s *SessionState, f model.FactTopLevelSnapshot, top map[str
 	ann := s.Annotation
 	staleOverride := ann != nil && ann.Archived != nil && !*ann.Archived && now-ann.UpdatedAtMs > 5000
 	return !r.SourceReadOnly && r.AgentID == f.AgentID && r.SourceID == f.SourceID && r.Kind == model.SessionKindUser &&
-		r.NativeID != "" && !top[r.NativeID] && (!s.RemoteArchived || f.IncludeArchived || staleOverride) &&
-		s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && len(s.LiveTasks) == 0 && len(s.ChildrenTasks) == 0 && len(s.PendingApprovals) == 0 && len(s.PendingInputs) == 0 &&
-		len(s.Queue.Items) == 0 && strings.TrimSpace(s.Draft.Text) == "" && len(s.Draft.Attachments) == 0 && now-r.CreatedAtMs >= 30000
+		r.NativeID != "" && !top[r.NativeID] && (!s.RemoteArchived || f.IncludeArchived || staleOverride)
+}
+
+func idleForReconcile(s *SessionState, now int64) bool {
+	return s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && len(s.LiveTasks) == 0 && len(s.ChildrenTasks) == 0 && len(s.PendingApprovals) == 0 && len(s.PendingInputs) == 0 &&
+		len(s.Queue.Items) == 0 && strings.TrimSpace(s.Draft.Text) == "" && len(s.Draft.Attachments) == 0 && now-s.Record.CreatedAtMs >= 30000
 }
 
 type reconcileSlot struct {
@@ -94,7 +97,7 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 	for sid, a := range actors {
 		a.mu.Lock()
 		if k.currentActorLocked(a) && missingCandidate(a.state, f, top, now) {
-			if a.hasPendingWritesLocked() {
+			if a.hasPendingWritesLocked() || !idleForReconcile(a.state, now) {
 				// A partial batch must not acknowledge this snapshot.
 				applied = false
 			} else {
@@ -130,7 +133,7 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 		k.reconcileMu.Lock()
 		stale := slot.seq != seq
 		k.reconcileMu.Unlock()
-		if !k.currentActorLocked(a) || a.hasPendingWritesLocked() || stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
+		if !k.currentActorLocked(a) || a.hasPendingWritesLocked() || stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) || !idleForReconcile(s, now) {
 			applied = false
 			a.mu.Unlock()
 			continue

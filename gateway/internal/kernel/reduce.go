@@ -130,6 +130,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 
 	case model.FactTurnStarted:
+		if s.Foreground.underlyingTurn().deferNative(f.TurnID, f.NativeTurnID, f) {
+			return res
+		}
 		// Pre-send activity still preempts a reservation. Once sending, do
 		// not bind a delayed start to a different, already known native turn.
 		fg := s.Foreground.unwrapUnknown()
@@ -207,6 +210,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryImmediate = true
 
 	case model.FactTurnCompleted:
+		if s.Foreground.underlyingTurn().deferNative(f.TurnID, f.NativeTurnID, f) {
+			return res
+		}
 		fg := s.Foreground.unwrapUnknown()
 		if fg.predatesSend(f.TsMs) {
 			return res

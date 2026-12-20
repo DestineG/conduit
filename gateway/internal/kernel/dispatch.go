@@ -486,6 +486,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	if valid && err == nil {
 		defer actor.beginWriteLocked()()
+		actor.state.Foreground.pendingNative = &pendingNativeTurns{}
 		actor.state.Foreground.SendStarted = true
 		actor.state.Foreground.SendStartedAtMs = k.clk.NowMs()
 	}
@@ -505,8 +506,13 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		timedOut := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 		if ambiguous || timedOut && (delivery == nil || !delivery.PreEffect) {
 			actor.mu.Lock()
+			if !matches(actor) {
+				actor.mu.Unlock()
+				return
+			}
+			s.Foreground.underlyingTurn().pendingNative = nil
 			fg := *s.Foreground.underlyingTurn()
-			if matches(actor) && fg.Kind == FGDispatching && !fg.HasEvidenceAfterDispatch {
+			if fg.Kind == FGDispatching && !fg.HasEvidenceAfterDispatch {
 				now := k.clk.NowMs()
 				s.Foreground = fg
 				var res ReduceResult
@@ -544,7 +550,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	if k.lockForSettlement(actor, dr.OwnerSourceID, req.NativeID) != nil {
 		return
 	}
+	var pending *pendingNativeTurns
 	if matches(actor) {
+		fg := actor.state.Foreground.underlyingTurn()
+		pending, fg.pendingNative = fg.pendingNative, nil
 		// matches verified the underlying token. Cancellation wrappers
 		// share its turn ID but do not carry the token themselves.
 		// CLI acceptance alone is not evidence that the turn started.
@@ -559,6 +568,16 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		}
 	}
 	actor.mu.Unlock()
+	// Replay only the accepted native identity, rechecking the exact
+	// reservation under the actor lock for each effect.
+	if pending != nil && nativeTurnID != "" {
+		if start, ok := pending.starts[nativeTurnID]; ok {
+			k.ingestSessionFact(start, k.clk.NowMs(), matches)
+		}
+		if end, ok := pending.ends[nativeTurnID]; ok {
+			k.ingestSessionFact(end, k.clk.NowMs(), matches)
+		}
+	}
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {

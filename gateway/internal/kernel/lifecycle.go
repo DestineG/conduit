@@ -520,6 +520,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	}
 	if snap, err := k.st.GetSessionSnapshot(rec.SessionID); !rec.SourceReadOnly && err == nil && snap != nil {
 		st.Items = snap.Items
+		st.History = snap.Detail.History
 		if d, ok := k.agents.Driver(rec.AgentID); ok {
 			if cleaner, ok := d.(driver.SnapshotCleaner); ok {
 				st.Items = cleaner.CleanSnapshotItems(st.Items)

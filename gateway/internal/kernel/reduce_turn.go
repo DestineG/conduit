@@ -42,6 +42,39 @@ func restoreUnsent(s *SessionState, now int64, res *ReduceResult) {
 	}
 }
 
+// During thread resume the provider may report other turns. Keep native
+// facts with the reservation through disconnects and cancellation until
+// SendTurn identifies the accepted turn. A local turn ID is already bound.
+type pendingNativeTurns struct {
+	starts map[string]model.FactTurnStarted
+	ends   map[string]model.FactTurnCompleted
+}
+
+func (fg *ForegroundSlot) deferNative(turnID, native string, fact model.Fact) bool {
+	p := fg.pendingNative
+	if p == nil || native == "" || turnID == fg.TurnID || fg.NativeTurnID != "" {
+		return false
+	}
+	if ts := fact.TimestampMs(); ts > 0 && ts < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+		return true
+	}
+	switch f := fact.(type) {
+	case model.FactTurnStarted:
+		if p.starts == nil {
+			p.starts = make(map[string]model.FactTurnStarted)
+		}
+		p.starts[native] = f
+	case model.FactTurnCompleted:
+		if p.ends == nil {
+			p.ends = make(map[string]model.FactTurnCompleted)
+		}
+		if _, seen := p.ends[native]; !seen {
+			p.ends[native] = f
+		}
+	}
+	return true
+}
+
 func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool {
 	if fg.Kind == FGNone {
 		return true
@@ -49,13 +82,7 @@ func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool 
 	if turnID != "" && turnID == fg.TurnID {
 		return true
 	}
-	if nativeTurnID != "" && fg.NativeTurnID != "" && nativeTurnID == fg.NativeTurnID {
-		return true
-	}
-	if fg.NativeTurnID == "" && fg.Kind == FGDispatching && fg.SendStarted {
-		return true
-	}
-	return false
+	return nativeTurnID != "" && nativeTurnID == fg.NativeTurnID
 }
 
 // Inspect the saved state without treating a disconnect as resolved.
@@ -85,7 +112,7 @@ func (fg *ForegroundSlot) predatesSend(ts int64) bool {
 }
 
 // Cancellation can race SendTurn's reply. Use both copies of the identity,
-// but never the dispatching wildcard while waiting for cancellation.
+// including the identity accepted while waiting for cancellation.
 func cancellingTurn(fg ForegroundSlot, turnID, nativeTurnID string, ts int64) (ForegroundSlot, bool) {
 	floor := max(fg.StartedAtMs, fg.SendStartedAtMs)
 	if saved := fg.Saved; saved != nil {

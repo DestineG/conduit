@@ -80,6 +80,12 @@ func (s *Store) ListEventsAfter(sessionID string, afterSeq uint64, limit int) ([
 func (s *Store) SaveSessionSnapshot(snap *model.SessionSnapshot) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return saveSessionSnapshot(s.writeDB, snap)
+}
+
+func saveSessionSnapshot(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, snap *model.SessionSnapshot) error {
 	raw, err := json.Marshal(snap)
 	if err != nil {
 		return err
@@ -88,7 +94,7 @@ func (s *Store) SaveSessionSnapshot(snap *model.SessionSnapshot) error {
 	if now == 0 {
 		now = time.Now().UnixMilli()
 	}
-	_, err = s.writeDB.Exec(`
+	_, err = db.Exec(`
 		INSERT INTO session_snapshots (session_id, snapshot_seq, updated_at_ms, snapshot_json)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
