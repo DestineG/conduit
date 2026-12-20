@@ -58,6 +58,7 @@ type SessionActor struct {
 	retired           bool
 	superseded        atomic.Bool // Set under the registry lock when hydration replaces this actor.
 
+	inFlightWrites    int // Guarded by mu through settlement, even after turn completion.
 	inFlightApprovals int
 	approvalsDone     chan struct{}
 
@@ -84,6 +85,27 @@ func (a *SessionActor) unavailableLocked() bool {
 
 func (k *Kernel) currentActorLocked(a *SessionActor) bool {
 	return !a.superseded.Load() && !a.unavailableLocked()
+}
+
+// Begin under mu before releasing the admission lock for driver I/O.
+// The deferred release runs after the caller has unlocked the actor.
+func (a *SessionActor) beginWriteLocked() func() {
+	a.inFlightWrites++
+	return func() {
+		a.mu.Lock()
+		a.inFlightWrites--
+		a.mu.Unlock()
+	}
+}
+
+// Rediscovery may block future writes without revoking an accepted one.
+func (k *Kernel) lockForSettlement(a *SessionActor, sourceID, nativeID string) error {
+	a.mu.Lock()
+	if !k.currentActorLocked(a) || a.state.Record.SourceID != sourceID || a.state.Record.NativeID != nativeID {
+		a.mu.Unlock()
+		return model.NewError(model.ErrorCodeNotFound, "session unavailable")
+	}
+	return nil
 }
 
 func (k *Kernel) lockForSubmit(a *SessionActor) error {

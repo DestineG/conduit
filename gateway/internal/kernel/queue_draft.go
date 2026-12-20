@@ -455,6 +455,7 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	target := &queuedSteer{generation: actor.desktopGeneration, item: actor.state.Queue.Items[idx]}
 	version := queueVersion{it.ItemID, it.EditRev}
 	actor.state.steering[version] = true
+	defer actor.beginWriteLocked()()
 	actor.mu.Unlock()
 	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, model.SubmitInputModeSteer, draftSubmission{}, false, now)
 	actor.mu.Lock()
@@ -551,6 +552,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		}
 		qCopy := cloneQueue(actor.state.Queue)
 		RefreshDerivedFlags(actor.state)
+		actor.ensureDequeueScheduledLocked(now)
 		actor.appendEventsLocked([]model.SessionEvent{{
 			TsMs:        now,
 			Kind:        model.EventDetailPatch,

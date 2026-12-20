@@ -117,7 +117,8 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 				continue
 			}
 			locked = append(locked, a)
-			if !s.Record.SourceReadOnly && (!SlotFree(s) || len(s.PendingInputs) > 0 || len(s.PendingApprovals) > 0 || a.inFlightApprovals > 0) {
+			if a.inFlightWrites > 0 || (!s.Record.SourceReadOnly &&
+				(!SlotFree(s) || len(s.PendingInputs) > 0 || len(s.PendingApprovals) > 0 || a.inFlightApprovals > 0)) {
 				return zero, store.ErrConflict
 			}
 		}

@@ -317,18 +317,10 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundG
 	}
 	// The driver has accepted this revision. Only actor replacement or
 	// removal can invalidate the owner, even if new submissions are blocked.
-	actor.mu.Lock()
-	if !k.currentActorLocked(actor) {
-		actor.mu.Unlock()
-		return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
+	if err := k.lockForSettlement(actor, sourceID, nativeID); err != nil {
+		return model.QueueState{}, model.SessionDraft{}, 0, false, err
 	}
-	var draftPatch *model.SessionDraft
-	if nextDraft, cleared := draft.clear(actor.state.Draft, text, now); cleared {
-		actor.state.Draft = nextDraft
-		_ = k.st.SaveDraft(&nextDraft)
-		cp := nextDraft
-		draftPatch = &cp
-	}
+	draftPatch := k.clearAcceptedDraftLocked(actor, draft, text, now)
 	// A successful RPC consumes only the version actually submitted.
 	removed := false
 	if target != nil {
@@ -493,6 +485,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		return
 	}
 	if valid && err == nil {
+		defer actor.beginWriteLocked()()
 		actor.state.Foreground.SendStarted = true
 		actor.state.Foreground.SendStartedAtMs = k.clk.NowMs()
 	}

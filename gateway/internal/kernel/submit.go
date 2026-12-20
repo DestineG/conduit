@@ -70,6 +70,21 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 	return k.submitToActor(ctx, actor, p, false)
 }
 
+// A failed clear after acceptance must neither expose an uncommitted revision
+// nor turn a delivered message into a retryable submission.
+func (k *Kernel) clearAcceptedDraftLocked(actor *SessionActor, draft draftSubmission, text string, now int64) *model.SessionDraft {
+	next, clear := draft.clear(actor.state.Draft, text, now)
+	if !clear {
+		return nil
+	}
+	if err := k.st.SaveDraft(&next); err != nil {
+		k.logger.Printf("persist draft clear after accepted submission: %v", err)
+		return nil
+	}
+	actor.state.Draft = next
+	return &next
+}
+
 func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p SubmitInputParams, dispatched bool) (*SubmitInputResult, error) {
 	now := k.clk.NowMs()
 	if dispatched {
@@ -113,8 +128,9 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	// Only a single unambiguous plain-text request can consume AUTO.
 	// Clear draft ONLY AFTER RespondInput RPC succeeds so failed replies never lose draft text!
 	if id := uniqueTextRequest(actor.state); mode == model.SubmitInputModeAuto && id != "" && len(p.BlobIDs) == 0 {
-		actor.mu.Unlock()
-		_, _, rErr := k.RespondInput(ctx, sid, id, p.Text)
+		sourceID, nativeID := actor.state.Record.SourceID, actor.state.Record.NativeID
+		defer actor.beginWriteLocked()()
+		rErr := k.respondInputLocked(ctx, actor, id, p.Text)
 		if rErr == errNoResponder {
 			// A misdeclared capability cannot authorize a send or discard the draft.
 			p.NewSession = nil
@@ -126,23 +142,18 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		if rErr != nil {
 			return nil, rErr
 		}
-		if err := k.lockForSubmit(actor); err != nil {
+		if err := k.lockForSettlement(actor, sourceID, nativeID); err != nil {
 			return nil, err
 		}
-		if nextDraft, cleared := draft.clear(actor.state.Draft, p.Text, now); cleared {
-			actor.state.Draft = nextDraft
-			_ = k.st.SaveDraft(&nextDraft)
+		if patch := k.clearAcceptedDraftLocked(actor, draft, p.Text, now); patch != nil {
+			actor.appendEventsLocked([]model.SessionEvent{{
+				TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Draft: patch},
+			}})
 		}
 		draftCopy := actor.state.Draft
-		qCopy := actor.state.Queue
-		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-		actor.appendEventsLocked([]model.SessionEvent{{
-			TsMs:        now,
-			Kind:        model.EventDetailPatch,
-			DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
-		}})
+		qCopy := cloneQueue(actor.state.Queue)
 		row := BuildSessionRow(actor.state)
-		rev := k.proj.UpsertSessionRow(row, caps.SendMessage, true)
+		rev := k.proj.UpsertSessionRow(row, actor.state.Record.Capabilities.SendMessage, true)
 		actor.mu.Unlock()
 		return &SubmitInputResult{
 			Disposition: model.SubmitDispositionInputAnswered,
@@ -177,6 +188,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			sourceID := actor.state.Record.SourceID
 			cfg := actor.state.Record.ActiveConfig
 			isLifecycle := caps.TurnLifecycleEvents
+			defer actor.beginWriteLocked()()
 			actor.mu.Unlock()
 
 			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, mode, draft, p.SkipUserItem, now)
@@ -209,32 +221,8 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true
 		} else if CanAcceptForegroundTurn(actor.state) {
-			if nextDraft, cleared := draft.clear(actor.state.Draft, p.Text, now); cleared {
-				actor.state.Draft = nextDraft
-				_ = k.st.SaveDraft(&nextDraft)
-			}
-			draftCopy := actor.state.Draft
-			dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
-				Text:         p.Text,
-				Attachments:  atts,
-				Draft:        &draftCopy,
-				SkipUserItem: p.SkipUserItem,
-			}, now)
-			if dErr != nil {
-				actor.mu.Unlock()
-				return nil, dErr
-			}
-			rev := k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
-			actor.mu.Unlock()
-			go k.dispatchTurnEffect(actor, dr)
-			return &SubmitInputResult{
-				Disposition: model.SubmitDispositionDispatching,
-				SessionID:   sid,
-				TurnID:      dr.TurnID,
-				AppliedRev:  rev,
-				Queue:       dr.Queue,
-				Draft:       draftCopy,
-			}, nil
+			// No stop is needed. Persist the clear before starting delivery.
+			mode = model.SubmitInputModeDispatchNow
 		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
 			return k.interruptAndSendLocked(ctx, actor, "", p, atts, now)
 		} else {

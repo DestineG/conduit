@@ -382,13 +382,25 @@ WHERE source_id=? AND state=2) OR EXISTS(
 	if busy {
 		return ErrConflict
 	}
+	// Withdrawal retires the live cancel reservations. A reorder may have
+	// already removed priority, but delivery of that revision is uncertain.
+	// The review upsert below versions both changes in this transaction.
+	if _, err := tx.Exec(`UPDATE queue_items SET state=?,cancel_rev=NULL,flush_on_idle=0
+    WHERE state=? AND cancel_rev=edit_rev AND session_id IN (SELECT session_id FROM sessions WHERE source_id=?)`,
+		model.QueueItemStateNeedsConfirm, model.QueueItemStateQueued, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE queue_items SET flush_on_idle=0
     WHERE flush_on_idle<>0 AND session_id IN (SELECT session_id FROM sessions WHERE source_id=?)`, id); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO queue_meta(session_id,paused,paused_reason,needs_review,version)
 SELECT DISTINCT session_id,1,'Review queue before resuming',1,1 FROM queue_items JOIN sessions USING(session_id)
-WHERE source_id=?`+pauseQueueConflict, id)
+WHERE source_id=?
+ ON CONFLICT(session_id) DO UPDATE SET paused=1,needs_review=1,version=version+1,
+ paused_reason=CASE WHEN paused AND (NOT paused_by_system OR paused_for_quota) AND paused_reason<>''
+                    THEN paused_reason ELSE excluded.paused_reason END,
+ paused_by_system=CASE WHEN paused_for_quota THEN paused_by_system ELSE 0 END`, id)
 	return err
 }
 

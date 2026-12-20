@@ -21,18 +21,29 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 	if !ok {
 		return "", 0, model.NewError(model.ErrorCodeNotFound, "session not found")
 	}
-	now := k.clk.NowMs()
 	if err := k.lockForSubmit(actor); err != nil {
 		return "", 0, err
 	}
+	defer actor.beginWriteLocked()()
+	if err := k.respondInputLocked(ctx, actor, requestID, text); err != nil {
+		return "", 0, err
+	}
+	return requestID, k.proj.CurrentRev(), nil
+}
+
+// Consumes the admission lock. AUTO and explicit replies capture the same
+// request generation before unlocking for runtime acquisition.
+func (k *Kernel) respondInputLocked(ctx context.Context, actor *SessionActor, requestID, text string) error {
+	now := k.clk.NowMs()
+	sessionID := actor.state.Record.SessionID
 	in, exists := actor.state.PendingInputs[requestID]
 	if !exists {
 		actor.mu.Unlock()
-		return "", 0, model.NewError(model.ErrorCodeConflict, "待回答请求已失效或不存在")
+		return model.NewError(model.ErrorCodeConflict, "待回答请求已失效或不存在")
 	}
 	if in.ReplyMode != model.InputReplyModeText || in.Source != model.InputSourceLiveRPC || actor.state.Record.Capabilities.InteractiveInput != model.InputCapabilityNativeRPC {
 		actor.mu.Unlock()
-		return "", 0, model.NewError(model.ErrorCodeUnsupported, "请在电脑端完成选择")
+		return model.NewError(model.ErrorCodeUnsupported, "请在电脑端完成选择")
 	}
 	sourceID := actor.state.Record.SourceID
 	nativeID := actor.state.Record.NativeID
@@ -41,28 +52,29 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 
 	rt, err := k.agents.AcquireRuntime(ctx, sourceID)
 	if err != nil {
-		return "", 0, err
+		return err
 	}
 	ir, ok := rt.(driver.InputResponder)
 	if !ok {
-		return "", 0, errNoResponder
+		return errNoResponder
 	}
-	actor.mu.Lock()
+	if err := k.lockForSubmit(actor); err != nil {
+		return err
+	}
 	current, ok := actor.state.PendingInputs[requestID]
-	valid := k.currentActorLocked(actor) && ok && current.Generation == in.Generation && current.ReplyMode == model.InputReplyModeText &&
+	valid := ok && current.Source == in.Source && current.Generation == in.Generation && current.ReplyMode == model.InputReplyModeText &&
 		actor.state.Record.SourceID == sourceID && actor.state.Record.NativeID == nativeID &&
 		actor.state.Record.Capabilities.InteractiveInput == model.InputCapabilityNativeRPC
 	actor.mu.Unlock()
 	if !valid {
-		return "", 0, model.NewError(model.ErrorCodeConflict, "提问已变更")
+		return model.NewError(model.ErrorCodeConflict, "提问已变更")
 	}
 	if err := ir.RespondInput(ctx, nativeID, requestID, text); err != nil {
-		return "", 0, err
+		return err
 	}
 
-	// Only append user bubble and resolve PendingInputs AFTER RPC succeeds!
-	if err := k.lockForSubmit(actor); err != nil {
-		return "", 0, err
+	if err := k.lockForSettlement(actor, sourceID, nativeID); err != nil {
+		return err
 	}
 	userItem := model.Item{
 		ItemID:      ids.NewPrefixed("usr"),
@@ -88,8 +100,10 @@ func (k *Kernel) RespondInput(ctx context.Context, sessionID, requestID, text st
 		FactMeta:   model.FactMeta{SID: sessionID, TsMs: now},
 		RequestID:  requestID,
 		Generation: in.Generation,
-	}, now, func(a *SessionActor) bool { return a == actor && k.currentActorLocked(a) })
-	return requestID, k.proj.CurrentRev(), nil
+	}, now, func(a *SessionActor) bool {
+		return a == actor && a.state.Record.SourceID == sourceID && a.state.Record.NativeID == nativeID
+	})
+	return nil
 }
 
 func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool, string, error) {
@@ -124,6 +138,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
+	defer actor.beginWriteLocked()()
 	defer actor.mu.Unlock()
 	if err := k.cancelTurnSync(ctx, actor, turnID, nil); err != nil {
 		return false, err.Error(), err
@@ -356,6 +371,7 @@ func (k *Kernel) syncInputNotifications(s *SessionState, prev map[string]model.P
 // interruptAndSendLocked consumes the lock. Only the caller starting the
 // stop waits for the RPC. Joiners acknowledge their queue write immediately.
 func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor, existingItemID string, p SubmitInputParams, atts []model.AttachmentRef, now int64) (*SubmitInputResult, error) {
+	defer actor.beginWriteLocked()()
 	defer actor.mu.Unlock()
 	s := actor.state
 	joining := s.Foreground.Kind == FGCancelling
