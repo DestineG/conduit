@@ -92,7 +92,12 @@ func preserved(t *testing.T, db *sql.DB) map[string][][]any {
 	t.Helper()
 	out := map[string][][]any{}
 	for _, table := range strings.Fields("host_identity devices pairing_tickets idempotency_keys blobs blob_files workspaces transcript_cursors session_annotations session_lineage drafts approvals runs events session_snapshots") {
-		rows, err := db.Query("SELECT * FROM " + table + " ORDER BY 1")
+		columns := "*"
+		if table == "drafts" && scalar[int](t, db, "PRAGMA user_version") == 6 {
+			// Expect the new pull watermark to default to zero on every v6 row.
+			columns = "*, 0 AS last_pull_rev"
+		}
+		rows, err := db.Query("SELECT " + columns + " FROM " + table + " ORDER BY 1")
 		mustOK(t, err)
 		cols, err := rows.Columns()
 		mustOK(t, err)

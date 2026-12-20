@@ -129,7 +129,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
 	actor.mu.Unlock()
-	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, turnID, true, ""); err != nil {
+	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, turnID, queueVersion{}); err != nil {
 		return false, err.Error(), err
 	}
 	return true, "已发送停止信号", nil
@@ -428,7 +428,7 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 // (CancelTurn, FlushQueueItem, SubmitInput; #534/#535).
 // Never fire-and-forget: on RPC failure, rolls back FGCancelling -> Saved (ONLY if still FGCancelling),
 // clears FlushOnIdle or removes newly inserted item, logs, and returns the real error!
-func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, sourceID, nativeID, turnID string, clearFlushOnRollback bool, removeItemIDOnRollback string) error {
+func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, sourceID, nativeID, turnID string, inserted queueVersion) error {
 	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -453,7 +453,7 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 	fg := actor.state.Foreground.unwrapUnknown()
 	if fg.Kind != FGCancelling {
 		alreadySatisfied := fg.Kind == FGNone ||
-			(removeItemIDOnRollback != "" && fg.QueueItemID == removeItemIDOnRollback)
+			(inserted.itemID != "" && fg.QueueItemID == inserted.itemID)
 		actor.mu.Unlock()
 		if alreadySatisfied {
 			return nil
@@ -469,25 +469,35 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 	}
 	// Roll back only the cancellation, preserving any disconnect during the RPC.
 	*fg = *cancelSaved
-	queueChanged := false
-	if removeItemIDOnRollback != "" {
-		if removeQueueItemByID(&actor.state.Queue, removeItemIDOnRollback) {
-			queueChanged = true
+	q := cloneQueue(actor.state.Queue)
+	var rollback queueVersion
+	for _, it := range q.Items {
+		v := queueVersion{it.ItemID, it.EditRev}
+		if inserted.itemID != "" {
+			if inserted != v {
+				continue
+			}
+			removeQueueItemByID(&q, it.ItemID)
+		} else {
+			if !it.FlushOnIdle {
+				continue
+			}
+			clearFlushOnIdle(&q, now)
 		}
-	} else if clearFlushOnRollback && clearFlushOnIdle(&actor.state.Queue, now) {
-		queueChanged = true
+		rollback = v
+		break
 	}
-	if queueChanged {
-		if saveErr := k.st.SaveQueueState(actor.state.Queue); saveErr != nil {
-			k.logger.Printf("persist cancellation rollback: %v", saveErr)
+	if rollback.itemID != "" {
+		if saveErr := k.saveQueueLocked(actor, q); saveErr != nil {
+			// Keep the committed queue intact, but fence this revision from
+			// live dispatch. Recovery also requires explicit confirmation.
+			if actor.state.rejectedCancels == nil {
+				actor.state.rejectedCancels = make(map[queueVersion]bool)
+			}
+			actor.state.rejectedCancels[rollback] = true
+		} else {
+			actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
 		}
-		qCopy := actor.state.Queue
-		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-		actor.appendEventsLocked([]model.SessionEvent{{
-			TsMs:        now,
-			Kind:        model.EventDetailPatch,
-			DetailPatch: &model.SessionDetailPatch{Queue: &qCopy},
-		}})
 	}
 	var r ReduceResult
 	updatePhase(actor.state, now, &r)

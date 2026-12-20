@@ -92,6 +92,7 @@ const (
 )
 
 type UsageObservation struct {
+	RecoveredStepKeys                           []string // Reconstructed aliases of retained pre-release siblings.
 	CounterFlags                                uint8
 	EventID, CopyKey                            string
 	LegacyCopyKey                               string // Equivalent v2 transcript key, for reconciliation on ingest.

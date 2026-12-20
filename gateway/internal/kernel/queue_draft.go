@@ -26,7 +26,7 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	cur := actor.state.Draft
 	// A delayed autosave cannot claim ownership of unseen pulled content,
 	// even if this device wrote the original draft.
-	if baseRev < actor.state.LastPullRev && (cur.Text != "" || len(cur.Attachments) != 0) {
+	if baseRev < cur.LastPullRev && (cur.Text != "" || len(cur.Attachments) != 0) {
 		cur.UpdatedByDevice = ""
 	}
 	next, merged := MergeDraftCAS(cur, text, atts, baseRev, deviceID, now)
@@ -61,9 +61,22 @@ func cloneQueue(q model.QueueState) model.QueueState {
 // The caller holds actor.mu. Publish a requested mutation only after SQLite
 // commits, before emitting any events or scheduling work.
 func (k *Kernel) saveQueueLocked(actor *SessionActor, q model.QueueState) error {
-	if err := k.st.SaveQueueState(q); err != nil {
+	return k.saveQueueWithDraftLocked(actor, q, nil)
+}
+
+func (k *Kernel) saveQueueWithDraftLocked(actor *SessionActor, q model.QueueState, draft *model.SessionDraft) error {
+	var err error
+	if draft != nil {
+		err = k.st.SaveQueueAndDraft(q, draft)
+	} else {
+		err = k.st.SaveQueueState(q)
+	}
+	if err != nil {
 		k.logger.Printf("persist queue: %v", err)
 		return model.NewError(model.ErrorCodeInternal, "failed to persist queue")
+	}
+	if draft != nil {
+		actor.state.Draft = *draft
 	}
 	actor.state.Queue = q
 	actor.state.QueuePausedBySystem = q.PausedBySystem
@@ -298,13 +311,11 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	if hasDraft && draft.UpdatedByDevice != deviceID {
 		nextDraft.UpdatedByDevice = ""
 	}
-	if err := k.st.SaveQueueAndDraft(q, &nextDraft); err != nil {
+	nextDraft.LastPullRev = nextDraft.Rev
+	if err := k.saveQueueWithDraftLocked(actor, q, &nextDraft); err != nil {
 		actor.mu.Unlock()
-		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeInternal, "failed to persist queue and draft")
+		return model.QueueState{}, model.SessionDraft{}, 0, err
 	}
-	actor.state.Queue = q
-	actor.state.Draft = nextDraft
-	actor.state.LastPullRev = nextDraft.Rev
 	qCopy := cloneQueue(actor.state.Queue)
 	RefreshDerivedFlags(actor.state)
 	actor.appendEventsLocked([]model.SessionEvent{{
@@ -399,7 +410,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			actor.mu.Unlock()
 			if needCancel {
 				// #534/#535: Synchronous cancelTurnSync — never return fake OK on cancel failure!
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, true, ""); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, queueVersion{}); cErr != nil {
 					return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, cErr
 				}
 			}
@@ -446,7 +457,7 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	version := queueVersion{it.ItemID, it.EditRev}
 	actor.state.steering[version] = true
 	actor.mu.Unlock()
-	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, false, 0, "", false, now)
+	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, model.SubmitInputModeSteer, false, 0, "", false, now)
 	actor.mu.Lock()
 	delete(actor.state.steering, version)
 	if k.currentActorLocked(actor) {

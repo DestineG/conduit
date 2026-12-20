@@ -152,30 +152,19 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		}, nil
 	}
 
-	// Clear dismissible error attention when user actively submits.
-	actor.state.AttentionFlags &^= model.AttentionError
-	if actor.state.AttentionFlags&model.AttentionError == 0 {
+	// Failed queue writes must leave the previous error visible.
+	clearAttention := func() {
+		actor.state.AttentionFlags &^= model.AttentionError
 		actor.state.AttentionSummary = ""
 	}
-	// #373 P1-8: Resume auto-paused queue on AUTO submit when the runtime is healthy.
-	if mode == model.SubmitInputModeAuto && !actor.state.Queue.NeedsReview && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.RuntimeBlocked {
-		q := cloneQueue(actor.state.Queue)
-		q.Paused, q.PausedBySystem, q.PausedForQuota = false, false, false
-		q.PausedReason = ""
-		q.Version++
-		if err := k.saveQueueLocked(actor, q); err != nil {
-			actor.mu.Unlock()
-			return nil, err
-		}
-	}
-
 	downgraded := false
 
 	// #534/#535: Handle explicit STEER OR AUTO direct steer (when queue is empty & unpaused & CanSteer)!
 	// Draft is cleared ONLY AFTER steerSync succeeds so timeouts/errors NEVER lose draft text!
 	tryDirectSteer := mode == model.SubmitInputModeSteer ||
-		(mode == model.SubmitInputModeAuto && !CanAutoDispatch(actor.state) && CanSteer(actor.state) && !actor.state.Queue.NeedsReview && !actor.state.Queue.Paused && len(actor.state.Queue.Items) == 0)
+		(mode == model.SubmitInputModeAuto && canAutoSteer(actor.state))
 	if tryDirectSteer {
+		clearAttention()
 		if !CanSteer(actor.state) {
 			mode = model.SubmitInputModeAuto
 			downgraded = true
@@ -188,7 +177,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			isLifecycle := caps.TurnLifecycleEvents
 			actor.mu.Unlock()
 
-			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, mode, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
 			if sErr != nil {
 				return nil, sErr
 			}
@@ -213,6 +202,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 
 	// Handle INTERRUPT_AND_SEND (#520 N3 + #535 synchronous cancelTurnSync).
 	if mode == model.SubmitInputModeInterruptAndSend {
+		clearAttention()
 		if !HardGate(actor.state) || len(actor.state.PendingApprovals) > 0 || len(actor.state.PendingInputs) > 0 {
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true
@@ -257,7 +247,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			k.proj.UpsertSessionRow(row, canSend, true)
 			actor.mu.Unlock()
 			if needCancel {
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, true, item.ItemID); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, queueVersion{item.ItemID, item.EditRev}); cErr != nil {
 					return nil, cErr
 				}
 			}
@@ -296,17 +286,35 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	if mode == model.SubmitInputModeAuto && (actor.state.AwaitingInputScan || len(actor.state.PendingInputs) > 0) {
 		p.ClearDraft = false
 	}
-	clearDraft := func() model.SessionDraft {
-		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
-			actor.state.Draft = nextDraft
-			_ = k.st.SaveDraft(&nextDraft)
-		}
-		return actor.state.Draft
+	// Prepare the resume and the draft clear without publishing either. A
+	// rejected append must leave existing work paused and the draft intact.
+	s := actor.state
+	q := s.Queue
+	resume := mode == model.SubmitInputModeAuto && q.Paused && s.QueuePausedBySystem &&
+		!q.NeedsReview && s.AttentionFlags&model.AttentionNeedsConfirm == 0 && !s.RuntimeBlocked
+	if resume {
+		q.Paused, q.PausedBySystem, q.PausedForQuota = false, false, false
+		q.PausedReason = ""
 	}
-
-	// Explicit DISPATCH_NOW or AUTO immediate dispatch via unique beginDispatchLocked primitive!
-	if mode == model.SubmitInputModeDispatchNow || (mode == model.SubmitInputModeAuto && CanAutoDispatch(actor.state)) {
-		draftCopy := clearDraft()
+	draftCopy, cleared := ClearDraftOnSubmit(s.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now)
+	var draftUpdate *model.SessionDraft
+	if cleared {
+		draftUpdate = &draftCopy
+	}
+	if mode == model.SubmitInputModeDispatchNow || (mode == model.SubmitInputModeAuto && canAutoDispatchWithQueue(s, q)) {
+		if resume {
+			q.Version++
+			if err := k.saveQueueWithDraftLocked(actor, q, draftUpdate); err != nil {
+				actor.mu.Unlock()
+				return nil, err
+			}
+		} else if cleared {
+			if err := k.st.SaveDraft(draftUpdate); err != nil {
+				actor.mu.Unlock()
+				return nil, model.NewError(model.ErrorCodeInternal, "failed to persist draft")
+			}
+			s.Draft = draftCopy
+		}
 		dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
 			Text:         p.Text,
 			Attachments:  atts,
@@ -345,17 +353,16 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		UpdatedAtMs:     now,
 	}
 
-	q := cloneQueue(actor.state.Queue)
+	q = cloneQueue(q)
 	q.Items = append(q.Items, item)
 	q.Version++
-	if err := k.saveQueueLocked(actor, q); err != nil {
+	if err := k.saveQueueWithDraftLocked(actor, q, draftUpdate); err != nil {
 		actor.mu.Unlock()
 		return nil, err
 	}
-	draftCopy := clearDraft()
 
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	clearAttention()
+	qCopy := cloneQueue(s.Queue)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
 		Kind:        model.EventDetailPatch,

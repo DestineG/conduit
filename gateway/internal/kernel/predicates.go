@@ -32,9 +32,11 @@ func CanAcceptForegroundTurn(s *SessionState) bool {
 // #534/#535: Intentionally does NOT block on ChildrenBusy > 0 (matches desktop behavior);
 // explicit queued items still wait for ChildrenBusy == 0 via ShouldScheduleDequeue / DequeuePredicate!
 func CanAutoDispatch(s *SessionState) bool {
-	return CanAcceptForegroundTurn(s) &&
-		!s.Queue.Paused &&
-		len(s.Queue.Items) == 0
+	return canAutoDispatchWithQueue(s, s.Queue)
+}
+
+func canAutoDispatchWithQueue(s *SessionState, q model.QueueState) bool {
+	return CanAcceptForegroundTurn(s) && !q.Paused && len(q.Items) == 0
 }
 
 // CanDispatchNow is true when foreground + children are idle and hard gates are clear (used by dequeue).
@@ -52,6 +54,10 @@ func CanSteer(s *SessionState) bool {
 		s.Record.Capabilities.Steer &&
 		s.Foreground.Kind == FGActive &&
 		(s.Foreground.Provenance == ProvenanceOurs || !s.Record.Capabilities.TurnLifecycleEvents)
+}
+
+func canAutoSteer(s *SessionState) bool {
+	return CanSteer(s) && !s.Queue.Paused && !s.Queue.NeedsReview && len(s.Queue.Items) == 0
 }
 
 // CanInterruptForeground (ActionInterrupt = 1): true ONLY when the foreground slot itself is interruptible.
@@ -151,7 +157,8 @@ func ComputeActionBlockReason(s *SessionState) string {
 
 func (s *SessionState) canDispatchItem(it model.QueueItem) bool {
 	// Edits are allowed during delivery, but cannot replace its reservation.
-	return it.State == model.QueueItemStateQueued && it.SteerRev == nil && !s.steering[queueVersion{it.ItemID, it.EditRev}]
+	v := queueVersion{it.ItemID, it.EditRev}
+	return it.State == model.QueueItemStateQueued && it.SteerRev == nil && !s.steering[v] && !s.rejectedCancels[v]
 }
 
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):

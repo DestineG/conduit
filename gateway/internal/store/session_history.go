@@ -193,9 +193,9 @@ func (s *Store) GetDraft(sessionID string) (*model.SessionDraft, error) {
 	var d model.SessionDraft
 	var attJSON string
 	err := s.readDB.QueryRow(`
-		SELECT session_id, text, attachments_json, rev, updated_by_device, updated_at_ms
+		SELECT session_id, text, attachments_json, rev, last_pull_rev, updated_by_device, updated_at_ms
 		FROM drafts WHERE session_id = ?`, sessionID,
-	).Scan(&d.SessionID, &d.Text, &attJSON, &d.Rev, &d.UpdatedByDevice, &d.UpdatedAtMs)
+	).Scan(&d.SessionID, &d.Text, &attJSON, &d.Rev, &d.LastPullRev, &d.UpdatedByDevice, &d.UpdatedAtMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &model.SessionDraft{SessionID: sessionID, Attachments: []model.AttachmentRef{}}, nil
 	}
@@ -223,15 +223,16 @@ func saveDraft(tx *sql.Tx, d *model.SessionDraft) error {
 		d.UpdatedAtMs = time.Now().UnixMilli()
 	}
 	_, err := tx.Exec(`
-		INSERT INTO drafts (session_id, text, attachments_json, rev, updated_by_device, updated_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO drafts (session_id, text, attachments_json, rev, last_pull_rev, updated_by_device, updated_at_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
+			last_pull_rev = excluded.last_pull_rev,
 			text = excluded.text,
 			attachments_json = excluded.attachments_json,
 			rev = excluded.rev,
 			updated_by_device = excluded.updated_by_device,
 			updated_at_ms = excluded.updated_at_ms`,
-		d.SessionID, d.Text, string(attJSON), d.Rev, d.UpdatedByDevice, d.UpdatedAtMs,
+		d.SessionID, d.Text, string(attJSON), d.Rev, d.LastPullRev, d.UpdatedByDevice, d.UpdatedAtMs,
 	)
 	return err
 }
@@ -253,6 +254,23 @@ func (s *Store) ListNonEmptyDraftSessions() (map[string]bool, error) {
 }
 
 // --- Queue Items & Queue Meta ---
+
+// RecoverPendingFlushes requires confirmation for interrupted sends left
+// by a previous process. Preserve manual, quota and desktop review pauses.
+func (s *Store) RecoverPendingFlushes(reason string) error {
+	return s.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO queue_meta(session_id,paused,paused_by_system,paused_reason,version)
+ SELECT DISTINCT session_id,1,1,?,1 FROM queue_items WHERE flush_on_idle=1
+ ON CONFLICT(session_id) DO UPDATE SET
+ paused=1, version=version+1,
+ paused_by_system=CASE WHEN paused THEN paused_by_system ELSE 1 END,
+ paused_reason=CASE WHEN paused THEN paused_reason ELSE excluded.paused_reason END`, reason); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE queue_items SET state=?,flush_on_idle=0 WHERE flush_on_idle=1", model.QueueItemStateNeedsConfirm)
+		return err
+	})
+}
 
 func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	qs := model.QueueState{SessionID: sessionID}
@@ -305,7 +323,7 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 	return s.write(func(tx *sql.Tx) error { return saveQueueState(tx, qs) })
 }
 
-// SaveQueueAndDraft moves an item into the draft in a single transaction.
+// SaveQueueAndDraft saves the queue and draft in a single transaction.
 func (s *Store) SaveQueueAndDraft(qs model.QueueState, d *model.SessionDraft) error {
 	return s.write(func(tx *sql.Tx) error {
 		if err := saveQueueState(tx, qs); err != nil {

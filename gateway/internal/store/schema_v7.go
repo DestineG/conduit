@@ -3,6 +3,7 @@ package store
 // queue_meta is shared with v6. Apply these columns to fresh, migrated and
 // pre-release v7 databases without changing the historical v6 schema.
 var v7Columns = []struct{ table, name, definition string }{
+	{"drafts", "last_pull_rev", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_items", "edit_rev", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_items", "steer_rev", "INTEGER"},
 	{"queue_meta", "blocked_model", "TEXT NOT NULL DEFAULT ''"},
@@ -11,6 +12,18 @@ var v7Columns = []struct{ table, name, definition string }{
 	{"usage_ledger", "legacy_copy_key", "TEXT NOT NULL DEFAULT ''"},
 	{"usage_ledger", "counter_flags", "INTEGER NOT NULL DEFAULT 0"},
 }
+
+// The primary key supports lookups from a ledger row during publication.
+// Retiring a generation retires its staged or published aliases with it.
+const stepAliasSchema = `
+CREATE TABLE IF NOT EXISTS usage_step_aliases (
+ source_id TEXT NOT NULL, file_key TEXT NOT NULL, generation INTEGER NOT NULL,
+ event_id TEXT NOT NULL, alias TEXT NOT NULL,
+ PRIMARY KEY(source_id,file_key,generation,event_id,alias),
+ FOREIGN KEY(source_id,file_key,generation,event_id)
+ REFERENCES usage_ledger(source_id,file_key,generation,event_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+`
 
 const freshQueueAndNotifications = `
 CREATE TABLE IF NOT EXISTS queue_items (

@@ -111,26 +111,32 @@ WHERE copy_key GLOB 'step/*' AND (counter_flags & ~excluded.counter_flags & 15) 
 // terminates cycles. Materialize before replacing any of those links.
 // Only published rows participate in the walk. Staged rows retain their
 // legacy keys so even an empty final batch can publish all steps together.
-func normalizeSteps(tx *sql.Tx, c model.UsageScanCursor, swapped bool, events []string) error {
+func normalizeSteps(tx *sql.Tx, c model.UsageScanCursor, swapped bool, events []string) (bool, error) {
 	seed := ""
 	args := []any{c.SourceID, c.FileKey, c.ScanGeneration}
 	if !swapped {
 		if len(events) == 0 {
-			return nil
+			return false, nil
 		}
 		ids, err := json.Marshal(events)
 		if err != nil {
-			return err
+			return false, err
 		}
 		seed = " AND event_id IN (SELECT value FROM json_each(?))"
 		args = append(args, string(ids))
 	}
-	_, err := tx.Exec(`WITH RECURSIVE linked(id,canonical) AS MATERIALIZED (
+	res, err := tx.Exec(`WITH RECURSIVE linked(id,canonical) AS MATERIALIZED (
  SELECT rowid,copy_key FROM usage_ledger
  WHERE source_id=? AND file_key=? AND generation=? AND copy_key GLOB 'step/*'`+seed+`
  UNION
  SELECT l.rowid,x.canonical FROM linked x JOIN usage_ledger m ON m.rowid=x.id
  JOIN usage_ledger l INDEXED BY idx_usage_copy ON l.copy_key IN (m.copy_key,m.legacy_copy_key)
+ AND l.agent_id=m.agent_id AND l.native_id=m.native_id`+activeFile+`
+ UNION
+ SELECT l.rowid,x.canonical FROM linked x JOIN usage_ledger m ON m.rowid=x.id
+ JOIN usage_step_aliases a ON a.source_id=m.source_id AND a.file_key=m.file_key
+ AND a.generation=m.generation AND a.event_id=m.event_id
+ JOIN usage_ledger l INDEXED BY idx_usage_copy ON l.copy_key=a.alias
  AND l.agent_id=m.agent_id AND l.native_id=m.native_id`+activeFile+`
  UNION
  SELECT l.rowid,x.canonical FROM linked x JOIN usage_ledger m ON m.rowid=x.id
@@ -140,7 +146,33 @@ func normalizeSteps(tx *sql.Tx, c model.UsageScanCursor, swapped bool, events []
 )
 UPDATE usage_ledger SET copy_key=linked.canonical FROM linked
 WHERE usage_ledger.rowid=linked.id AND usage_ledger.copy_key<>linked.canonical`, args...)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// UnaliasedStepTimes finds the timestamps of retained siblings whose v2
+// keys were overwritten by early v3 writers. Only a parser that still has
+// the original step discriminator can reconstruct those keys.
+func (s *Store) UnaliasedStepTimes(agent, source, native string) (map[string][]int64, error) {
+	rows, err := s.readDB.Query(`SELECT l.event_id,l.ts_ms FROM usage_ledger l`+activeFile+`
+ WHERE l.agent_id=? AND l.source_id=? AND l.native_id=? AND l.legacy_copy_key='' AND l.copy_key GLOB 'step/*'`, agent, source, native)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	times := make(map[string][]int64)
+	for rows.Next() {
+		var id string
+		var ts int64
+		if err := rows.Scan(&id, &ts); err != nil {
+			return nil, err
+		}
+		times[id] = append(times[id], ts)
+	}
+	return times, rows.Err()
 }
 
 // CommitUsageBatch returns the number of inserted or enriched observations. A late
@@ -228,13 +260,38 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 				return err
 			}
 			count += n
-			if n > 0 && strings.HasPrefix(e.CopyKey, "step/") {
+			if !strings.HasPrefix(e.CopyKey, "step/") {
+				continue
+			}
+			// A no-op counter fill may still supply a new timestamp link.
+			// Keep the first key on the ledger and any others beside it.
+			changed := n > 0
+			for _, key := range append([]string{e.LegacyCopyKey}, e.RecoveredStepKeys...) {
+				if key == "" {
+					continue
+				}
+				res, err := tx.Exec(`INSERT INTO usage_step_aliases
+ SELECT source_id,file_key,generation,event_id,? FROM usage_ledger
+ WHERE source_id=? AND file_key=? AND generation=? AND event_id=? AND legacy_copy_key<>?
+ ON CONFLICT DO NOTHING`, key, c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, key)
+				if err != nil {
+					return err
+				}
+				added, err := res.RowsAffected()
+				if err != nil {
+					return err
+				}
+				changed = changed || added > 0
+			}
+			if changed {
 				steps = append(steps, e.EventID)
 			}
 		}
 		swapped := b.Previous != nil && b.Previous.ActiveGeneration != c.ActiveGeneration
+		var normalized bool
 		if c.ParserVersion >= 3 && c.ScanGeneration == c.ActiveGeneration {
-			if err := normalizeSteps(tx, c, swapped, steps); err != nil {
+			normalized, err = normalizeSteps(tx, c, swapped, steps)
+			if err != nil {
 				return err
 			}
 		}
@@ -246,7 +303,7 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 				return err
 			}
 		}
-		if c.ScanGeneration != c.ActiveGeneration || count == 0 && !swapped {
+		if c.ScanGeneration != c.ActiveGeneration || count == 0 && !swapped && !normalized {
 			return nil
 		}
 		if !rpc {

@@ -125,6 +125,11 @@ func (k *Kernel) VFS() *vfs.Service              { return k.vfsSvc }
 // Bootstrap loads persisted workspaces, sources, sessions, queues, drafts, and annotations
 // into memory, marks crashed DISPATCHING queue items NEEDS_CONFIRM, and starts background lease reaping.
 func (k *Kernel) Bootstrap(ctx context.Context) error {
+	// A persisted interrupt cannot prove that the cancellation succeeded.
+	// Resolve it before loading any actors, including currently hidden sources.
+	if err := k.st.RecoverPendingFlushes("中断结果未知，请确认消息是否已送达后再重试"); err != nil {
+		return err
+	}
 	// Approval replies belong to the issuing RPC connection. No request
 	// handle survives a restart, even if its lease has time remaining.
 	pending, err := k.st.ListPendingApprovals("")
@@ -212,7 +217,7 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 			}
 		}
 	}
-	// Restore the dispatch gate before publishing action masks or launching a flush.
+	// Restore the dispatch gate before publishing action masks.
 	if err := k.restoreInputNotifications(); err != nil {
 		return err
 	}
@@ -237,17 +242,10 @@ func (k *Kernel) Bootstrap(ctx context.Context) error {
 		RefreshDerivedFlags(actor.state)
 		var initPhRes ReduceResult
 		updatePhase(actor.state, k.clk.NowMs(), &initPhRes)
-		_, hasPendingFlush := FindPendingFlushItem(actor.state)
-		isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
 		row := BuildSessionRow(actor.state)
 		canSend := actor.state.Record.Capabilities.SendMessage
 		k.proj.UpsertSessionRow(row, canSend, false)
 		actor.mu.Unlock()
-		// #526 P1-GW-6: Only auto-flush immediately on Bootstrap for TurnLifecycleEvents drivers;
-		// snapshot drivers (Antigravity) wait for LS ActivityIdle observation via syncHotSessions!
-		if hasPendingFlush && isLifecycle {
-			go k.tryFlushPendingOnIdle(actor)
-		}
 	}
 
 	k.mu.Lock()

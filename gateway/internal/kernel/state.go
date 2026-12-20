@@ -109,9 +109,9 @@ type SessionState struct {
 	AwaitingInputScan       bool // Unread transcript notifications recovered before first authoritative scan.
 	Queue                   model.QueueState
 	steering                map[queueVersion]bool // In-flight queued steers, guarded by actor.mu.
+	rejectedCancels         map[queueVersion]bool // Revisions with an uncommitted cancellation rollback.
 	QueuePausedBySystem     bool
 	Draft                   model.SessionDraft
-	LastPullRev             uint64
 
 	Items                 []model.Item
 	ItemIndex             map[string]int

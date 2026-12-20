@@ -14,7 +14,12 @@ import (
 )
 
 func s4Sources(t *testing.T, l driver.SourceLayout) (*Collector, model.DataSource, model.DataSource) {
-	db, e := store.Open(":memory:")
+	return s4SourcesAt(t, l, ":memory:")
+}
+
+func s4SourcesAt(t *testing.T, l driver.SourceLayout, path string) (*Collector, model.DataSource, model.DataSource) {
+	t.Helper()
+	db, e := store.Open(path)
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -23,6 +23,10 @@ func (s *Store) write(fn func(*sql.Tx) error) error {
 }
 
 func ensureV7Columns(tx *sql.Tx) error {
+	var aliasesExist bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='usage_step_aliases')").Scan(&aliasesExist); err != nil {
+		return err
+	}
 	for _, col := range v7Columns {
 		var present bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)", col.table, col.name).Scan(&present); err != nil {
@@ -31,6 +35,9 @@ func ensureV7Columns(tx *sql.Tx) error {
 		if !present {
 			if _, err := tx.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.definition); err != nil {
 				return err
+			}
+			if col.name == "legacy_copy_key" {
+				aliasesExist = false
 			}
 			if col.name == "quota_blocked" {
 				if _, err := tx.Exec(`UPDATE queue_meta SET quota_blocked=1 WHERE paused_for_quota=1 OR blocked_model<>''`); err != nil {
@@ -47,8 +54,17 @@ func ensureV7Columns(tx *sql.Tx) error {
 			}
 		}
 	}
+	// Invalidate only pre-alias transcript cursors. Keep the active ledger
+	// readable until a replacement generation is published, even if the
+	// original file is no longer available.
+	if !aliasesExist {
+		if _, err := tx.Exec(`UPDATE usage_scan_cursors SET parser_version=0
+ WHERE purpose='usage' AND parser_version=3`); err != nil {
+			return err
+		}
+	}
 	// Keep the shared queue_meta layout compatible with legacy v7 writers.
-	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS queue_quota_blocks (
+	_, err := tx.Exec(stepAliasSchema + `CREATE TABLE IF NOT EXISTS queue_quota_blocks (
  session_id TEXT PRIMARY KEY REFERENCES queue_meta(session_id) ON DELETE CASCADE,
  blocked_at_ms INTEGER NOT NULL
 )`)

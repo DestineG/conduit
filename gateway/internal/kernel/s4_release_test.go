@@ -227,6 +227,15 @@ func TestS4ReviewPause(t *testing.T) {
 			}
 			t.Logf("review paused=%t flush=%t before idle, sends=%d", q.Paused, q.Items[0].FlushOnIdle, rt.sendCalls.Load())
 			if mode == "source" {
+				// A restart leaves the interrupt unresolved. Confirming the item
+				// must not release the separate desktop review pause.
+				if q.Items[0].State != model.QueueItemStateNeedsConfirm {
+					t.Fatal("restored interrupt needs confirmation", q)
+				}
+				q, _, e = k.ResolveDispatchConfirmation(meta.SID, r.QueueItemID, model.DispatchConfirmActionResend)
+				if e != nil || !q.Paused || !q.NeedsReview || q.Items[0].State != model.QueueItemStateQueued {
+					t.Fatal(e, q)
+				}
 				k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle})
 			} else {
 				k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "t_old", Outcome: "cancelled"})

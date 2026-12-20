@@ -156,7 +156,7 @@ func TestStaleSubmitAfterAttachmentPull(t *testing.T) {
 	}
 	a = k.hydrateSession(rec, nil)
 	a.onSettle = nil
-	if a.state.LastPullRev != 0 || a.state.Draft.UpdatedByDevice != "" {
+	if a.state.Draft.LastPullRev != d.Rev || a.state.Draft.UpdatedByDevice != "" {
 		t.Fatal(a.state.Draft)
 	}
 	_, err = k.SubmitInput(t.Context(), SubmitInputParams{SessionID: rec.SessionID, Text: "hello", DeviceID: "desktop", ClearDraft: true, BaseDraftRev: 3, Mode: model.SubmitInputModeEnqueue})

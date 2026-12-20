@@ -263,6 +263,10 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	}
 	if l.Transcript {
 		state.Native = strings.Split(filepath.ToSlash(path), "/")[1]
+		state.retainedStepTimes, e = c.DB.UnaliasedStepTimes(d.AgentID, d.SourceID, state.Native)
+		if e != nil {
+			return false, e
+		}
 	}
 	partialStart := purpose == "limits" && size-cur.CommittedOffset > chunk
 	if partialStart {

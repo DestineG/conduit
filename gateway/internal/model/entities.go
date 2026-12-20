@@ -295,6 +295,7 @@ type QueueState struct {
 }
 
 type SessionDraft struct {
+	LastPullRev     uint64 `json:"-"` // Protect pulled content against delayed same-device saves.
 	SessionID       string
 	Text            string
 	Attachments     []AttachmentRef
