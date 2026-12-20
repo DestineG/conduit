@@ -12,6 +12,9 @@ Future<void> showSessionActionsSheet({
   required ConduitAppScope scope,
   required SessionRow row,
 }) async {
+  if (row.sourceReadOnly || row.kind == SessionKind.SESSION_KIND_SUBAGENT) {
+    return;
+  }
   FocusManager.instance.primaryFocus?.unfocus();
   final messenger = ScaffoldMessenger.of(context);
   final action = await showModalBottomSheet<String>(

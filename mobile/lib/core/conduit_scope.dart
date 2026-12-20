@@ -17,7 +17,8 @@ import 'link/conduit_connection.dart';
 import 'link/endpoint_racer.dart';
 import 'link/link_store.dart';
 import 'link/rpc_exception.dart';
-import 'mirror/accounts_and_agents_mirror.dart';
+import 'mirror/sources_mirror.dart';
+import 'mirror/agents_mirror.dart';
 import 'mirror/control_cache.dart';
 import 'mirror/directory_mirror.dart';
 import 'mirror/notification_inbox.dart';
@@ -32,7 +33,7 @@ part 'scope_connection.dart';
 
 /// Thin 3-layer Conduit v3 composition root:
 /// - **L1 Link**: [link] (`conduit.wire.v1` E2EE, `(host_epoch, after_rev)` resume)
-/// - **L2 Mirror**: [directory], [accounts], [agents], [summary], [notifications], [sessions], [controls]
+/// - **L2 Mirror**: [directory], [sources], [agents], [summary], [notifications], [sessions], [controls]
 /// - **L3 Intent & Ephemeral**: [intents], [composer], [vfs], [prefs], [commands]
 ///
 /// Deliberately NOT a `ChangeNotifier` so UI widgets listen only to the exact
@@ -61,7 +62,7 @@ class ConduitAppScope {
       subnet24Discoverer: subnet24Discoverer,
     );
     directory = DirectoryMirror();
-    accounts = AccountsMirror();
+    sources = SourcesMirror();
     agents = AgentsMirror();
     summary = SummaryMirror();
     notifications = NotificationInbox(
@@ -80,7 +81,27 @@ class ConduitAppScope {
       linkStore: link,
       alertWatermark: () => notifications.alertWatermark,
     );
-    controls = ControlCache(connectionGetter: () => link.activeConnection);
+    controls = ControlCache(
+      connectionGetter: () => link.activeConnection,
+      ownerFor: (id, sid) => (
+        link.activeHost?.hostId,
+        directory.hostEpoch,
+        sid.isEmpty ? agents.agentById(id)?.catalogRev : null,
+      ),
+      usageRevision: (id) => agents.allAgents
+          .where((a) => id.isEmpty || a.agentId == id)
+          .fold<int>(
+            0,
+            (rev, a) => rev > a.usageRev.toInt() ? rev : a.usageRev.toInt(),
+          ),
+      usageOwner: (id) => (
+        link.activeHost?.hostId,
+        directory.hostEpoch,
+        sessions.generation,
+        agents.usageKey(id),
+        sources.usageGeneration,
+      ),
+    );
     intents = IntentLedger();
     composer = ComposerLocal(
       connectionGetter: () => link.activeConnection,
@@ -95,7 +116,8 @@ class ConduitAppScope {
       connectionGetter: () => link.activeConnection,
       hostRevGetter: () => link.lastHostRev,
       directory: directory,
-      accounts: accounts,
+      sources: sources,
+      controls: controls,
       agents: agents,
       sessions: sessions,
       intents: intents,
@@ -133,7 +155,7 @@ class ConduitAppScope {
 
   // L2 Mirror
   late final DirectoryMirror directory;
-  late final AccountsMirror accounts;
+  late final SourcesMirror sources;
   late final AgentsMirror agents;
   late final SummaryMirror summary;
   late final NotificationInbox notifications;
@@ -263,6 +285,11 @@ class ConduitAppScope {
       _projectionGeneration++;
       _resumeThrough = Int64.ZERO;
       _awaitingSnapshot = true;
+      final host = snapshotHost ?? link.activeHost?.hostId;
+      snapshotHost = null;
+      if (!directory.hasSnapshot) directory.applyPreview(const []);
+      if (host != null) unawaited(previewStore.remove(host));
+      _previewTimer?.cancel();
       _hostAckTimer?.cancel();
       link.resetHostCursorInMemory();
       final epoch = delta.resync.hostEpoch.isEmpty
@@ -341,13 +368,12 @@ class ConduitAppScope {
         directory.applyPatch(patch, hostEpoch: delta.hostEpoch, rev: delta.rev);
         notifications.reconcileRows(patch.upsertedSessions);
         for (final id in patch.removedSessionIds) {
-          notifications.reconcileSession(id, removed: true);
+          _removeSession(id);
         }
+        if (patch.removedSessionIds.isNotEmpty) _savePreview();
         for (final row in patch.upsertedSessions) {
           sessions.existingFor(row.sessionId)?.updateRowFromDirectory(row);
         }
-      case HostDelta_Body.accounts:
-        accounts.applyPatch(delta.accounts);
       case HostDelta_Body.agents:
         agents.applyPatch(delta.agents);
       case HostDelta_Body.summary:
@@ -356,8 +382,6 @@ class ConduitAppScope {
         notifications.applyNotification(delta.notification);
       case HostDelta_Body.notificationAcked:
         notifications.applyAcked(delta.notificationAcked);
-      case HostDelta_Body.accountLoginUpdated:
-        accounts.applyLoginChallenge(delta.accountLoginUpdated.challenge);
       case HostDelta_Body.subagentGraph:
         final graph = delta.subagentGraph.graph;
         controls.applySubagentGraphUpdate(graph);
@@ -401,10 +425,16 @@ class ConduitAppScope {
     if (sessions.observeEpoch(snap.hostEpoch)) {
       unawaited(sessions.reattachAll());
     }
+    final visible = snap.sessions.map((r) => r.sessionId).toSet();
+    for (final id in {
+      ...directory.allSessions.map((r) => r.sessionId),
+      ...sessions.sourceSessions,
+    }) {
+      if (!visible.contains(id)) _removeSession(id);
+    }
     snapshotHost = link.activeHost?.hostId;
     directory.applySnapshot(snap, includeArchived: includeArchived);
     _savePreview();
-    accounts.applySnapshot(snap.accounts);
     agents.applySnapshot(snap.agents);
     final selected = directory.selectedAgentFilter;
     if (selected != null &&
@@ -423,6 +453,13 @@ class ConduitAppScope {
     } else {
       _commitRevision(snap.hostEpoch, snap.rev);
     }
+  }
+
+  void _removeSession(String id) {
+    sessions.removeSession(id);
+    controls.removeSession(id);
+    composer.clearLocal(id);
+    notifications.reconcileSession(id, removed: true);
   }
 
   int _refreshGeneration = 0;
@@ -499,7 +536,7 @@ class ConduitAppScope {
     _resetSnapshotState();
     snapshotHost = null;
     directory.clear();
-    accounts.clear();
+    sources.clear();
     agents.clear();
     summary.clear();
     notifications.clear(preserveForeground: preserveForeground);
@@ -550,7 +587,7 @@ class ConduitAppScope {
     notifications.dispose();
     summary.dispose();
     agents.dispose();
-    accounts.dispose();
+    sources.dispose();
     directory.dispose();
     link.dispose();
     prefs.dispose();

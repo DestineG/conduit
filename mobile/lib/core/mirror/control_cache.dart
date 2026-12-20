@@ -8,8 +8,8 @@ import '../link/conduit_connection.dart';
 
 typedef _CatalogKey = ({
   String agentId,
+  Object? owner,
   String sessionId,
-  String accountId,
   String workspaceId,
   String workspaceRoot,
 });
@@ -20,6 +20,9 @@ class ControlCache extends ChangeNotifier {
   ControlCache({
     required ConduitConnection? Function() connectionGetter,
     DateTime Function()? now,
+    this.ownerFor,
+    this.usageOwner,
+    this.usageRevision,
   }) : _getConn = connectionGetter,
        _now = now ?? DateTime.now;
 
@@ -29,118 +32,77 @@ class ControlCache extends ChangeNotifier {
 
   final ConduitConnection? Function() _getConn;
   final DateTime Function() _now;
+  final Object? Function(String agent, String session)? ownerFor;
+  final Object? Function(String agent)? usageOwner;
+  final int Function(String agent)? usageRevision;
+  Object _usageKey(String range, String agent, String source) =>
+      (range, agent, source, usageOwner?.call(agent));
   final Map<_CatalogKey, ControlCatalog> _catalogs = {};
   final Map<_CatalogKey, Future<ControlCatalog?>> _inFlightCatalogs = {};
   final Map<_CatalogKey, DateTime> _failedCatalogAt = {};
   final Map<String, SubagentGraph> _graphs = {};
-  final Map<String, Object> _usageRequests = {};
-  final Map<String, UsageStatsReport> _usageReports = {};
+  final Map<Object, Object> _usageRequests = {};
+  final Map<Object, UsageStatsReport> _usageReports = {};
   int _generation = 0;
   bool _disposed = false;
 
   _CatalogKey _catalogKey(
     String agentId, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
     String workspaceRoot = '',
   }) => (
+    owner: ownerFor?.call(agentId, sessionId),
     agentId: agentId,
     sessionId: sessionId,
-    accountId: accountId,
-    workspaceId: workspaceId,
-    workspaceRoot: workspaceRoot,
+    workspaceId: sessionId.isEmpty ? workspaceId : '',
+    workspaceRoot: sessionId.isEmpty ? workspaceRoot : '',
   );
 
   ControlCatalog? cachedCatalog(
     String agentId, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
     String workspaceRoot = '',
   }) =>
       _catalogs[_catalogKey(
         agentId,
         sessionId: sessionId,
-        accountId: accountId,
         workspaceId: workspaceId,
         workspaceRoot: workspaceRoot,
       )];
 
-  /// Prefer the exact key, then this account's latest session or agent catalog.
-  /// Only built-in commands can bridge accounts while the catalog loads.
   ControlCatalog? cachedCatalogWithFallback(
     String agentId, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
   }) {
     if (agentId.isEmpty) return null;
     final exact = cachedCatalog(
       agentId,
       sessionId: sessionId,
-      accountId: accountId,
       workspaceId: workspaceId,
     );
-    if (exact != null) return exact;
-
-    ControlCatalog? accountSession, accountAgent, sharedSession, sharedAgent;
-    for (final entry in _catalogs.entries) {
-      if (entry.key.agentId != agentId) continue;
-      final sameSession =
-          sessionId.isNotEmpty && entry.key.sessionId == sessionId;
-      final cat = entry.value;
-      if (entry.key.accountId == accountId) {
-        accountAgent = cat;
-        if (sameSession) accountSession = cat;
-      } else {
-        sharedAgent = cat;
-        if (sameSession) sharedSession = cat;
-      }
-    }
-    final account = accountSession ?? accountAgent;
-    if (account != null) return account;
-    final shared = sharedSession ?? sharedAgent;
-    if (shared == null) return null;
-    return ControlCatalog(
-      agentId: agentId,
-      accountId: accountId,
-      slashCommands: [
-        for (final command in shared.slashCommands)
-          if (command.source ==
-                  SlashCommandSource.SLASH_COMMAND_SOURCE_AGENT_BUILTIN ||
-              command.source ==
-                  SlashCommandSource.SLASH_COMMAND_SOURCE_GATEWAY_BUILTIN)
-            command.deepCopy(),
-      ],
-    );
+    return exact;
   }
 
   /// Whether a fetch for the exact catalog key is currently in flight.
   bool isCatalogInFlight(
     String agentId, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
   }) => _inFlightCatalogs.containsKey(
-    _catalogKey(
-      agentId,
-      sessionId: sessionId,
-      accountId: accountId,
-      workspaceId: workspaceId,
-    ),
+    _catalogKey(agentId, sessionId: sessionId, workspaceId: workspaceId),
   );
 
   Set<String> validSlashCommandsFor(
     String agentId, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
   }) {
     final cat = cachedCatalogWithFallback(
       agentId,
       sessionId: sessionId,
-      accountId: accountId,
       workspaceId: workspaceId,
     );
     if (cat == null || cat.slashCommands.isEmpty) return const {};
@@ -156,14 +118,11 @@ class ControlCache extends ChangeNotifier {
     String agentId,
     ControlCatalog catalog, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
   }) {
-    if (catalog.accountId != accountId) return;
     final key = _catalogKey(
       agentId,
       sessionId: sessionId,
-      accountId: accountId,
       workspaceId: workspaceId,
     );
     _failedCatalogAt.remove(key);
@@ -176,13 +135,12 @@ class ControlCache extends ChangeNotifier {
   UsageStatsReport? cachedUsageStats(
     String range, {
     String agentIdFilter = '',
-    String accountIdFilter = '',
-  }) => _usageReports['$range|$agentIdFilter|$accountIdFilter'];
+    String sourceIdFilter = '',
+  }) => _usageReports[_usageKey(range, agentIdFilter, sourceIdFilter)];
 
   Future<ControlCatalog?> getControlCatalog(
     String agentId, {
     String sessionId = '',
-    String accountId = '',
     String workspaceId = '',
     String workspaceRoot = '',
     bool forceRefresh = false,
@@ -191,7 +149,6 @@ class ControlCache extends ChangeNotifier {
     final key = _catalogKey(
       agentId,
       sessionId: sessionId,
-      accountId: accountId,
       workspaceId: workspaceId,
       workspaceRoot: workspaceRoot,
     );
@@ -219,7 +176,6 @@ class ControlCache extends ChangeNotifier {
             getControlCatalog: GetControlCatalogRequest(
               agentId: agentId,
               sessionId: sessionId,
-              accountId: accountId,
               workspaceId: workspaceId,
               workspaceRoot: workspaceRoot,
               knownRevision: forceRefresh ? '' : (cached?.revision ?? ''),
@@ -228,32 +184,34 @@ class ControlCache extends ChangeNotifier {
           ),
           fallbackError: '获取控制面板选项失败',
         );
-        if (_disposed || gen != _generation) return _catalogs[key];
+        if (_disposed ||
+            gen != _generation ||
+            !identical(_getConn(), conn) ||
+            !identical(_inFlightCatalogs[key], future) ||
+            key.owner != ownerFor?.call(agentId, sessionId)) {
+          return null;
+        }
         final cat = res.getControlCatalog.catalog;
-        if (accountId.isNotEmpty && cat.accountId != accountId) {
+        _failedCatalogAt.remove(key);
+        if (cat.agentId.isNotEmpty && cat.agentId != agentId) {
           _failedCatalogAt[key] = _now();
           return null;
         }
-        // The gateway may resolve an omitted account to the session or default.
-        final resolvedKey = _catalogKey(
-          agentId,
-          sessionId: sessionId,
-          accountId: cat.accountId,
-          workspaceId: workspaceId,
-          workspaceRoot: workspaceRoot,
-        );
-        _failedCatalogAt.remove(key);
-        if (resolvedKey != key) _failedCatalogAt.remove(resolvedKey);
         if (cat.notModified) {
-          final existing = resolvedKey == key ? cached : _catalogs[resolvedKey];
+          final existing = cached;
           if (existing != null) return existing;
         }
-        _putLru(_catalogs, resolvedKey, cat.deepCopy(), _maxCatalogs);
-        return _catalogs[resolvedKey];
+        _putLru(_catalogs, key, cat.deepCopy(), _maxCatalogs);
+        return _catalogs[key];
       } catch (_) {
-        if (!_disposed && gen == _generation) {
-          _failedCatalogAt[key] = _now();
+        if (_disposed ||
+            gen != _generation ||
+            !identical(_getConn(), conn) ||
+            key.owner != ownerFor?.call(agentId, sessionId) ||
+            !identical(_inFlightCatalogs[key], future)) {
+          return null;
         }
+        _failedCatalogAt[key] = _now();
         return _catalogs[key] ?? cached;
       } finally {
         if (identical(_inFlightCatalogs[key], future)) {
@@ -299,28 +257,29 @@ class ControlCache extends ChangeNotifier {
   Future<UsageStatsReport> getUsageStats({
     required String range,
     String agentIdFilter = '',
-    String accountIdFilter = '',
+    String sourceIdFilter = '',
   }) async {
     final conn = _getConn();
     if (conn == null || !conn.isConnected) {
       final cached = cachedUsageStats(
         range,
         agentIdFilter: agentIdFilter,
-        accountIdFilter: accountIdFilter,
+        sourceIdFilter: sourceIdFilter,
       );
       if (cached != null) return cached;
       throw StateError('尚未连接到主机');
     }
-    final key = '$range|$agentIdFilter|$accountIdFilter';
+    final key = _usageKey(range, agentIdFilter, sourceIdFilter);
     final request = _usageRequests[key] = Object();
     final generation = _generation;
+    final owner = usageOwner?.call(agentIdFilter);
     try {
       final res = await conn.sendCommandOrThrow(
         Command(
           getUsageStats: GetUsageStatsRequest(
             range: range,
             agentIdFilter: agentIdFilter,
-            accountIdFilter: accountIdFilter,
+            sourceIdFilter: sourceIdFilter,
           ),
         ),
         fallbackError: '获取用量统计失败',
@@ -328,19 +287,40 @@ class ControlCache extends ChangeNotifier {
       final report = res.getUsageStats.report.deepCopy();
       if (_disposed ||
           generation != _generation ||
+          owner != usageOwner?.call(agentIdFilter) ||
+          !identical(_usageRequests[key], request) ||
+          (_usageReports[key]?.revision.toInt() ?? 0) >
+              report.revision.toInt() ||
           !identical(conn, _getConn())) {
         throw StateError('连接已切换');
       }
-      if (identical(_usageRequests[key], request)) {
-        _usageReports[key] = report;
-        _notify();
+      if (report.revision.toInt() < (usageRevision?.call(agentIdFilter) ?? 0) ||
+          (report.range.isNotEmpty && report.range != range) ||
+          report.agentIdFilter != agentIdFilter ||
+          report.sourceIdFilter != sourceIdFilter) {
+        throw StateError('用量统计已更新，请重试');
       }
+      _putLru(_usageReports, key, report, 24);
+      _notify();
       return report;
     } finally {
       if (identical(_usageRequests[key], request)) {
         _usageRequests.remove(key);
       }
     }
+  }
+
+  void removeSession(String id) {
+    _catalogs.removeWhere((k, v) => k.sessionId == id);
+    _inFlightCatalogs.removeWhere((k, v) => k.sessionId == id);
+    _failedCatalogAt.removeWhere((k, v) => k.sessionId == id);
+    _graphs.remove(id);
+  }
+
+  void invalidateUsage() {
+    _usageRequests.clear();
+    _usageReports.clear();
+    _notify();
   }
 
   void clear() {

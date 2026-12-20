@@ -36,7 +36,13 @@ class ConduitRpcException implements Exception {
     }
     return ConduitRpcException(
       code: error.code,
-      message: error.message.isNotEmpty ? error.message : fallbackMessage,
+      message: error.code == ErrorCode.ERROR_CODE_ACCOUNT_AUTH_REQUIRED
+          ? '请在桌面端登录'
+          : error.code == ErrorCode.ERROR_CODE_UPGRADE_REQUIRED
+          ? '请将手机应用和电脑端网关升级到 3.7.0 或更高版本，配对将保留'
+          : error.message.isNotEmpty
+          ? error.message
+          : fallbackMessage,
       retryable: error.retryable,
       detailJson: error.detailJson,
     );
@@ -54,9 +60,23 @@ class ConduitRpcException implements Exception {
   bool get isConflict => code == ErrorCode.ERROR_CODE_CONFLICT;
   bool get isInvalidArgument => code == ErrorCode.ERROR_CODE_INVALID_ARGUMENT;
   bool get isQuotaExhausted => code == ErrorCode.ERROR_CODE_QUOTA_EXHAUSTED;
-  bool get isAccountAuthRequired =>
+  bool get isDesktopAuthRequired =>
       code == ErrorCode.ERROR_CODE_ACCOUNT_AUTH_REQUIRED;
 
   @override
   String toString() => message;
+}
+
+const upgradeGateway = ConduitRpcException(
+  code: ErrorCode.ERROR_CODE_UPGRADE_REQUIRED,
+  message: '请升级电脑端网关至 3.7.0 或更高版本，配对将保留',
+);
+bool? compatibleGateway(String version) {
+  final m = RegExp(r'^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$')
+      .firstMatch(version.trim());
+  if (m == null) return null;
+  final major = int.tryParse(m[1]!);
+  final minor = int.tryParse(m[2]!);
+  if (major == null || minor == null) return null;
+  return major > 3 || major == 3 && minor >= 7;
 }

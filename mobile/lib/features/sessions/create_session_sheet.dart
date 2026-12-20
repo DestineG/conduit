@@ -1,5 +1,3 @@
-import '../accounts/account_health.dart';
-
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +5,6 @@ import 'package:uuid/uuid.dart';
 
 import '../../core/conduit_scope.dart';
 import '../../core/link/rpc_exception.dart';
-import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
@@ -15,12 +12,10 @@ import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_sheet.dart';
 import '../../widgets/conduit_snackbar.dart';
-import '../accounts/account_presentation.dart';
+import '../compute/quota_presentation.dart';
 import '../controls/control_bar.dart';
 
 /// Opens the v3 Create Session sheet backed by `SubmitInput(NewSessionTarget)`
-/// with Agent picker, Account picker (when multi-account), Workspace picker,
-/// schema-driven Model/Permission controls, and initial prompt.
 Future<String?> showCreateSessionSheet({
   required BuildContext context,
   required ConduitAppScope scope,
@@ -49,11 +44,9 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   final _workspaceCtrl = TextEditingController();
 
   String _agentId = '';
-  String _accountId = '';
   String _selectedWorkspaceId = '';
   ControlCatalog? _catalog;
   ModelSelection? _selectedModel;
-  final Map<String, SettingValue> _selectedSettings = {};
   bool _creating = false;
   String? _pendingCmdId;
   NewSessionTarget? _pendingTarget;
@@ -63,14 +56,8 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   Timer? _debounce;
   bool _catalogFailed = false;
 
-  List<AgentRow> get _creatableAgents => widget.scope.agents.availableAgents
-      .where((a) => a.defaultCapabilities.createSession)
-      .toList();
-
-  List<AccountRow> get _accounts => widget.scope.accounts
-      .accountsForAgent(_agentId)
-      .where(isAccountSwitchEligible)
-      .toList();
+  List<AgentRow> get _creatableAgents =>
+      widget.scope.agents.availableAgents.where((a) => a.canCreate).toList();
 
   List<WorkspaceRow> get _workspaces {
     final directory = widget.scope.directory;
@@ -99,7 +86,6 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
       update();
       _generation++;
       _selectedModel = null;
-      _selectedSettings.clear();
       _catalog = null;
       _catalogFailed = false;
       _error = null;
@@ -114,41 +100,43 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   @override
   void initState() {
     super.initState();
+    widget.scope.agents.addListener(_refreshAgents);
     final agents = _creatableAgents;
     if (agents.isNotEmpty) {
       final directory = widget.scope.directory;
-      final selected = directory.selectedAccountFilter;
-      final account = selected == null
-          ? null
-          : widget.scope.accounts.accountById(selected);
-      if (account != null &&
-          isAccountSwitchEligible(account) &&
-          agents.any((agent) => agent.agentId == account.agentId)) {
-        _agentId = account.agentId;
-        _accountId = account.accountId;
-      } else {
-        final preferred = directory.selectedAgentFilter;
-        _agentId =
-            agents.where((a) => a.agentId == preferred).firstOrNull?.agentId ??
-            agents.first.agentId;
-        _syncDefaultAccount();
-      }
+      final preferred = directory.selectedAgentFilter;
+      _agentId =
+          agents.where((a) => a.agentId == preferred).firstOrNull?.agentId ??
+          agents.first.agentId;
       _loadCatalog();
     }
   }
 
-  void _syncDefaultAccount() {
-    // The mirror sorts the default account first.
-    _accountId = _accounts.firstOrNull?.accountId ?? '';
+  Object? _revision;
+  void _refreshAgents() {
+    if (!mounted) return;
+    final agents = _creatableAgents;
+    final current = agents.where((a) => a.agentId == _agentId).firstOrNull;
+    if (current == null || current.catalogRev != _revision) {
+      _changeTarget(() {
+        if (current == null) {
+          _selectedWorkspaceId = '';
+          _workspaceCtrl.clear();
+        }
+        _agentId = (current ?? agents.firstOrNull)?.agentId ?? '';
+      });
+    } else {
+      setState(() {});
+    }
   }
 
   Future<void> _loadCatalog({bool retry = false}) async {
     if (_agentId.isEmpty) return;
+    _revision = widget.scope.agents.agentById(_agentId)?.catalogRev;
     final generation = ++_generation;
     if (retry) setState(() => _catalogFailed = false);
     final cat = await widget.scope.controls.getControlCatalog(
       _agentId,
-      accountId: _accountId,
       workspaceId: _selectedWorkspaceId,
       workspaceRoot: _root,
       forceRefresh: retry,
@@ -163,6 +151,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   @override
   void dispose() {
     _debounce?.cancel();
+    widget.scope.agents.removeListener(_refreshAgents);
     _promptCtrl.dispose();
     _workspaceCtrl.dispose();
     super.dispose();
@@ -171,7 +160,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   Future<void> _submit() async {
     if (_creating) return;
     final prompt = _promptCtrl.text.trim();
-    if (_agentId.isEmpty) {
+    if (!_creatableAgents.any((a) => a.agentId == _agentId)) {
       showConduitSnackBar(ScaffoldMessenger.of(context), '没有可用的 Agent');
       return;
     }
@@ -186,18 +175,12 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
     });
     final nav = Navigator.of(context);
     try {
-      final config = SessionConfig(
-        model: _selectedModel,
-        settings: _selectedSettings.values,
-      );
+      final config = SessionConfig(model: _selectedModel);
       final target = NewSessionTarget(
         agentId: _agentId,
-        accountId: _accountId,
         workspaceId: _selectedWorkspaceId.isEmpty ? null : _selectedWorkspaceId,
         workspaceRoot: _root.isEmpty ? null : _root,
-        initialConfig: _selectedModel != null || _selectedSettings.isNotEmpty
-            ? config
-            : null,
+        initialConfig: _selectedModel != null ? config : null,
       );
       // Compare the actual protobuf payload to keep retries idempotent even after editing back.
       if (_pendingTarget != target || _pendingPrompt != prompt) {
@@ -233,7 +216,6 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
   @override
   Widget build(BuildContext context) {
     final agents = _creatableAgents;
-    final accounts = widget.scope.accounts.accountsForAgent(_agentId);
     final workspaces = _workspaces;
 
     final p = context.palette;
@@ -276,60 +258,11 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                               if (id != _agentId) {
                                 _changeTarget(() {
                                   _agentId = id;
-                                  _syncDefaultAccount();
                                   _selectedWorkspaceId = '';
                                   _workspaceCtrl.clear();
                                 });
                               }
                             },
-                          ),
-                          const SizedBox(height: 10),
-                        ],
-                        if (isMultiSlotAgent(_agentId, accounts)) ...[
-                          Text(
-                            '算力账号',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: p.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (final a in accounts)
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: ChoiceChip(
-                                      showCheckmark: false,
-                                      label: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            accountEffectiveTitle(
-                                              a,
-                                              sameAgentCount: accounts.length,
-                                            ),
-                                          ),
-                                          AccountHealth(a),
-                                        ],
-                                      ),
-                                      selected: a.accountId == _accountId,
-                                      onSelected: !isAccountSwitchEligible(a)
-                                          ? null
-                                          : (_) {
-                                              if (a.accountId != _accountId) {
-                                                _changeTarget(
-                                                  () =>
-                                                      _accountId = a.accountId,
-                                                );
-                                              }
-                                            },
-                                    ),
-                                  ),
-                              ],
-                            ),
                           ),
                           const SizedBox(height: 10),
                         ],
@@ -433,16 +366,9 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                             catalog: _catalog,
                             isCreateMode: true,
                             activeModel: _selectedModel,
-                            activeSettings: _selectedSettings.values.toList(),
                             onModelSelected: (sel) async {
                               setState(() => _selectedModel = sel);
                             },
-                            onSettingSelected:
-                                (val, {required confirmed}) async {
-                                  setState(
-                                    () => _selectedSettings[val.key] = val,
-                                  );
-                                },
                           ),
                       ],
                     ),
@@ -470,14 +396,7 @@ class _CreateSessionSheetBodyState extends State<_CreateSessionSheetBody> {
                     foregroundColor: p.ctaForeground,
                   ),
                   onPressed:
-                      _creating ||
-                          _agentId.isEmpty ||
-                          (accounts.isNotEmpty &&
-                              !accounts.any(
-                                (a) =>
-                                    a.accountId == _accountId &&
-                                    isAccountSwitchEligible(a),
-                              ))
+                      _creating || !agents.any((a) => a.agentId == _agentId)
                       ? null
                       : _submit,
                   child: _creating

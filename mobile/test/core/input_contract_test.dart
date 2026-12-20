@@ -177,6 +177,17 @@ void main() {
           'pinned',
         ]),
       );
+      final legacyRows = jsonDecode(raw) as List;
+      legacyRows.first['retiredField'] = 'obsolete value';
+      await const FlutterSecureStorage().write(
+        key: 'conduit.preview.v2.host',
+        value: jsonEncode(legacyRows),
+      );
+      expect(await cache.load('host'), hasLength(50));
+      expect(
+        (await const FlutterSecureStorage().readAll()).values.single,
+        isNot(contains('obsolete value')),
+      );
       expect(await cache.load('other'), isEmpty);
       final directory = DirectoryMirror()
         ..applyPreview(await cache.load('host'));

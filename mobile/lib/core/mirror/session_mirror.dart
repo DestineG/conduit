@@ -96,6 +96,7 @@ class SessionMirror extends ChangeNotifier {
   }
 
   // Preserve the notifier identity held by a mounted session page.
+  bool removed = false;
   void resetEpoch() {
     invalidateResume();
     _historyEpoch++;
@@ -197,6 +198,7 @@ class SessionMirror extends ChangeNotifier {
   }
 
   void applyDraft(SessionDraft draft) {
+    if (row?.sourceReadOnly == true) return;
     if (_draft != null && draft.rev < _draft!.rev) return;
     _draft = draft.deepCopy();
     onServerDraftUpdated?.call(_draft!);
@@ -232,6 +234,12 @@ class SessionMirror extends ChangeNotifier {
   }
 
   void notifyApprovalSubmittingChanged() => _notify();
+
+  Item _readItem(Item raw) {
+    final copy = raw.deepCopy();
+    if (row?.sourceReadOnly == true) copy.attachments.clear();
+    return copy;
+  }
 
   bool applySnapshot(SessionSnapshot snap) {
     if (_disposed || _attachError != null) return false;
@@ -270,7 +278,7 @@ class SessionMirror extends ChangeNotifier {
     if (snap.hasDetail()) _replaceDetail(snap.detail, fromSnapshot: true);
     _queue = snap.hasQueue() ? snap.queue.deepCopy() : null;
     _draft = null;
-    if (snap.hasDraft()) {
+    if (row?.sourceReadOnly != true && snap.hasDraft()) {
       _draft = snap.draft.deepCopy();
       onServerDraftUpdated?.call(_draft!);
     }
@@ -282,7 +290,7 @@ class SessionMirror extends ChangeNotifier {
     _liveIndexById.clear();
     final keepIds = <String>{};
     for (final raw in snap.items) {
-      final copy = raw.deepCopy();
+      final copy = _readItem(raw);
       keepIds.add(copy.itemId);
       _liveIndexById[copy.itemId] = _liveItems.length;
       _liveItems.add(copy);
@@ -320,7 +328,7 @@ class SessionMirror extends ChangeNotifier {
     for (final raw in items) {
       if (_liveIndexById.containsKey(raw.itemId)) continue;
       if (_olderIds.add(raw.itemId)) {
-        fresh.add(raw.deepCopy());
+        fresh.add(_readItem(raw));
       }
     }
     if (fresh.isNotEmpty) {
@@ -375,7 +383,7 @@ class SessionMirror extends ChangeNotifier {
 
     switch (ev.whichPayload()) {
       case SessionEvent_Payload.itemUpsert:
-        final structural = _upsertLiveItem(ev.itemUpsert.item.deepCopy());
+        final structural = _upsertLiveItem(_readItem(ev.itemUpsert.item));
         if (structural) _notify();
         return (changed: true, structural: structural);
 
@@ -514,19 +522,13 @@ class SessionMirror extends ChangeNotifier {
     if (patch.hasQueue()) {
       applyQueueState(patch.queue);
     }
-    if (patch.hasDraft()) {
+    if (row?.sourceReadOnly != true && patch.hasDraft()) {
       _draft = patch.draft.deepCopy();
       onServerDraftUpdated?.call(_draft!);
     }
     if (patch.hasConfig()) {
       _detail ??= SessionDetail();
       _detail!.config = patch.config.deepCopy();
-    }
-    if (patch.pendingAccountSwitchCleared) {
-      _detail?.clearPendingAccountSwitch();
-    } else if (patch.hasPendingAccountSwitch()) {
-      _detail ??= SessionDetail();
-      _detail!.pendingAccountSwitch = patch.pendingAccountSwitch.deepCopy();
     }
     if (patch.replaceRuns || patch.runs.isNotEmpty) {
       _detail ??= SessionDetail();
@@ -537,11 +539,6 @@ class SessionMirror extends ChangeNotifier {
     if (patch.hasCapabilities()) {
       _detail ??= SessionDetail();
       _detail!.capabilities = patch.capabilities.deepCopy();
-    }
-    if (patch.activeAccountId.isNotEmpty) {
-      _detail ??= SessionDetail();
-      if (!_detail!.hasRow()) _detail!.row = SessionRow(sessionId: sessionId);
-      _detail!.row.accountId = patch.activeAccountId;
     }
     if (patch.hasContextUsage()) {
       _detail ??= SessionDetail();

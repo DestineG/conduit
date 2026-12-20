@@ -1,6 +1,3 @@
-import '../../../../gen/proto/conduit/v3/account.pb.dart';
-import '../../../accounts/account_presentation.dart';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../gen/proto/conduit/v3/event.pb.dart';
@@ -62,8 +59,6 @@ class TimelineItemView extends StatelessWidget {
         return SubagentBlock(item: item, onOpenSubagent: onOpenSubagent);
       case ItemKind.ITEM_KIND_ARTIFACT:
         return ArtifactBlock(item: item, onOpenFileLink: onOpenFileLink);
-      case ItemKind.ITEM_KIND_ACCOUNT_SWITCHED:
-        return AccountSwitchedDivider(info: item.accountSwitched);
       case ItemKind.ITEM_KIND_RETRY_NOTICE:
         return RetryNoticeBlock(item: item);
       case ItemKind.ITEM_KIND_SYSTEM_NOTICE:
@@ -321,52 +316,6 @@ class SystemNoticeBlock extends StatelessWidget {
             child: Text(
               item.text,
               style: TextStyle(color: color, fontSize: 12.5, height: 1.4),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class AccountSwitchedDivider extends StatelessWidget {
-  const AccountSwitchedDivider({super.key, required this.info});
-
-  final AccountSwitchedInfo info;
-
-  @override
-  Widget build(BuildContext context) {
-    String label(String value) =>
-        isPlaceholderAccountLabel(value) ? '本机登录' : value.trim();
-    final from = label(info.fromLabel);
-    final to = label(info.toLabel);
-    final notice = switch (info.mode) {
-      AccountSwitchMode.ACCOUNT_SWITCH_MODE_PORT => '已迁移记录，下一轮验证（不兼容时将自动新建线程）',
-      AccountSwitchMode.ACCOUNT_SWITCH_MODE_REBIND => '已在新线程继续，可能需要补充背景',
-      AccountSwitchMode.ACCOUNT_SWITCH_MODE_HOT => '已热切换配置',
-      _ => '已切换配置',
-    };
-    return Container(
-      key: const Key('account_switched_divider'),
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: context.palette.cyan.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: context.palette.cyan.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.bolt_rounded, size: 16, color: context.palette.cyan),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              '$from → $to · $notice',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: context.palette.cyan,
-              ),
             ),
           ),
         ],

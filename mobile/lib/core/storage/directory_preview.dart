@@ -77,11 +77,13 @@ class DirectoryPreview {
   Future<List<SessionRow>> load(String hostId) async {
     if (hostId.isEmpty) return const [];
     try {
+      final pending = _writes;
+      await pending;
       await _dropLegacy(hostId);
       final raw = await _storage.read(key: _key(hostId));
       if (raw == null) return const [];
       final entries = jsonDecode(raw) as List;
-      return [
+      final rows = [
         for (final row in entries.take(limit))
           SessionRow(
             sessionId: row['sessionId'] as String,
@@ -93,6 +95,9 @@ class DirectoryPreview {
             pinned: row['pinned'] as bool,
           ),
       ];
+      if (!identical(pending, _writes)) return const [];
+      await save(hostId, rows);
+      return rows;
     } catch (_) {
       return const [];
     }

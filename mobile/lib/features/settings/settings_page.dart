@@ -6,11 +6,11 @@ import '../../core/intent/device_prefs.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
 import '../../widgets/conduit_snackbar.dart';
-import '../accounts/accounts_page.dart';
+import '../compute/compute_page.dart';
 import '../pairing/access_mode_control.dart';
 import '../automations/automations_page.dart';
 
-/// Restrained v3 Settings screen housing Compute Accounts Center, Automations,
+/// Restrained v3 Settings screen housing Compute Center, Automations,
 /// notification toggle,
 /// and paired host / version summary.
 class SettingsPage extends StatelessWidget {
@@ -26,7 +26,7 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([scope.prefs, scope.link, scope.accounts]),
+      listenable: Listenable.merge([scope.prefs, scope.link]),
       builder: (context, _) {
         final prefs = scope.prefs;
         final permissionLabel = switch (prefs.permissionStatus) {
@@ -43,7 +43,6 @@ class SettingsPage extends StatelessWidget {
           context.palette,
         );
         final hostLabel = scope.link.activeHost?.displayName ?? '未配对电脑';
-        final accountCount = scope.accounts.allAccounts.length;
 
         return Scaffold(
           appBar: AppBar(title: const Text('设置')),
@@ -67,36 +66,66 @@ class SettingsPage extends StatelessWidget {
               Card(
                 child: Column(
                   children: [
-                    ListTile(
-                      key: const Key('settings_accounts_tile'),
-                      leading: Icon(
-                        Icons.manage_accounts_outlined,
-                        color: context.palette.textSecondary,
-                        size: 20,
-                      ),
-                      title: const Text(
-                        '算力与用量',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      subtitle: Text(
-                        accountCount > 0 ? '查看实时额度、历史用量与默认配置' : '请在电脑端添加或登录账号',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.palette.textSecondary,
-                        ),
-                      ),
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        color: context.palette.textMuted,
-                      ),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => AccountsPage(scope: scope),
-                        ),
-                      ),
+                    LayoutBuilder(
+                      builder: (context, bounds) {
+                        final compute = ListTile(
+                          key: const Key('settings_compute_tile'),
+                          leading: Icon(
+                            Icons.speed_outlined,
+                            color: context.palette.textSecondary,
+                            size: 20,
+                          ),
+                          title: const Text(
+                            '算力与用量',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '实时额度、历史用量与数据来源',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: context.palette.textSecondary,
+                            ),
+                          ),
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: context.palette.textMuted,
+                          ),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => ComputePage(scope: scope),
+                            ),
+                          ),
+                        );
+                        final sources = ListTile(
+                          key: const Key('settings_sources_tile'),
+                          leading: const Icon(Icons.storage_outlined),
+                          title: const Text('数据来源'),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  ComputePage(scope: scope, initialTab: 2),
+                            ),
+                          ),
+                        );
+                        return bounds.maxWidth >= 640
+                            ? Row(
+                                children: [
+                                  Expanded(flex: 3, child: compute),
+                                  Expanded(flex: 2, child: sources),
+                                ],
+                              )
+                            : Column(
+                                children: [
+                                  compute,
+                                  const Divider(height: 1),
+                                  sources,
+                                ],
+                              );
+                      },
                     ),
                     const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(

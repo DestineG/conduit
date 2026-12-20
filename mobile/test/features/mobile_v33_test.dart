@@ -7,14 +7,13 @@ import 'package:conduit_mobile/core/intent/composer_local.dart';
 import 'package:conduit_mobile/core/intent/device_prefs.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
-import 'package:conduit_mobile/features/accounts/account_quota_strip.dart';
+import 'package:conduit_mobile/features/compute/agent_quota_strip.dart';
 import 'package:conduit_mobile/features/controls/model_picker_sheet.dart';
 import 'package:conduit_mobile/features/session_detail/session_detail_page.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/composer_panel.dart';
 import 'package:conduit_mobile/features/sessions/sessions_page.dart';
 import 'package:conduit_mobile/features/usage/usage_stats_page.dart';
 import 'package:conduit_mobile/features/usage/usage_trend_chart.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/control.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
@@ -437,7 +436,7 @@ void main() {
           Scaffold(
             body: Column(
               children: [
-                AccountQuotaStrip(
+                AgentQuotaStrip(
                   officialWindows: [
                     for (final name in ['Gemini', 'Claude & GPT']) ...[
                       QuotaWindow(
@@ -456,7 +455,7 @@ void main() {
                   ],
                   localWindows: const [],
                 ),
-                AccountQuotaStrip(
+                AgentQuotaStrip(
                   officialWindows: const [],
                   localWindows: [
                     for (final label in ['5h', '7d'])
@@ -481,7 +480,7 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-  testWidgets('account filter depends on per-agent multiplicity', (
+  testWidgets('agent filter stays independent of source counts', (
     tester,
   ) async {
     portrait(tester);
@@ -490,31 +489,14 @@ void main() {
       AgentRow(agentId: 'a', displayName: 'First'),
       AgentRow(agentId: 'b', displayName: 'Second'),
     ]);
-    final rows = [
-      AccountRow(agentId: 'a', accountId: 'one'),
-      AccountRow(agentId: 'b', accountId: 'two'),
-    ];
-    scope.accounts.applySnapshot(rows);
     await tester.pumpWidget(
       app(SessionsPage(scope: scope, onOpenPairing: () {})),
     );
-    final chip = find.byKey(const Key('account_filter_chip'));
-    expect(chip, findsNothing);
-    scope.accounts.applySnapshot([
-      ...rows,
-      AccountRow(agentId: 'a', accountId: 'third'),
-    ]);
-    await tester.pump();
-    expect(chip, findsNothing);
     await tester.tap(find.text('First'));
     await tester.pumpAndSettle();
-    expect(chip, findsOneWidget);
-    scope.directory.setAccountFilter('third');
-    await tester.pump();
+    expect(scope.directory.selectedAgentFilter, 'a');
     await tester.tap(find.text('Second'));
     await tester.pumpAndSettle();
-    expect(chip, findsNothing);
-    expect(scope.directory.selectedAccountFilter, isNull);
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets('fixed model, labeled efforts, dismiss and read-only', (
@@ -591,11 +573,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('今日'));
       await tester.pumpAndSettle();
-      expect(find.text('暂无用量数据'), findsOneWidget);
+      expect(find.text('0 Token'), findsOneWidget);
       conn.delayed['30d'] = Completer<CommandResult>();
       await tester.tap(find.text('30天'));
       await tester.pump();
-      await tester.tap(find.text('全部'));
+      await tester.tap(find.text('全部').first);
       await tester.pumpAndSettle();
       conn.delayed['30d']!.complete(
         CommandResult(
@@ -604,7 +586,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('暂无用量数据'), findsNothing);
+      expect(find.text('0 Token'), findsNothing);
       await tester.tap(find.text('7天'));
       await tester.pumpAndSettle();
       expect(conn.ranges, ['7d', 'today', '30d', 'all', '7d']);

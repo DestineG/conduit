@@ -458,10 +458,31 @@ extension _HandshakeSession on ConduitConnection {
       // The legacy signature authenticates the key exchange only.
       info = info.deepCopy()..endpoints.clear();
     }
+    final compatible = compatibleGateway(info.gatewayVersion);
+    if (compatible == false) throw upgradeGateway;
     if (heartbeat > 0) _heartbeatIntervalMs = heartbeat;
     _handshakeCompleted = true;
     _startHeartbeat();
     _socketSub!.resume();
+    if (compatible == null) {
+      try {
+        final snapshot = (await sendCommandOrThrow(
+          Command(getDirectorySnapshot: GetDirectorySnapshotRequest()),
+          timeout: timeout,
+        )).getDirectorySnapshot.snapshot;
+        final id = snapshot.agents.first.agentId;
+        final probe = await sendCommandOrThrow(
+          Command(listDataSources: ListDataSourcesRequest(agentId: id)),
+          timeout: timeout,
+        );
+        if (probe.listDataSources.state.agentId != id || id.isEmpty) {
+          throw upgradeGateway;
+        }
+      } catch (_) {
+        _handshakeCompleted = false;
+        throw upgradeGateway;
+      }
+    }
     return HandshakeResult(
       hostInfo: info,
       connectedUrl: url,

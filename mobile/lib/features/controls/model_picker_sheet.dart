@@ -10,6 +10,20 @@ import '../../widgets/conduit_snackbar.dart';
 import 'picker/context_quota_card.dart';
 import 'picker/model_list.dart';
 
+(List<QuotaWindow>, List<QuotaWindow>) _quotaGroups(
+  List<QuotaWindow> windows,
+) => (
+  windows
+      .where(
+        (w) =>
+            w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
+            (w.hasOfficialQuota || w.disabled),
+      )
+      .toList(),
+  windows
+      .where((w) => w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY)
+      .toList(),
+);
 Future<ModelSelection?> showModelPickerSheet({
   required BuildContext context,
   required List<ModelDescriptor> models,
@@ -23,16 +37,7 @@ Future<ModelSelection?> showModelPickerSheet({
   Future<void> Function(ModelSelection selection)? onApply,
   Future<ControlCatalog?> Function()? onRefreshCatalog,
 }) async {
-  final officialQuotas = quotaWindows
-      .where(
-        (w) =>
-            w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
-            (w.hasOfficialQuota || w.disabled),
-      )
-      .toList();
-  final localTelemetryQuotas = quotaWindows
-      .where((w) => w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY)
-      .toList();
+  final (officialQuotas, localTelemetryQuotas) = _quotaGroups(quotaWindows);
   final hasUsagePanel =
       contextUsage != null && contextUsage.contextWindowTokens > 0;
   if (models.isEmpty &&
@@ -185,16 +190,7 @@ class _ModelPickerSheetBodyState extends State<_ModelPickerSheetBody> {
     try {
       final fresh = await widget.onRefreshCatalog?.call();
       if (fresh == null || !mounted) return;
-      final freshQuotas = fresh.quotaWindows
-          .where(
-            (w) =>
-                w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
-                (w.hasOfficialQuota || w.disabled),
-          )
-          .toList();
-      final freshLocalQuotas = fresh.quotaWindows
-          .where((w) => w.source == QuotaSource.QUOTA_SOURCE_LOCAL_TELEMETRY)
-          .toList();
+      final (freshQuotas, freshLocalQuotas) = _quotaGroups(fresh.quotaWindows);
       final freshUsage =
           fresh.hasContextUsage() && fresh.contextUsage.contextWindowTokens > 0
           ? fresh.contextUsage

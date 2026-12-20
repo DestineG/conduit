@@ -243,15 +243,6 @@ class NotificationInbox extends ChangeNotifier {
 
   int get unreadCount => unreadNotifications.length;
 
-  HostNotification? latestQuotaSuggestionForSession(String sessionId) {
-    for (final n in unreadNotifications) {
-      if (n.sessionId == sessionId && n.hasSwitchAccountSuggestion()) {
-        return n;
-      }
-    }
-    return null;
-  }
-
   void leaveSession(String sessionId) {
     if (_foregroundSessionId == sessionId) _foregroundSessionId = null;
   }
@@ -275,6 +266,15 @@ class NotificationInbox extends ChangeNotifier {
 
   /// Seeds unread notifications from `DirectorySnapshot` without blasting
   /// historical banners on cold start.
+  HostNotification _display(HostNotification n) {
+    final copy = n.deepCopy();
+    if (n.kind == NotificationKind.NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED) {
+      copy.title = '需要桌面端登录';
+      copy.body = '请在桌面端登录';
+    }
+    return copy;
+  }
+
   void applySnapshot(List<HostNotification> unread) {
     _notifications.clear();
     for (final n in unread) {
@@ -284,7 +284,7 @@ class NotificationInbox extends ChangeNotifier {
           _acked.contains('$_host|${n.notifId}')) {
         continue;
       }
-      _notifications[n.notifId] = n.deepCopy();
+      _notifications[n.notifId] = _display(n);
       final age = DateTime.now().millisecondsSinceEpoch - n.createdAtMs.toInt();
       final recentDone =
           n.kind == NotificationKind.NOTIFICATION_KIND_TURN_DONE &&
@@ -305,11 +305,11 @@ class NotificationInbox extends ChangeNotifier {
     if (notif.notifId.isEmpty || _acked.contains('$_host|${notif.notifId}')) {
       return;
     }
-    _notifications[notif.notifId] = notif.deepCopy();
+    _notifications[notif.notifId] = _display(notif);
     if (notif.acked) {
       _cancel(notif.notifId);
     } else {
-      _deliver(notif);
+      _deliver(_notifications[notif.notifId]!);
     }
     _notify();
   }

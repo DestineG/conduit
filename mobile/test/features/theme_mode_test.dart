@@ -4,7 +4,7 @@ import 'package:conduit_mobile/app.dart';
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/intent/device_prefs.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
-import 'package:conduit_mobile/features/accounts/accounts_page.dart';
+import 'package:conduit_mobile/features/compute/compute_page.dart';
 import 'package:conduit_mobile/features/controls/model_picker_sheet.dart';
 import 'package:conduit_mobile/features/sessions/sessions_page.dart';
 import 'package:conduit_mobile/features/settings/settings_page.dart';
@@ -108,13 +108,13 @@ void main() {
             : ConduitPalette.light;
         expect(tester.element(settings).palette, palette);
         expect(tester.state<NavigatorState>(find.byType(Navigator)), same(nav));
-        await tester.tap(find.byKey(const Key('settings_accounts_tile')));
+        await tester.tap(find.byKey(const Key('settings_compute_tile')));
         await tester.pumpAndSettle();
-        final accounts = tester.element(find.byType(AccountsPage));
-        expect(accounts.palette, palette);
+        final compute = tester.element(find.byType(ComputePage));
+        expect(compute.palette, palette);
         unawaited(
           showModelPickerSheet(
-            context: accounts,
+            context: compute,
             models: [
               ModelDescriptor(
                 modelId: 'demo',

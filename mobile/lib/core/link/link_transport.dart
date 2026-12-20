@@ -55,6 +55,10 @@ extension _LinkTransport on LinkStore {
   // Adopt the verified transport synchronously, before any storage I/O.
   // Otherwise a second connect could leave a live, unowned socket.
   Future<void> _installWinner(PairedHost host, EndpointWinner winner) async {
+    if (compatibleGateway(winner.result.hostInfo.gatewayVersion) == false) {
+      await winner.connection.dispose();
+      throw upgradeGateway;
+    }
     final updated = _updatedHost(host, winner.result);
     _activeHost = updated;
     _pairedHosts = [

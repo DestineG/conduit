@@ -81,6 +81,9 @@ class SessionMirrorHub {
       mirror.revokeBaseline();
       if (!compatible) mirror.invalidateResume();
       if (changed || switched) {
+        if (mirror.row?.sourceId.isNotEmpty == true) {
+          _priorSourceSessions.add(mirror.sessionId);
+        }
         mirror.resetEpoch();
       } else {
         mirror.setLoadingOlder(false);
@@ -96,6 +99,25 @@ class SessionMirrorHub {
     }
     beginConnection(epoch, hostId: _connectedHostId, bootId: _connectedBootId);
     return true;
+  }
+
+  final _priorSourceSessions = <String>{};
+  Iterable<String> get sourceSessions => {
+    ..._priorSourceSessions,
+    ..._mirrors.values
+        .where((m) => m.row?.sourceId.isNotEmpty == true)
+        .map((m) => m.sessionId),
+  };
+  void removeSession(String id) {
+    _priorSourceSessions.remove(id);
+    _requests.remove(id);
+    _attachedIds.remove(id);
+    _ackTimers.remove(id)?.cancel();
+    final mirror = _mirrors.remove(id);
+    if (mirror == null) return;
+    mirror.removed = true;
+    mirror.resetEpoch();
+    mirror.dispose();
   }
 
   void _recover(String sid) {
@@ -133,6 +155,7 @@ class SessionMirrorHub {
       );
       _ackTimers.remove(oldestKey)?.cancel();
       _requests.remove(oldestKey);
+      _priorSourceSessions.remove(oldestKey);
       _mirrors.remove(oldestKey)?.dispose();
     }
   }
@@ -201,6 +224,12 @@ class SessionMirrorHub {
       if (!current()) return;
       _requests.remove(sessionId);
       _ackTimers.remove(sessionId)?.cancel();
+      if (e is ConduitRpcException &&
+          e.isNotFound &&
+          sourceSessions.contains(sessionId)) {
+        removeSession(sessionId);
+        return;
+      }
       mirror.attachFailed(e is ConduitRpcException ? e.message : '无法同步会话，请重试');
     }
   }
@@ -377,6 +406,7 @@ class SessionMirrorHub {
     }
     _mirrors.clear();
     _attachedIds.clear();
+    _priorSourceSessions.clear();
     _submittingApprovalIds.clear();
   }
 

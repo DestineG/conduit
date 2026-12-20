@@ -1,3 +1,5 @@
+import '../../gen/proto/conduit/v3/command.pb.dart';
+
 import 'dart:async';
 import 'dart:io' show CompressionOptions, WebSocket;
 import 'dart:typed_data';
@@ -172,7 +174,9 @@ class ConduitConnection with ConnectionCommands {
     // Leave room for relay dial, challenge and ready before the wire handshake.
     final budget =
         (host.relayOverride ?? '').trim().isNotEmpty ||
-        host.endpoints.any((e) => e.kind == EndpointKind.ENDPOINT_KIND_RELAY)
+            host.endpoints.any(
+              (e) => e.kind == EndpointKind.ENDPOINT_KIND_RELAY,
+            )
         ? kRelayDialTimeout +
               kRelayChallengeTimeout +
               kRelayReadyTimeout +

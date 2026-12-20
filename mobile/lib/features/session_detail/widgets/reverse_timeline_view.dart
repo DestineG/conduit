@@ -36,9 +36,10 @@ class ReverseTimelineView extends StatefulWidget {
     required this.nowMsProvider,
     this.onOpenSwarm,
     this.readOnly = false,
+    this.external = false,
   });
 
-  final bool readOnly;
+  final bool readOnly, external;
   final SessionMirror mirror;
   final SessionDetail? detail;
   final List<PendingSubmitIntent> pendingIntents;
@@ -126,7 +127,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
 
     final groupedLive = groupTimelineItems(m.liveItems);
     final groupedOlder = groupTimelineItems(m.olderItems);
-    final approvals = m.pendingApprovals;
+    final approvals = widget.external ? const <Approval>[] : m.pendingApprovals;
     final ghosts = widget.pendingIntents;
 
     final isEmpty =
@@ -211,9 +212,15 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
                     validSlashCommands: widget.validSlashCommands,
                     onRetry: () => widget.onRetryIntent(g),
                     onRestoreToDraft: () => widget.onRestoreIntentToDraft(g),
-                    onPreviewImageGallery: widget.onPreviewImageGallery,
-                    onOpenFileLink: widget.onOpenFileLink,
-                    onFetchThumbnail: widget.onFetchThumbnail,
+                    onPreviewImageGallery: widget.external
+                        ? null
+                        : widget.onPreviewImageGallery,
+                    onOpenFileLink: widget.external
+                        ? null
+                        : widget.onOpenFileLink,
+                    onFetchThumbnail: widget.external
+                        ? null
+                        : widget.onFetchThumbnail,
                   ),
                 );
               }, childCount: ghosts.length),
@@ -333,7 +340,7 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
       return StepGroupBlock(
         key: ValueKey('${zone}_${entry.stableKey}'),
         items: entry.groupItems!,
-        onFetchBlob: widget.onFetchBlob,
+        onFetchBlob: widget.external ? null : widget.onFetchBlob,
       );
     }
     final item = entry.item!;
@@ -342,12 +349,14 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
         key: ValueKey('live_${item.itemId}'),
         itemListenable: widget.mirror.notifierForItem(item),
         onRestoreDraft: widget.onRestoreDraft,
-        onOpenSubagent: widget.onOpenSubagent,
-        onFetchBlob: widget.onFetchBlob,
-        onOpenFileLink: widget.onOpenFileLink,
-        onPreviewImagePath: widget.onPreviewImagePath,
-        onPreviewImageGallery: widget.onPreviewImageGallery,
-        onFetchThumbnail: widget.onFetchThumbnail,
+        onOpenSubagent: widget.external ? null : widget.onOpenSubagent,
+        onFetchBlob: widget.external ? null : widget.onFetchBlob,
+        onOpenFileLink: widget.external ? null : widget.onOpenFileLink,
+        onPreviewImagePath: widget.external ? null : widget.onPreviewImagePath,
+        onPreviewImageGallery: widget.external
+            ? null
+            : widget.onPreviewImageGallery,
+        onFetchThumbnail: widget.external ? null : widget.onFetchThumbnail,
         validSlashCommands: widget.validSlashCommands,
       );
     }
@@ -355,12 +364,14 @@ class _ReverseTimelineViewState extends State<ReverseTimelineView> {
       key: ValueKey('older_${item.itemId}'),
       item: item,
       onRestoreDraft: widget.onRestoreDraft,
-      onOpenSubagent: widget.onOpenSubagent,
-      onFetchBlob: widget.onFetchBlob,
-      onOpenFileLink: widget.onOpenFileLink,
-      onPreviewImagePath: widget.onPreviewImagePath,
-      onPreviewImageGallery: widget.onPreviewImageGallery,
-      onFetchThumbnail: widget.onFetchThumbnail,
+      onOpenSubagent: widget.external ? null : widget.onOpenSubagent,
+      onFetchBlob: widget.external ? null : widget.onFetchBlob,
+      onOpenFileLink: widget.external ? null : widget.onOpenFileLink,
+      onPreviewImagePath: widget.external ? null : widget.onPreviewImagePath,
+      onPreviewImageGallery: widget.external
+          ? null
+          : widget.onPreviewImageGallery,
+      onFetchThumbnail: widget.external ? null : widget.onFetchThumbnail,
       validSlashCommands: widget.validSlashCommands,
     );
   }

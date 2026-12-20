@@ -1,4 +1,6 @@
-import '../accounts/account_presentation.dart';
+import '../compute/quota_presentation.dart';
+
+import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -13,9 +15,13 @@ class UsageStatsView extends StatefulWidget {
     super.key,
     required this.scope,
     this.initialAgentFilter = "",
-    this.initialAccountFilter = "",
+    this.initialSourceFilter = "",
+    this.onSources,
+    this.visible = true,
   });
-  final String initialAgentFilter, initialAccountFilter;
+  final bool visible;
+  final ValueChanged<String>? onSources;
+  final String initialAgentFilter, initialSourceFilter;
   final ConduitAppScope scope;
   @override
   State<UsageStatsView> createState() => _UsageStatsViewState();
@@ -24,7 +30,7 @@ class UsageStatsView extends StatefulWidget {
 class _UsageStatsViewState extends State<UsageStatsView> {
   String range = '7d';
   late String agent = widget.initialAgentFilter,
-      account = widget.initialAccountFilter;
+      source = widget.initialSourceFilter;
   int requestSeq = 0;
   UsageStatsReport? report;
   Object? error;
@@ -32,38 +38,103 @@ class _UsageStatsViewState extends State<UsageStatsView> {
   @override
   void initState() {
     super.initState();
+    widget.scope.agents.addListener(check);
+    widget.scope.sources.addListener(check);
+    widget.scope.link.addListener(check);
+    midnight();
     load();
   }
 
+  Timer? rollover, debounce;
+  Object? stamp;
+  Object get revision {
+    final scope = widget.scope;
+    return (
+      scope.link.activeHost?.hostId,
+      scope.link.activeConnection,
+      scope.link.isConnected,
+      scope.sessions.generation,
+      scope.agents.usageKey(agent),
+      scope.sources.usageGeneration,
+    );
+  }
+
+  @override
+  void didUpdateWidget(UsageStatsView old) {
+    super.didUpdateWidget(old);
+    if (widget.visible && !old.visible && stamp != revision) load();
+  }
+
+  void check() {
+    if (stamp == revision || !widget.visible) return;
+    debounce ??= Timer(const Duration(milliseconds: 250), load);
+  }
+
+  void midnight() {
+    final now = DateTime.now();
+    rollover = Timer(
+      DateTime(now.year, now.month, now.day + 1).difference(now),
+      () {
+        midnight();
+        load();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.scope.agents.removeListener(check);
+    widget.scope.sources.removeListener(check);
+    widget.scope.link.removeListener(check);
+    rollover?.cancel();
+    debounce?.cancel();
+    super.dispose();
+  }
+
   Future<void> load() async {
+    debounce?.cancel();
+    debounce = null;
+    stamp = revision;
     final seq = ++requestSeq;
     final cache = widget.scope.controls;
+    final state = widget.scope.sources.forAgent(agent);
+    if (source.isNotEmpty &&
+        state != null &&
+        !state.sources.any((d) => d.sourceId == source && d.usageEnabled)) {
+      source = '';
+    }
     setState(() {
       loading = true;
       error = null;
       report = cache.cachedUsageStats(
         range,
         agentIdFilter: agent,
-        accountIdFilter: account,
+        sourceIdFilter: source,
       );
     });
     try {
-      final result = await cache.getUsageStats(
+      final result = await widget.scope.commands.getUsageStats(
         range: range,
         agentIdFilter: agent,
-        accountIdFilter: account,
+        sourceIdFilter: source,
       );
-      if (mounted && seq == requestSeq) setState(() => report = result);
+      if (mounted && seq == requestSeq && stamp == revision) {
+        setState(() => report = result);
+      }
     } catch (e) {
-      if (mounted && seq == requestSeq) setState(() => error = e);
+      if (mounted && seq == requestSeq && stamp == revision) {
+        setState(() => error = e);
+      }
     } finally {
-      if (mounted && seq == requestSeq) setState(() => loading = false);
+      if (mounted && seq == requestSeq && stamp == revision) {
+        setState(() => loading = false);
+      }
     }
   }
 
-  void select(String id, String slot) {
+  void select(String id, String sourceId) {
     agent = id;
-    account = slot;
+    source = sourceId;
     load();
   }
 
@@ -91,18 +162,21 @@ class _UsageStatsViewState extends State<UsageStatsView> {
   @override
   Widget build(BuildContext context) {
     final scope = widget.scope;
-    final data = report;
+
     return ListenableBuilder(
-      listenable: Listenable.merge([scope.accounts, scope.agents]),
+      listenable: Listenable.merge([scope.sources, scope.agents]),
       builder: (context, _) {
+        final data = stamp == revision ? report : null;
         final agents = scope.agents.allAgents;
-        final agentIds = {
-          for (final a in agents) a.agentId,
-          for (final a in scope.accounts.allAccounts) a.agentId,
-        };
-        final slots = scope.accounts.accountsForAgent(agent);
-        final active = slots.where((a) => a.accountId == account).firstOrNull;
-        final multi = agent.isNotEmpty && isMultiSlotAgent(agent, slots);
+        final agentIds = {for (final a in agents) a.agentId};
+        final none =
+            agents.isNotEmpty &&
+            agents.where((a) => agent.isEmpty || agent == a.agentId).every((a) {
+              final latest = scope.sources.forAgent(a.agentId);
+              return latest != null && latest.configRev >= a.sourcesRev
+                  ? !latest.sources.any((d) => d.usageEnabled)
+                  : a.usageSourceCount == 0;
+            });
         String name(String id) => agentDisplayName(id, agents: agents);
         return SafeArea(
           child: RefreshIndicator(
@@ -124,36 +198,33 @@ class _UsageStatsViewState extends State<UsageStatsView> {
                     load();
                   },
                 ),
-                if (agentIds.length > 1 ||
-                    agentIds.any(
-                      (id) => isMultiSlotAgent(id, scope.accounts.allAccounts),
-                    ))
-                  choices(agent, {
-                    '': '全部',
-                    for (final id in agentIds) id: name(id),
-                  }, (id) => select(id, '')),
-                if (multi)
-                  choices(account, {
-                    '': '全部 ${name(agent)}',
-                    for (final a in slots)
-                      a.accountId: accountEffectiveTitle(
-                        a,
-                        sameAgentCount: slots.length,
-                      ),
-                  }, (id) => select(agent, id)),
-                if (account.isNotEmpty && (!multi || active == null))
+                choices(agent, {
+                  '': '全部',
+                  for (final id in agentIds) id: name(id),
+                }, (id) => select(id, '')),
+                if (source.isNotEmpty)
                   Align(
                     alignment: Alignment.centerLeft,
                     child: InputChip(
                       label: Text(
-                        '筛选：${active == null ? '历史配置' : accountEffectiveTitle(active, sameAgentCount: slots.length)}',
-                        overflow: TextOverflow.ellipsis,
+                        '筛选：${data?.bySource.where((s) => s.sourceId == source).firstOrNull?.label ?? "数据来源"}',
                       ),
                       deleteIcon: const Icon(Icons.close),
-                      onDeleted: () => select(agent, ''),
                       onPressed: () => select(agent, ''),
+                      onDeleted: () => select(agent, ''),
                     ),
                   ),
+                if (widget.onSources != null)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => widget.onSources!(agent),
+                      child: const Text('数据来源'),
+                    ),
+                  ),
+                if (none) const Text('未选择统计来源'),
+                if (data?.indexing == true) const Text('正在索引 · 当前显示已入账用量'),
+                if (data?.incomplete == true) const Text('统计不完整，部分记录暂不可用'),
                 const SizedBox(height: 12),
                 if (loading) const LinearProgressIndicator(minHeight: 2),
                 if (error != null)
@@ -163,21 +234,17 @@ class _UsageStatsViewState extends State<UsageStatsView> {
                       TextButton(onPressed: load, child: const Text('重试')),
                     ],
                   ),
-                if (data != null)
+                if (!none && data != null) ...[
                   if (data.totalTokens == 0 && data.calls == 0)
-                    const Padding(
-                      padding: EdgeInsets.all(40),
-                      child: Center(child: Text('暂无用量数据')),
-                    )
-                  else ...[
-                    UsageTrendChart(key: ObjectKey(data), report: data),
-                    const SizedBox(height: 12),
-                    UsageBreakdownCard(
-                      onSelectSource: select,
-                      scope: scope,
-                      report: data,
-                    ),
-                  ],
+                    const Text("0 Token"),
+                  UsageTrendChart(key: ObjectKey(data), report: data),
+                  const SizedBox(height: 12),
+                  UsageBreakdownCard(
+                    onSelectSource: select,
+                    scope: scope,
+                    report: data,
+                  ),
+                ],
               ],
             ),
           ),

@@ -90,7 +90,7 @@ void _auditRegressions() {
     expect(c.adoptedBaseRevFor('s'), Int64(5));
   });
 
-  testWidgets('composer waits for the current account default model', (
+  testWidgets('composer waits for the current session default model', (
     tester,
   ) async {
     final scope = _makeScope();
@@ -98,18 +98,16 @@ void _auditRegressions() {
         .mirrorFor('s')
         .applyDetail(
           SessionDetail(
-            row: SessionRow(sessionId: 's', agentId: 'a', accountId: 'B'),
+            row: SessionRow(sessionId: 's', agentId: 'a'),
             capabilities: Capabilities(sendMessage: true),
           ),
         );
     void putModel(String id) => scope.controls.debugPutCatalog(
       'a',
       ControlCatalog(
-        accountId: id,
         models: [ModelDescriptor(modelId: 'model-$id', isDefault: true)],
       ),
-      sessionId: 's',
-      accountId: id,
+      sessionId: id == 'A' ? 'other' : 's',
     );
 
     putModel('A');
@@ -124,12 +122,11 @@ void _auditRegressions() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  test('only built-in commands cross account boundaries', () {
+  test('catalogs stay with the owner session', () {
     final cache = _makeScope().controls;
     cache.debugPutCatalog(
       'a',
       ControlCatalog(
-        accountId: 'A',
         models: [ModelDescriptor(modelId: 'private', isDefault: true)],
         settings: [SettingDescriptor(key: 'mode', defaultValue: 'private')],
         slashCommands: [
@@ -146,27 +143,11 @@ void _auditRegressions() {
         ],
         quotaWindows: [QuotaWindow(windowId: 'secret')],
       ),
-      accountId: 'A',
       sessionId: 's',
     );
-    for (final (sid, id) in [('s', 'B'), ('other', 'B'), ('s', '')]) {
-      final cat = cache.cachedCatalogWithFallback(
-        'a',
-        sessionId: sid,
-        accountId: id,
-      )!;
-      expect(cat.accountId, id);
-      expect(cat.models, isEmpty);
-      expect(cat.settings, isEmpty);
-      expect(cat.quotaWindows, isEmpty);
-      expect(cat.slashCommands.single.name, 'goal');
-      expect(cache.cachedCatalog('a', sessionId: sid, accountId: id), isNull);
-    }
-    final exact = cache.cachedCatalogWithFallback(
-      'a',
-      accountId: 'A',
-      sessionId: 's',
-    )!;
+    expect(cache.cachedCatalogWithFallback('a', sessionId: 'other'), isNull);
+    expect(cache.cachedCatalogWithFallback('a'), isNull);
+    final exact = cache.cachedCatalogWithFallback('a', sessionId: 's')!;
     expect(exact.models.single.modelId, 'private');
     expect(exact.models.single.isDefault, isTrue);
     expect(exact.settings.single.defaultValue, 'private');

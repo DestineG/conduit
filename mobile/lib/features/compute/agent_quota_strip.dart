@@ -3,12 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../usage/compact_tokens.dart';
-import 'account_presentation.dart';
+import 'quota_presentation.dart';
 
-/// Reusable dual-mode quota strip for `AccountRow` (official remaining % bars
+/// Reusable dual-mode quota strip for `AgentRow` (official remaining % bars
 /// OR honest local-telemetry token counters with zero fabricated percentages).
-class AccountQuotaStrip extends StatelessWidget {
-  const AccountQuotaStrip({
+class AgentQuotaStrip extends StatelessWidget {
+  const AgentQuotaStrip({
     super.key,
     required this.officialWindows,
     required this.localWindows,
@@ -243,14 +243,8 @@ class AccountQuotaStrip extends StatelessWidget {
   }
 
   static String _formatReset(int resetAtMs) {
-    final diff = DateTime.fromMillisecondsSinceEpoch(resetAtMs)
-        .difference(DateTime.now());
-    if (diff.isNegative) return '即将重置';
-    if (diff.inHours < 24) {
-      return '${diff.inHours}h ${diff.inMinutes % 60}m 后重置';
-    }
     final time = DateTime.fromMillisecondsSinceEpoch(resetAtMs);
     String pad(int n) => n.toString().padLeft(2, '0');
-    return '${pad(time.month)}-${pad(time.day)} ${pad(time.hour)}:${pad(time.minute)}';
+    return '重置 ${pad(time.month)}-${pad(time.day)} ${pad(time.hour)}:${pad(time.minute)}';
   }
 }

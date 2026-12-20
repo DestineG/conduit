@@ -6,14 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/intent/composer_local.dart';
 import '../../../../core/link/rpc_exception.dart';
-import '../../../../gen/proto/conduit/v3/account.pb.dart';
 import '../../../../gen/proto/conduit/v3/command.pb.dart';
 import '../../../../gen/proto/conduit/v3/event.pb.dart';
-import '../../../../gen/proto/conduit/v3/session.pb.dart';
 import '../../../../theme/conduit_theme.dart';
 import '../../../../widgets/conduit_sheet.dart';
 import '../../../../widgets/conduit_snackbar.dart';
-import '../../../accounts/account_switch_sheet.dart';
 import '../composer_panel.dart';
 import 'attachment_strip_controller.dart';
 import 'composer_editor_draft.dart';
@@ -25,11 +22,12 @@ mixin SubmitQueueActions
         AttachmentStripController {
   bool submitting = false;
   bool cancellingRequest = false;
-  bool switchingSuggestedAccount = false;
   Future<void> submitWithMode(SubmitInputMode mode) async {
     if (submitting) return;
     final text = widget.promptController.text.trim();
-    final atts = List.of(widget.scope.composer.attachmentsFor(widget.sessionId));
+    final atts = List.of(
+      widget.scope.composer.attachmentsFor(widget.sessionId),
+    );
     if (text.isEmpty && atts.isEmpty) return;
 
     final originalRawText = widget.promptController.text;
@@ -406,53 +404,6 @@ mixin SubmitQueueActions
       }
     } finally {
       if (mounted) setState(() => cancellingRequest = false);
-    }
-  }
-
-  Future<void> oneTapSwitchAccount(AccountSwitchSuggestion suggestion) async {
-    if (switchingSuggestedAccount) return;
-    setState(() => switchingSuggestedAccount = true);
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final target = widget.scope.accounts.accountById(
-        suggestion.targetAccountId,
-      );
-      if (target == null) {
-        showConduitSnackBar(messenger, '目标配置已不可用');
-        return;
-      }
-      final detail = widget.mirror.detail;
-      final mask = detail?.row.actionMask ?? 0;
-      final busy =
-          (mask &
-              (SessionActionFlag.SESSION_ACTION_FLAG_INTERRUPT.value |
-                  SessionActionFlag.SESSION_ACTION_FLAG_STEER.value)) !=
-          0;
-      final confirmed = await confirmSwitchAccountTarget(
-        context,
-        target,
-        isBusy: busy,
-        fallbackMode: detail?.capabilities.accountSwitchMode,
-      );
-      if (!mounted || !confirmed) return;
-      final resp = await widget.scope.commands.switchSessionAccount(
-        sessionId: widget.sessionId,
-        targetAccountId: suggestion.targetAccountId,
-        mode: SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT,
-        autoResumeQueue: true,
-      );
-      if (mounted) {
-        showConduitSnackBar(
-          messenger,
-          resp.notice.isNotEmpty
-              ? resp.notice
-              : '已切至「${suggestion.targetAccountLabel}」继续执行',
-        );
-      }
-    } catch (e) {
-      if (mounted) showConduitSnackBar(messenger, '一键切号失败: $e');
-    } finally {
-      if (mounted) setState(() => switchingSuggestedAccount = false);
     }
   }
 }

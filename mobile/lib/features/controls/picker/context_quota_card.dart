@@ -2,8 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../gen/proto/conduit/v3/control.pb.dart';
 import '../../../theme/conduit_theme.dart';
-import '../../accounts/account_presentation.dart';
-import '../../accounts/account_quota_strip.dart';
+import '../../compute/quota_presentation.dart';
+import '../../compute/agent_quota_strip.dart';
 import '../../usage/compact_tokens.dart';
 
 class ContextQuotaCard extends StatefulWidget {
@@ -190,7 +190,7 @@ class _ContextQuotaCardState extends State<ContextQuotaCard> {
             ],
             if (quotas) _summary(context, group, matches),
             if (quotas && showAll)
-              AccountQuotaStrip(
+              AgentQuotaStrip(
                 officialWindows: widget.official,
                 tileColor: p.surface,
                 tileBorderColor: p.border,

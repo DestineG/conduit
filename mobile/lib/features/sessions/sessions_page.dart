@@ -1,15 +1,13 @@
-import '../accounts/account_presentation.dart';
+import '../compute/quota_presentation.dart';
 
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/conduit_scope.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pbenum.dart';
-import '../../gen/proto/conduit/v3/account.pb.dart';
 import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
-import '../../widgets/conduit_sheet.dart';
-import '../accounts/accounts_page.dart';
+import '../compute/compute_page.dart';
 import '../session_detail/session_detail_page.dart';
 import 'create_session_sheet.dart';
 import 'directory_sections.dart';
@@ -68,52 +66,6 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
     }
   }
 
-  Future<void> _pickAccount(
-    Map<String, List<AccountRow>> groups,
-    Map<String, String> labels,
-  ) async {
-    final dir = widget.scope.directory;
-    final agent = dir.selectedAgentFilter;
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => ConduitSheetFrame(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: const Text('全部账号'),
-              selected: dir.selectedAccountFilter == null,
-              onTap: () => Navigator.pop(ctx, ''),
-            ),
-            for (final group in groups.entries) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(
-                  labels[group.key] ?? group.key,
-                  style: TextStyle(color: ctx.palette.textMuted, fontSize: 12),
-                ),
-              ),
-              for (final acc in group.value)
-                ListTile(
-                  selected: acc.accountId == dir.selectedAccountFilter,
-                  title: Text(
-                    accountEffectiveTitle(
-                      acc,
-                      sameAgentCount: groups[acc.agentId]!.length,
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(ctx, acc.accountId),
-                ),
-            ],
-          ],
-        ),
-      ),
-    );
-    if (mounted && choice != null && agent == dir.selectedAgentFilter) {
-      dir.setAccountFilter(choice);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -121,7 +73,6 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
         widget.scope.link,
         widget.scope.directory,
         widget.scope.agents,
-        widget.scope.accounts,
         widget.scope.prefs,
       ]),
       builder: (context, _) {
@@ -135,28 +86,6 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
         final statusMeta = connectionStatusMeta(link.status, context.palette);
 
         final selectedAgent = dir.selectedAgentFilter;
-        final accountOptions = selectedAgent != null
-            ? widget.scope.accounts.accountsForAgent(selectedAgent)
-            : widget.scope.accounts.allAccounts;
-        final groups = <String, List<AccountRow>>{};
-        for (final acc in accountOptions) {
-          (groups[acc.agentId] ??= []).add(acc);
-        }
-        final showAccountBar =
-            selectedAgent != null &&
-            isMultiSlotAgent(selectedAgent, accountOptions);
-        final selected = accountOptions
-            .where((a) => a.accountId == dir.selectedAccountFilter)
-            .firstOrNull;
-        if (dir.selectedAccountFilter != null &&
-            (!showAccountBar || selected == null)) {
-          final invalid = dir.selectedAccountFilter;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && dir.selectedAccountFilter == invalid) {
-              dir.setAccountFilter(null);
-            }
-          });
-        }
 
         return Scaffold(
           appBar: AppBar(
@@ -167,7 +96,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                     controller: searchCtrl,
                     autofocus: true,
                     decoration: const InputDecoration(
-                      hintText: '搜索会话标题、项目、账号或模型...',
+                      hintText: '搜索会话标题、项目、来源或模型...',
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
@@ -229,12 +158,12 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                 },
               ),
               IconButton(
-                key: const Key('open_accounts_button'),
+                key: const Key('open_compute_button'),
                 tooltip: '算力与用量',
-                icon: const Icon(Icons.manage_accounts_outlined, size: 21),
+                icon: const Icon(Icons.speed_outlined, size: 21),
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => AccountsPage(scope: widget.scope),
+                    builder: (_) => ComputePage(scope: widget.scope),
                   ),
                 ),
               ),
@@ -242,7 +171,11 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                 key: const Key('create_session_button'),
                 tooltip: '新建会话',
                 icon: const Icon(Icons.add_rounded, size: 24),
-                onPressed: link.isConnected ? openCreateSheet : null,
+                onPressed:
+                    link.isConnected &&
+                        agents.any((a) => a.available && a.canCreate)
+                    ? openCreateSheet
+                    : null,
               ),
             ],
           ),
@@ -273,11 +206,7 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                 ),
               if (link.isUpgradeRequired && link.error != null)
                 UpgradeBanner(message: link.error!),
-              if (agents.length > 1 ||
-                  showAccountBar ||
-                  agents.any(
-                    (a) => isMultiSlotAgent(a.agentId, accountOptions),
-                  ))
+              if (agents.length > 1)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
                   child: Row(
@@ -294,48 +223,6 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                           },
                         ),
                       ),
-                      if (showAccountBar) ...[
-                        const SizedBox(width: 8),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(
-                            maxWidth: 104,
-                            maxHeight: 40,
-                          ),
-                          child: TextButton(
-                            key: const Key('account_filter_chip'),
-                            style: TextButton.styleFrom(
-                              backgroundColor: context.palette.surfaceElevated,
-                              foregroundColor: selected == null
-                                  ? context.palette.textSecondary
-                                  : context.palette.accent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                side: BorderSide(color: context.palette.border),
-                              ),
-                            ),
-                            onPressed: () => _pickAccount(groups, labels),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    selected == null
-                                        ? '配置'
-                                        : accountEffectiveTitle(
-                                            selected,
-                                            sameAgentCount:
-                                                accountOptions.length,
-                                          ),
-                                    overflow: TextOverflow.ellipsis,
-                                    maxLines: 1,
-                                  ),
-                                ),
-                                const Icon(Icons.arrow_drop_down, size: 16),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -350,22 +237,10 @@ class _SessionsPageState extends State<SessionsPage> with DirectorySections {
                     }
                   },
                   child: buildBody(context, link, dir, (row) {
-                    final slots = widget.scope.accounts.accountsForAgent(
-                      row.agentId,
-                    );
-                    if (!isMultiSlotAgent(row.agentId, slots)) return '';
-                    final acc = slots
-                        .where((a) => a.accountId == row.accountId)
-                        .firstOrNull;
-                    if (acc != null) {
-                      return accountEffectiveTitle(
-                        acc,
-                        sameAgentCount: slots.length,
-                      );
-                    }
-                    return isPlaceholderAccountLabel(row.accountLabel)
-                        ? ''
-                        : row.accountLabel.trim();
+                    if (!row.sourceReadOnly) return '';
+                    return row.sourceLabel.isEmpty
+                        ? '外部只读'
+                        : '外部只读 · ${row.sourceLabel}';
                   }),
                 ),
               ),

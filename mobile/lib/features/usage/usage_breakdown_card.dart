@@ -4,7 +4,7 @@ import '../../core/conduit_scope.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../theme/conduit_theme.dart';
 import '../../widgets/conduit_segmented.dart';
-import '../accounts/account_presentation.dart';
+import '../compute/quota_presentation.dart';
 import '../session_detail/session_detail_page.dart';
 import 'compact_tokens.dart';
 
@@ -23,10 +23,11 @@ class UsageBreakdownCard extends StatefulWidget {
 }
 
 class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
-  bool accounts = false, expanded = false;
+  bool bySource = false, expanded = false;
   void open(String id) {
     final scope = widget.scope;
-    if (scope.directory.sessionById(id)?.archived != false) {
+    if (!scope.directory.hasSnapshot ||
+        scope.directory.sessionById(id)?.archived != false) {
       return;
     }
     Navigator.push(
@@ -144,19 +145,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
         (m.inputTokens + m.outputTokens + m.cacheReadTokens).toInt();
     final models = merged.values.toList()
       ..sort((a, b) => total(b).compareTo(total(a)));
-    final sources = r.availableAccounts;
-    String source(AccountUsageSummary a) {
-      final acc = scope.accounts.accountById(a.accountId);
-      final ag = name(a.agentId);
-      if (acc != null) {
-        return accountScopedTitle(
-          acc,
-          sameAgentCount: scope.accounts.accountsForAgent(a.agentId).length,
-          agentName: ag,
-        );
-      }
-      return isPlaceholderAccountLabel(a.label) ? ag : a.label.trim();
-    }
+    final sources = r.bySource;
 
     String detail(String id, int calls, int eff) => [
       name(id),
@@ -165,13 +154,13 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
     ].where((s) => s.isNotEmpty).join(' · ');
     Widget sessionEntry(SessionUsageSummary s) {
       final dirRow = scope.directory.sessionById(s.sessionId);
-      final isActive = dirRow != null && !dirRow.archived;
+      final isActive =
+          scope.directory.hasSnapshot && dirRow != null && !dirRow.archived;
       return entry(
         title(s),
         s.totalTokens.toInt(),
         [
           name(s.agentId),
-          if (s.accountId.isEmpty) '多配置',
           s.modelLabel,
           '${s.calls} 次',
         ].where((v) => v.isNotEmpty).join(' · '),
@@ -196,18 +185,18 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
     return Column(
       children: [
         card([
-          if (sources.length >= 2)
+          if (sources.isNotEmpty)
             ConduitSegmentedControl<bool>(
-              value: accounts,
-              options: const {false: '模型', true: '来源'},
-              onChanged: (v) => setState(() => accounts = v),
+              value: bySource,
+              options: const {false: '模型', true: '按数据来源拆分'},
+              onChanged: (v) => setState(() => bySource = v),
             )
           else
             const Text('模型分布'),
-          if (accounts && sources.length >= 2)
+          if (bySource && sources.isNotEmpty)
             for (final a in sources)
               entry(
-                source(a),
+                a.label.isEmpty ? name(a.agentId) : a.label,
                 a.totalTokens.toInt(),
                 detail(
                   a.agentId,
@@ -218,16 +207,7 @@ class _UsageBreakdownCardState extends State<UsageBreakdownCard> {
                 onTap: widget.onSelectSource == null
                     ? null
                     : () {
-                        final slots = scope.accounts.accountsForAgent(
-                          a.agentId,
-                        );
-                        final sole =
-                            !isMultiSlotAgent(a.agentId, slots) &&
-                            slots.any((v) => v.accountId == a.accountId);
-                        widget.onSelectSource!(
-                          a.agentId,
-                          sole ? '' : a.accountId,
-                        );
+                        widget.onSelectSource!(a.agentId, a.sourceId);
                       },
               )
           else

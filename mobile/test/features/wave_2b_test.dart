@@ -1,18 +1,20 @@
 import 'dart:async';
 
+import 'package:conduit_mobile/features/compute/agent_quota_strip.dart';
+
 import 'package:conduit_mobile/features/controls/picker/context_quota_card.dart';
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/link/conduit_connection.dart';
 import 'package:conduit_mobile/core/link/rpc_exception.dart';
 import 'package:conduit_mobile/core/platform/deep_link_service.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
-import 'package:conduit_mobile/features/accounts/accounts_page.dart';
+import 'package:conduit_mobile/features/compute/compute_page.dart';
 import 'package:conduit_mobile/features/controls/model_picker_sheet.dart';
 import 'package:conduit_mobile/features/session_detail/widgets/timeline_widgets.dart';
 import 'package:conduit_mobile/features/sessions/create_session_sheet.dart';
 import 'package:conduit_mobile/features/sessions/sessions_page.dart';
 import 'package:conduit_mobile/features/usage/compact_tokens.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/sources.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/control.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
@@ -88,6 +90,7 @@ List<AgentRow> agents() => [
       agentId: id,
       displayName: id,
       available: true,
+      canCreate: true,
       defaultCapabilities: Capabilities(createSession: true),
     ),
 ];
@@ -149,7 +152,7 @@ void main() {
   for (final dark in [true, false]) {
     for (final small in [true, false]) {
       testWidgets(
-        'account cards, quota geometry and picker dark=$dark small=$small',
+        'agent cards, quota geometry and picker dark=$dark small=$small',
         (t) async {
           final scope = _scopeFor(_Connection());
           t.view.devicePixelRatio = 1;
@@ -175,7 +178,7 @@ void main() {
             app(
               Scaffold(
                 body: SingleChildScrollView(
-                  child: AccountQuotaStrip(
+                  child: AgentQuotaStrip(
                     officialWindows: windows,
                     localWindows: const [],
                   ),
@@ -202,43 +205,20 @@ void main() {
             expect(right.left - left.right, 8);
             expect(left.height, greaterThan(30));
           }
-          scope.accounts.applySnapshot([
-            AccountRow(
+          scope.agents.applySnapshot([
+            AgentRow(
               agentId: 'a',
-              accountId: 'one',
-              label: '默认账号',
-              identityHint: 'user@example.com',
-              plan: 'ProLite',
-              isDefault: true,
-              asOfMs: Int64(DateTime.now().millisecondsSinceEpoch),
-              quotaWindows: [quota('', '7 天限额')],
+              quota: AgentQuota(
+                observedMs: Int64(DateTime.now().millisecondsSinceEpoch),
+                windows: windows,
+                signal: QuotaSignal.QUOTA_SIGNAL_DESKTOP_CLI,
+              ),
             ),
-            AccountRow(
-              agentId: 'b',
-              accountId: 'two',
-              kind: AccountKind.ACCOUNT_KIND_HOST_MANAGED,
-              plan: 'host_managed',
-              isDefault: true,
-            ),
+            AgentRow(agentId: 'b'),
           ]);
-          await t.pumpWidget(app(AccountsPage(scope: scope)));
+          await t.pumpWidget(app(ComputePage(scope: scope)));
           await t.pumpAndSettle();
-          expect(find.text('user@example.com'), findsOneWidget);
-          expect(find.text('ProLite'), findsOneWidget);
-          expect(find.text('默认'), findsNothing);
-          expect(find.text('host_managed'), findsNothing);
-          final refresh = t.getCenter(find.text('刷新').first);
-          final usage = t.getCenter(find.text('查看用量 →').first);
-          if (small) {
-            expect(usage.dy, greaterThanOrEqualTo(refresh.dy));
-          } else {
-            expect(usage.dx, greaterThan(refresh.dx));
-            expect(usage.dy, closeTo(refresh.dy, 2));
-          }
           expect(find.text('刚刚更新'), findsOneWidget);
-          await t.scrollUntilVisible(find.text('跟随桌面端'), 140,
-              scrollable: find.byType(Scrollable).first);
-          expect(find.text('跟随桌面端'), findsOneWidget);
           expect(t.takeException(), isNull);
           await t.pumpWidget(app(const Scaffold()));
           final ctx = t.element(find.byType(Scaffold));
@@ -265,7 +245,7 @@ void main() {
               t.getSize(find.byType(ContextQuotaCard)).height,
               lessThanOrEqualTo(small ? 86 : 140),
             );
-            expect(find.byType(AccountQuotaStrip), findsNothing);
+            expect(find.byType(AgentQuotaStrip), findsNothing);
           }
 
           checkCompact();
@@ -280,9 +260,7 @@ void main() {
           await t.pumpAndSettle();
           expect(find.text('Gemini Models'), findsOneWidget);
           expect(t.takeException(), isNull);
-          final strip = t.widget<AccountQuotaStrip>(
-            find.byType(AccountQuotaStrip),
-          );
+          final strip = t.widget<AgentQuotaStrip>(find.byType(AgentQuotaStrip));
           expect(strip.tileColor, ctx.palette.surface);
           expect(strip.tileBorderColor, ctx.palette.border);
           await t.tap(find.text('收起 ▴'));
@@ -425,15 +403,11 @@ void main() {
   );
   for (final filter in [null, 'Codex']) {
     testWidgets(
-      'account overrides default with agent filter $filter and empty ID keeps prompt',
+      'create honors agent filter $filter and empty ID keeps prompt',
       (t) async {
         final conn = _Connection()..createdId = '  ';
         final scope = _scopeFor(conn);
         scope.agents.applySnapshot(agents());
-        scope.accounts.applySnapshot([
-          AccountRow(accountId: 'chosen', agentId: 'Codex'),
-          AccountRow(accountId: 'default', agentId: 'Codex', isDefault: true),
-        ]);
         scope.directory.applySnapshot(
           DirectorySnapshot(
             workspaces: [
@@ -453,7 +427,6 @@ void main() {
           ),
         );
         scope.directory.setAgentFilter(filter);
-        scope.directory.setAccountFilter('chosen');
         await t.pumpWidget(
           MaterialApp(theme: ConduitTheme.light(), home: const Scaffold()),
         );
@@ -462,18 +435,17 @@ void main() {
           scope: scope,
         );
         await t.pumpAndSettle();
-        expect(conn.catalogs.single.agentId, 'Codex');
-        expect(conn.catalogs.single.accountId, 'chosen');
+        expect(conn.catalogs.single.agentId, filter ?? 'Antigravity');
+        if (filter == null) {
+          await t.tap(find.text('Codex'));
+          await t.pumpAndSettle();
+        }
         expect(find.text('Virtual'), findsNothing);
         final prompt = find.byKey(const Key('create_session_prompt_field'));
         final submit = find.byKey(const Key('create_session_submit_button'));
         await t.enterText(prompt, 'keep this');
         await t.tap(submit);
         await t.pumpAndSettle();
-        expect(
-          conn.submissions.single.submitInput.newSession.accountId,
-          'chosen',
-        );
         expect(find.text('创建失败：网关未返回会话 ID'), findsOneWidget);
         expect(t.widget<TextField>(prompt).controller!.text, 'keep this');
         await t.tap(find.text('Antigravity'));
@@ -493,10 +465,6 @@ void main() {
       final conn = _Connection();
       final scope = _scopeFor(conn);
       scope.agents.applySnapshot(agents());
-      scope.accounts.applySnapshot([
-        AccountRow(accountId: 'a', agentId: 'Codex'),
-        AccountRow(accountId: 'b', agentId: 'Codex', isDefault: true),
-      ]);
       scope.directory.applySnapshot(
         DirectorySnapshot(
           workspaces: [
@@ -518,7 +486,6 @@ void main() {
       );
       await t.pumpAndSettle();
       expect(conn.catalogs.single.agentId, 'Codex');
-      expect(conn.catalogs.single.accountId, 'b');
       final prompt = find.byKey(const Key('create_session_prompt_field'));
       final path = find.byKey(const Key('create_workspace_path'));
       final submit = find.byKey(const Key('create_session_submit_button'));

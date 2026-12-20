@@ -41,7 +41,6 @@ class DirectoryMirror extends ChangeNotifier {
   bool _disposed = false;
 
   String? _selectedAgentFilter;
-  String? _selectedAccountFilter;
   bool _showArchived = false;
   bool _archiveCovered = false;
   bool get archiveCovered => _archiveCovered;
@@ -59,7 +58,6 @@ class DirectoryMirror extends ChangeNotifier {
   Int64 get rev => _rev;
   bool get hasSnapshot => _hasSnapshot;
   String? get selectedAgentFilter => _selectedAgentFilter;
-  String? get selectedAccountFilter => _selectedAccountFilter;
   bool get showArchived => _showArchived;
 
   List<SessionRow> get allSessions => List.unmodifiable(_sessions.values);
@@ -89,14 +87,6 @@ class DirectoryMirror extends ChangeNotifier {
     final norm = (agentId == null || agentId.isEmpty) ? null : agentId;
     if (_selectedAgentFilter == norm) return;
     _selectedAgentFilter = norm;
-    _selectedAccountFilter = null;
-    _notify();
-  }
-
-  void setAccountFilter(String? accountId) {
-    final norm = (accountId == null || accountId.isEmpty) ? null : accountId;
-    if (_selectedAccountFilter == norm) return;
-    _selectedAccountFilter = norm;
     _notify();
   }
 
@@ -114,10 +104,6 @@ class DirectoryMirror extends ChangeNotifier {
       if (row.archived) return false;
     }
     if (_selectedAgentFilter != null && row.agentId != _selectedAgentFilter) {
-      return false;
-    }
-    if (_selectedAccountFilter != null &&
-        row.accountId != _selectedAccountFilter) {
       return false;
     }
     return true;
@@ -268,7 +254,7 @@ class DirectoryMirror extends ChangeNotifier {
       (s) =>
           s.title.toLowerCase().contains(q) ||
           s.workspaceName.toLowerCase().contains(q) ||
-          s.accountLabel.toLowerCase().contains(q) ||
+          s.sourceLabel.toLowerCase().contains(q) ||
           s.activeModelLabel.toLowerCase().contains(q) ||
           s.agentId.toLowerCase().contains(q),
     );

@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/conduit_scope.dart';
 import '../../../core/intent/composer_local.dart';
 import '../../../core/mirror/session_mirror.dart';
-import '../../../gen/proto/conduit/v3/account.pb.dart';
 import '../../../gen/proto/conduit/v3/command.pb.dart';
 import '../../../gen/proto/conduit/v3/control.pb.dart';
 import '../../../gen/proto/conduit/v3/event.pb.dart';
@@ -85,7 +84,6 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
         widget.mirror,
         widget.scope.directory,
         widget.scope.composer,
-        widget.scope.accounts,
         widget.scope.notifications,
       ]),
       builder: (context, _) {
@@ -153,17 +151,6 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
             !canSendNow && canSteer && queueItems.isEmpty && !queuePaused;
         final showStopBtn = canInterrupt && !hasContent;
 
-        // Quota exhaustion suggestion bar
-        final suggestion = detail?.hasAccountSwitchSuggestion() == true
-            ? detail!.accountSwitchSuggestion
-            : widget.scope.notifications
-                  .latestQuotaSuggestionForSession(widget.sessionId)
-                  ?.switchAccountSuggestion;
-        final hasQuotaAttention =
-            row != null &&
-            (row.attentionFlags & AttentionFlag.ATTENTION_FLAG_QUOTA.value) !=
-                0;
-
         final slashCandidates = slashMenuOpen
             ? filteredSlashCommands()
             : const <SlashCommand>[];
@@ -188,17 +175,6 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (suggestion != null &&
-                        suggestion.targetAccountId.isNotEmpty &&
-                        (hasQuotaAttention ||
-                            suggestion.summary.isNotEmpty)) ...[
-                      _QuotaRecoveryBanner(
-                        suggestion: suggestion,
-                        loading: switchingSuggestedAccount,
-                        onTap: () => oneTapSwitchAccount(suggestion),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
                     if (queueItems.isNotEmpty) ...[
                       MessageQueueBar(
                         items: queueItems,
@@ -490,78 +466,6 @@ class _SessionComposerPanelState extends State<SessionComposerPanel>
           ],
         );
       },
-    );
-  }
-}
-
-class _QuotaRecoveryBanner extends StatelessWidget {
-  const _QuotaRecoveryBanner({
-    required this.suggestion,
-    required this.loading,
-    required this.onTap,
-  });
-
-  final AccountSwitchSuggestion suggestion;
-  final bool loading;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: const Key('quota_recovery_banner'),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: context.palette.amber.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: context.palette.amber.withValues(alpha: 0.5)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.bolt_rounded, size: 16, color: context.palette.amber),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              suggestion.summary.isNotEmpty
-                  ? suggestion.summary
-                  : '当前账号额度受限 · 一键切至 ${suggestion.targetAccountLabel} 继续',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: context.palette.amber,
-              ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 8),
-          FilledButton(
-            key: const Key('quota_recovery_switch_button'),
-            onPressed: loading ? null : onTap,
-            style: FilledButton.styleFrom(
-              backgroundColor: context.palette.amber,
-              foregroundColor: context.palette.ctaForeground,
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-            ),
-            child: loading
-                ? SizedBox(
-                    width: 13,
-                    height: 13,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: context.palette.ctaForeground,
-                    ),
-                  )
-                : const Text(
-                    '一键切换',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-          ),
-        ],
-      ),
     );
   }
 }

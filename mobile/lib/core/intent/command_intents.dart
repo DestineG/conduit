@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:fixnum/fixnum.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../gen/proto/conduit/v3/account.pb.dart';
+import '../../gen/proto/conduit/v3/sources.pb.dart';
 import '../../gen/proto/conduit/v3/command.pb.dart';
 import '../../gen/proto/conduit/v3/control.pb.dart';
 import '../../gen/proto/conduit/v3/event.pb.dart';
@@ -11,7 +11,9 @@ import '../../gen/proto/conduit/v3/session.pb.dart';
 import '../../gen/proto/conduit/wire/v1/wire.pb.dart';
 import '../link/conduit_connection.dart';
 import '../link/rpc_exception.dart';
-import '../mirror/accounts_and_agents_mirror.dart';
+import '../mirror/agents_mirror.dart';
+import '../mirror/sources_mirror.dart';
+import '../mirror/control_cache.dart';
 import '../mirror/directory_mirror.dart';
 import '../mirror/session_mirror.dart';
 import 'composer_local.dart';
@@ -25,20 +27,22 @@ class CommandIntents {
     required ConduitConnection? Function() connectionGetter,
     required Int64 Function() hostRevGetter,
     required this.directory,
-    required this.accounts,
+    required this.sources,
+    required this.controls,
     required this.agents,
     required this.sessions,
     required this.intents,
     required this.composer,
-  })  : _getConn = connectionGetter,
-        _getHostRev = hostRevGetter;
+  }) : _getConn = connectionGetter,
+       _getHostRev = hostRevGetter;
 
   static const _uuid = Uuid();
 
   final ConduitConnection? Function() _getConn;
   final Int64 Function() _getHostRev;
   final DirectoryMirror directory;
-  final AccountsMirror accounts;
+  final SourcesMirror sources;
+  final ControlCache controls;
   final AgentsMirror agents;
   final SessionMirrorHub sessions;
   final IntentLedger intents;
@@ -70,8 +74,9 @@ class CommandIntents {
     String? cmdId,
   }) async {
     final conn = _requireConn();
-    final effectiveCmdId =
-        (cmdId != null && cmdId.isNotEmpty) ? cmdId : _uuid.v4();
+    final effectiveCmdId = (cmdId != null && cmdId.isNotEmpty)
+        ? cmdId
+        : _uuid.v4();
     final original = intents.addInFlight(
       PendingSubmitIntent(
         cmdId: effectiveCmdId,
@@ -97,7 +102,9 @@ class CommandIntents {
       if (resp.hasDraft()) {
         // A revision conflict may return the text we just sent.
         composer.reconcileSubmittedDraft(
-          sessionId, resp.draft, submittedText: original.text,
+          sessionId,
+          resp.draft,
+          submittedText: original.text,
         );
       }
       intents.markApplied(
@@ -148,7 +155,6 @@ class CommandIntents {
     List<String> attachmentBlobIds = const [],
     QueueConfigMode configMode = QueueConfigMode.QUEUE_CONFIG_MODE_INHERIT,
     SessionConfig? configSnapshot,
-    String pinnedAccountId = '',
   }) async {
     final conn = _requireConn();
     final res = await conn.sendCommandOrThrow(
@@ -161,7 +167,6 @@ class CommandIntents {
           attachmentBlobIds: attachmentBlobIds,
           configMode: configMode,
           configSnapshot: configSnapshot,
-          pinnedAccountId: pinnedAccountId,
         ),
       ),
       fallbackError: '更新队列项失败',
@@ -464,7 +469,9 @@ class CommandIntents {
     return res.deleteSession;
   }
 
-  Future<List<WorkspaceRow>> listWorkspaces({bool includeHidden = false}) async {
+  Future<List<WorkspaceRow>> listWorkspaces({
+    bool includeHidden = false,
+  }) async {
     final conn = _requireConn();
     final res = await conn.sendCommandOrThrow(
       Command(
@@ -507,177 +514,114 @@ class CommandIntents {
     return res.triggerAutomation;
   }
 
-  // ---- P3 Multi-Account & Switching intents ----
+  Future<UsageStatsReport> getUsageStats({
+    required String range,
+    String agentIdFilter = '',
+    String sourceIdFilter = '',
+  }) => controls.getUsageStats(
+    range: range,
+    agentIdFilter: agentIdFilter,
+    sourceIdFilter: sourceIdFilter,
+  );
 
-  Future<AccountRow> addAccount({
-    required String agentId,
-    required String label,
-    required AccountKind kind,
-    String apiKey = '',
-    String baseUrl = '',
-    bool setAsDefault = false,
-    String badgeColor = '',
+  Future<AgentSources> listDataSources(
+    String id, {
+    bool rediscover = false,
   }) async {
     final conn = _requireConn();
-    final res = await conn.sendCommandOrThrow(
+    final gen = sessions.generation;
+    final token = sources.begin(id);
+    final reply = await conn.sendCommandOrThrow(
       Command(
-        addAccount: AddAccountRequest(
-          agentId: agentId,
-          label: label,
-          kind: kind,
-          apiKey: apiKey,
-          baseUrl: baseUrl,
-          setAsDefault: setAsDefault,
-          badgeColor: badgeColor,
+        listDataSources: ListDataSourcesRequest(
+          agentId: id,
+          rediscover: rediscover,
         ),
       ),
-      fallbackError: '添加账号失败',
+      fallbackError: '无法读取数据来源',
     );
-    final acc = res.addAccount.account;
-    accounts.upsertAccount(acc);
-    return acc;
+    final state = reply.listDataSources.state;
+    _install(conn, gen, id, state, token);
+    return state;
   }
 
-  Future<AccountRow> updateAccount({
-    required String accountId,
-    String? label,
-    String? apiKey,
-    String? baseUrl,
-    bool? disabled,
-    String? badgeColor,
-  }) async {
-    final conn = _requireConn();
-    final req = UpdateAccountRequest(accountId: accountId);
-    if (label != null) req.label = label;
-    if (apiKey != null) req.apiKey = apiKey;
-    if (baseUrl != null) req.baseUrl = baseUrl;
-    if (disabled != null) req.disabled = disabled;
-    if (badgeColor != null) req.badgeColor = badgeColor;
-    final res = await conn.sendCommandOrThrow(
-      Command(updateAccount: req),
-      fallbackError: '更新账号失败',
-    );
-    final acc = res.updateAccount.account;
-    accounts.upsertAccount(acc);
-    return acc;
-  }
-
-  Future<void> removeAccount(
-    String accountId, {
-    bool purgeHomeDir = false,
-  }) async {
-    final conn = _requireConn();
-    await conn.sendCommandOrThrow(
-      Command(
-        removeAccount: RemoveAccountRequest(
-          accountId: accountId,
-          purgeHomeDir: purgeHomeDir,
-        ),
-      ),
-      fallbackError: '删除账号失败',
-    );
-    accounts.removeAccountLocally(accountId);
-  }
-
-  Future<AccountLoginChallenge> startAccountLogin({
-    required String accountId,
-    required AccountLoginMethod method,
-    String apiKey = '',
-  }) async {
-    final conn = _requireConn();
-    final res = await conn.sendCommandOrThrow(
-      Command(
-        startAccountLogin: StartAccountLoginRequest(
-          accountId: accountId,
-          method: method,
-          apiKey: apiKey,
-        ),
-      ),
-      fallbackError: '启动账号登录失败',
-    );
-    final challenge = res.startAccountLogin.challenge;
-    accounts.applyLoginChallenge(challenge);
-    return challenge;
-  }
-
-  Future<void> cancelAccountLogin({
-    required String accountId,
-    required String loginId,
-  }) async {
-    final conn = _requireConn();
-    await conn.sendCommandOrThrow(
-      Command(
-        cancelAccountLogin: CancelAccountLoginRequest(
-          accountId: accountId,
-          loginId: loginId,
-        ),
-      ),
-      fallbackError: '取消登录失败',
-    );
-    accounts.clearLoginChallenge(accountId);
-  }
-
-  Future<AgentRow> setAgentDefaultAccount({
-    required String agentId,
-    required String accountId,
-    bool? autoFailover,
-  }) async {
-    final conn = _requireConn();
-    final req = SetAgentDefaultAccountRequest(
-      agentId: agentId,
-      accountId: accountId,
-    );
-    if (autoFailover != null) req.autoFailover = autoFailover;
-    final res = await conn.sendCommandOrThrow(
-      Command(setAgentDefaultAccount: req),
-      fallbackError: '设置默认账号失败',
-    );
-    final agent = res.setAgentDefaultAccount.agent;
-    agents.upsertAgent(agent);
-    return agent;
-  }
-
-  Future<SwitchSessionAccountResponse> switchSessionAccount({
-    required String sessionId,
-    required String targetAccountId,
-    SwitchAccountMode mode = SwitchAccountMode.SWITCH_ACCOUNT_MODE_AFTER_CURRENT,
-    bool autoResumeQueue = true,
-    bool autoContinueAfterInterrupt = false,
-  }) async {
-    final conn = _requireConn();
-    final generation = sessions.generation;
-    final res = await conn.sendCommandOrThrow(
-      Command(
-        switchSessionAccount: SwitchSessionAccountRequest(
-          sessionId: sessionId,
-          targetAccountId: targetAccountId,
-          mode: mode,
-          autoResumeQueue: autoResumeQueue,
-          autoContinueAfterInterrupt: autoContinueAfterInterrupt,
-        ),
-      ),
-      fallbackError: '切换算力账号失败',
-    );
-    final resp = res.switchSessionAccount;
-    if (generation == sessions.generation && resp.hasDetail() &&
-        (sessions.existingFor(sessionId)?.applyDetail(resp.detail) ?? true)) {
-      if (resp.detail.hasRow()) {
-        directory.upsertSessionRow(resp.detail.row);
-      }
+  void _install(
+    ConduitConnection conn,
+    int gen,
+    String id,
+    AgentSources state,
+    Object token, {
+    bool applied = false,
+  }) {
+    final agent = agents.agentById(id);
+    if (gen != sessions.generation ||
+        !identical(conn, _getConn()) ||
+        !conn.isConnected ||
+        state.agentId != id ||
+        agent != null &&
+            (state.configRev < agent.sourcesRev ||
+                state.usageRev < agent.usageRev) ||
+        !sources.install(state, token, applied: applied)) {
+      throw StateError('数据来源已更新，请重新加载');
     }
-    return resp;
   }
 
-  Future<AccountRow> refreshAccountQuota(String accountId) async {
+  Future<SetDataSourcesResponse> setDataSources(
+    SetDataSourcesRequest request, {
+    String? cmdId,
+  }) async {
     final conn = _requireConn();
-    final res = await conn.sendCommandOrThrow(
-      Command(
-        refreshAccountQuota: RefreshAccountQuotaRequest(accountId: accountId),
-      ),
-      fallbackError: '刷新配额失败',
+    final gen = sessions.generation;
+    final token = sources.begin(request.agentId);
+    final reply = await conn.sendCommandOrThrow(
+      Command(cmdId: cmdId ?? _uuid.v4(), setDataSources: request),
+      fallbackError: '保存数据来源失败',
     );
-    final acc = res.refreshAccountQuota.account;
-    accounts.upsertAccount(acc);
-    return acc;
+    final result = reply.setDataSources;
+    final id = request.agentId;
+    if (gen != sessions.generation ||
+        !identical(conn, _getConn()) ||
+        !conn.isConnected ||
+        result.state.agentId != id) {
+      throw StateError('连接已切换');
+    }
+    controls.invalidateUsage();
+    // A receipt can predate another client's edit or an indexing update.
+    // Refresh the state after a successful write without resubmitting it.
+    final current = agents.agentById(id);
+    if (current != null &&
+        (result.state.configRev < current.sourcesRev ||
+            result.state.usageRev < current.usageRev)) {
+      final latest = await listDataSources(id);
+      sources.invalidateUsage();
+      return result.deepCopy()..state = latest;
+    }
+    _install(conn, gen, id, result.state, token, applied: true);
+    return result;
+  }
+
+  final _quotaRequests = <String, Object>{};
+  Future<void> refreshAgentQuota(String id) async {
+    final conn = _requireConn();
+    final gen = sessions.generation;
+    final token = _quotaRequests[id] = Object();
+    final reply = await conn.sendCommandOrThrow(
+      Command(refreshAgentQuota: RefreshAgentQuotaRequest(agentId: id)),
+      fallbackError: '刷新额度失败',
+    );
+    final result = reply.refreshAgentQuota;
+    final current = agents.agentById(id);
+    if (gen != sessions.generation ||
+        !identical(conn, _getConn()) ||
+        !conn.isConnected ||
+        result.agent.agentId != id ||
+        !identical(_quotaRequests[id], token) ||
+        result.appliedRev < _getHostRev() ||
+        current != null &&
+            (result.agent.sourcesRev < current.sourcesRev ||
+                result.agent.usageRev < current.usageRev)) {
+      return;
+    }
+    agents.upsertAgent(result.agent);
   }
 }

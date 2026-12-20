@@ -15,6 +15,7 @@ import 'package:conduit_mobile/core/link/relay_connector.dart';
 import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/sources.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,6 +38,7 @@ Future<void> _build() async {
   for (final name in ['conduit-relay', 'conduit']) {
     final result = await Process.run('go', [
       'build',
+      if (name == 'conduit') '-ldflags=-X github.com/conduit-dev/conduit/gateway/internal/buildinfo.Version=3.7.0',
       if (name == 'conduit') '-tags=devfake',
       '-o',
       _exe(name),
@@ -215,6 +217,7 @@ class _Stack {
 
   ConduitConnection connection({WebSocketConnector? connector}) {
     final c = ConduitConnection(
+      clientVersion: "conduit-mobile/3.7.0",
       allowLocalRelay: true,
       localRelayDomain: _domain,
       requireEncryptedConfirmation: true,
@@ -331,6 +334,8 @@ void main() {
       final request = wire.sent.first.clientHello;
       expect(request.deviceId, stack.device.deviceId);
       expect(request.protocolVersion, ConduitCrypto.protocolVersion);
+      expect(request.clientVersion, 'conduit-mobile/3.7.0');
+      expect(hello.hostInfo.gatewayVersion, '3.7.0');
       expect(request.hasHostEpoch(), isFalse);
       expect(request.hasAfterHostRev(), isFalse);
       final plain = wire.frames.first.serverHello;
@@ -350,6 +355,52 @@ void main() {
       await _usage(c);
       expect(wire.sent[1].encryptedFrame.counter, Int64.ONE);
       expect(wire.sent[2].encryptedFrame.counter, Int64(2));
+    },
+  );
+
+  test(
+    'relay carries source CAS, quota refresh and source-filtered usage',
+    () async {
+      final c = stack.connection();
+      await stack.connect(c);
+      final list = await c.sendCommandOrThrow(
+        Command(listDataSources: ListDataSourcesRequest(agentId: 'fake')),
+      );
+      final state = list.listDataSources.state;
+      expect(state.configRev, greaterThan(Int64.ZERO));
+      final source = state.sources.firstWhere(
+        (d) => d.sessionsEnabled && d.usageEnabled,
+      );
+      final result = await c.sendCommandOrThrow(
+        Command(
+          setDataSources: SetDataSourcesRequest(
+            agentId: 'fake',
+            expectedConfigRev: state.configRev,
+            selections: [
+              SourceSelection(
+                sourceId: source.sourceId,
+                sessionsEnabled: true,
+                usageEnabled: true,
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(result.setDataSources.state.agentId, 'fake');
+      final quota = await c.sendCommandOrThrow(
+        Command(refreshAgentQuota: RefreshAgentQuotaRequest(agentId: 'fake')),
+      );
+      expect(quota.refreshAgentQuota.agent.canCreate, isTrue);
+      final usage = await c.sendCommandOrThrow(
+        Command(
+          getUsageStats: GetUsageStatsRequest(
+            range: 'today',
+            agentIdFilter: 'fake',
+            sourceIdFilter: source.sourceId,
+          ),
+        ),
+      );
+      expect(usage.getUsageStats.report.sourceIdFilter, source.sourceId);
     },
   );
 
@@ -404,7 +455,7 @@ void main() {
           submitInput: SubmitInputRequest(
             newSession: NewSessionTarget(
               agentId: 'fake',
-              accountId: 'fake/default',
+
               workspaceRoot: workspace.path,
             ),
             text: 'create upload session',

@@ -47,7 +47,13 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   final FocusNode _promptFocusNode = FocusNode();
   late final SessionMirror _mirror;
 
+  bool get _external =>
+      _mirror.row?.sourceReadOnly == true ||
+      widget.scope.directory.sessionById(widget.sessionId)?.sourceReadOnly ==
+          true;
   bool get _readOnly =>
+      _mirror.removed ||
+      _external ||
       widget.forceReadOnly ||
       _mirror.row?.kind == SessionKind.SESSION_KIND_SUBAGENT ||
       widget.scope.directory.sessionById(widget.sessionId)?.kind ==
@@ -80,7 +86,20 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     });
   }
 
+  bool _closing = false;
   void _onCatalogDepsChanged() {
+    if (_mirror.removed && !_closing) {
+      _closing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final route = ModalRoute.of(context);
+        final messenger = ScaffoldMessenger.of(context);
+        if (route != null && !route.isFirst) {
+          Navigator.of(context).removeRoute(route);
+        }
+        showConduitSnackBar(messenger, '来源已停用或会话已移除');
+      });
+    }
     _ensureCatalogLoaded();
   }
 
@@ -95,7 +114,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         widget.scope.controls.cachedCatalog(
               row.agentId,
               sessionId: widget.sessionId,
-              accountId: row.accountId,
               workspaceId: row.workspaceId,
             ) !=
             null) {
@@ -105,7 +123,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       widget.scope.controls.getControlCatalog(
         row.agentId,
         sessionId: widget.sessionId,
-        accountId: row.accountId,
         workspaceId: row.workspaceId,
         forceRefresh: force,
       ),
@@ -155,6 +172,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   }
 
   Future<void> _handleOpenFileLink(String rawHref) async {
+    if (_external || _mirror.removed) return;
     final parsed = ParsedTimelineLink.parse(rawHref);
     if (parsed.isHttp) {
       await Clipboard.setData(ClipboardData(text: parsed.raw));
@@ -267,6 +285,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         widget.scope.intents,
       ]),
       builder: (context, _) {
+        if (_mirror.removed) {
+          return const Scaffold(body: Center(child: Text('来源已停用或会话已移除')));
+        }
         final detail = _mirror.detail;
         final row = detail?.hasRow() == true
             ? detail!.row
@@ -277,19 +298,17 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           context.palette,
         );
         final agentId = row?.agentId ?? '';
-        final catalog = agentId.isNotEmpty
+        final catalog = !_readOnly && agentId.isNotEmpty
             ? widget.scope.controls.cachedCatalogWithFallback(
                 agentId,
                 sessionId: widget.sessionId,
-                accountId: row?.accountId ?? '',
                 workspaceId: row?.workspaceId ?? '',
               )
             : null;
-        final validSlashes = agentId.isNotEmpty
+        final validSlashes = !_readOnly && agentId.isNotEmpty
             ? widget.scope.controls.validSlashCommandsFor(
                 agentId,
                 sessionId: widget.sessionId,
-                accountId: row?.accountId ?? '',
                 workspaceId: row?.workspaceId ?? '',
               )
             : const <String>{};
@@ -368,7 +387,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               ],
             ),
             actions: [
-              if (hasSwarm)
+              if (!_external && hasSwarm)
                 IconButton(
                   tooltip: '多代理协作面板',
                   icon: const Icon(Icons.hub_outlined, size: 20),
@@ -409,6 +428,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           mirror: _mirror,
                           detail: detail,
                           readOnly: _readOnly,
+                          external: _external,
                           pendingIntents: _readOnly
                               ? const []
                               : widget.scope.intents.pendingForSession(
@@ -472,14 +492,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           onRetryIntent: _handleRetryIntent,
                           onRestoreIntentToDraft: _handleRestoreIntentToDraft,
                           nowMsProvider: widget.scope.link.serverNowMs,
-                          onOpenSwarm: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => SwarmPanelPage(
-                                scope: widget.scope,
-                                parentSessionId: widget.sessionId,
-                              ),
-                            ),
-                          ),
+                          onOpenSwarm: _external
+                              ? null
+                              : () => Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => SwarmPanelPage(
+                                      scope: widget.scope,
+                                      parentSessionId: widget.sessionId,
+                                    ),
+                                  ),
+                                ),
                         ),
                         if (!_readOnly)
                           Positioned(
@@ -492,7 +514,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                               loading: widget.scope.controls.isCatalogInFlight(
                                 agentId,
                                 sessionId: widget.sessionId,
-                                accountId: row?.accountId ?? '',
                                 workspaceId: row?.workspaceId ?? '',
                               ),
                               retry: () => _ensureCatalogLoaded(force: true),
@@ -503,31 +524,49 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     ),
                   ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: bounds.maxHeight * .45,
+                if (!_external && row != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: bounds.maxHeight * .45,
+                    ),
+                    child: PendingInputPanel(
+                      readOnly: _readOnly,
+                      inputs: detail?.pendingInputs ?? const [],
+                      pendingCount: row.pendingInputCount,
+                      expandSignal: widget.scope.expandInputs.value,
+                      onReply: (id, text) async {
+                        if (_readOnly) return;
+                        if (_mirror.isReplaying) {
+                          throw StateError("正在同步，请稍后重试");
+                        }
+                        await widget.scope.commands.respondInput(
+                          sessionId: widget.sessionId,
+                          requestId: id,
+                          text: text,
+                        );
+                      },
+                    ),
                   ),
-                  child: PendingInputPanel(
-                    readOnly: _readOnly,
-                    inputs: detail?.pendingInputs ?? const [],
-                    pendingCount: row?.pendingInputCount ?? 0,
-                    expandSignal: widget.scope.expandInputs.value,
-                    onReply: (id, text) async {
-                      if (_readOnly) return;
-                      if (_mirror.isReplaying) {
-                        throw StateError("正在同步，请稍后重试");
-                      }
-                      await widget.scope.commands.respondInput(
-                        sessionId: widget.sessionId,
-                        requestId: id,
-                        text: text,
-                      );
-                    },
-                  ),
-                ),
-                if (_readOnly)
+                if (_external)
+                  SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        [
+                          '外部只读',
+                          if (row?.sourceLabel.isNotEmpty == true)
+                            row!.sourceLabel,
+                        ].join(' · '),
+                        key: const Key('source_read_only'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                else if (_readOnly)
                   const ReadOnlySubagentBar()
-                else
+                else if (row != null)
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxHeight: bounds.maxHeight * .4,

@@ -19,6 +19,7 @@ enum Scenario {
   gap,
   declined,
   legacy,
+  oldVersion,
 }
 
 class _Sink extends Fake implements WebSocketSink {
@@ -99,6 +100,7 @@ class TestGateway extends Fake implements WebSocketChannel {
       serverTranscript: transcript,
     );
     final untrusted = HostInfo(
+      gatewayVersion: "3.7.0",
       hostId: host.deviceId,
       endpoints: [HostEndpoint(url: 'ws://untrusted')],
     );
@@ -133,6 +135,7 @@ class TestGateway extends Fake implements WebSocketChannel {
         hostEpoch: 'epoch',
         currentHostRev: Int64(99),
         hostInfo: HostInfo(
+          gatewayVersion: scenario == Scenario.oldVersion ? "3.6.1" : "3.7.0",
           hostId: scenario == Scenario.wrongHost ? 'other' : host.deviceId,
           hostEpoch: scenario == Scenario.wrongEpoch ? 'other' : 'epoch',
           endpoints: [HostEndpoint(url: 'wss://trusted/ws')],

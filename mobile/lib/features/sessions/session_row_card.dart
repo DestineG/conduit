@@ -8,7 +8,7 @@ class SessionRowCard extends StatelessWidget {
   const SessionRowCard({
     super.key,
     required this.row,
-    required this.accountBadge,
+    required this.sourceBadge,
     required this.onTap,
     required this.onLongPress,
     this.compact = false,
@@ -16,7 +16,7 @@ class SessionRowCard extends StatelessWidget {
   });
 
   final SessionRow row;
-  final String Function(SessionRow) accountBadge;
+  final String Function(SessionRow) sourceBadge;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   final bool compact;
@@ -24,7 +24,7 @@ class SessionRowCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final badge = accountBadge(row);
+    final badge = sourceBadge(row);
     final meta = sessionPhaseMeta(context, row.phase, row.attentionFlags);
     final hasError =
         (row.attentionFlags & AttentionFlag.ATTENTION_FLAG_ERROR.value) != 0;
@@ -35,7 +35,8 @@ class SessionRowCard extends StatelessWidget {
       key: Key('session_card_${row.sessionId}'),
       borderRadius: BorderRadius.circular(14),
       onTap: onTap,
-      onLongPress: row.kind == SessionKind.SESSION_KIND_SUBAGENT
+      onLongPress:
+          row.sourceReadOnly || row.kind == SessionKind.SESSION_KIND_SUBAGENT
           ? null
           : onLongPress,
       child: Container(

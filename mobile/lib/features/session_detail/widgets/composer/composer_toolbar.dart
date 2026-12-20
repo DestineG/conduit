@@ -1,17 +1,13 @@
-import '../../../accounts/account_presentation.dart';
-
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../gen/proto/conduit/v3/account.pb.dart';
 import '../../../../gen/proto/conduit/v3/approval.pbenum.dart';
 import '../../../../gen/proto/conduit/v3/command.pb.dart';
 import '../../../../gen/proto/conduit/v3/control.pb.dart';
 import '../../../../gen/proto/conduit/v3/session.pb.dart';
 import '../../../../theme/conduit_theme.dart';
 import '../../../../widgets/conduit_snackbar.dart';
-import '../../../accounts/account_switch_sheet.dart';
 import '../../../controls/control_bar.dart';
 import '../composer_panel.dart';
 import 'composer_editor_draft.dart';
@@ -83,8 +79,9 @@ mixin ComposerToolbar
   }) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final displayQuotas =
-        cat?.quotaWindows
-            .where(
+        (widget.scope.agents.agentById(agentId)?.quota.windows ??
+                cat?.quotaWindows)
+            ?.where(
               (w) =>
                   (w.source == QuotaSource.QUOTA_SOURCE_OFFICIAL_QUOTA &&
                       (w.hasOfficialQuota || w.disabled)) ||
@@ -121,6 +118,11 @@ mixin ComposerToolbar
       readOnlyReason: readOnlyReason,
       footerNote: footerNote,
       onApply: (sel) async {
+        if (!mounted ||
+            widget.mirror.removed ||
+            widget.mirror.row?.sourceReadOnly == true) {
+          return;
+        }
         final messenger = ScaffoldMessenger.of(context);
         final resp = await widget.scope.commands.setSessionConfig(
           sessionId: widget.sessionId,
@@ -139,7 +141,6 @@ mixin ComposerToolbar
           : () => widget.scope.controls.getControlCatalog(
               agentId,
               sessionId: widget.sessionId,
-              accountId: row?.accountId ?? '',
               workspaceId: row?.workspaceId ?? '',
               forceRefresh: true,
             ),
@@ -163,9 +164,6 @@ mixin ComposerToolbar
   }) {
     final detail = widget.mirror.detail;
     final row = detail?.hasRow() == true ? detail!.row : null;
-    final caps = detail?.hasCapabilities() == true
-        ? detail!.capabilities
-        : null;
     // Model & permission controls (zero dead/read-only pills!)
     final cat = widget.catalog;
     final activeModel = detail?.config.hasModel() == true
@@ -224,27 +222,6 @@ mixin ComposerToolbar
       }
     }
 
-    // Account chip: ONLY shown when switchable (>=2 accounts & not host-managed)
-    final agentId = row?.agentId ?? '';
-    final agentAccounts = agentId.isNotEmpty
-        ? widget.scope.accounts.accountsForAgent(agentId)
-        : const <AccountRow>[];
-    final canSwitchAccount = isMultiSlotAgent(agentId, agentAccounts);
-    final pendingSwitch = detail?.hasPendingAccountSwitch() == true
-        ? detail!.pendingAccountSwitch
-        : null;
-    final slot = agentAccounts
-        .where(
-          (a) =>
-              a.accountId == (pendingSwitch?.targetAccountId ?? row?.accountId),
-        )
-        .firstOrNull;
-    final currentAccountLabel = slot == null
-        ? agentDisplayName(agentId)
-        : accountEffectiveTitle(slot, sameAgentCount: agentAccounts.length);
-
-    final sessionBusyForSwitch = canInterrupt || canSteer;
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 0, 7, 6),
       child: SizedBox(
@@ -281,7 +258,7 @@ mixin ComposerToolbar
                           modelEditable: modelEditable,
                           modelScope: modelScope,
                           footerNote: readOnlyPermFooterNote,
-                          agentId: agentId,
+                          agentId: row?.agentId ?? '',
                           row: row,
                           detail: detail,
                         ),
@@ -326,35 +303,6 @@ mixin ComposerToolbar
                     : const SizedBox.shrink(),
               ),
             ),
-            if (canSwitchAccount)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 86),
-                child: TextButton(
-                  key: const Key('control_account_pill'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    backgroundColor: context.palette.surfaceElevated,
-                  ),
-                  child: Text(
-                    pendingSwitch == null
-                        ? currentAccountLabel
-                        : '待切 · $currentAccountLabel',
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  onPressed: () => showAccountSwitchSheet(
-                    context: context,
-                    scope: widget.scope,
-                    sessionId: widget.sessionId,
-                    agentId: agentId,
-                    currentAccountId: row?.accountId ?? '',
-                    sessionBusy: sessionBusyForSwitch,
-                    pendingSwitch: pendingSwitch,
-                    switchMode: caps?.accountSwitchMode,
-                  ),
-                ),
-              ),
             if (anySettingEditable)
               SizedBox(
                 width: inherited ? 72 : 36,

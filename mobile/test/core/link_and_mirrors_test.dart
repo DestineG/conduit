@@ -1,13 +1,12 @@
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/core/crypto/short_code.dart';
 import 'package:conduit_mobile/core/link/link_store.dart';
-import 'package:conduit_mobile/core/mirror/accounts_and_agents_mirror.dart';
+import 'package:conduit_mobile/core/mirror/agents_mirror.dart';
 import 'package:conduit_mobile/core/mirror/directory_mirror.dart';
 import 'package:conduit_mobile/core/mirror/notification_inbox.dart';
 import 'package:conduit_mobile/core/mirror/summary_mirror.dart';
 import 'package:conduit_mobile/core/platform/notification_service.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/event.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
 import 'package:fixnum/fixnum.dart';
@@ -21,7 +20,8 @@ class _SpyNotificationService extends NotificationService {
 
   @override
   Future<void> showNotification({
-    required String hostId,required String notificationId,
+    required String hostId,
+    required String notificationId,
     required String sessionId,
     required String title,
     required String body,
@@ -61,26 +61,29 @@ void main() {
     expect(DiscoveredHost.tryParseJson('not-json'), isNull);
   });
 
-  test('LinkStore persists (host_epoch, rev) cursor and tracks server_now_ms skew', () async {
-    final deviceStore = InMemoryDeviceStore();
-    final link = LinkStore(store: deviceStore);
-    link.updateServerClock(DateTime.now().millisecondsSinceEpoch + 5000);
-    expect(
-      link.serverNowMs() - DateTime.now().millisecondsSinceEpoch,
-      inInclusiveRange(4500, 5500),
-    );
+  test(
+    'LinkStore persists (host_epoch, rev) cursor and tracks server_now_ms skew',
+    () async {
+      final deviceStore = InMemoryDeviceStore();
+      final link = LinkStore(store: deviceStore);
+      link.updateServerClock(DateTime.now().millisecondsSinceEpoch + 5000);
+      expect(
+        link.serverNowMs() - DateTime.now().millisecondsSinceEpoch,
+        inInclusiveRange(4500, 5500),
+      );
 
-    link.updateHostCursor('epoch-1', Int64(42));
-    expect(link.hostEpoch, equals('epoch-1'));
-    expect(link.lastHostRev, equals(Int64(42)));
+      link.updateHostCursor('epoch-1', Int64(42));
+      expect(link.hostEpoch, equals('epoch-1'));
+      expect(link.lastHostRev, equals(Int64(42)));
 
-    link.resetHostCursorInMemory();
-    expect(link.hostEpoch, isEmpty);
-    expect(link.lastHostRev, equals(Int64.ZERO));
-    link.dispose();
-  });
+      link.resetHostCursorInMemory();
+      expect(link.hostEpoch, isEmpty);
+      expect(link.lastHostRev, equals(Int64.ZERO));
+      link.dispose();
+    },
+  );
 
-  test('DirectoryMirror declaratively projects 4 sections + agent/account filters with zero heuristics', () {
+  test('DirectoryMirror declaratively projects 4 sections + agent filters with zero heuristics', () {
     final dir = DirectoryMirror();
     dir.applySnapshot(
       DirectorySnapshot(
@@ -105,7 +108,7 @@ void main() {
           SessionRow(
             sessionId: 's_att',
             agentId: 'agent_a',
-            accountId: 'acc_1',
+            sourceId: 'src_1',
             title: 'Running Task',
             section: DirectorySection.DIRECTORY_SECTION_ATTENTION,
             visibleInMain: true,
@@ -114,7 +117,7 @@ void main() {
           SessionRow(
             sessionId: 's_pin',
             agentId: 'agent_a',
-            accountId: 'acc_2',
+            sourceId: 'src_2',
             title: 'Pinned Task',
             pinned: true,
             section: DirectorySection.DIRECTORY_SECTION_PINNED,
@@ -126,7 +129,7 @@ void main() {
             workspaceId: 'ws1',
             workspaceName: 'ZetaRecent',
             agentId: 'agent_b',
-            accountId: 'acc_3',
+            sourceId: 'src_3',
             title: 'Repo Work',
             section: DirectorySection.DIRECTORY_SECTION_WORKSPACE,
             visibleInMain: true,
@@ -137,7 +140,7 @@ void main() {
             workspaceId: 'ws_old',
             workspaceName: 'AlphaOld',
             agentId: 'agent_b',
-            accountId: 'acc_3',
+            sourceId: 'src_3',
             title: 'Older Repo Work',
             section: DirectorySection.DIRECTORY_SECTION_WORKSPACE,
             visibleInMain: true,
@@ -146,7 +149,7 @@ void main() {
           SessionRow(
             sessionId: 's_free',
             agentId: 'agent_a',
-            accountId: 'acc_1',
+            sourceId: 'src_1',
             title: 'Quick Chat',
             section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
             visibleInMain: true,
@@ -164,55 +167,23 @@ void main() {
     );
     expect(dir.unscopedSessions.map((s) => s.sessionId), equals(['s_free']));
 
-    // Agent + account filter
+    // Agent filter
     dir.setAgentFilter('agent_a');
     expect(dir.workspaceGroups, isEmpty);
-    dir.setAccountFilter('acc_2');
-    expect(dir.attentionSessions, isEmpty);
     expect(dir.pinnedSessions.map((s) => s.sessionId), equals(['s_pin']));
 
     dir.dispose();
   });
 
-  test('AccountsMirror tracks snapshots, patches, and device-code login challenges', () {
-    final mirror = AccountsMirror();
-    mirror.applySnapshot([
-      AccountRow(
-        accountId: 'a1',
-        agentId: 'agent_a',
-        label: 'Primary',
-        isDefault: true,
-        state: AccountState.ACCOUNT_STATE_READY,
-      ),
-    ]);
-    expect(mirror.defaultAccountForAgent('agent_a')?.accountId, equals('a1'));
-
-    mirror.applyPatch(
-      AccountsPatch(
-        upsertedAccounts: [
-          AccountRow(
-            accountId: 'a2',
-            agentId: 'agent_a',
-            label: 'Backup',
-            state: AccountState.ACCOUNT_STATE_LOGGING_IN,
-          ),
-        ],
-      ),
-    );
-    expect(mirror.accountsForAgent('agent_a').length, equals(2));
-
-    mirror.applyLoginChallenge(
-      AccountLoginChallenge(
-        loginId: 'l1',
-        accountId: 'a2',
-        userCode: 'ABCD-1234',
-        status: AccountLoginStatus.ACCOUNT_LOGIN_STATUS_PENDING,
-      ),
-    );
-    expect(mirror.loginChallengeForAccount('a2')?.userCode, equals('ABCD-1234'));
+  test('Agent snapshots and quota updates are defensive copies', () {
+    final a = AgentRow(agentId: 'one', available: true);
+    final mirror = AgentsMirror()..applySnapshot([a]);
+    a.canCreate = true;
+    expect(mirror.agentById('one')!.canCreate, isFalse);
+    mirror.applyPatch(AgentsPatch(upsertedAgents: [a]));
+    expect(mirror.agentById('one')!.canCreate, isTrue);
     mirror.dispose();
   });
-
   test('NotificationInbox suppresses foreground active session and syncs cross-device Ack', () {
     final spy = _SpyNotificationService();
     final inbox = NotificationInbox(
@@ -293,7 +264,9 @@ void main() {
             sessionId: 's_stale',
             section: DirectorySection.DIRECTORY_SECTION_WORKSPACE,
             visibleInMain: true,
-            updatedAtMs: Int64(nowMs - const Duration(hours: 80).inMilliseconds),
+            updatedAtMs: Int64(
+              nowMs - const Duration(hours: 80).inMilliseconds,
+            ),
           ),
           SessionRow(
             sessionId: 's_ws_recent',
@@ -306,7 +279,9 @@ void main() {
             sessionId: 's_unscoped_recent',
             section: DirectorySection.DIRECTORY_SECTION_UNSCOPED,
             visibleInMain: true,
-            updatedAtMs: Int64(nowMs - const Duration(minutes: 5).inMilliseconds),
+            updatedAtMs: Int64(
+              nowMs - const Duration(minutes: 5).inMilliseconds,
+            ),
           ),
         ],
       ),
@@ -325,8 +300,7 @@ void main() {
       store: InMemoryDeviceStore(),
       lanDiscoverer: ({
         Duration timeout = const Duration(milliseconds: 500),
-      }) async =>
-          const [],
+      }) async => const [],
     );
 
     // Simulate persisted cursor loaded from disk on cold start, while in-memory DirectoryMirror is empty

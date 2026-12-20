@@ -1,87 +1,83 @@
-import 'package:conduit_mobile/gen/proto/conduit/v3/account.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/control.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/session.pb.dart';
 import 'package:conduit_mobile/core/conduit_scope.dart';
 import 'package:conduit_mobile/theme/conduit_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:conduit_mobile/core/mirror/control_cache.dart';
-import 'package:conduit_mobile/core/mirror/accounts_and_agents_mirror.dart';
-import 'package:conduit_mobile/core/mirror/directory_mirror.dart';
 import 'package:conduit_mobile/features/usage/usage_stats_view.dart';
 import 'package:conduit_mobile/features/usage/usage_trend_chart.dart';
 import 'package:conduit_mobile/widgets/conduit_segmented.dart';
 import 'package:fixnum/fixnum.dart';
 
-class _Cache extends ControlCache {
-  _Cache() : super(connectionGetter: () => null);
+import 'package:conduit_mobile/core/link/conduit_connection.dart';
+import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
+
+class _Cache extends ConduitConnection {
+  @override
+  bool get isConnected => true;
   String filter = '';
   @override
-  Future<UsageStatsReport> getUsageStats({
-    required String range,
-    String agentIdFilter = '',
-    String accountIdFilter = '',
+  Future<CommandResult> sendCommand(
+    Command command, {
+    Duration timeout = const Duration(seconds: 25),
   }) async {
-    filter = '$agentIdFilter/$accountIdFilter';
-    return UsageStatsReport(
-      range: range,
-      totalTokens: Int64(700),
-      inputTokens: Int64(70),
-      cacheReadTokens: Int64(630),
-      calls: Int64(7),
-      buckets: [
-        for (int i = 0; i < (range == '7d' ? 7 : 30); i++)
-          UsageBucket(
-            label: '12-${12 + i}',
-            inputTokens: Int64(10),
-            cacheReadTokens: Int64(90),
-            totalTokens: Int64(100),
-          ),
-      ],
-      byModel: [
-        for (final id in ['a', 'b'])
-          ModelUsageBreakdown(
-            agentId: 'codex',
-            accountId: id,
-            modelId: 'merged',
-            displayLabel: 'Shared model',
-            calls: Int64(2),
-            inputTokens: Int64(35),
-            cacheReadTokens: Int64(315),
-          ),
-      ],
-      availableAccounts: [
-        for (final id in ['a', 'b'])
-          AccountUsageSummary(
-            accountId: id,
-            agentId: 'codex',
-            label: id == 'b' ? 'Codex · 历史配置' : '默认账号',
-            totalTokens: Int64(350),
-          ),
-      ],
-      topSessions: [
-        SessionUsageSummary(sessionId: 'gone', title: 'Gone', accountId: 'a'),
-        SessionUsageSummary(sessionId: 'archived', title: 'Archive'),
-      ],
+    final r = command.getUsageStats;
+    final range = r.range,
+        agentIdFilter = r.agentIdFilter,
+        sourceIdFilter = r.sourceIdFilter;
+    filter = '$agentIdFilter/$sourceIdFilter';
+    return CommandResult(
+      ok: true,
+      getUsageStats: GetUsageStatsResponse(
+        report: UsageStatsReport(
+          range: range,
+          agentIdFilter: agentIdFilter,
+          sourceIdFilter: sourceIdFilter,
+          totalTokens: Int64(700),
+          inputTokens: Int64(70),
+          cacheReadTokens: Int64(630),
+          calls: Int64(7),
+          buckets: [
+            for (int i = 0; i < (range == '7d' ? 7 : 30); i++)
+              UsageBucket(
+                label: '12-${12 + i}',
+                inputTokens: Int64(10),
+                cacheReadTokens: Int64(90),
+                totalTokens: Int64(100),
+              ),
+          ],
+          byModel: [
+            for (var i = 0; i < 2; i++)
+              ModelUsageBreakdown(
+                agentId: 'codex',
+                modelId: 'merged',
+                displayLabel: 'Shared model',
+                calls: Int64(2),
+                inputTokens: Int64(35),
+                cacheReadTokens: Int64(315),
+              ),
+          ],
+          bySource: [
+            for (final id in ['a', 'b'])
+              SourceUsageSummary(
+                sourceId: id,
+                agentId: 'codex',
+                label: id == 'b' ? 'Codex · 历史配置' : 'Work',
+                totalTokens: Int64(350),
+              ),
+          ],
+          topSessions: [
+            SessionUsageSummary(
+              sessionId: 'gone',
+              title: 'Gone',
+              sourceId: 'a',
+            ),
+            SessionUsageSummary(sessionId: 'archived', title: 'Archive'),
+          ],
+        ),
+      ),
     );
   }
-}
-
-class _Scope implements ConduitAppScope {
-  @override
-  final _Cache controls = _Cache();
-  @override
-  final agents = AgentsMirror()
-    ..applySnapshot([
-      AgentRow(agentId: 'codex'),
-      AgentRow(agentId: 'antigravity'),
-    ]);
-  @override
-  final accounts = AccountsMirror();
-  @override
-  final directory = DirectoryMirror();
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -97,7 +93,14 @@ void main() {
       ) async {
         await t.binding.setSurfaceSize(size);
         addTearDown(() => t.binding.setSurfaceSize(null));
-        final scope = _Scope();
+        final scope = ConduitAppScope();
+        addTearDown(scope.dispose);
+        final cache = _Cache();
+        scope.link.debugSetConnectionState(connection: cache);
+        scope.agents.applySnapshot([
+          AgentRow(agentId: 'codex', usageSourceCount: 2),
+          AgentRow(agentId: 'antigravity', usageSourceCount: 1),
+        ]);
         scope.directory.upsertSessionRow(
           SessionRow(
             sessionId: 'archived',
@@ -105,15 +108,6 @@ void main() {
             archived: true,
           ),
         );
-        final slots = [
-          AccountRow(
-            agentId: 'antigravity',
-            accountId: 'host',
-            kind: AccountKind.ACCOUNT_KIND_HOST_MANAGED,
-          ),
-          AccountRow(agentId: 'codex', accountId: 'a', label: 'Work'),
-        ];
-        scope.accounts.applySnapshot(slots);
         await t.pumpWidget(
           MaterialApp(
             theme: dark ? ConduitTheme.dark() : ConduitTheme.light(),
@@ -129,7 +123,6 @@ void main() {
           await t.pumpAndSettle();
         }
 
-        expect(find.text('全部账号'), findsNothing);
         await tap('30天');
         final chartList = find.descendant(
           of: find.byType(UsageTrendChart),
@@ -140,18 +133,8 @@ void main() {
         expect(position.pixels, greaterThan(0));
         await tap('7天');
         await tap('Codex');
-        expect(find.text('全部 Codex'), findsNothing);
         await tap('Antigravity');
-        scope.accounts.applySnapshot([
-          ...slots,
-          AccountRow(agentId: 'codex', accountId: 'b', label: 'Home'),
-        ]);
-        await t.pumpAndSettle();
-        expect(find.text('Work'), findsNothing);
         await tap('Codex');
-        expect(find.text('全部 Codex'), findsOneWidget);
-        await tap('Home');
-        expect(scope.controls.filter, 'codex/b');
         final toggle = find.descendant(
           of: find.byType(UsageTrendChart),
           matching: find.byType(ConduitSegmentedControl<bool>),
@@ -172,7 +155,6 @@ void main() {
         expect(find.text('Codex · 4 次 · 有效 70'), findsOneWidget);
         expect(find.text('已归档'), findsOneWidget);
         expect(find.text('已清理'), findsOneWidget);
-        expect(find.textContaining('多配置'), findsOneWidget);
         for (final label in ['Archive', 'Gone']) {
           expect(
             t
@@ -188,10 +170,9 @@ void main() {
             isNull,
           );
         }
-        await tap('来源');
-        await tap('Codex · Work');
-        expect(scope.controls.filter, 'codex/a');
-        scope.accounts.applySnapshot(slots);
+        await tap('按数据来源拆分');
+        await tap('Work');
+        expect(cache.filter, 'codex/a');
         await t.pumpAndSettle();
         Future<void> scrollTo({required bool end}) async {
           final pos = t
@@ -203,13 +184,13 @@ void main() {
 
         await scrollTo(end: false);
         await tap('筛选：Work');
-        expect(scope.controls.filter, 'codex/');
+        expect(cache.filter, 'codex/');
         await scrollTo(end: true);
-        if (find.text('Codex · 历史配置').evaluate().isEmpty) await tap('来源');
+        if (find.text('Codex · 历史配置').evaluate().isEmpty) await tap('按数据来源拆分');
         await tap('Codex · 历史配置');
-        expect(scope.controls.filter, 'codex/b');
+        expect(cache.filter, 'codex/b');
         await scrollTo(end: false);
-        expect(find.text('筛选：历史配置'), findsOneWidget);
+        expect(find.text('筛选：Codex · 历史配置'), findsOneWidget);
         final close = find.descendant(
           of: find.byType(InputChip),
           matching: find.byIcon(Icons.close),
@@ -218,16 +199,8 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(close);
         await t.pumpAndSettle();
-        expect(scope.controls.filter, 'codex/');
+        expect(cache.filter, 'codex/');
         expect(find.byType(InputChip), findsNothing);
-        await scrollTo(end: true);
-        if (find.text('Codex · 历史配置').evaluate().isEmpty) await tap('来源');
-        await t.ensureVisible(find.text('Codex').last);
-        await t.pumpAndSettle();
-        scope.controls.filter = 'pending';
-        await t.tap(find.text('Codex').last);
-        await t.pumpAndSettle();
-        expect(scope.controls.filter, 'codex/');
         expect(t.takeException(), isNull);
       });
     }

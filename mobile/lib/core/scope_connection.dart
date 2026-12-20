@@ -73,7 +73,12 @@ extension _ScopeConnection on ConduitAppScope {
     if (sid.isEmpty) return;
     final mirror = sessions.existingFor(sid);
     if (mirror == null) return;
-    mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    mirror.onServerDraftUpdated ??= (d) {
+      if (mirror.row?.sourceReadOnly != true &&
+          directory.sessionById(sid)?.sourceReadOnly != true) {
+        composer.applyServerDraft(d);
+      }
+    };
     final watermark = sessions.applyAcceptedSnapshot(snap);
     if (watermark == null) return;
     notifications.reconcileSession(
@@ -101,8 +106,14 @@ extension _ScopeConnection on ConduitAppScope {
   void _handleSessionEvent(SessionEvent event) {
     final sid = event.sessionId;
     if (sid.isEmpty) return;
-    final mirror = sessions.mirrorFor(sid);
-    mirror.onServerDraftUpdated ??= (d) => composer.applyServerDraft(d);
+    final mirror = sessions.existingFor(sid);
+    if (mirror == null) return;
+    mirror.onServerDraftUpdated ??= (d) {
+      if (mirror.row?.sourceReadOnly != true &&
+          directory.sessionById(sid)?.sourceReadOnly != true) {
+        composer.applyServerDraft(d);
+      }
+    };
     // Full patches replace the per-session detail. Keep the prior pending
     // set as evidence of what the session stream has actually observed.
     final previous = mirror.detail;
