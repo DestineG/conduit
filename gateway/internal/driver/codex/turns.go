@@ -150,9 +150,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		return "", turnTransportError(model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开"), false)
 	}
 	r.threadToSession[req.NativeID] = req.SessionID
-	// #466 P2: Mark activeRPCTurns BEFORE turn/start to prevent rollout tail from duplicating items
-	// between SendTurn and turn/started!
-	r.activeRPCTurns[req.NativeID] = true
+	token := r.beginSendLocked(req.NativeID)
+	var accepted string
+	defer func() { r.finishSend(req.NativeID, token, accepted) }()
 	if req.Config.Model != nil && req.Config.Model.ModelID != "" {
 		r.threadModels[req.NativeID] = req.Config.Model.ModelID
 	}
@@ -164,11 +164,6 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		r.recordPolicy(req.NativeID, rpc.gen, resumed)
 	}
 	if err := ctx.Err(); err != nil {
-		r.mu.Lock()
-		if r.rpcGen == rpc.gen {
-			delete(r.activeRPCTurns, req.NativeID)
-		}
-		r.mu.Unlock()
 		return "", turnTransportError(err, false)
 	}
 
@@ -212,11 +207,6 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 		TurnID string `json:"turnId"`
 	}
 	if err := rpc.Call(ctx, "turn/start", params, &resp); err != nil {
-		r.mu.Lock()
-		if r.rpcGen == rpc.gen {
-			delete(r.activeRPCTurns, req.NativeID)
-		}
-		r.mu.Unlock()
 		if _, rejected := err.(*RPCError); rejected {
 			return "", classifyCodexError(err)
 		}
@@ -226,6 +216,7 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	if nativeTurnID == "" {
 		nativeTurnID = req.TurnID
 	}
+	accepted = nativeTurnID
 	return nativeTurnID, nil
 }
 

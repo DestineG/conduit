@@ -290,47 +290,22 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 	actor.FlushEvents()
 	now := k.clk.NowMs()
 
-	// #378 P1-A & #383 P0-2: Always hydrate cold sessions (migrated or discovered) with empty Items
-	// on first attach (5s timeout, outside lock) so opening any existing session shows history immediately!
+	// A saved window may predate provider activity during withdrawal.
 	actor.mu.Lock()
-	needHydrate := !actor.state.Hydrated && len(actor.state.Items) == 0 && actor.state.Record.NativeID != ""
 	rec := actor.state.Record
-	nativeID := actor.state.Record.NativeID
+	needHydrate := !actor.state.Hydrated && rec.NativeID != ""
 	actor.mu.Unlock()
-
 	if needHydrate {
-		hCtx, hCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		{
-			if page, pErr := k.page(hCtx, rec, driver.HistoryPageReq{
-				SessionID: sessionID,
-				NativeID:  nativeID,
-				Limit:     40,
-			}); pErr == nil {
-				actor.mu.Lock()
-				if len(actor.state.Items) == 0 && len(page.Items) > 0 {
-					actor.state.Items = append([]model.Item(nil), page.Items...)
-					for i, it := range actor.state.Items {
-						actor.state.ItemIndex[it.ItemID] = i
-						if !actor.state.Record.SourceReadOnly {
-							recordReferencedFilesFromItem(actor.state, it)
-						}
-					}
-				} else {
-					for _, it := range page.Items {
-						if !actor.state.Record.SourceReadOnly {
-							recordReferencedFilesFromItem(actor.state, it)
-						}
-					}
-				}
-				actor.state.History = model.HistoryWindow{
-					HasOlder:     page.HasMore,
-					OldestCursor: page.NextCursor,
-				}
-				actor.state.Hydrated = true
-				actor.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		page, err := k.page(ctx, rec, driver.HistoryPageReq{SessionID: sessionID, NativeID: rec.NativeID, Limit: 40})
+		cancel()
+		if err == nil {
+			actor.mu.Lock()
+			if k.currentActorLocked(actor) && !actor.state.Hydrated && actor.state.Record.NativeID == rec.NativeID {
+				mergeHistory(actor.state, page)
 			}
+			actor.mu.Unlock()
 		}
-		hCancel()
 	}
 
 	actor.mu.Lock()

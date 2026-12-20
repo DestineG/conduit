@@ -17,6 +17,13 @@ var v7Columns = []struct{ table, name, definition string }{
 // The primary key supports lookups from a ledger row during publication.
 // Retiring a generation retires its staged or published aliases with it.
 const stepAliasSchema = `
+CREATE TABLE IF NOT EXISTS usage_delta_aliases (
+ source_id TEXT NOT NULL, file_key TEXT NOT NULL, generation INTEGER NOT NULL,
+ event_id TEXT NOT NULL, alias TEXT NOT NULL, equiv_key TEXT NOT NULL,
+ PRIMARY KEY(source_id,file_key,generation,event_id,alias),
+ FOREIGN KEY(source_id,file_key,generation,event_id)
+ REFERENCES usage_ledger(source_id,file_key,generation,event_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS usage_step_aliases (
  source_id TEXT NOT NULL, file_key TEXT NOT NULL, generation INTEGER NOT NULL,
  event_id TEXT NOT NULL, alias TEXT NOT NULL,

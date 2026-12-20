@@ -60,7 +60,20 @@ func (r *Runtime) rolloutPollOnce() {
 			continue
 		}
 		r.mu.Lock()
-		inRPC := r.activeRPCTurns[m.ThreadID]
+		id := m.ThreadID
+		inRPC := r.activeRPCTurns[id]
+		owner := r.ownersLocked(id)
+		epoch, session := owner.epoch, r.threadToSession[id]
+		// Sampling and callbacks run unlocked. Even an entire intervening
+		// send invalidates the sample, including any remaining items or idle.
+		emit := func(f model.Fact) {
+			r.mu.Lock()
+			valid := r.turnOwners[id] == owner && owner.epoch == epoch && !r.activeRPCTurns[id] && r.threadToSession[id] == session
+			r.mu.Unlock()
+			if valid {
+				sink(f)
+			}
+		}
 		off, init := r.rolloutOffsets[m.ThreadID]
 		if !init {
 			r.rolloutOffsets[m.ThreadID] = info.Size()
@@ -68,7 +81,7 @@ func (r *Runtime) rolloutPollOnce() {
 			// #466 P1-2: On first encounter of a rollout file (e.g. gateway started mid-desktop-turn),
 			// scan the last 256 KiB to derive current level state (Busy if task_started && mtime <= 10m).
 			if !inRPC && ScanRolloutTailActivity(m.Path, time.Now()) == model.ActivityBusy {
-				sink(model.FactActivityObserved{
+				emit(model.FactActivityObserved{
 					FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
 
 					SourceQuality: model.ActivityQualityLifecycle,
@@ -89,7 +102,7 @@ func (r *Runtime) rolloutPollOnce() {
 		if info.Size() <= off {
 			// #466 P1-2: If hot thread has not written to rollout for >10m, emit Idle so crashed desktop turns clear!
 			if hot[m.ThreadID] && time.Since(info.ModTime()) > 10*time.Minute {
-				sink(model.FactActivityObserved{
+				emit(model.FactActivityObserved{
 					FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli()),
 
 					SourceQuality: model.ActivityQualityLifecycle,
@@ -102,18 +115,22 @@ func (r *Runtime) rolloutPollOnce() {
 		act, items, newOff := TailRolloutFromOffset(m.Path, sid, m.ThreadID, off)
 		if newOff != off {
 			r.mu.Lock()
-			r.rolloutOffsets[m.ThreadID] = newOff
+			if r.rolloutOffsets[id] != off || r.turnOwners[id] != owner || r.threadToSession[id] != session {
+				r.mu.Unlock()
+				continue
+			}
+			r.rolloutOffsets[id] = newOff
 			r.mu.Unlock()
-			sink(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
+			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
 		}
 		now := time.Now().UnixMilli()
 		for _, it := range items {
-			sink(model.FactItemUpsert{FactMeta: r.sessionMeta(m.ThreadID, now), Item: it})
+			emit(model.FactItemUpsert{FactMeta: r.sessionMeta(m.ThreadID, now), Item: it})
 		}
 		if act != nil {
 			act.FactMeta = r.sessionMeta(m.ThreadID, act.TsMs)
 			act.SourceID = r.env.StandardSourceID
-			sink(*act)
+			emit(*act)
 		}
 	}
 }

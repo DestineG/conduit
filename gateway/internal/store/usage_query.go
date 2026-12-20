@@ -11,7 +11,9 @@ import (
 
 // Filter by source only after ranking so drilling down agrees with BySource.
 // Follow only live, same-source ancestors and bound malformed lineage cycles.
-const selectedUsage = `WITH RECURSIVE streams AS (
+const selectedUsage = `WITH RECURSIVE delta_keys AS (
+ SELECT DISTINCT l.alias,l.equiv_key FROM usage_delta_aliases l ` + activeFile + `
+), streams AS (
  SELECT l.agent_id,l.source_id,l.native_id,l.ts_ms,l.model_id,l.model_label,l.model_group,
  CASE WHEN l.counter_flags & 1 THEN lead(l.input_tokens,1,0) OVER step ELSE l.input_tokens END AS base_input,
  -- For nested prompt totals, undo the input provider's cache deduction
@@ -21,14 +23,16 @@ const selectedUsage = `WITH RECURSIVE streams AS (
  CASE WHEN l.counter_flags & 2 THEN lead(l.cache_read_tokens,1,0) OVER step ELSE l.cache_read_tokens END AS cache_read_tokens,
  CASE WHEN l.counter_flags & 4 THEN lead(l.output_tokens,1,0) OVER step ELSE l.output_tokens END AS output_tokens,
  CASE WHEN l.counter_flags & 8 THEN lead(l.reasoning_tokens,1,0) OVER step ELSE l.reasoning_tokens END AS reasoning_tokens,
- l.calls,l.file_key,d.label,d.sessions_enabled,l.copy_key AS base_key,d.kind,l.event_id,
+ l.calls,l.file_key,d.label,d.sessions_enabled,coalesce(k.equiv_key,l.copy_key) AS base_key,d.kind,l.event_id,
  ROW_NUMBER() OVER step AS stream_rank
  FROM usage_ledger l ` + activeFile + `
+ LEFT JOIN delta_keys k ON k.alias=l.copy_key
  JOIN data_sources d ON d.source_id=l.source_id AND d.usage_enabled=1
  WHERE (?3='' OR l.agent_id=?3) AND (l.ts_ms BETWEEN ?1 AND ?2 OR l.copy_key GLOB 'step/*')
  -- Compact sorts first and owns the step timestamp. Include its full
  -- sibling even across a day boundary, then filter the elected copy.
- WINDOW step AS (PARTITION BY l.source_id,l.native_id,l.event_id ORDER BY c.rel_path,l.file_key)
+ WINDOW step AS (PARTITION BY l.source_id,l.native_id,l.event_id,
+ CASE WHEN k.equiv_key IS NOT NULL THEN l.file_key END ORDER BY c.rel_path,l.file_key)
 ), merged AS (
  SELECT *,CASE WHEN deducted_cache IS NULL THEN base_input
     ELSE max(0,base_input+deducted_cache-cache_read_tokens) END AS input_tokens
@@ -38,9 +42,15 @@ const selectedUsage = `WITH RECURSIVE streams AS (
     THEN printf('%s/%d/%d/%d/%d',base_key,input_tokens,cache_read_tokens,output_tokens,reasoning_tokens)
     ELSE base_key END AS copy_key
  FROM merged WHERE base_key NOT GLOB 'step/*' OR input_tokens+cache_read_tokens+output_tokens>0
+), occurrences AS (
+ -- Match each occurrence once per file. A retained repeat cannot be
+ -- consumed twice by successive generations of a different source.
+ SELECT *,CASE WHEN copy_key NOT GLOB 'step/*' THEN
+ ROW_NUMBER() OVER (PARTITION BY source_id,file_key,copy_key ORDER BY event_id) END AS occurrence
+ FROM reconciled
 ), ranked AS (
- SELECT *,ROW_NUMBER() OVER (PARTITION BY copy_key ORDER BY CASE WHEN kind='standard' THEN 0 ELSE 1 END,
- source_id,file_key,event_id) AS n FROM reconciled
+ SELECT *,ROW_NUMBER() OVER (PARTITION BY copy_key,occurrence ORDER BY CASE WHEN kind='standard' THEN 0 ELSE 1 END,
+ source_id,file_key,event_id) AS n FROM occurrences
 ), chosen AS (
  SELECT * FROM ranked WHERE n=1 AND ts_ms BETWEEN ?1 AND ?2 AND (?4='' OR source_id=?4)
 ), owners AS (

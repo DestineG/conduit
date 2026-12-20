@@ -123,8 +123,13 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 	now = k.clk.NowMs()
 	for id, sid := range candidates {
 		res := resp.Results[id]
+		if res.Action == driver.ReconcileKeep {
+			continue
+		}
 		a, ok := k.getActor(sid)
-		if !ok || a != actors[sid] || res.Action == driver.ReconcileKeep {
+		if !ok || a != actors[sid] {
+			// The lookup covered the previous owner only. Retry with fresh evidence.
+			applied = false
 			continue
 		}
 		a.mu.Lock()

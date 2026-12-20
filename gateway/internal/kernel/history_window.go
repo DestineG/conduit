@@ -1,0 +1,135 @@
+package kernel
+
+import (
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
+)
+
+func indexWindow(s *SessionState) {
+	clear(s.ItemIndex)
+	clear(s.AbsorbedUserItems)
+	for i, it := range s.Items {
+		s.ItemIndex[it.ItemID] = i
+		if it.ProviderItemID != "" {
+			s.ItemIndex[it.ProviderItemID] = i
+			s.AbsorbedUserItems[it.ItemID] = true
+		}
+	}
+}
+
+// Replay only display events. Queue review, drafts and runtime state have
+// separate authoritative owners. Withdrawal deliberately leaves sequence gaps.
+func (k *Kernel) restoreWindow(s *SessionState) {
+	id := s.Record.SessionID
+	snap, err := k.st.GetSessionSnapshot(id)
+	if err != nil && err != store.ErrNotFound {
+		k.logger.Printf("read session snapshot: %v", err)
+	}
+	var seq uint64
+	if snap != nil {
+		s.Items, s.History, seq = snap.Items, snap.Detail.History, snap.SnapshotSeq
+		indexWindow(s)
+	}
+	for seq < s.Record.HeadSeq {
+		events, err := k.st.ListEventsAfter(id, seq, 500)
+		if err != nil {
+			k.logger.Printf("read session journal: %v", err)
+			break
+		}
+		if len(events) == 0 {
+			break
+		}
+		for _, ev := range events {
+			seq = ev.Seq
+			if seq > s.Record.HeadSeq {
+				break
+			}
+			if it := ev.ItemUpsert; it != nil {
+				idx, ok := s.ItemIndex[it.ItemID]
+				if !ok {
+					idx = len(s.Items)
+					s.ItemIndex[it.ItemID] = idx
+					s.Items = append(s.Items, *it)
+				} else {
+					s.Items[idx] = *it
+				}
+				if it.ProviderItemID != "" {
+					s.ItemIndex[it.ProviderItemID] = idx
+				}
+			} else if d := ev.ItemDelta; d != nil {
+				applyItemDelta(s, model.FactItemDelta{ItemID: d.ItemID, TurnID: ev.TurnID, StepID: ev.StepID, Kind: d.Kind, TextDelta: d.TextDelta, TerminalChunk: d.TerminalChunk}, ev.TsMs)
+			}
+		}
+	}
+	before := len(s.Items)
+	if d, ok := k.agents.Driver(s.Record.AgentID); ok {
+		if cleaner, ok := d.(driver.SnapshotCleaner); ok {
+			s.Items = cleaner.CleanSnapshotItems(s.Items)
+		}
+	}
+	indexWindow(s)
+	if before != len(s.Items) && snap != nil {
+		s.Record.HeadSeq++
+		snap.Items = s.Items
+		snap.SnapshotSeq = s.Record.HeadSeq
+		snap.Detail.HeadSeq = s.Record.HeadSeq
+		snap.GeneratedAtMs = k.clk.NowMs()
+		if err := k.st.UpsertSession(&s.Record); err != nil {
+			k.logger.Printf("persist scrubbed session head: %v", err)
+		} else if err := k.st.SaveSessionSnapshot(snap); err != nil {
+			k.logger.Printf("persist scrubbed snapshot: %v", err)
+		}
+	}
+}
+
+// Insert missing provider items before their next known neighbour. Preserve
+// journal and local-only rows, including writes that raced the unlocked read.
+func mergeHistory(s *SessionState, page driver.HistoryPageResult) {
+	merged := make([]model.Item, 0, len(s.Items)+len(page.Items))
+	next := 0
+	seen := make(map[string]bool)
+	for _, it := range page.Items {
+		if seen[it.ItemID] {
+			continue
+		}
+		seen[it.ItemID] = true
+		if !s.Record.SourceReadOnly {
+			recordReferencedFilesFromItem(s, it)
+		}
+		idx, ok := s.ItemIndex[it.ItemID]
+		if !ok && it.TurnID != "" {
+			if i := findAbsorbableUserItem(s, it, it.StartedAtMs); i >= 0 && s.Items[i].TurnID == it.TurnID {
+				idx, ok = i, true
+				s.Items[i].ProviderItemID = it.ItemID
+				s.AbsorbedUserItems[s.Items[i].ItemID] = true
+			}
+		}
+		if ok {
+			// Prefer a newer provider revision, preserving local display IDs,
+			// journal sequence and attachments omitted by history readers.
+			prev := s.Items[idx]
+			if it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
+				it.ItemID, it.ProviderItemID, it.LastSeq = prev.ItemID, prev.ProviderItemID, prev.LastSeq
+				if len(it.Attachments) == 0 {
+					it.Attachments = prev.Attachments
+				}
+				s.Items[idx] = it
+			}
+			if idx >= next {
+				merged = append(merged, s.Items[next:idx+1]...)
+				next = idx + 1
+			}
+		} else {
+			for next < len(s.Items) && it.StartedAtMs > 0 && s.Items[next].StartedAtMs > 0 && s.Items[next].StartedAtMs < it.StartedAtMs {
+				merged = append(merged, s.Items[next])
+				next++
+			}
+			merged = append(merged, it)
+		}
+	}
+	s.Items = append(merged, s.Items[next:]...)
+	indexWindow(s)
+	s.History = model.HistoryWindow{HasOlder: page.HasMore, OldestCursor: page.NextCursor}
+	s.Hydrated = true
+}

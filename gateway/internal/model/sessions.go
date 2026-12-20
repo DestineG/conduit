@@ -17,6 +17,9 @@ type Item struct {
 	LastSeq     uint64
 	Attachments []AttachmentRef
 	RetryInfo   *StepRetryInfo
+
+	// Persist the provider identity when an optimistic user item keeps its display ID.
+	ProviderItemID string `json:"provider_item_id,omitempty"`
 }
 
 type Approval struct {

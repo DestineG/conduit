@@ -153,30 +153,6 @@ WHERE usage_ledger.rowid=linked.id AND usage_ledger.copy_key<>linked.canonical`,
 	return n > 0, err
 }
 
-// Publish aliases in the same transaction as their generation. Keep
-// retained copies in their own partitions so source selection still works.
-// Matching the full v1 key includes the header, counters and file ordinal.
-func normalizeDeltas(tx *sql.Tx, c model.UsageScanCursor, swapped bool, events []string) error {
-	filter := ""
-	args := []any{c.SourceID, c.FileKey, c.ScanGeneration}
-	if !swapped {
-		ids, err := json.Marshal(events)
-		if err != nil {
-			return err
-		}
-		filter = " AND incoming.event_id IN (SELECT value FROM json_each(?))"
-		args = append(args, string(ids))
-	}
-	_, err := tx.Exec(`WITH matches AS MATERIALIZED (
- SELECT l.rowid AS id, incoming.copy_key AS canonical FROM usage_ledger incoming
- JOIN usage_ledger l INDEXED BY idx_usage_copy ON l.copy_key=incoming.legacy_copy_key`+activeFile+`
- WHERE incoming.source_id=? AND incoming.file_key=? AND incoming.generation=?
- AND incoming.legacy_copy_key<>'' AND incoming.copy_key NOT GLOB 'step/*'`+filter+`
-)
-UPDATE usage_ledger SET copy_key=matches.canonical FROM matches WHERE usage_ledger.rowid=matches.id`, args...)
-	return err
-}
-
 type StepTimes struct {
 	ByCopy   map[string][]int64
 	BySource map[string]map[string][]int64 // source -> event ID -> timestamps
@@ -273,7 +249,7 @@ WHERE l.agent_id=? AND l.native_id=? AND l.file_key NOT GLOB '@rpc/*')`, agent, 
 		if err := verifyCursor(tx, b); err != nil {
 			return err
 		}
-		var steps, deltas []string
+		var steps []string
 		for _, e := range b.Observations {
 			if e.AgentID != agent || e.SourceID != c.SourceID || e.EventID == "" || e.CopyKey == "" || e.NativeID == "" ||
 				rpc && c.NativeID != e.NativeID || min(e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls) < 0 {
@@ -293,8 +269,13 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 			}
 			count += n
 			if !strings.HasPrefix(e.CopyKey, "step/") {
-				if e.LegacyCopyKey != "" && n > 0 {
-					deltas = append(deltas, e.EventID)
+				if e.DeltaGroup != "" {
+					for _, key := range append(e.DeltaAliases, e.CopyKey, e.LegacyCopyKey) {
+						_, err := tx.Exec("INSERT OR IGNORE INTO usage_delta_aliases VALUES(?,?,?,?,?,?)", c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, key, e.DeltaGroup)
+						if err != nil {
+							return err
+						}
+					}
 				}
 				continue
 			}
@@ -330,11 +311,6 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 		if (c.ParserVersion >= 3 || c.ParserVersion == 2 && swapped) && c.ScanGeneration == c.ActiveGeneration {
 			normalized, err = normalizeSteps(tx, c, swapped, steps)
 			if err != nil {
-				return err
-			}
-		}
-		if c.ParserVersion == 2 && c.ScanGeneration == c.ActiveGeneration && (swapped || len(deltas) > 0) {
-			if err := normalizeDeltas(tx, c, swapped, deltas); err != nil {
 				return err
 			}
 		}

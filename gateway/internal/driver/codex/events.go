@@ -87,7 +87,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.mu.Lock()
-			r.activeRPCTurns[p.ThreadID] = true
+			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, true)
 			r.mu.Unlock()
 			r.emitFact(model.FactTurnStarted{
 				FactMeta:     r.sessionMeta(p.ThreadID, now),
@@ -108,7 +108,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.mu.Lock()
-			delete(r.activeRPCTurns, p.ThreadID)
+			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, false)
 			expired := r.retireRequestsLocked(p.ThreadID, p.Turn.ID)
 			r.approvalWG.Add(len(expired))
 			r.mu.Unlock()

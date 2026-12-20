@@ -92,6 +92,8 @@ const (
 )
 
 type UsageObservation struct {
+	DeltaGroup                                  string   // Header, turn, time and exact counters without an occurrence number.
+	DeltaAliases                                []string // Verified retained copies of this delta.
 	RecoveredStepKeys                           []string // Reconstructed aliases of retained pre-release siblings.
 	CounterFlags                                uint8
 	EventID, CopyKey                            string

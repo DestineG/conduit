@@ -87,7 +87,14 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 		if existing.Kind != model.ItemKindUserMessage || !strings.HasPrefix(existing.ItemID, "usr_") {
 			continue
 		}
-		if s.AbsorbedUserItems != nil && s.AbsorbedUserItems[existing.ItemID] {
+		if existing.Status == model.ItemStatusFailed || s.AbsorbedUserItems[existing.ItemID] {
+			continue
+		}
+		// Gateway rows are optimistic (even their initial status is completed).
+		// A different turn may match text only while this dispatch is live.
+		fg := s.Foreground.underlyingTurn()
+		if existing.TurnID != "" && existing.TurnID != incoming.TurnID &&
+			(existing.TurnID != fg.TurnID || incoming.TurnID != "" && fg.NativeTurnID != "" && incoming.TurnID != fg.NativeTurnID) {
 			continue
 		}
 		if existing.StartedAtMs > 0 && nowMs-existing.StartedAtMs > windowMs {
@@ -286,6 +293,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				item.RetryInfo = &ri
 			}
 			item.ItemID = prev.ItemID
+			item.ProviderItemID = prev.ProviderItemID
 			if len(item.Attachments) == 0 && len(prev.Attachments) > 0 {
 				item.Attachments = prev.Attachments
 			}
@@ -297,6 +305,10 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			}
 			s.AbsorbedUserItems[prev.ItemID] = true
 			s.ItemIndex[item.ItemID] = absorbedIdx
+			prev.ProviderItemID = item.ItemID
+			if item.TurnID != "" {
+				prev.TurnID = item.TurnID
+			}
 			if len(prev.Attachments) == 0 && len(item.Attachments) > 0 {
 				prev.Attachments = item.Attachments
 			}
@@ -357,39 +369,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			}
 			observeOutput(s, model.Item{ItemID: f.ItemID, TurnID: f.TurnID}, f.TsMs, nowMs, res)
 		}
-		if idx, ok := s.ItemIndex[f.ItemID]; ok {
-			it := &s.Items[idx]
-			if f.TextDelta != "" {
-				it.Text += f.TextDelta
-			}
-			if f.TerminalChunk != "" {
-				if it.Terminal == nil {
-					it.Terminal = &model.TerminalOutputData{}
-				}
-				it.Terminal.ChunkText += f.TerminalChunk
-			}
-			if it.RetryInfo != nil && it.RetryInfo.IsRetrying {
-				it.RetryInfo.IsRetrying = false
-				it.RetryInfo.RecoveredAttempts = it.RetryInfo.RetryingAttempt
-			}
-			it.UpdatedAtMs = nowMs
-		} else {
-			it := model.Item{
-				ItemID:      f.ItemID,
-				TurnID:      f.TurnID,
-				StepID:      f.StepID,
-				Kind:        f.Kind,
-				Status:      model.ItemStatusInProgress,
-				Text:        f.TextDelta,
-				StartedAtMs: nowMs,
-				UpdatedAtMs: nowMs,
-			}
-			if f.TerminalChunk != "" {
-				it.Terminal = &model.TerminalOutputData{ChunkText: f.TerminalChunk}
-			}
-			s.ItemIndex[f.ItemID] = len(s.Items)
-			s.Items = append(s.Items, it)
-		}
+		applyItemDelta(s, f, nowMs)
 		if f.Kind == model.ItemKindMarkdown {
 			if idx, ok := s.ItemIndex[f.ItemID]; ok {
 				recordReferencedFilesFromItem(s, s.Items[idx])
@@ -463,5 +443,41 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			ItemUpsert:    &item,
 		})
 
+	}
+}
+
+func applyItemDelta(s *SessionState, f model.FactItemDelta, nowMs int64) {
+	if idx, ok := s.ItemIndex[f.ItemID]; ok {
+		it := &s.Items[idx]
+		if f.TextDelta != "" {
+			it.Text += f.TextDelta
+		}
+		if f.TerminalChunk != "" {
+			if it.Terminal == nil {
+				it.Terminal = &model.TerminalOutputData{}
+			}
+			it.Terminal.ChunkText += f.TerminalChunk
+		}
+		if it.RetryInfo != nil && it.RetryInfo.IsRetrying {
+			it.RetryInfo.IsRetrying = false
+			it.RetryInfo.RecoveredAttempts = it.RetryInfo.RetryingAttempt
+		}
+		it.UpdatedAtMs = nowMs
+	} else {
+		it := model.Item{
+			ItemID:      f.ItemID,
+			TurnID:      f.TurnID,
+			StepID:      f.StepID,
+			Kind:        f.Kind,
+			Status:      model.ItemStatusInProgress,
+			Text:        f.TextDelta,
+			StartedAtMs: nowMs,
+			UpdatedAtMs: nowMs,
+		}
+		if f.TerminalChunk != "" {
+			it.Terminal = &model.TerminalOutputData{ChunkText: f.TerminalChunk}
+		}
+		s.ItemIndex[f.ItemID] = len(s.Items)
+		s.Items = append(s.Items, it)
 	}
 }

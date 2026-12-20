@@ -105,6 +105,15 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 		fact = f
 	}
 
+	after := k.applyFactLocked(actor, fact, now)
+	actor.mu.Unlock()
+	after()
+}
+
+// Publish reductions in receive order under one actor lock. Effects that
+// can acquire other actor locks must wait until the batch has finished.
+func (k *Kernel) applyFactLocked(actor *SessionActor, fact model.Fact, now int64) func() {
+	sid := actor.state.Record.SessionID
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
 	if f, ok := fact.(model.FactTurnCompleted); ok && f.Outcome == "quota_exhausted" {
@@ -156,22 +165,22 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 		res.Notification.NotifID = ids.NewPrefixed("ntf")
 		k.proj.PublishNotification(*res.Notification)
 	}
-	actor.mu.Unlock()
-
-	for _, ev := range res.Events {
-		if ev.Kind == model.EventTurnCompleted {
-			k.scheduleQuota(row.AgentID, true)
-			break
+	return func() {
+		for _, ev := range res.Events {
+			if ev.Kind == model.EventTurnCompleted {
+				k.scheduleQuota(row.AgentID, true)
+				break
+			}
 		}
-	}
-	if wasExtBusy != nowExtBusy {
-		k.propagateChildBusy(sid)
-	}
-	if !liveTaskSliceEqual(wasTasks, nowTasks) {
-		k.propagateChildTasks(sid)
-	}
-	if shouldFlushOnIdle {
-		go k.tryFlushPendingOnIdle(actor)
+		if wasExtBusy != nowExtBusy {
+			k.propagateChildBusy(sid)
+		}
+		if !liveTaskSliceEqual(wasTasks, nowTasks) {
+			k.propagateChildTasks(sid)
+		}
+		if shouldFlushOnIdle {
+			go k.tryFlushPendingOnIdle(actor)
+		}
 	}
 }
 
@@ -517,6 +526,7 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		k.syncInputNotifications(actor.state, prev, false, now)
 		hadBusy := actor.state.IsExternallyBusy()
 		hadTasks := hasDisplayTasks(actor.state)
+		actor.state.Foreground.takeNative()
 		actor.state.Foreground = ForegroundSlot{Kind: FGNone}
 		actor.state.ChildrenBusy = nil
 		actor.state.LiveTasks = nil

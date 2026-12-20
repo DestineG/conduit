@@ -14,9 +14,10 @@ import (
 )
 
 type parser struct {
-	DeltaAliases                        bool            `json:",omitempty"`
-	CrossSourceSteps                    bool            `json:",omitempty"`
-	SourceEventIDs                      bool            `json:",omitempty"`
+	DeltaGroups                         bool `json:",omitempty"`
+	CrossSourceSteps                    bool `json:",omitempty"`
+	SourceEventIDs                      bool `json:",omitempty"`
+	retainedDeltas                      map[int64][]store.RetainedDelta
 	retainedStepTimes                   store.StepTimes // Rebuilt from the active ledger, never serialized.
 	Native, Parent, Model, Turn, Header string
 	Total                               counters
@@ -210,8 +211,10 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 		ordinal := p.DeltaCounts[key] + 1
 		row := p.event(d, ts, sources.Hash(key, fmt.Sprint(ordinal)), last)
 		if row != nil {
-			// The v1 discriminator used gross input, but its copy key used
-			// net input. Retain that exact alias for offline copies at swap.
+			row.DeltaGroup = "delta/" + sources.Hash(d.AgentID, key)
+			if ordinal == 1 {
+				row.DeltaAliases = p.deltaAliases(d.AgentID, ts, key, gross, last)
+			}
 			old := sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, gross.id(), fmt.Sprint(p.Ordinal))
 			row.LegacyCopyKey = p.rolloutCopyKey(d.AgentID, ts, old, last)
 			if p.DeltaCounts == nil {
@@ -222,4 +225,50 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 		return row
 	}
 	return nil
+}
+
+// The v1 file ordinal included zero-token lines. Test the full copy
+// identity, including header and gross/net counters, independently of
+// the incoming ordinal. An old cursor without line metadata gets a
+// bounded compatibility window. Never infer a match from counters alone.
+func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net counters) []string {
+	wanted := make(map[string]bool)
+	var limit int64
+	var hints []int64
+	for _, r := range p.retainedDeltas[ts] {
+		if r.Header != "" && r.Header != p.Header || r.Turn != p.Turn || r.Input != net.Input || r.Cache != net.Cache || r.Output != net.Output || r.Reasoning != net.Reasoning {
+			continue
+		}
+		wanted[r.Key] = true
+		limit = max(limit, r.Ordinal)
+		hints = append(hints, r.Position)
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	var aliases []string
+	check := func(n int64) {
+		ord := fmt.Sprint(n)
+		legacy := sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, gross.id(), ord)
+		for _, disc := range []string{legacy, sources.Hash(key, ord)} {
+			candidate := p.rolloutCopyKey(agent, ts, disc, net)
+			if wanted[candidate] {
+				aliases = append(aliases, candidate)
+				delete(wanted, candidate)
+			}
+		}
+	}
+	// Try aligned copies and the retained insertion positions first.
+	// Ordinary files need no search through the rest of the ordinal range.
+	check(p.Ordinal)
+	for _, hint := range hints {
+		if len(wanted) == 0 {
+			break
+		}
+		check(hint)
+	}
+	for n := int64(1); n <= limit && len(wanted) > 0; n++ {
+		check(n)
+	}
+	return aliases
 }

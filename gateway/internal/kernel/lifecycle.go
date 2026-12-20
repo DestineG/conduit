@@ -518,29 +518,8 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 			}
 		}
 	}
-	if snap, err := k.st.GetSessionSnapshot(rec.SessionID); !rec.SourceReadOnly && err == nil && snap != nil {
-		st.Items = snap.Items
-		st.History = snap.Detail.History
-		if d, ok := k.agents.Driver(rec.AgentID); ok {
-			if cleaner, ok := d.(driver.SnapshotCleaner); ok {
-				st.Items = cleaner.CleanSnapshotItems(st.Items)
-			}
-		}
-		if len(st.Items) != len(snap.Items) {
-			st.Record.HeadSeq++
-			snap.Items = st.Items
-			snap.SnapshotSeq = st.Record.HeadSeq
-			snap.Detail.HeadSeq = st.Record.HeadSeq
-			snap.GeneratedAtMs = k.clk.NowMs()
-			if err := k.st.UpsertSession(&st.Record); err != nil {
-				k.logger.Printf("persist scrubbed session head: %v", err)
-			} else if err := k.st.SaveSessionSnapshot(snap); err != nil {
-				k.logger.Printf("persist scrubbed snapshot: %v", err)
-			}
-		}
-		for i, it := range st.Items {
-			st.ItemIndex[it.ItemID] = i
-		}
+	if !rec.SourceReadOnly {
+		k.restoreWindow(st)
 	}
 	// #383 P0-2: Cold migrated sessions with empty Items MUST mark HasOlder=true so first AttachSession hydrates history!
 	if len(st.Items) == 0 && rec.NativeID != "" {

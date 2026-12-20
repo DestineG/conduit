@@ -185,6 +185,7 @@ type Runtime struct {
 	threadToSession     map[string]string
 	threadModels        map[string]string
 	activeRPCTurns      map[string]bool
+	turnOwners          map[string]*turnOwnership
 	hotSessions         map[string]bool
 	rolloutOffsets      map[string]int64
 	wg                  sync.WaitGroup
@@ -368,6 +369,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	clear(r.policies)
 	approvals := r.retireRequestsLocked("", "")
 	clear(r.activeRPCTurns)
+	clear(r.turnOwners)
 	r.mu.Unlock()
 	if unexpected || pending || len(approvals) > 0 {
 		r.emitFact(model.FactRuntimeLost{FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli(), AgentID: AgentID, SourceID: r.env.StandardSourceID}, Reason: "Codex 进程已断开"})

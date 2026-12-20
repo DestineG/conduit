@@ -276,6 +276,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		if in.RequestID == "" {
 			in = model.PendingInput{RequestID: f.RequestID, TurnID: f.TurnID, Summary: f.Prompt, ReplyMode: model.InputReplyModeDesktopOnly, CreatedAtMs: nowMs}
 		}
+		if in.TurnID == "" {
+			in.TurnID = f.TurnID
+		}
 		in.Source = model.InputSourceLiveRPC
 		if in.RequestID != "" {
 			s.PendingInputs[in.RequestID] = cloneInput(in)

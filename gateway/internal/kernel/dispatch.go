@@ -510,7 +510,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 				actor.mu.Unlock()
 				return
 			}
-			s.Foreground.underlyingTurn().pendingNative = nil
+			s.Foreground.takeNative()
 			fg := *s.Foreground.underlyingTurn()
 			if fg.Kind == FGDispatching && !fg.HasEvidenceAfterDispatch {
 				now := k.clk.NowMs()
@@ -550,10 +550,9 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	if k.lockForSettlement(actor, dr.OwnerSourceID, req.NativeID) != nil {
 		return
 	}
-	var pending *pendingNativeTurns
+	var pending []nativeEvent
 	if matches(actor) {
-		fg := actor.state.Foreground.underlyingTurn()
-		pending, fg.pendingNative = fg.pendingNative, nil
+		pending = actor.state.Foreground.takeNative()
 		// matches verified the underlying token. Cancellation wrappers
 		// share its turn ID but do not carry the token themselves.
 		// CLI acceptance alone is not evidence that the turn started.
@@ -567,17 +566,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			slot.Dispatched = true
 		}
 	}
-	actor.mu.Unlock()
-	// Replay only the accepted native identity, rechecking the exact
-	// reservation under the actor lock for each effect.
-	if pending != nil && nativeTurnID != "" {
-		if start, ok := pending.starts[nativeTurnID]; ok {
-			k.ingestSessionFact(start, k.clk.NowMs(), matches)
-		}
-		if end, ok := pending.ends[nativeTurnID]; ok {
-			k.ingestSessionFact(end, k.clk.NowMs(), matches)
-		}
-	}
+	k.replayNativeAndUnlock(actor, pending, nativeTurnID)
 }
 
 func (k *Kernel) tryDequeue(sessionID string) {

@@ -252,7 +252,7 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 		// Rebuild once if the old reader only matched other sources by copy key.
 		same = same && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil &&
 			(!l.Transcript || state.CrossSourceSteps && state.SourceEventIDs) &&
-			(l.Transcript || purpose != "usage" || state.DeltaAliases)
+			(l.Transcript || purpose != "usage" || state.DeltaGroups)
 		if same && prev.SizeBytes == size && prev.MtimeNs == mtime && prev.ActiveGeneration == prev.ScanGeneration {
 			return state.Gap, nil
 		}
@@ -266,8 +266,8 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 		}
 	}
 	if !l.Transcript && purpose == "usage" {
-		// Early v2 cursors did not retain file ordinals for v1 aliases.
-		state.DeltaAliases = true
+		// Rebuild early v2 files once to publish immutable occurrence groups.
+		state.DeltaGroups = true
 	}
 	if l.Transcript {
 		state.Native = strings.Split(filepath.ToSlash(path), "/")[1]
@@ -342,6 +342,12 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 			if l.Transcript {
 				row = state.transcript(d, o)
 			} else {
+				if purpose == "usage" && o.str("type") == "event_msg" && state.Native != "" && state.retainedDeltas == nil {
+					state.retainedDeltas, e = c.DB.RetainedDeltas(d.AgentID, state.Native, d.SourceID, key)
+					if e != nil {
+						return false, e
+					}
+				}
 				row = state.rollout(d, o, l.Limits)
 			}
 			if row != nil && d.UsageEnabled {
