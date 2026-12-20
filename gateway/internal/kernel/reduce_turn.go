@@ -273,6 +273,17 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		if clearFlushOnIdle(&s.Queue, nowMs) {
 			res.QueueDirty = true
 		}
+	} else {
+		// A rejected stop may have failed to persist its rollback. Retry
+		// the confirmation without disturbing other pending flushes.
+		for i := range s.Queue.Items {
+			it := &s.Queue.Items[i]
+			if it.State == model.QueueItemStateNeedsConfirm && it.CancelRev != nil {
+				it.CancelRev, it.FlushOnIdle, it.UpdatedAtMs = nil, false, nowMs
+				s.Queue.Version++
+				res.QueueDirty = true
+			}
+		}
 	}
 	// Ambiguous SendTurn failures complete directly, outside Reduce.
 	ensureQueuePatch(s, nowMs, res)

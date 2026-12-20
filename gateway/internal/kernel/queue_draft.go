@@ -574,6 +574,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		q.PausedReason = ""
 	}
 	it.State = model.QueueItemStateQueued
+	it.CancelRev, it.FlushOnIdle = nil, false
 	it.UpdatedAtMs = now
 	copy(q.Items[1:idx+1], q.Items[:idx])
 	q.Items[0] = it

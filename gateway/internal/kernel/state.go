@@ -93,14 +93,37 @@ type queueVersion struct {
 	editRev uint64
 }
 
-// A synchronous cancel keeps its own receipt after the queue entry is
-// consumed. Only the actor holding this exact revision may dispatch it.
 type cancelAttempt struct {
 	version  queueVersion
 	inserted bool
-	saved    *ForegroundSlot     // Identifies the stop RPC shared by priority flushes.
-	turnID   string              // Dispatch receipt, set only after the reservation commits.
-	draft    *model.SessionDraft // Conditional clear while the cancel RPC is pending.
+	shared   bool
+	saved    *ForegroundSlot // Identifies the stop RPC shared by priority flushes.
+}
+
+// A revision can outlive its stop and be delivered by a different stop or
+// a steer. Keep the result only while synchronous callers are waiting.
+type deliveryReceipt struct {
+	waiters     int
+	disposition model.SubmitDisposition
+	turnID      string
+	clearDraft  bool
+	baseRev     uint64
+	deviceID    string
+}
+
+func (r *deliveryReceipt) draftClear(cur model.SessionDraft, text string, now int64) *model.SessionDraft {
+	if r != nil && r.disposition == model.SubmitDispositionUnspecified {
+		if d, ok := ClearDraftOnSubmit(cur, r.clearDraft, r.baseRev, r.deviceID, text, now); ok {
+			return &d
+		}
+	}
+	return nil
+}
+
+func (r *deliveryReceipt) record(disposition model.SubmitDisposition, turnID string) {
+	if r != nil && r.disposition == model.SubmitDispositionUnspecified {
+		r.disposition, r.turnID = disposition, turnID
+	}
 }
 
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
@@ -121,6 +144,7 @@ type SessionState struct {
 	Queue                   model.QueueState
 	steering                map[queueVersion]bool           // In-flight queued steers, guarded by actor.mu.
 	cancels                 map[queueVersion]*cancelAttempt // Live interrupt reservations, guarded by actor.mu.
+	receipts                map[queueVersion]*deliveryReceipt
 	QueuePausedBySystem     bool
 	Draft                   model.SessionDraft
 
@@ -166,6 +190,7 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 		Queue:             model.QueueState{SessionID: rec.SessionID},
 		steering:          make(map[queueVersion]bool),
 		cancels:           make(map[queueVersion]*cancelAttempt),
+		receipts:          make(map[queueVersion]*deliveryReceipt),
 		Draft:             model.SessionDraft{SessionID: rec.SessionID},
 		ItemIndex:         make(map[string]int),
 		AbsorbedUserItems: make(map[string]bool),

@@ -364,35 +364,56 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 		return nil, err
 	}
 	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	var receipt *deliveryReceipt
 	if attempt != nil && !joining {
-		if draft, ok := ClearDraftOnSubmit(s.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
-			attempt.draft = &draft
+		v := attempt.version
+		receipt = s.receipts[v]
+		if receipt == nil {
+			receipt = &deliveryReceipt{clearDraft: p.ClearDraft, baseRev: p.BaseDraftRev, deviceID: p.DeviceID}
+			s.receipts[v] = receipt
 		}
+		receipt.waiters++
 		err := k.cancelTurnSync(ctx, actor, s.Foreground.NativeTurnID, attempt)
-		attempt.draft = nil
+		// A later flush can still be waiting when the submitter returns.
+		// It must not clear another draft after this call settles its own.
+		if p.ClearDraft {
+			receipt.clearDraft = false
+		}
+		receipt.waiters--
+		if receipt.waiters == 0 {
+			delete(s.receipts, v)
+		}
 		if err != nil {
 			return nil, err
 		}
 		now = k.clk.NowMs()
+	} else if existingItemID != "" {
+		// Acknowledging an existing revision gives it an independent
+		// owner, even if a reorder already cleared its priority.
+		if a := s.cancels[queueVersion{item.ItemID, item.EditRev}]; a != nil {
+			a.shared = true
+		}
 	}
 
-	// Read a committed dispatch without admitting another write. The turn
-	// may already have started and consumed the queue entry.
+	// Delivery already settled the draft. Do not clear a fresh identical
+	// draft saved while the original stop was still returning.
 	out := &SubmitInputResult{SessionID: s.Record.SessionID, Queue: cloneQueue(s.Queue),
 		Draft: s.Draft, AppliedRev: k.proj.CurrentRev()}
-	if attempt != nil && attempt.turnID != "" {
-		out.Disposition, out.TurnID = model.SubmitDispositionDispatching, attempt.turnID
+	if receipt != nil && receipt.disposition != model.SubmitDispositionUnspecified {
+		out.Disposition, out.TurnID = receipt.disposition, receipt.turnID
 		return out, nil
 	}
 	out.Disposition, out.QueueItemID = model.SubmitDispositionQueued, item.ItemID
+	unchanged := false
 	for _, queued := range s.Queue.Items {
 		if queued.ItemID == item.ItemID {
+			unchanged = queued.EditRev == item.EditRev
 			out.QueuePosition = int32(queued.Position)
 			break
 		}
 	}
-	// A pull, edit or removal retired the original request while unlocked.
-	if !p.ClearDraft || !CanEnqueue(s) || attempt != nil && s.cancels[attempt.version] != attempt {
+	// Successful settlement may retire the reservation without changing the item.
+	if !p.ClearDraft || !CanEnqueue(s) || !unchanged {
 		return out, nil
 	}
 	if draft, ok := ClearDraftOnSubmit(s.Draft, true, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
@@ -459,7 +480,7 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 			BeginCancel(s, now)
 		}
 		// A reorder clears priority but does not retire a reservation.
-		// Re-promoting that revision must preserve the original receipt.
+		// Re-promoting that revision must preserve the original owner.
 		v := queueVersion{item.ItemID, item.EditRev}
 		attempt = s.cancels[v]
 		if attempt == nil || attempt.saved != s.Foreground.Saved {
@@ -494,7 +515,10 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, turnID
 	}
 	fg := s.Foreground.unwrapUnknown()
 	// Natural completion or a committed send already satisfied the stop.
-	if fg.Kind == FGNone || owner != nil && owner.turnID != "" {
+	if owner != nil && s.receipts[owner.version].disposition != model.SubmitDispositionUnspecified {
+		return nil
+	}
+	if fg.Kind == FGNone {
 		return nil
 	}
 	same := fg.Kind == FGCancelling && saved != nil && fg.Saved == saved && fg.TurnID == saved.TurnID &&
@@ -535,13 +559,18 @@ func (k *Kernel) settleCancelLocked(actor *SessionActor, saved *ForegroundSlot, 
 		// Revoke permission before attempting a write. The durable marker
 		// still fences restart if SQLite rejects the entire transaction.
 		delete(s.cancels, v)
-		joined = joined || a != owner
+		joined = joined || a != owner || a.shared
 		affected = append(affected, i)
-		if rejected && a == owner && a.inserted {
+		it.FlushOnIdle, it.CancelRev, it.UpdatedAtMs = false, nil, now
+		if it.SteerRev != nil {
+			// Only the newer steer may remove or confirm this revision.
+			q.Version++
+			continue
+		}
+		if rejected && a == owner && a.inserted && !a.shared {
 			removeQueueItemByID(&q, it.ItemID)
 			continue
 		}
-		it.FlushOnIdle, it.CancelRev, it.UpdatedAtMs = false, nil, now
 		if rejected && a.inserted {
 			// A joiner already got an acknowledgement and may have cleared
 			// its draft. Keep its text available for explicit confirmation.
@@ -557,11 +586,22 @@ func (k *Kernel) settleCancelLocked(actor *SessionActor, saved *ForegroundSlot, 
 	}
 	if k.saveQueueLocked(actor, q) == nil {
 		actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
-	} else if !same || joined {
-		// An orphaned or acknowledged revision needs an online resolution
-		// path even while its original marker protects the database.
+	} else {
+		const reason = "停止状态未知，请确认是否重发"
 		for _, i := range affected {
-			k.requireQueueConfirmationLocked(actor, i, "停止状态未知，请确认是否重发", now)
+			it := &s.Queue.Items[i]
+			switch {
+			case it.SteerRev != nil:
+				it.CancelRev, it.FlushOnIdle = nil, false
+			case same && !joined:
+				// Mirror the committed version and markers until the active
+				// turn ends or the user resolves the confirmation. Neither
+				// marker grants dispatch permission in NEEDS_CONFIRM.
+				s.markQueueConfirmation(i, reason)
+				actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(s.Queue, now)})
+			default:
+				k.requireQueueConfirmationLocked(actor, i, reason, now)
+			}
 		}
 	}
 	return true

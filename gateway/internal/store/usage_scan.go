@@ -297,7 +297,10 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 		}
 		swapped := b.Previous != nil && b.Previous.ActiveGeneration != c.ActiveGeneration
 		var normalized bool
-		if c.ParserVersion >= 3 && c.ScanGeneration == c.ActiveGeneration {
+		// The v1 compatibility rebuild publishes a v2 cursor but already
+		// emits canonical steps and recovered aliases. Normalize the whole
+		// generation at the swap, even if its last batch contains no steps.
+		if (c.ParserVersion >= 3 || c.ParserVersion == 2 && swapped) && c.ScanGeneration == c.ActiveGeneration {
 			normalized, err = normalizeSteps(tx, c, swapped, steps)
 			if err != nil {
 				return err

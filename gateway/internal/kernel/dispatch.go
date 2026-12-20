@@ -86,16 +86,14 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			q.Items[i].Position = int64(i)
 		}
 		q.Version++
-		attempt := actor.state.cancels[queueVersion{item.ItemID, item.EditRev}]
-		if attempt != nil && attempt.draft != nil && attempt.draft.Rev == actor.state.Draft.Rev+1 {
-			spec.Draft = attempt.draft
+		receipt := actor.state.receipts[queueVersion{item.ItemID, item.EditRev}]
+		if draft := receipt.draftClear(actor.state.Draft, item.Text, now); draft != nil {
+			spec.Draft = draft
 		}
 		if err := k.saveQueueWithDraftLocked(actor, q, spec.Draft); err != nil {
 			return dispatchResult{}, err
 		}
-		if attempt != nil {
-			attempt.turnID = turnID
-		}
+		receipt.record(model.SubmitDispositionDispatching, turnID)
 
 		head := actor.state.Queue.Items[0]
 		if head.ConfigMode == model.QueueConfigModePinned && head.ConfigSnapshot != nil {
@@ -328,20 +326,37 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundG
 		cp := nextDraft
 		draftPatch = &cp
 	}
-	draftCopy := actor.state.Draft
 	// A successful RPC consumes only the version actually submitted.
 	removed := false
 	if target != nil {
+		v := queueVersion{target.item.ItemID, target.item.EditRev}
+		receipt := actor.state.receipts[v]
 		idx, released := target.release(actor.state.Queue)
 		removed = idx >= 0 && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
+		if removed {
+			delete(actor.state.cancels, v)
+			draftPatch = receipt.draftClear(actor.state.Draft, text, now)
+		}
+		receipt.record(model.SubmitDispositionSteered, firstNonEmpty(nativeTurnID, turnID))
 		if released {
-			if err := k.st.SaveQueueState(actor.state.Queue); err != nil {
+			if err := k.saveQueueWithDraftLocked(actor, actor.state.Queue, draftPatch); err != nil {
 				// Keep the acknowledged revision out of the live queue. The
 				// durable reservation still forces confirmation on restart.
 				k.logger.Printf("persist queued steer acknowledgment: %v", err)
+				if draftPatch != nil {
+					// A queue write failure need not leave a delivered draft
+					// available for a duplicate submission.
+					if err := k.st.SaveDraft(draftPatch); err != nil {
+						k.logger.Printf("persist steered draft clear: %v", err)
+						draftPatch = nil
+					} else {
+						actor.state.Draft = *draftPatch
+					}
+				}
 			}
 		}
 	}
+	draftCopy := actor.state.Draft
 	if !skipUserItem {
 		userItem := model.Item{
 			ItemID:      ids.NewPrefixed("usr"),
@@ -587,23 +602,27 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 	go k.dispatchTurnEffect(actor, dr)
 }
 
-func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, reason string, now int64) {
-	s := actor.state
-	it := &s.Queue.Items[idx]
-	delete(s.cancels, queueVersion{it.ItemID, it.EditRev})
-	it.CancelRev = nil
-	it.State = model.QueueItemStateNeedsConfirm
-	it.FlushOnIdle = false
-	it.UpdatedAtMs = now
+func (s *SessionState) markQueueConfirmation(idx int, reason string) {
+	s.Queue.Items[idx].State = model.QueueItemStateNeedsConfirm
 	if !s.Queue.Paused {
 		s.Queue.Paused = true
 		s.setQueuePauseSource(true, false)
 		s.Queue.PausedReason = reason
 	}
-	s.Queue.Version++
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = reason
 	RefreshDerivedFlags(s)
+}
+
+func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, reason string, now int64) {
+	s := actor.state
+	it := &s.Queue.Items[idx]
+	delete(s.cancels, queueVersion{it.ItemID, it.EditRev})
+	it.CancelRev = nil
+	it.FlushOnIdle = false
+	it.UpdatedAtMs = now
+	s.Queue.Version++
+	s.markQueueConfirmation(idx, reason)
 	if err := k.st.SaveQueueState(s.Queue); err != nil {
 		k.logger.Printf("persist dispatch confirmation: %v", err)
 	}
