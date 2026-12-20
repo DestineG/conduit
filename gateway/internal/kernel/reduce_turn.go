@@ -32,7 +32,7 @@ func restoreUnsent(s *SessionState, now int64, res *ReduceResult) {
 		}
 		s.Queue.Version++
 		res.QueueDirty = true
-	} else if fg.QueueItemID != "" && restoreQueueItemQueued(&s.Queue, fg.QueueItemID, now) {
+	} else if fg.QueueItemID != "" && s.restoreQueueItemQueued(fg, now) {
 		res.QueueDirty = true
 	}
 	if res.QueueDirty {
@@ -145,7 +145,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 				res.QueueDirty = true
 			}
 		} else {
-			if restoreQueueItemQueued(&s.Queue, fg.QueueItemID, nowMs) {
+			if s.restoreQueueItemQueued(fg, nowMs) {
 				res.QueueDirty = true
 			}
 		}

@@ -62,6 +62,8 @@ func (k *Kernel) resolveSteerFailure(actor *SessionActor, target *queuedSteer, r
 	rejected := isSteerDowngradeable(rpcErr) || errors.As(rpcErr, &de) && de.PreEffect && !de.AmbiguousDelivery
 	if !rejected && idx >= 0 {
 		k.requireQueueConfirmationLocked(actor, idx, steerConfirmationReason, k.clk.NowMs())
+	} else if idx >= 0 && k.finishSteerRollbackLocked(actor, queueVersion{target.item.ItemID, target.item.EditRev}) {
+		return
 	} else if err := k.st.SaveQueueState(*q); err != nil {
 		k.logger.Printf("persist queued steer release: %v", err)
 	}

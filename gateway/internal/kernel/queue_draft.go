@@ -87,6 +87,9 @@ func (k *Kernel) saveQueueWithDraftLocked(actor *SessionActor, q model.QueueStat
 		}
 	}
 	actor.state.Queue = q
+	for v := range actor.state.receipts {
+		actor.state.releaseReceipt(v)
+	}
 	actor.state.QueuePausedBySystem = q.PausedBySystem
 	return nil
 }
@@ -457,6 +460,8 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	actor.mu.Lock()
 	delete(actor.state.steering, version)
 	if k.currentActorLocked(actor) {
+		// Acquisition or validation may fail before a durable steer marker.
+		k.finishSteerRollbackLocked(actor, version)
 		// The turn may have ended with this revision blocking the head.
 		actor.ensureDequeueScheduledLocked(k.clk.NowMs())
 	}

@@ -100,15 +100,17 @@ type cancelAttempt struct {
 	saved    *ForegroundSlot // Identifies the stop RPC shared by priority flushes.
 }
 
-// A revision can outlive its stop and be delivered by a different stop or
-// a steer. Keep the result only while synchronous callers are waiting.
+// The reservation in cancels belongs to one stop. Insertion ownership and
+// draft settlement belong to the revision, even after a new stop replaces it.
 type deliveryReceipt struct {
-	waiters     int
-	disposition model.SubmitDisposition
-	turnID      string
-	clearDraft  bool
-	baseRev     uint64
-	deviceID    string
+	waiters         int  // synchronous stops still awaiting a reply
+	inserted        bool // no caller has acknowledged the insertion yet
+	rollbackPending bool
+	disposition     model.SubmitDisposition
+	turnID          string
+	clearDraft      bool
+	baseRev         uint64
+	deviceID        string
 }
 
 func (r *deliveryReceipt) draftClear(cur model.SessionDraft, text string, now int64) *model.SessionDraft {
@@ -123,6 +125,9 @@ func (r *deliveryReceipt) draftClear(cur model.SessionDraft, text string, now in
 func (r *deliveryReceipt) record(disposition model.SubmitDisposition, turnID string) {
 	if r != nil && r.disposition == model.SubmitDispositionUnspecified {
 		r.disposition, r.turnID = disposition, turnID
+		// Reservation commits the draft and transfers recovery to the
+		// dispatch path. A later send failure leaves a retryable item.
+		r.inserted, r.rollbackPending, r.clearDraft = false, false, false
 	}
 }
 
@@ -518,9 +523,15 @@ func removeQueueItemByID(q *model.QueueState, itemID string) bool {
 	return false
 }
 
-func restoreQueueItemQueued(q *model.QueueState, itemID string, nowMs int64) bool {
+func (s *SessionState) restoreQueueItemQueued(fg ForegroundSlot, nowMs int64) bool {
+	q := &s.Queue
 	for i := range q.Items {
-		if q.Items[i].ItemID == itemID {
+		it := q.Items[i]
+		if it.ItemID == fg.QueueItemID && it.TurnID == fg.TurnID {
+			r := s.receipts[queueVersion{it.ItemID, it.EditRev}]
+			if r != nil && r.disposition == model.SubmitDispositionDispatching && r.turnID == fg.TurnID {
+				r.disposition, r.turnID = model.SubmitDispositionUnspecified, ""
+			}
 			q.Items[i].State = model.QueueItemStateQueued
 			q.Items[i].TurnID = ""
 			q.Items[i].ClientTurnToken = ""

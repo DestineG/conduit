@@ -338,6 +338,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundG
 			draftPatch = receipt.draftClear(actor.state.Draft, text, now)
 		}
 		receipt.record(model.SubmitDispositionSteered, firstNonEmpty(nativeTurnID, turnID))
+		actor.state.releaseReceipt(v)
 		if released {
 			if err := k.saveQueueWithDraftLocked(actor, actor.state.Queue, draftPatch); err != nil {
 				// Keep the acknowledged revision out of the live queue. The
@@ -603,7 +604,14 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 }
 
 func (s *SessionState) markQueueConfirmation(idx int, reason string) {
-	s.Queue.Items[idx].State = model.QueueItemStateNeedsConfirm
+	it := &s.Queue.Items[idx]
+	it.State = model.QueueItemStateNeedsConfirm
+	v := queueVersion{it.ItemID, it.EditRev}
+	if r := s.receipts[v]; r != nil {
+		// Only explicit confirmation may resolve an uncertain delivery.
+		r.acknowledge()
+		s.releaseReceipt(v)
+	}
 	if !s.Queue.Paused {
 		s.Queue.Paused = true
 		s.setQueuePauseSource(true, false)
