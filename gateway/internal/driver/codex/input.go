@@ -262,3 +262,17 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 	r.mu.Unlock()
 	r.emitFact(model.FactInputRequested{FactMeta: r.sessionMeta(req.ThreadID, now), RequestID: in.RequestID, TurnID: in.TurnID, Input: in})
 }
+
+func (r *Runtime) LiveInputs(id string) []model.PendingInput {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var inputs []model.PendingInput
+	if r.rpc != nil && !r.stopped {
+		for key, in := range r.pendingInputs {
+			if key.thread == id && in.gen == r.rpcGen && !in.inFlight && in.input.RequestID != "" {
+				inputs = append(inputs, in.input)
+			}
+		}
+	}
+	return inputs
+}

@@ -194,6 +194,8 @@ type Runtime struct {
 	stopped             bool
 	callbacksClosed     bool
 	authGen             uint64
+	connectionDone      chan struct{}
+	desktopDone         chan struct{}
 	reconciledAuthGen   uint64
 	evidenceEpoch       uint64
 	hasReconciled       bool
@@ -283,6 +285,8 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeAgentUnavailable, "codex runtime stopped")
 	}
+	retireGeneration(&r.connectionDone)
+	retireGeneration(&r.desktopDone)
 	r.rpcGen++
 	gen := r.rpcGen
 	procCtx := r.rtCtx
@@ -293,12 +297,7 @@ func (r *Runtime) ensureRPC(callerCtx context.Context) error {
 
 	// #432 P0-1: Bind codex app-server subprocess to long-lived rtCtx (poolCtx), NEVER short-lived callerCtx!
 	rpc, err := StartStdioAppServer(procCtx, r.binary, r.homeDir, func(method string, params json.RawMessage) {
-		r.mu.Lock()
-		active := r.rpcGen == gen && !r.stopped
-		r.mu.Unlock()
-		if active {
-			r.handleNotification(method, params)
-		}
+		r.notification(gen, method, params)
 	}, func(id json.RawMessage, method string, params json.RawMessage) {
 		r.handleServerRequest(gen, id, method, params)
 	})
@@ -361,6 +360,8 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 		return
 	}
 	r.rpc = nil
+	retireGeneration(&r.connectionDone)
+	retireGeneration(&r.desktopDone)
 	r.authGen++
 	r.evidenceEpoch++
 	clear(r.notFoundStreaks)

@@ -71,9 +71,10 @@ type CustomSource struct {
 }
 
 type AgentQuota struct {
-	SelectionRev           uint64 // Standard selection at desktop push capture.
-	EvidenceRev            uint64 // Process-local revision of standard desktop evidence.
-	StartedAtMs            int64  // Refresh start. Zero for unsolicited pushes.
+	Desktop                Retirement `json:"-"`
+	SelectionRev           uint64     // Standard selection at desktop push capture.
+	EvidenceRev            uint64     // Process-local revision of standard desktop evidence.
+	StartedAtMs            int64      // Refresh start. Zero for unsolicited pushes.
 	Windows                []QuotaWindow
 	Signal                 QuotaSignal
 	SourceID, SourceLabel  string
@@ -89,7 +90,8 @@ const (
 	MissingCache
 	MissingOutput
 	MissingReasoning
-	NestedPrompt // The provider's original input total included cache hits.
+	NestedPrompt    // The provider's original input total included cache hits.
+	CumulativeUsage // The row was derived from cumulative counters, never a delta alias.
 )
 
 type UsageObservation struct {

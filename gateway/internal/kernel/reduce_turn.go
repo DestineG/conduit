@@ -392,6 +392,9 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 
 	switch f.State {
 	case model.ActivityBusy:
+		if s.deferOtherActivity(f) {
+			return
+		}
 		if preemptUnsent(s, nowMs, res) {
 			s.Foreground.NativeTurnID = f.NativeTurnID
 		}
@@ -435,6 +438,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		}
 
 	case model.ActivityIdle:
+		s.retireObserved(f.NativeTurnID)
 		if id := s.Foreground.underlyingTurn().NativeTurnID; id != "" && f.NativeTurnID != "" && id != f.NativeTurnID {
 			return
 		}
@@ -501,10 +505,14 @@ func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	return expireDispatch(s, nowMs)
 }
 
+const timeoutAttention = "启动超时，请确认状态后重试"
+
 func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
 	drainEchoes(s, nowMs, &res)
 	s.Foreground.takeNative()
+	expired := s.Foreground
+	paused := s.Queue.Paused
 	turnID := s.Foreground.TurnID
 	res.QueueDirty = preserveDispatchForConfirmation(s, nowMs)
 	// The starting deadline can retire a cancellation before its own timer.
@@ -518,14 +526,15 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 		s.restoreNative(nowMs, &res)
 	}
 	s.AttentionFlags |= model.AttentionError
-	s.AttentionSummary = "启动超时，请确认状态后重试"
-	if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview {
+	s.AttentionSummary = timeoutAttention
+	if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview && !paused {
 		s.Queue.Paused = true
 		s.setQueuePauseSource(true, false)
 		s.Queue.PausedReason = "启动超时，队列已暂停"
 		s.Queue.Version++
 		res.QueueDirty = true
 	}
+	s.rememberExpired(expired, !paused)
 	res.Events = append(res.Events, model.SessionEvent{
 		SchemaVersion: 3,
 		SessionID:     s.Record.SessionID,
@@ -656,35 +665,4 @@ func blockedBody(s *SessionState, reason string) string {
 		return reason + "，队列为空"
 	}
 	return reason + "，队列未暂停"
-}
-
-func preserveDispatchForConfirmation(s *SessionState, nowMs int64) bool {
-	if fg := s.Foreground; fg.QueueItemID == "" && fg.Unsent != nil {
-		it := *fg.Unsent
-		it.State = model.QueueItemStateNeedsConfirm
-		it.UpdatedAtMs = nowMs
-		s.Queue.Items = append([]model.QueueItem{it}, s.Queue.Items...)
-		for i := range s.Queue.Items {
-			s.Queue.Items[i].Position = int64(i)
-		}
-		s.Queue.Version++
-		return true
-	}
-	if s.Foreground.QueueItemID != "" {
-		for i := range s.Queue.Items {
-			if s.Queue.Items[i].ItemID == s.Foreground.QueueItemID {
-				s.Queue.Items[i].State = model.QueueItemStateNeedsConfirm
-				s.Queue.Items[i].UpdatedAtMs = nowMs
-				s.Queue.Version++
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
-func confirmationPatch(q model.QueueState, now int64) model.SessionEvent {
-	q.Items = append([]model.QueueItem(nil), q.Items...)
-	return model.SessionEvent{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}
 }

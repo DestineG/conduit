@@ -14,11 +14,13 @@ import (
 )
 
 type parser struct {
-	// Unbounded legacy verification resumes at the unconsumed input line.
-	DeltaSearch                         *deltaSearch `json:",omitempty"`
-	DeltaGroups                         bool         `json:",omitempty"`
-	CrossSourceSteps                    bool         `json:",omitempty"`
-	SourceEventIDs                      bool         `json:",omitempty"`
+	// Earlier checkpoints stopped before an unresolved line. Read them
+	// once and transfer verification to the independent pending groups.
+	PendingDeltas                       map[string]*pendingDelta `json:",omitempty"`
+	DeltaSearch                         *deltaSearch             `json:",omitempty"`
+	DeltaGroups                         bool                     `json:",omitempty"`
+	CrossSourceSteps                    bool                     `json:",omitempty"`
+	SourceEventIDs                      bool                     `json:",omitempty"`
 	retainedDeltas                      map[int64][]store.RetainedDelta
 	retainedStepTimes                   store.StepTimes // Rebuilt from the active ledger, never serialized.
 	Native, Parent, Model, Turn, Header string
@@ -205,7 +207,11 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 		gross := last
 		last.Input -= last.Cache
 		if disc != "" {
-			return p.event(d, ts, disc, last)
+			row := p.event(d, ts, disc, last)
+			if row != nil {
+				row.CounterFlags |= model.CumulativeUsage
+			}
+			return row
 		}
 		// Copies can have different prefixes. Only earlier observations of
 		// this exact delta contribute to its ordinal across scan boundaries.
@@ -217,7 +223,11 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 			if ordinal == 1 {
 				row.DeltaAliases = p.deltaAliases(d.AgentID, ts, key, gross, last)
 				if p.DeltaSearch != nil {
-					return nil
+					if p.PendingDeltas == nil {
+						p.PendingDeltas = make(map[string]*pendingDelta)
+					}
+					p.PendingDeltas[key] = &pendingDelta{Search: p.DeltaSearch, Header: p.Header, Ordinal: p.Ordinal, Gross: gross, Net: last}
+					p.DeltaSearch = nil
 				}
 			}
 			old := sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, gross.id(), fmt.Sprint(p.Ordinal))
@@ -226,6 +236,10 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 				p.DeltaCounts = make(map[string]uint64)
 			}
 			p.DeltaCounts[key] = ordinal
+			if wait := p.PendingDeltas[key]; wait != nil {
+				wait.Rows = append(wait.Rows, *row)
+				return nil
+			}
 		}
 		return row
 	}
@@ -244,6 +258,11 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 	var hints []int64
 	for _, r := range p.retainedDeltas[ts] {
 		if r.Header != "" && r.Header != p.Header || r.Turn != p.Turn || r.Input != net.Input || r.Cache != net.Cache || r.Output != net.Output || r.Reasoning != net.Reasoning {
+			continue
+		}
+		// Older ledgers lost the class bit. A matching cumulative event
+		// identity proves distinction even without an active file header.
+		if r.Ordinal == 0 && p.initialTotal(agent, r, gross) {
 			continue
 		}
 		wanted[r.Key] = true
@@ -280,8 +299,8 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 	for n := int64(1); n <= limit && len(wanted) > 0; n++ {
 		check(n)
 	}
-	// Missing active metadata gives no upper bound. Keep the cursor
-	// before this line until each uncertain peer has been verified.
+	// Missing active metadata gives no upper bound. Continue each
+	// uncertain peer in bounded batches, independently of file progress.
 	for id, r := range unknown {
 		if !wanted[id] {
 			continue
@@ -335,4 +354,52 @@ const deltaSearchBatch = 1024
 type deltaSearch struct {
 	Key, LineHash string
 	Through       map[string]int64
+}
+
+// The verified file prefix owns these rows. A replacement discards the
+// group along with its parser state. Keep all equal occurrences together
+// so a late alias cannot change their relative rank.
+type pendingDelta struct {
+	Search     *deltaSearch
+	Header     string
+	Ordinal    int64
+	Gross, Net counters
+	Rows       []model.UsageObservation
+}
+
+func (p *parser) resumeDeltas(agent string) []model.UsageObservation {
+	var ready []model.UsageObservation
+	for key, group := range p.PendingDeltas {
+		if group == nil || len(group.Rows) == 0 {
+			p.Gap = true
+			delete(p.PendingDeltas, key)
+			continue
+		}
+		first := &group.Rows[0]
+		verifier := parser{Native: first.NativeID, Turn: first.TurnID, Header: group.Header, Ordinal: group.Ordinal, DeltaSearch: group.Search, retainedDeltas: p.retainedDeltas}
+		first.DeltaAliases = verifier.deltaAliases(agent, first.TsMs, key, group.Gross, group.Net)
+		if verifier.DeltaSearch != nil {
+			group.Search = verifier.DeltaSearch
+			continue
+		}
+		ready = append(ready, group.Rows...)
+		delete(p.PendingDeltas, key)
+	}
+	return ready
+}
+
+// An initial cumulative observation can be reconstructed from its gross
+// counters when the provider omitted total_tokens or included their sum.
+// Other shapes stay unresolved unless their full identity can be verified.
+func (p *parser) initialTotal(agent string, r store.RetainedDelta, gross counters) bool {
+	if r.Position != 1 {
+		return false
+	}
+	for _, total := range []int64{0, gross.Input + gross.Output} {
+		gross.Total = total
+		if sources.Hash("event-v1", agent, r.Source, p.Native, "cdx-total/0/"+gross.id()) == r.Event {
+			return true
+		}
+	}
+	return false
 }

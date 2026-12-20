@@ -43,6 +43,11 @@ func DerivePhase(s *SessionState) model.SessionPhase {
 }
 
 func updatePhase(s *SessionState, nowMs int64, res *ReduceResult) {
+	if s.Foreground.Kind == FGNone && s.observed != nil {
+		f := *s.observed
+		s.observed = nil
+		applyActivityObserved(s, f, nowMs, res)
+	}
 	RefreshDerivedFlags(s)
 	next := DerivePhase(s)
 	if next != s.Phase {
@@ -111,6 +116,11 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 
 	switch f := fact.(type) {
 	case model.FactActivityObserved:
+		// A queued reply can release the poller before SendTurn publishes
+		// its native identity. Compare keyed activity only after that reply.
+		if !replaying && s.Foreground.underlyingTurn().deferNative("", f.NativeTurnID, f) {
+			return res
+		}
 		applyActivityObserved(s, f, nowMs, &res)
 
 	case model.FactTasksObserved:
@@ -140,6 +150,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		}
 
 	case model.FactTurnStarted:
+		if f.NativeTurnID != "" {
+			s.retireObserved(f.NativeTurnID)
+		}
 		if !replaying && f.NativeTurnID != "" {
 			s.retireNative(f.NativeTurnID)
 			s.liveNative = append(s.liveNative, f)
@@ -176,6 +189,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		applyTurnStart(s, f, nowMs, &res)
 
 	case model.FactTurnCompleted:
+		if f.NativeTurnID != "" {
+			s.retireObserved(f.NativeTurnID)
+		}
 		if !replaying {
 			s.retireNative(f.NativeTurnID)
 		}
@@ -305,6 +321,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryDirty = true
 	}
 
+	s.settleExpired(fact, &res)
 	if turn := s.Foreground.evidenceTurn(); turn.Kind == FGActive && turn.HasEvidenceAfterDispatch {
 		turn.Unsent = nil
 		if id := turn.QueueItemID; id != "" {

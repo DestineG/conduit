@@ -70,6 +70,7 @@ type ForegroundSlot struct {
 	QueueItemID              string
 	UserItemID               string
 	pendingNative            *pendingNativeTurns
+	queueRev                 uint64
 	tentativeEcho            string
 	SendStartedAtMs          int64
 	SendStarted              bool             // Runtime acquired and SendTurn committed under the actor lock.
@@ -177,6 +178,8 @@ type SessionState struct {
 	Lineage                 model.SessionLineage
 	Foreground              ForegroundSlot
 	liveNative              []model.FactTurnStarted
+	observed                *model.FactActivityObserved
+	expired                 map[string]expiredSend
 	streamFloor             uint64                      // Last sequence before this runtime could mutate items.
 	ForegroundGen           uint64                      // Distinguishes successive turns even without driver IDs.
 	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
@@ -195,6 +198,7 @@ type SessionState struct {
 
 	Items                 []model.Item
 	ItemIndex             map[string]int
+	pagedMessages         map[messageIdentity]string
 	AbsorbedUserItems     map[string]bool     // #432 P0-3: tracks usr_* items already 1:1 matched to transcript USER_INPUT
 	ReferencedFiles       map[string]struct{} // #557: exact normalized file paths explicitly linked in this session
 	ReferencedScanMtimeNs int64               // #557: mtime cache for lazy transcript referenced-file scan
@@ -314,6 +318,7 @@ func (k *Kernel) AttachSession(subID, sessionID string, afterSeq uint64, preferS
 					actor.mu.Unlock()
 					return nil, err
 				}
+				k.settleHistoryLocked(actor, page, now)
 			}
 			actor.mu.Unlock()
 		}
@@ -460,6 +465,14 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 		// Cursors describe the provider page. Only remap the display ID.
 		page.Items = append([]model.Item(nil), page.Items...)
 		for i, it := range page.Items {
+			if _, ok := actor.state.ItemIndex[it.ItemID]; !ok {
+				if bindMessageAlias(actor.state, it) < 0 && it.MessageOccurrence > 0 && it.TurnID != "" && !it.FallbackID {
+					if actor.state.pagedMessages == nil {
+						actor.state.pagedMessages = make(map[messageIdentity]string)
+					}
+					actor.state.pagedMessages[identityOf(it)] = it.ItemID
+				}
+			}
 			if idx, ok := actor.state.ItemIndex[it.ItemID]; ok {
 				row := actor.state.Items[idx]
 				if row.ProviderItemID != "" && row.ProviderItemID == it.ItemID {

@@ -1,5 +1,7 @@
 package store
 
+import "github.com/conduit-dev/conduit/gateway/internal/model"
+
 // Older rollout ledgers retain only an opaque copy key. Return candidate
 // keys with the file ordinal bound so the parser can verify exact aliases.
 type RetainedDelta struct {
@@ -16,9 +18,9 @@ func (s *Store) RetainedDeltas(agent, native, source, file string) (map[int64][]
  l.input_tokens,l.cache_read_tokens,l.output_tokens,l.reasoning_tokens
  FROM usage_ledger l `+activeFile+`
  WHERE l.agent_id=? AND l.native_id=? AND (l.source_id<>? OR l.file_key<>?)
- AND l.copy_key NOT GLOB 'step/*' AND l.file_key NOT GLOB '@rpc/*'
+ AND (l.counter_flags & ?) = 0 AND l.copy_key NOT GLOB 'step/*' AND l.file_key NOT GLOB '@rpc/*'
  AND NOT EXISTS (SELECT 1 FROM usage_delta_aliases a WHERE
- (a.source_id,a.file_key,a.generation,a.event_id)=(l.source_id,l.file_key,l.generation,l.event_id))`, agent, native, source, file)
+ (a.source_id,a.file_key,a.generation,a.event_id)=(l.source_id,l.file_key,l.generation,l.event_id))`, agent, native, source, file, model.CumulativeUsage)
 	if err != nil {
 		return nil, err
 	}

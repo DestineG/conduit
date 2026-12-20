@@ -50,6 +50,30 @@ func (r *Runtime) seenActive(id string) {
 }
 
 func (r *Runtime) handleNotification(method string, params json.RawMessage) {
+	r.mu.Lock()
+	gen := r.rpcGen
+	r.mu.Unlock()
+	r.notification(gen, method, params)
+}
+
+func retireGeneration(done *chan struct{}) {
+	if *done != nil {
+		close(*done)
+		*done = nil
+	}
+}
+
+func (r *Runtime) notification(gen uint64, method string, params json.RawMessage) {
+	r.mu.Lock()
+	if gen != r.rpcGen || r.stopped {
+		r.mu.Unlock()
+		return
+	}
+	if r.desktopDone == nil {
+		r.desktopDone = make(chan struct{})
+	}
+	desktop := r.desktopDone
+	r.mu.Unlock()
 	var selection uint64
 	if method == "account/rateLimits/updated" && r.env.QuotaSelection != nil {
 		selection = r.env.QuotaSelection.Load()
@@ -105,9 +129,18 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.mu.Lock()
+			if gen != r.rpcGen || r.stopped {
+				r.mu.Unlock()
+				return
+			}
+			if r.connectionDone == nil {
+				r.connectionDone = make(chan struct{})
+			}
+			connection := r.connectionDone
 			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, true)
 			r.mu.Unlock()
 			r.emitFact(model.FactTurnStarted{
+				Connection:      connection,
 				KeyedCompletion: true,
 				FactMeta:        r.sessionMeta(p.ThreadID, now),
 				TurnID:          p.Turn.ID,
@@ -128,6 +161,11 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.inputMu.Lock()
 			r.mu.Lock()
+			if gen != r.rpcGen || r.stopped {
+				r.mu.Unlock()
+				r.inputMu.Unlock()
+				return
+			}
 			// A replay from before a newly arrived question cannot retire it,
 			// even if the next start has not supplied its owner yet.
 			o := r.turnOwners[p.ThreadID]
@@ -326,7 +364,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 	case "account/rateLimits/updated":
 		if wins := limits(params, now); len(wins) > 0 {
-			r.emitFact(model.FactQuotaUpdated{SelectionRev: selection,
+			r.emitFact(model.FactQuotaUpdated{Desktop: desktop, SelectionRev: selection,
 				FactMeta: model.FactMeta{TsMs: now,
 					AgentID:  AgentID,
 					SourceID: r.env.StandardSourceID},

@@ -27,7 +27,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		return
 	case model.FactQuotaUpdated:
 		if f.SourceID == k.agents.Standard(f.AgentID) && !f.Stale {
-			k.quotas.PushCaptured(f.AgentID, f.Windows, f.AsOfMs, f.SelectionRev)
+			k.quotas.PushDesktop(f)
 		}
 		return
 	case model.FactAgentHealthChanged:
@@ -83,6 +83,11 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*SessionActor) bool) {
 	actor, ok := k.lockOwnedActor(fact)
 	if !ok {
+		return
+	}
+	// The connection can retire while a callback waits for this actor.
+	if start, ok := fact.(model.FactTurnStarted); ok && start.Connection.Retired() {
+		actor.mu.Unlock()
 		return
 	}
 	if guard != nil && !guard(actor) {

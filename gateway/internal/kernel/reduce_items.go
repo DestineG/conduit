@@ -94,17 +94,18 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 		// A different turn may match text only while this dispatch is live.
 		fg := s.Foreground.underlyingTurn()
 		if existing.TurnID != "" && existing.TurnID != incoming.TurnID &&
-			(existing.TurnID != fg.TurnID || incoming.TurnID != "" && incoming.TurnID != fg.NativeTurnID) {
+			(existing.TurnID != fg.TurnID && existing.ItemID != fg.UserItemID || incoming.TurnID != "" && incoming.TurnID != fg.NativeTurnID) {
 			continue
 		}
-		if existing.StartedAtMs > 0 && nowMs-existing.StartedAtMs > windowMs {
+		exact := incoming.TurnID != "" && existing.TurnID == incoming.TurnID
+		if !exact && existing.StartedAtMs > 0 && nowMs-existing.StartedAtMs > windowMs {
 			continue
 		}
 		exText := strings.TrimSpace(existing.Text)
 		if exText != "" {
 			// An accepted turn may start its user item before filling in
 			// text. Reserve the display ID without treating it as delivery.
-			if incText == "" && incoming.Status == model.ItemStatusInProgress && incoming.TurnID != "" && incoming.TurnID == fg.NativeTurnID && existing.ItemID == fg.UserItemID {
+			if incText == "" && incoming.Status == model.ItemStatusInProgress && (exact || incoming.TurnID != "" && incoming.TurnID == fg.NativeTurnID && existing.ItemID == fg.UserItemID) {
 				return i
 			}
 			if incText == exText || strings.HasPrefix(incText, exText) {
@@ -146,6 +147,10 @@ func confirmsUserDispatch(s *SessionState, item model.Item, observed int64) bool
 			}
 		}
 	}
+	return exactInput(input, item)
+}
+
+func exactInput(input *model.QueueItem, item model.Item) bool {
 	if input == nil || strings.TrimSpace(input.Text) != strings.TrimSpace(item.Text) || len(input.Attachments) != len(item.Attachments) {
 		return false
 	}
@@ -272,8 +277,18 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
 		item := f.Item.Clone()
-		if item.FallbackID && messageAlias(s, item) >= 0 {
-			return
+		if item.FallbackID {
+			if messageAlias(s, item) >= 0 {
+				return
+			}
+			if key := identityOf(item); s.pagedMessages[key] != "" {
+				item.ItemID, item.FallbackID = s.pagedMessages[key], false
+				delete(s.pagedMessages, key)
+			}
+		}
+		item.MessageOccurrence = liveOccurrence(s, item)
+		if _, known := s.ItemIndex[item.ItemID]; !known {
+			bindMessageAlias(s, item)
 		}
 		// Display defaults below are read time, never delivery evidence.
 		confirmed := !f.Historical && confirmsUserDispatch(s, item, f.TsMs)
@@ -310,6 +325,10 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			}
 			item.ItemID = prev.ItemID
 			item.ProviderItemID = prev.ProviderItemID
+			item.FallbackID = prev.FallbackID
+			if item.Kind == model.ItemKindUserMessage && strings.TrimSpace(item.Text) == "" && prev.Text != "" {
+				item.Text, item.Status = prev.Text, prev.Status
+			}
 			if len(item.Attachments) == 0 && len(prev.Attachments) > 0 {
 				item.Attachments = prev.Attachments
 			}
@@ -327,6 +346,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				fg.tentativeEcho = item.ItemID
 			}
 			prev.ProviderItemID = item.ItemID
+			prev.MessageOccurrence = item.MessageOccurrence
 			if item.TurnID != "" {
 				prev.TurnID = item.TurnID
 			}

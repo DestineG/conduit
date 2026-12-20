@@ -78,7 +78,8 @@ func (k *Kernel) replayNativeAndUnlock(actor *SessionActor, events []nativeEvent
 	// Other IDs have already updated liveNative at receipt. They must
 	// never supply delivery evidence for this reservation.
 	for _, ev := range events {
-		if ev.id != accepted || !matchesOwner(actor.state.Record, ev.fact) {
+		_, activity := ev.fact.(model.FactActivityObserved)
+		if (!activity && ev.id != accepted) || !matchesOwner(actor.state.Record, ev.fact) {
 			continue
 		}
 		effects = append(effects, k.applyFactLocked(actor, replayedNative{ev.fact, ev.covered}, k.clk.NowMs()))

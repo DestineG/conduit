@@ -48,6 +48,11 @@ type AutomationProvider interface {
 	TriggerAutomation(ctx context.Context, automationID string) (string, error)
 }
 
+// LiveInputReporter returns only requests still owned by the current connection.
+type LiveInputReporter interface {
+	LiveInputs(nativeID string) []model.PendingInput
+}
+
 // LiveTurnReporter snapshots confirmed, keyed work without starting a runtime.
 type LiveTurnReporter interface {
 	LiveTurnIDs(nativeID string) []string

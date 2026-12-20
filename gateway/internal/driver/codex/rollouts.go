@@ -68,13 +68,14 @@ func (r *Runtime) rolloutPollOnce() {
 		epoch, session := owner.epoch, r.threadToSession[id]
 		// Sampling and callbacks run unlocked. Even an entire intervening
 		// send invalidates the sample, including any remaining items or idle.
-		emit := func(f model.Fact) {
+		emit := func(f model.Fact) bool {
 			r.mu.Lock()
 			valid := r.turnOwners[id] == owner && owner.epoch == epoch && !r.activeRPCTurns[id] && r.threadToSession[id] == session
 			r.mu.Unlock()
 			if valid {
 				sink(f)
 			}
+			return valid
 		}
 		off, init := r.rolloutOffsets[m.ThreadID]
 		if !init {
@@ -124,12 +125,36 @@ func (r *Runtime) rolloutPollOnce() {
 			r.mu.Unlock()
 			continue
 		}
+		// The file cursor owns parsed occurrences. Keep unpublished
+		// content separately so an epoch change cannot replay lifecycle.
+		retry := owner.pendingItems
+		if owner.pendingSession != session {
+			retry = nil
+		}
+		owner.pendingItems = nil
 		cursor := rolloutCursor{occurrences: maps.Clone(owner.occurrences), turn: owner.rolloutTurn, lifecycle: make(map[string]bool, len(owner.recent)), messages: slices.Clone(owner.messages)}
 		for _, turn := range owner.recent {
 			cursor.lifecycle[turn] = true
 		}
 		r.mu.Unlock()
 
+		publish := func(items []model.Item) bool {
+			for i, it := range items {
+				if !emit(model.FactItemUpsert{FactMeta: r.sessionMeta(id, time.Now().UnixMilli()), Item: it}) {
+					r.mu.Lock()
+					if r.turnOwners[id] == owner && r.threadToSession[id] == session {
+						owner.pendingSession = session
+						owner.pendingItems = append(owner.pendingItems, items[i:]...)
+					}
+					r.mu.Unlock()
+					return false
+				}
+			}
+			return true
+		}
+		if !publish(retry) {
+			continue
+		}
 		if info.Size() <= off {
 			// #466 P1-2: If hot thread has not written to rollout for >10m, emit Idle so crashed desktop turns clear!
 			if hot[m.ThreadID] && time.Since(info.ModTime()) > 10*time.Minute {
@@ -143,7 +168,7 @@ func (r *Runtime) rolloutPollOnce() {
 			continue
 		}
 		sid := r.resolveSessionID(m.ThreadID)
-		act, items, newOff := cursor.tail(m.Path, sid, m.ThreadID, off)
+		_, items, newOff := cursor.tail(m.Path, sid, m.ThreadID, off)
 		if newOff != off {
 			r.mu.Lock()
 			if owner.epoch != epoch || r.rolloutOffsets[id] != off || r.turnOwners[id] != owner || r.threadToSession[id] != session {
@@ -157,14 +182,14 @@ func (r *Runtime) rolloutPollOnce() {
 			r.mu.Unlock()
 			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
 		}
-		now := time.Now().UnixMilli()
-		for _, it := range items {
-			emit(model.FactItemUpsert{FactMeta: r.sessionMeta(m.ThreadID, now), Item: it})
+		if !publish(items) {
+			continue
 		}
-		if act != nil {
-			act.FactMeta = r.sessionMeta(m.ThreadID, act.TsMs)
-			act.SourceID = r.env.StandardSourceID
-			emit(*act)
+		for _, act := range cursor.boundaries {
+			act.FactMeta = r.sessionMeta(id, act.TsMs)
+			if !emit(act) {
+				break
+			}
 		}
 	}
 }
@@ -351,6 +376,7 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 
 // An unfinished boundary survives a poll ending halfway through a turn.
 type rolloutCursor struct {
+	boundaries  []model.FactActivityObserved
 	occurrences messageOccurrences
 	turn        string
 	represented map[string]bool // Fully represented turns.
@@ -429,6 +455,7 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 						State:         model.ActivityBusy,
 						Reason:        "桌面端运行中",
 					}
+					cursor.boundaries = append(cursor.boundaries, *activity)
 				case "task_complete", "turn_aborted":
 					turn := p.Turn
 					if turn == "" {
@@ -453,6 +480,7 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 						SourceQuality: model.ActivityQualityLifecycle,
 						State:         model.ActivityIdle,
 					}
+					cursor.boundaries = append(cursor.boundaries, *activity)
 				}
 			}
 		case "response_item":
@@ -603,4 +631,34 @@ func seedRollout(path string, size int64, known map[string]bool) (rolloutSeed, e
 		}
 		seed.offset += int64(len(line))
 	}
+}
+
+// When a send has no native ID yet, only the complete-line boundary
+// before sending can distinguish prior history from its potential reply.
+func (r *Runtime) captureSendBoundary(id string, token *sendToken) {
+	var boundary rolloutSeed
+	for _, m := range scanRecentRollouts(r.homeDir, 30, false, 0, map[string]bool{id: true}) {
+		if m.ThreadID != id {
+			continue
+		}
+		if info, err := os.Stat(m.Path); err == nil {
+			boundary, _ = seedRollout(m.Path, info.Size(), nil)
+		}
+		break
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Install before writing. Either the waiting Call or disconnect can
+	// retire the token first. Neither may advance this cursor to EOF.
+	owner := r.turnOwners[id]
+	if owner == nil || !owner.sends[token] {
+		return
+	}
+	if _, exists := r.rolloutOffsets[id]; exists {
+		return
+	}
+	if r.rolloutOffsets == nil {
+		r.rolloutOffsets = make(map[string]int64)
+	}
+	r.rolloutOffsets[id], owner.rolloutTurn = boundary.offset, boundary.turn
 }

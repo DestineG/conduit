@@ -15,17 +15,19 @@ type sendToken struct {
 }
 
 type turnOwnership struct {
-	sends       map[*sendToken]bool
-	native      map[string]bool
-	confirmed   map[string]bool
-	replay      []string
-	epoch       uint64
-	latest      string
-	order       []string
-	messages    []rpcMessage
-	recent      []string
-	rolloutTurn string
-	occurrences messageOccurrences
+	pendingItems   []model.Item
+	pendingSession string
+	sends          map[*sendToken]bool
+	native         map[string]bool
+	confirmed      map[string]bool
+	replay         []string
+	epoch          uint64
+	latest         string
+	order          []string
+	messages       []rpcMessage
+	recent         []string
+	rolloutTurn    string
+	occurrences    messageOccurrences
 }
 
 func (r *Runtime) ownersLocked(id string) *turnOwnership {
@@ -97,7 +99,7 @@ func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 		}
 	} else {
 		delete(o.confirmed, turn)
-		if turn != "" && o.native[turn] {
+		if turn != "" {
 			// The rollout can lag behind both RPC lifecycle notifications.
 			o.remember(turn)
 		}

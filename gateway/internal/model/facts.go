@@ -110,8 +110,22 @@ type FactRuntimeLost struct {
 
 func (FactRuntimeLost) factMarker() {}
 
+// Retirement is closed by a runtime when its generation ends. A nil
+// signal is valid for providers without asynchronous generation changes.
+type Retirement <-chan struct{}
+
+func (r Retirement) Retired() bool {
+	select {
+	case <-r:
+		return true
+	default:
+		return false
+	}
+}
+
 type FactTurnStarted struct {
-	KeyedCompletion bool // Only a matching end can retire this runtime turn.
+	Connection      Retirement `json:"-"`
+	KeyedCompletion bool       // Only a matching end can retire this runtime turn.
 	FactMeta
 	TurnID          string
 	NativeTurnID    string
@@ -236,6 +250,7 @@ type FactContextUsageUpdated struct {
 func (FactContextUsageUpdated) factMarker() {}
 
 type FactQuotaUpdated struct {
+	Desktop      Retirement `json:"-"`
 	SelectionRev uint64
 	FactMeta
 	Windows []QuotaWindow

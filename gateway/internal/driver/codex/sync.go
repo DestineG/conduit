@@ -39,6 +39,7 @@ func (r *Runtime) currentAuthGen() uint64 {
 
 func (r *Runtime) accountChanged() {
 	r.mu.Lock()
+	retireGeneration(&r.desktopDone)
 	r.authGen++
 	r.evidenceEpoch++
 	clear(r.notFoundStreaks)

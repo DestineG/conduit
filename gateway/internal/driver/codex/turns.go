@@ -151,6 +151,7 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	}
 	r.threadToSession[req.NativeID] = req.SessionID
 	token := r.beginSendLocked(req.NativeID)
+	_, seeded := r.rolloutOffsets[req.NativeID]
 	var accepted string
 	defer func() { r.finishSend(req.NativeID, token, accepted) }()
 	if req.Config.Model != nil && req.Config.Model.ModelID != "" {
@@ -158,6 +159,9 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	}
 	r.mu.Unlock()
 
+	if !seeded {
+		r.captureSendBoundary(req.NativeID, token)
+	}
 	// Ensure thread is loaded in this app-server instance (e.g. after restart or PORT).
 	var resumed sessionPolicy
 	if rpc.Call(ctx, "thread/resume", map[string]any{"threadId": req.NativeID}, &resumed) == nil {

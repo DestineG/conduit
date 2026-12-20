@@ -253,7 +253,7 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 		same = same && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil &&
 			(!l.Transcript || state.CrossSourceSteps && state.SourceEventIDs) &&
 			(l.Transcript || purpose != "usage" || state.DeltaGroups)
-		if same && prev.SizeBytes == size && prev.MtimeNs == mtime && prev.ActiveGeneration == prev.ScanGeneration {
+		if same && len(state.PendingDeltas) == 0 && prev.SizeBytes == size && prev.MtimeNs == mtime && prev.ActiveGeneration == prev.ScanGeneration {
 			return state.Gap, nil
 		}
 		off := prev.CommittedOffset
@@ -284,8 +284,16 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	}
 	buf := make([]byte, min(int64(chunk), size-cur.CommittedOffset))
 	var pending []byte
-	// The unconsumed line is outside the verified prefix. A rewrite or
-	// truncation here invalidates its search but not preceding commits.
+	var resumed []model.UsageObservation
+	if len(state.PendingDeltas) > 0 {
+		state.retainedDeltas, e = c.DB.RetainedDeltas(d.AgentID, state.Native, d.SourceID, key)
+		if e != nil {
+			return false, e
+		}
+		resumed = state.resumeDeltas(d.AgentID)
+	}
+	// An older checkpoint may still have one unconsumed line outside
+	// the verified prefix. Validate its hash before adopting its progress.
 	search := state.DeltaSearch
 	state.DeltaSearch = nil
 	for {
@@ -301,7 +309,8 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 				return false, err
 			}
 		}
-		var rows []model.UsageObservation
+		rows := resumed
+		resumed = nil
 		finished := false
 		for n := 0; n < 256; n++ {
 			end := bytes.IndexByte(data, '\n')
@@ -352,7 +361,6 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 						return false, e
 					}
 				}
-				before := state
 				if search != nil {
 					if search.LineHash == sources.Hash("delta-line", string(raw)) {
 						state.DeltaSearch = search
@@ -360,16 +368,6 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 					search = nil
 				}
 				row = state.rollout(d, o, l.Limits)
-				if state.DeltaSearch != nil {
-					// No occurrence has been admitted yet. Persist only
-					// verification progress alongside the preceding rows.
-					before.DeltaSearch = state.DeltaSearch
-					before.DeltaSearch.LineHash = sources.Hash("delta-line", string(raw))
-					state = before
-					cur.LineNo--
-					cur.CommittedOffset -= int64(end + 1)
-					break
-				}
 			}
 			if row != nil && d.UsageEnabled {
 				rows = append(rows, *row)
@@ -421,11 +419,8 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 			c.limitsRevision.Add(1)
 		}
 		count.Add(n)
-		if state.DeltaSearch != nil {
-			return true, nil
-		}
 		if finished {
-			return state.Gap, nil
+			return state.Gap || len(state.PendingDeltas) > 0, nil
 		}
 		old := cur
 		prev = &old

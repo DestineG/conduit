@@ -119,6 +119,9 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		DeadlineMs:           StartingDeadlineFor(actor.state.Record.Capabilities, now),
 		Reason:               "正在启动",
 	}
+	if spec.QueueItemID != "" {
+		actor.state.Foreground.queueRev = actor.state.Queue.Items[0].EditRev
+	}
 	inputID := spec.QueueItemID
 	if inputID == "" {
 		inputID = ids.NewPrefixed("qi")
@@ -571,6 +574,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 			}
 			slot.Dispatched = true
 		}
+		actor.bindAcceptedUserLocked(nativeTurnID, k.clk.NowMs())
 		echoes = actor.state.Foreground.takeEchoes()
 		pending = actor.state.Foreground.takeNative()
 	}

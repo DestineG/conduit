@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"crypto/sha256"
 	"reflect"
 	"slices"
 	"strings"
@@ -90,6 +91,19 @@ func (k *Kernel) restoreWindow(s *SessionState) {
 	}
 }
 
+// A cursor page can reach the client before a lagging rollout. Retain
+// only the provider identity and a digest, not the older transcript.
+type messageIdentity struct {
+	turn       string
+	role       model.ItemKind
+	occurrence int
+	text       [sha256.Size]byte
+}
+
+func identityOf(it model.Item) messageIdentity {
+	return messageIdentity{it.TurnID, it.Kind, it.MessageOccurrence, sha256.Sum256([]byte(strings.TrimSpace(it.Text)))}
+}
+
 // Only pair a synthetic identity with a provider identity. Two distinct
 // provider IDs, or two equal occurrences from the same source, stay separate.
 func messageAlias(s *SessionState, it model.Item) int {
@@ -105,7 +119,49 @@ func messageAlias(s *SessionState, it model.Item) int {
 	return -1
 }
 
+// Claim each fallback at most once. Keep its display identity and
+// index the provider ID so subsequent updates use that same row.
+func bindMessageAlias(s *SessionState, it model.Item) int {
+	if it.FallbackID || it.ItemID == "" {
+		return -1
+	}
+	i := messageAlias(s, it)
+	if i < 0 || s.Items[i].ProviderItemID != "" {
+		return -1
+	}
+	s.Items[i].ProviderItemID = it.ItemID
+	s.ItemIndex[it.ItemID] = i
+	return i
+}
+
+// Live messages have no page ordinal. Count distinct provider rows in
+// this turn, excluding unclaimed fallback and local optimistic rows.
+func liveOccurrence(s *SessionState, it model.Item) int {
+	if it.MessageOccurrence != 0 || it.TurnID == "" || it.Kind != model.ItemKindMarkdown && it.Kind != model.ItemKindUserMessage {
+		return it.MessageOccurrence
+	}
+	n := 1
+	for _, row := range s.Items {
+		if row.TurnID != it.TurnID || row.Kind != it.Kind || strings.TrimSpace(row.Text) != strings.TrimSpace(it.Text) {
+			continue
+		}
+		if row.ItemID == it.ItemID || row.ProviderItemID == it.ItemID {
+			if row.MessageOccurrence > 0 {
+				return row.MessageOccurrence
+			}
+			break
+		}
+		if row.ProviderItemID != "" || !row.FallbackID && !strings.HasPrefix(row.ItemID, "usr_") {
+			n = max(n+1, row.MessageOccurrence+1)
+		}
+	}
+	return n
+}
+
 func protectsStream(prev, it model.Item, page driver.HistoryPageResult, floor uint64) bool {
+	if prev.Status == model.ItemStatusCompleted && (it.Status == model.ItemStatusInProgress || it.Kind == model.ItemKindUserMessage && strings.TrimSpace(it.Text) == "" && strings.TrimSpace(prev.Text) != "") {
+		return true
+	}
 	if prev.Status != model.ItemStatusInProgress {
 		return false
 	}
@@ -142,9 +198,8 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 		idx, ok := s.ItemIndex[it.ItemID]
 		if !ok && it.TurnID != "" {
 			fg := s.Foreground.underlyingTurn()
-			if i := messageAlias(s, it); i >= 0 && s.Items[i].ProviderItemID == "" {
+			if i := bindMessageAlias(s, it); i >= 0 {
 				idx, ok = i, true
-				s.Items[i].ProviderItemID = it.ItemID
 			} else if i := findAbsorbableUserItem(s, it, it.StartedAtMs); i >= 0 && s.Items[i].LastSeq <= readHead {
 				prev := &s.Items[i]
 				accepted := fg.UserItemID == prev.ItemID && fg.NativeTurnID == it.TurnID
@@ -167,6 +222,7 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 			protected := protectsStream(prev, it, page, s.streamFloor)
 			if prev.LastSeq <= readHead && !protected && it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
 				it.ItemID, it.ProviderItemID, it.LastSeq = prev.ItemID, prev.ProviderItemID, prev.LastSeq
+				it.FallbackID = prev.FallbackID
 				if len(it.Attachments) == 0 {
 					it.Attachments = prev.Attachments
 				}
