@@ -138,10 +138,10 @@ func OpenWithResolver(dbPath string, res *workspace.Resolver, opts ...Option) (*
 	writeDB.SetMaxOpenConns(1)
 
 	pragmas := []string{
+		"PRAGMA busy_timeout=5000;",
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
 	}
 	for _, p := range pragmas {
 		if _, err := writeDB.Exec(p); err != nil {

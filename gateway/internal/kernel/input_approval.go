@@ -129,7 +129,7 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
 	actor.mu.Unlock()
-	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, turnID, queueVersion{}); err != nil {
+	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, turnID, nil); err != nil {
 		return false, err.Error(), err
 	}
 	return true, "已发送停止信号", nil
@@ -360,7 +360,7 @@ func (k *Kernel) syncInputNotifications(s *SessionState, prev map[string]model.P
 // enqueueCancelThenDispatchLocked persists the message at queue head with FlushOnIdle=true and begins
 // FGCancelling (or places it at position 1 without overwriting if a pending FlushOnIdle item already exists).
 // Caller MUST hold actor.mu. (#515, #526 P1-GW-2)
-func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID, text string, atts []model.AttachmentRef, deviceID string, draftCopy *model.SessionDraft, now int64) (model.QueueItem, bool, string, string, string, error) {
+func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID, text string, atts []model.AttachmentRef, deviceID string, draftCopy *model.SessionDraft, now int64) (model.QueueItem, *cancelAttempt, string, string, string, error) {
 	pendingIdx, alreadyPending := FindPendingFlushItem(actor.state)
 	alreadyCancelling := actor.state.Foreground.Kind == FGCancelling
 	q := cloneQueue(actor.state.Queue)
@@ -369,11 +369,11 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	if existingItemID != "" {
 		// Preserve the pending flush if the same request is repeated.
 		if alreadyPending && q.Items[pendingIdx].ItemID == existingItemID {
-			return q.Items[pendingIdx], false, "", "", "", nil
+			return q.Items[pendingIdx], nil, "", "", "", nil
 		}
 		idx := slices.IndexFunc(q.Items, func(it model.QueueItem) bool { return it.ItemID == existingItemID })
 		if idx < 0 {
-			return item, false, "", "", "", model.NewError(model.ErrorCodeNotFound, "queue item not found")
+			return item, nil, "", "", "", model.NewError(model.ErrorCodeNotFound, "queue item not found")
 		}
 		item = q.Items[idx]
 		q.Items = slices.Delete(q.Items, idx, idx+1)
@@ -392,23 +392,27 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	}
 	item.UpdatedAtMs = now
 	item.FlushOnIdle = !alreadyPending
+	if !alreadyPending && !alreadyCancelling {
+		item.CancelRev = new(item.EditRev)
+	}
 	q.Items = slices.Insert(q.Items, int(item.Position), item)
 	for i := range q.Items {
 		q.Items[i].Position = int64(i)
 	}
 	q.Version++
 	if err := k.saveQueueLocked(actor, q); err != nil {
-		return model.QueueItem{}, false, "", "", "", err
+		return model.QueueItem{}, nil, "", "", "", err
 	}
 
-	var needCancel bool
+	var attempt *cancelAttempt
 	var sourceID, nativeID, nativeTurnID string
 	if !alreadyPending && !alreadyCancelling {
 		sourceID = actor.state.Record.SourceID
 		nativeID = actor.state.Record.NativeID
 		nativeTurnID = actor.state.Foreground.NativeTurnID
 		BeginCancel(actor.state, now)
-		needCancel = true
+		attempt = &cancelAttempt{version: queueVersion{item.ItemID, item.EditRev}, inserted: existingItemID == ""}
+		actor.state.cancels[attempt.version] = attempt
 	}
 
 	qCopy := actor.state.Queue
@@ -421,14 +425,12 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	if alreadyPending {
 		RefreshDerivedFlags(actor.state)
 	}
-	return item, needCancel, sourceID, nativeID, nativeTurnID, nil
+	return item, attempt, sourceID, nativeID, nativeTurnID, nil
 }
 
-// cancelTurnSync is the single bounded synchronous cancel primitive reused by all 4 cancel entry points
-// (CancelTurn, FlushQueueItem, SubmitInput; #534/#535).
-// Never fire-and-forget: on RPC failure, rolls back FGCancelling -> Saved (ONLY if still FGCancelling),
-// clears FlushOnIdle or removes newly inserted item, logs, and returns the real error!
-func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, sourceID, nativeID, turnID string, inserted queueVersion) error {
+// A replacement may already be dispatched by the time cancellation
+// returns. Otherwise only roll back the reservation that issued this RPC.
+func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, sourceID, nativeID, turnID string, attempt *cancelAttempt) error {
 	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -440,70 +442,60 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 		return nil
 	}
 
-	k.logger.Printf("cancelTurnSync failed for %s: %v", actor.SessionID(), err)
 	now := k.clk.NowMs()
 	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	if attempt != nil && attempt.dispatched {
+		return nil
+	}
 	if !k.currentActorLocked(actor) {
-		actor.mu.Unlock()
 		return err
 	}
-	// #539 P1-GW4-2: ONLY roll back Foreground and Queue if STILL in FGCancelling!
-	// If the old turn already finished naturally while CancelTurn was in flight, never delete
-	// a newly-dispatched item or return an error when the cancel goal is already achieved.
-	fg := actor.state.Foreground.unwrapUnknown()
-	if fg.Kind != FGCancelling {
-		alreadySatisfied := fg.Kind == FGNone ||
-			(inserted.itemID != "" && fg.QueueItemID == inserted.itemID)
-		actor.mu.Unlock()
-		if alreadySatisfied {
-			return nil
-		}
-		return err
+	s := actor.state
+	fg := s.Foreground.unwrapUnknown()
+	// Natural completion already satisfied the stop request.
+	if fg.Kind == FGNone {
+		return nil
 	}
-	// BeginCancel clones the slot once per reservation, even for a retry.
-	rec := actor.state.Record
-	if cancelSaved == nil || fg.Saved != cancelSaved || fg.TurnID != cancelSaved.TurnID ||
+	k.logger.Printf("cancelTurnSync failed for %s: %v", s.Record.SessionID, err)
+	// Revoke live permission even if the rollback cannot be persisted.
+	// The committed CancelRev then fences both online and restart dispatch.
+	ownsItem := attempt != nil && s.cancels[attempt.version] == attempt
+	if ownsItem {
+		delete(s.cancels, attempt.version)
+	}
+	rec := s.Record
+	if fg.Kind != FGCancelling || cancelSaved == nil || fg.Saved != cancelSaved || fg.TurnID != cancelSaved.TurnID ||
 		rec.AgentID != agentID || rec.SourceID != sourceID || rec.NativeID != nativeID {
-		actor.mu.Unlock()
 		return err
 	}
-	// Roll back only the cancellation, preserving any disconnect during the RPC.
 	*fg = *cancelSaved
-	q := cloneQueue(actor.state.Queue)
-	var rollback queueVersion
-	for _, it := range q.Items {
-		v := queueVersion{it.ItemID, it.EditRev}
-		if inserted.itemID != "" {
-			if inserted != v {
+	q := cloneQueue(s.Queue)
+	changed := false
+	if attempt == nil {
+		// A standalone stop may have acquired a pending flush during the RPC.
+		changed = clearFlushOnIdle(&q, now)
+	} else if ownsItem {
+		for i := range q.Items {
+			it := &q.Items[i]
+			if (queueVersion{it.ItemID, it.EditRev}) != attempt.version {
 				continue
 			}
-			removeQueueItemByID(&q, it.ItemID)
-		} else {
-			if !it.FlushOnIdle {
-				continue
+			if attempt.inserted {
+				removeQueueItemByID(&q, it.ItemID)
+			} else {
+				it.FlushOnIdle, it.CancelRev, it.UpdatedAtMs = false, nil, now
+				q.Version++
 			}
-			clearFlushOnIdle(&q, now)
+			changed = true
+			break
 		}
-		rollback = v
-		break
 	}
-	if rollback.itemID != "" {
-		if saveErr := k.saveQueueLocked(actor, q); saveErr != nil {
-			// Keep the committed queue intact, but fence this revision from
-			// live dispatch. Recovery also requires explicit confirmation.
-			if actor.state.rejectedCancels == nil {
-				actor.state.rejectedCancels = make(map[queueVersion]bool)
-			}
-			actor.state.rejectedCancels[rollback] = true
-		} else {
-			actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
-		}
+	if changed && k.saveQueueLocked(actor, q) == nil {
+		actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
 	}
 	var r ReduceResult
-	updatePhase(actor.state, now, &r)
-	row := BuildSessionRow(actor.state)
-	canSend := actor.state.Record.Capabilities.SendMessage
-	k.proj.UpsertSessionRow(row, canSend, true)
-	actor.mu.Unlock()
+	updatePhase(s, now, &r)
+	k.proj.UpsertSessionRow(BuildSessionRow(s), rec.Capabilities.SendMessage, true)
 	return err
 }

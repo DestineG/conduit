@@ -93,6 +93,15 @@ type queueVersion struct {
 	editRev uint64
 }
 
+// A synchronous cancel keeps its own receipt after the queue entry is
+// consumed. Only the actor holding this exact revision may dispatch it.
+type cancelAttempt struct {
+	version    queueVersion
+	inserted   bool
+	dispatched bool
+	draft      *model.SessionDraft // Conditional clear while the cancel RPC is pending.
+}
+
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
 type SessionState struct {
 	LastAuthoritativeSeenMs int64
@@ -100,6 +109,7 @@ type SessionState struct {
 	Annotation              *model.SessionAnnotation
 	Lineage                 model.SessionLineage
 	Foreground              ForegroundSlot
+	ForegroundGen           uint64                      // Distinguishes successive turns even without driver IDs.
 	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
 	LiveTasks               map[string]model.LiveTask   // taskID -> non-daemon background task (display-only; #476/#478)
 	ChildrenTasks           map[string][]model.LiveTask // childSessionID -> aggregated display-only tasks (5-hop; #476/#478)
@@ -108,8 +118,8 @@ type SessionState struct {
 	PendingInputs           map[string]model.PendingInput
 	AwaitingInputScan       bool // Unread transcript notifications recovered before first authoritative scan.
 	Queue                   model.QueueState
-	steering                map[queueVersion]bool // In-flight queued steers, guarded by actor.mu.
-	rejectedCancels         map[queueVersion]bool // Revisions with an uncommitted cancellation rollback.
+	steering                map[queueVersion]bool           // In-flight queued steers, guarded by actor.mu.
+	cancels                 map[queueVersion]*cancelAttempt // Live interrupt reservations, guarded by actor.mu.
 	QueuePausedBySystem     bool
 	Draft                   model.SessionDraft
 
@@ -154,6 +164,7 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 		PendingInputs:     make(map[string]model.PendingInput),
 		Queue:             model.QueueState{SessionID: rec.SessionID},
 		steering:          make(map[queueVersion]bool),
+		cancels:           make(map[queueVersion]*cancelAttempt),
 		Draft:             model.SessionDraft{SessionID: rec.SessionID},
 		ItemIndex:         make(map[string]int),
 		AbsorbedUserItems: make(map[string]bool),

@@ -6,6 +6,7 @@ var v7Columns = []struct{ table, name, definition string }{
 	{"drafts", "last_pull_rev", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_items", "edit_rev", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_items", "steer_rev", "INTEGER"},
+	{"queue_items", "cancel_rev", "INTEGER"},
 	{"queue_meta", "blocked_model", "TEXT NOT NULL DEFAULT ''"},
 	{"queue_meta", "quota_blocked", "INTEGER NOT NULL DEFAULT 0"},
 	{"queue_meta", "needs_review", "INTEGER NOT NULL DEFAULT 0"},

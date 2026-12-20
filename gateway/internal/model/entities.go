@@ -263,6 +263,7 @@ type QueueItem struct {
 	// a valid first revision, and editing must not erase the reservation.
 	EditRev        uint64  `json:"-"`
 	SteerRev       *uint64 `json:"-"`
+	CancelRev      *uint64 `json:"-"` // Interrupt reservation survives changes to FlushOnIdle.
 	ItemID         string
 	SessionID      string
 	Position       int64

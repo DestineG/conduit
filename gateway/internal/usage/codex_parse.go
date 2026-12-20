@@ -13,6 +13,7 @@ import (
 )
 
 type parser struct {
+	CrossSourceSteps                    bool               `json:",omitempty"`
 	retainedStepTimes                   map[string][]int64 // Rebuilt from the active ledger, never serialized.
 	Native, Parent, Model, Turn, Header string
 	Total                               counters
@@ -95,9 +96,13 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 			return "step/" + sources.Hash("copy-v2", d.AgentID, p.Native, fmt.Sprint(at), disc)
 		}
 		legacyCopyKey = legacyKey(ts)
-		for _, at := range p.retainedStepTimes[eventID] {
-			if at != ts {
-				recovered = append(recovered, legacyKey(at))
+		seen := map[int64]bool{ts: true}
+		for _, key := range []string{copyKey, eventID} {
+			for _, at := range p.retainedStepTimes[key] {
+				if !seen[at] {
+					recovered = append(recovered, legacyKey(at))
+					seen[at] = true
+				}
 			}
 		}
 	} else {

@@ -248,12 +248,14 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	var state parser
 	if prev != nil {
 		same := prev.FileIdentity == id && prev.ParserVersion == cur.ParserVersion && prev.SourceGen == gen
+		// Rebuild unchanged transcripts once if the previous v3 reader
+		// only recovered aliases from the source it was scanning.
+		same = same && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil && (!l.Transcript || state.CrossSourceSteps)
 		if same && prev.SizeBytes == size && prev.MtimeNs == mtime && prev.ActiveGeneration == prev.ScanGeneration {
-			_ = json.Unmarshal([]byte(prev.ParserStateJSON), &state)
 			return state.Gap, nil
 		}
 		off := prev.CommittedOffset
-		if same && size >= off && prev.SizeBytes <= size && !(prev.SizeBytes == size && prev.MtimeNs != mtime) && prev.PrefixHash == hashAt(f, 0, min(off, 4096)) && prev.BoundaryHash == hashAt(f, max(0, off-4096), off) && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil {
+		if same && size >= off && prev.SizeBytes <= size && !(prev.SizeBytes == size && prev.MtimeNs != mtime) && prev.PrefixHash == hashAt(f, 0, min(off, 4096)) && prev.BoundaryHash == hashAt(f, max(0, off-4096), off) {
 			cur = *prev
 		} else {
 			cur.ActiveGeneration = prev.ActiveGeneration
@@ -263,6 +265,7 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	}
 	if l.Transcript {
 		state.Native = strings.Split(filepath.ToSlash(path), "/")[1]
+		state.CrossSourceSteps = true
 		state.retainedStepTimes, e = c.DB.UnaliasedStepTimes(d.AgentID, d.SourceID, state.Native)
 		if e != nil {
 			return false, e

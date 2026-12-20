@@ -15,6 +15,7 @@ import (
 type dispatchSpec struct {
 	Resend       *model.QueueState // prepared confirmation, committed with the dispatch reservation
 	QueueItemID  string
+	QueueResumed bool
 	Text         string
 	Attachments  []model.AttachmentRef
 	Draft        *model.SessionDraft
@@ -77,6 +78,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		q.Items[0] = item
 		q.Items[0].State = model.QueueItemStateDispatching
 		q.Items[0].FlushOnIdle = false
+		q.Items[0].CancelRev = nil
 		q.Items[0].TurnID = turnID
 		q.Items[0].ClientTurnToken = clientToken
 		q.Items[0].UpdatedAtMs = now
@@ -84,8 +86,15 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			q.Items[i].Position = int64(i)
 		}
 		q.Version++
-		if err := k.saveQueueLocked(actor, q); err != nil {
+		attempt := actor.state.cancels[queueVersion{item.ItemID, item.EditRev}]
+		if attempt != nil && attempt.draft != nil && attempt.draft.Rev == actor.state.Draft.Rev+1 {
+			spec.Draft = attempt.draft
+		}
+		if err := k.saveQueueWithDraftLocked(actor, q, spec.Draft); err != nil {
 			return dispatchResult{}, err
+		}
+		if attempt != nil {
+			attempt.dispatched = true
 		}
 
 		head := actor.state.Queue.Items[0]
@@ -96,6 +105,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		text = head.Text
 	}
 
+	actor.state.ForegroundGen++
 	actor.state.Foreground = ForegroundSlot{
 		Kind:                 FGDispatching,
 		DispatchedModelKnown: true,
@@ -154,9 +164,9 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-	if spec.QueueItemID != "" || spec.Draft != nil {
+	if spec.QueueItemID != "" || spec.QueueResumed || spec.Draft != nil {
 		patch := &model.SessionDetailPatch{Draft: spec.Draft}
-		if spec.QueueItemID != "" {
+		if spec.QueueItemID != "" || spec.QueueResumed {
 			patch.Queue = &qCopy
 		}
 		actor.appendEventsLocked([]model.SessionEvent{{
@@ -236,7 +246,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	k.autoDispatchAndUnlock(actor, idx, now)
 }
 
-func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, target *queuedSteer, mode model.SubmitInputMode, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
+func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundGen uint64, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, target *queuedSteer, mode model.SubmitInputMode, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
 	timeout := 10 * time.Second // CLI snapshot drivers (e.g. Antigravity agentapi cold start)
 	if isLifecycle {
 		timeout = 5 * time.Second
@@ -258,7 +268,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		if mode == model.SubmitInputModeAuto {
 			eligible = canAutoSteer(s)
 		}
-		if !eligible || s.Foreground.TurnID != turnID || s.Foreground.NativeTurnID != nativeTurnID {
+		if !eligible || s.ForegroundGen != foregroundGen || s.Foreground.TurnID != turnID || s.Foreground.NativeTurnID != nativeTurnID {
 			reason := firstNonEmpty(ComputeActionBlockReason(s), "active turn changed")
 			actor.mu.Unlock()
 			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, reason)

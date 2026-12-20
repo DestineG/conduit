@@ -260,14 +260,14 @@ func (s *Store) ListNonEmptyDraftSessions() (map[string]bool, error) {
 func (s *Store) RecoverPendingFlushes(reason string) error {
 	return s.write(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO queue_meta(session_id,paused,paused_by_system,paused_reason,version)
- SELECT DISTINCT session_id,1,1,?,1 FROM queue_items WHERE flush_on_idle=1
+ SELECT DISTINCT session_id,1,1,?,1 FROM queue_items WHERE flush_on_idle<>0 OR cancel_rev=edit_rev
  ON CONFLICT(session_id) DO UPDATE SET
  paused=1, version=version+1,
  paused_by_system=CASE WHEN paused THEN paused_by_system ELSE 1 END,
  paused_reason=CASE WHEN paused THEN paused_reason ELSE excluded.paused_reason END`, reason); err != nil {
 			return err
 		}
-		_, err := tx.Exec("UPDATE queue_items SET state=?,flush_on_idle=0 WHERE flush_on_idle=1", model.QueueItemStateNeedsConfirm)
+		_, err := tx.Exec("UPDATE queue_items SET state=?,flush_on_idle=0,cancel_rev=NULL WHERE flush_on_idle<>0 OR cancel_rev=edit_rev", model.QueueItemStateNeedsConfirm)
 		return err
 	})
 }
@@ -287,7 +287,7 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	rows, err := s.readDB.Query(`
 		SELECT item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
 		       state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle,
-		       edit_rev, steer_rev
+		       edit_rev, steer_rev, cancel_rev
 		FROM queue_items WHERE session_id = ? ORDER BY position ASC, created_at_ms ASC`, sessionID)
 	if err != nil {
 		return qs, err
@@ -300,7 +300,7 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 		if err := rows.Scan(
 			&it.ItemID, &it.SessionID, &it.Position, &it.Text, &attJSON, &cfgMode, &cfgJSON,
 			&st, &it.TurnID, &it.ClientTurnToken, &it.CreatedByDevice, &it.CreatedAtMs, &it.UpdatedAtMs, &flushOnIdle,
-			&it.EditRev, &it.SteerRev,
+			&it.EditRev, &it.SteerRev, &it.CancelRev,
 		); err != nil {
 			return qs, err
 		}
@@ -382,11 +382,11 @@ func saveQueueState(tx *sql.Tx, qs model.QueueState) error {
 			INSERT INTO queue_items (
 				item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
 				state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle,
-				edit_rev, steer_rev
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				edit_rev, steer_rev, cancel_rev
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.ItemID, qs.SessionID, int64(i), it.Text, string(attJSON), int32(it.ConfigMode), cfgJSON,
 			int32(it.State), it.TurnID, it.ClientTurnToken, it.CreatedByDevice, it.CreatedAtMs, it.UpdatedAtMs, flushInt,
-			it.EditRev, it.SteerRev,
+			it.EditRev, it.SteerRev, it.CancelRev,
 		); err != nil {
 			return err
 		}

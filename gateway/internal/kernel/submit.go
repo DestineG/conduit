@@ -171,13 +171,14 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		} else {
 			nativeTurnID := actor.state.Foreground.NativeTurnID
 			turnID := actor.state.Foreground.TurnID
+			foregroundGen := actor.state.ForegroundGen
 			nativeID := actor.state.Record.NativeID
 			sourceID := actor.state.Record.SourceID
 			cfg := actor.state.Record.ActiveConfig
 			isLifecycle := caps.TurnLifecycleEvents
 			actor.mu.Unlock()
 
-			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, mode, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, mode, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
 			if sErr != nil {
 				return nil, sErr
 			}
@@ -234,11 +235,17 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 				Draft:       draftCopy,
 			}, nil
 		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			// Do NOT clear draft until cancelTurnSync succeeds!
-			item, needCancel, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
+			// If the original turn ends during cancellation, the replacement
+			// can reserve dispatch before this call receives its reply.
+			item, attempt, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
 			if saveErr != nil {
 				actor.mu.Unlock()
 				return nil, saveErr
+			}
+			if attempt != nil && p.ClearDraft {
+				if draft, ok := ClearDraftOnSubmit(actor.state.Draft, true, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
+					attempt.draft = &draft
+				}
 			}
 			row := BuildSessionRow(actor.state)
 			canSend := caps.SendMessage
@@ -246,17 +253,27 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			agentID := actor.state.Record.AgentID
 			k.proj.UpsertSessionRow(row, canSend, true)
 			actor.mu.Unlock()
-			if needCancel {
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, queueVersion{item.ItemID, item.EditRev}); cErr != nil {
+			if attempt != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, attempt); cErr != nil {
 					return nil, cErr
 				}
 			}
 			if err := k.lockForSubmit(actor); err != nil {
 				return nil, err
 			}
+			if attempt != nil {
+				// A dispatch already committed its clear. Never clear another
+				// draft written between that commit and the cancel reply.
+				p.ClearDraft = p.ClearDraft && !attempt.dispatched
+				attempt.draft = nil
+			}
 			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
-				actor.state.Draft = nextDraft
-				_ = k.st.SaveDraft(&nextDraft)
+				if err := k.st.SaveDraft(&nextDraft); err != nil {
+					// The interrupt was accepted. A retry could duplicate the send.
+					k.logger.Printf("persist interrupt draft clear: %v", err)
+				} else {
+					actor.state.Draft = nextDraft
+				}
 			}
 			draftCopy := actor.state.Draft
 			qCopy := actor.state.Queue
@@ -316,6 +333,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			s.Draft = draftCopy
 		}
 		dr, dErr := k.beginDispatchLocked(actor, dispatchSpec{
+			QueueResumed: resume,
 			Text:         p.Text,
 			Attachments:  atts,
 			Draft:        &draftCopy,

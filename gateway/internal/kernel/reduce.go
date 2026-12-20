@@ -161,6 +161,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Foreground.TurnID = f.TurnID
 			s.Foreground.NativeTurnID = f.NativeTurnID
 		} else if s.Foreground.Kind == FGNone {
+			s.ForegroundGen++
 			s.Foreground = ForegroundSlot{
 				Kind:                     FGActive,
 				Provenance:               ProvenanceOurs,

@@ -78,6 +78,14 @@ func (k *Kernel) saveQueueWithDraftLocked(actor *SessionActor, q model.QueueStat
 	if draft != nil {
 		actor.state.Draft = *draft
 	}
+	// Edits, removals and dispatch retire only the committed revision.
+	for v := range actor.state.cancels {
+		if !slices.ContainsFunc(q.Items, func(it model.QueueItem) bool {
+			return it.CancelRev != nil && it.ItemID == v.itemID && it.EditRev == v.editRev
+		}) {
+			delete(actor.state.cancels, v)
+		}
+	}
 	actor.state.Queue = q
 	actor.state.QueuePausedBySystem = q.PausedBySystem
 	return nil
@@ -112,6 +120,7 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 			}
 
 			q.Items[i].EditRev++
+			q.Items[i].CancelRev = nil
 			q.Items[i].Text = text
 			q.Items[i].Attachments = atts
 			if cfgMode != model.QueueConfigModeUnspecified {
@@ -396,7 +405,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			_, needCancel, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
+			_, attempt, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
 			if saveErr != nil {
 				actor.mu.Unlock()
 				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, saveErr
@@ -408,9 +417,9 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			agentID := actor.state.Record.AgentID
 			rev := k.proj.UpsertSessionRow(row, canSend, true)
 			actor.mu.Unlock()
-			if needCancel {
+			if attempt != nil {
 				// #534/#535: Synchronous cancelTurnSync — never return fake OK on cancel failure!
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, queueVersion{}); cErr != nil {
+				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, attempt); cErr != nil {
 					return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, cErr
 				}
 			}
@@ -448,6 +457,7 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	nativeID := actor.state.Record.NativeID
 	nativeTurnID := actor.state.Foreground.NativeTurnID
 	turnID := actor.state.Foreground.TurnID
+	foregroundGen := actor.state.ForegroundGen
 	cfg := actor.state.Record.ActiveConfig
 	if it.ConfigMode == model.QueueConfigModePinned && it.ConfigSnapshot != nil {
 		cfg = *it.ConfigSnapshot
@@ -457,7 +467,7 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	version := queueVersion{it.ItemID, it.EditRev}
 	actor.state.steering[version] = true
 	actor.mu.Unlock()
-	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, model.SubmitInputModeSteer, false, 0, "", false, now)
+	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, model.SubmitInputModeSteer, false, 0, "", false, now)
 	actor.mu.Lock()
 	delete(actor.state.steering, version)
 	if k.currentActorLocked(actor) {

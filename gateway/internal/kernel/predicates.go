@@ -158,7 +158,12 @@ func ComputeActionBlockReason(s *SessionState) string {
 func (s *SessionState) canDispatchItem(it model.QueueItem) bool {
 	// Edits are allowed during delivery, but cannot replace its reservation.
 	v := queueVersion{it.ItemID, it.EditRev}
-	return it.State == model.QueueItemStateQueued && it.SteerRev == nil && !s.steering[v] && !s.rejectedCancels[v]
+	// A late cancel reply may race a natural completion. Only a live
+	// reservation permits the marked revision to follow that completion.
+	if it.CancelRev != nil && *it.CancelRev == it.EditRev && s.cancels[v] == nil {
+		return false
+	}
+	return it.State == model.QueueItemStateQueued && it.SteerRev == nil && !s.steering[v]
 }
 
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):

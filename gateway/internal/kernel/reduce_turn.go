@@ -14,6 +14,7 @@ func preemptUnsent(s *SessionState, now int64, res *ReduceResult) bool {
 		return false
 	}
 	restoreUnsent(s, now, res)
+	s.ForegroundGen++
 	s.Foreground = ForegroundSlot{Kind: FGActive, Provenance: ProvenanceObserved, StartedAtMs: now, LastEvidenceMs: now}
 	res.DirectoryDirty = true
 	res.DirectoryImmediate = true
@@ -391,6 +392,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		}
 		switch s.Foreground.Kind {
 		case FGNone:
+			s.ForegroundGen++
 			s.Foreground = ForegroundSlot{
 				Kind:           FGActive,
 				Provenance:     ProvenanceObserved,

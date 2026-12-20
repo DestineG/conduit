@@ -157,20 +157,25 @@ WHERE usage_ledger.rowid=linked.id AND usage_ledger.copy_key<>linked.canonical`,
 // keys were overwritten by early v3 writers. Only a parser that still has
 // the original step discriminator can reconstruct those keys.
 func (s *Store) UnaliasedStepTimes(agent, source, native string) (map[string][]int64, error) {
-	rows, err := s.readDB.Query(`SELECT l.event_id,l.ts_ms FROM usage_ledger l`+activeFile+`
- WHERE l.agent_id=? AND l.source_id=? AND l.native_id=? AND l.legacy_copy_key='' AND l.copy_key GLOB 'step/*'`, agent, source, native)
+	// The canonical key spans sources. Also retain the local event link for
+	// siblings that still have a timestamp-dependent copy key.
+	rows, err := s.readDB.Query(`SELECT l.source_id,l.event_id,l.copy_key,l.ts_ms FROM usage_ledger l`+activeFile+`
+ WHERE l.agent_id=? AND l.native_id=? AND l.legacy_copy_key='' AND l.copy_key GLOB 'step/*'`, agent, native)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	times := make(map[string][]int64)
 	for rows.Next() {
-		var id string
+		var src, id, key string
 		var ts int64
-		if err := rows.Scan(&id, &ts); err != nil {
+		if err := rows.Scan(&src, &id, &key, &ts); err != nil {
 			return nil, err
 		}
-		times[id] = append(times[id], ts)
+		times[key] = append(times[key], ts)
+		if src == source {
+			times[id] = append(times[id], ts)
+		}
 	}
 	return times, rows.Err()
 }
