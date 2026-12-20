@@ -17,7 +17,8 @@ import (
 
 type testOutput struct {
 	bytes.Buffer
-	fail bool
+	fail       bool
+	afterWrite func()
 }
 
 func (w *testOutput) Close() error { return nil }
@@ -25,7 +26,31 @@ func (w *testOutput) Write(b []byte) (int, error) {
 	if w.fail {
 		return 0, errors.New("failed write")
 	}
-	return w.Buffer.Write(b)
+	n, err := w.Buffer.Write(b)
+	if w.afterWrite != nil {
+		w.afterWrite()
+	}
+	return n, err
+}
+
+func TestRespondInputCompletionAfterWrite(t *testing.T) {
+	w := &testOutput{}
+	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+	r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 1, sink: func(model.Fact) {}}
+	request := func(id, turn string) {
+		r.requestInput(1, []byte(id), []byte(`{"threadId":"a","turnId":"`+turn+`","itemId":"i","questions":[{"id":"q","question":"Name?"}]}`), 1)
+	}
+	request("1", "t")
+	w.afterWrite = func() {
+		r.handleNotification("turn/completed", []byte(`{"threadId":"a","turn":{"id":"t"}}`))
+		request("2", "next")
+	}
+	if err := r.RespondInput(t.Context(), "a", "rpc:1:i", "answer"); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.pendingInputs[inputKey{"a", "i"}]; p == nil || string(p.id) != "2" || !strings.Contains(w.String(), `"answers":["answer"]`) {
+		t.Fatal(p, w.String())
+	}
 }
 
 func TestDriverCompliance(t *testing.T) {

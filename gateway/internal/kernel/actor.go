@@ -56,6 +56,8 @@ type SessionActor struct {
 	retired              bool
 	superseded           atomic.Bool // Set under the registry lock when hydration replaces this actor.
 	inFlightSwitchTarget string
+	inFlightApprovals    int
+	approvalsDone        chan struct{}
 	switchDeferred       map[string]string
 	portReservation      *portReservation
 	state                *SessionState

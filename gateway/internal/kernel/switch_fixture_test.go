@@ -43,6 +43,15 @@ type delayedSendRuntime struct {
 func (d *delayedSendDriver) OpenRuntime(context.Context, driver.AccountEnv) (driver.Runtime, error) {
 	return &delayedSendRuntime{d.rt, d}, nil
 }
+func (r *delayedSendRuntime) DecideApproval(ctx context.Context, _ string, _ model.ApprovalDecision) error {
+	close(r.d.entered)
+	select {
+	case <-r.d.resume:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 func (r *delayedSendRuntime) SendTurn(context.Context, driver.SendTurnReq) (string, error) {
 	r.sendCalls.Add(1)
 	close(r.d.entered)

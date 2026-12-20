@@ -116,7 +116,10 @@ func confirmsUserDispatch(s *SessionState, item model.Item, observed int64) bool
 		return false
 	}
 	start := max(fg.StartedAtMs, fg.SendStartedAtMs)
-	if item.StartedAtMs < start || item.UpdatedAtMs < start || observed > 0 && observed < start {
+	if item.StartedAtMs > 0 && item.StartedAtMs < start || item.UpdatedAtMs > 0 && item.UpdatedAtMs < start || observed > 0 && observed < start {
+		return false
+	}
+	if item.TurnID == "" && item.StartedAtMs <= 0 && item.UpdatedAtMs <= 0 {
 		return false
 	}
 	if item.TurnID != "" && item.TurnID != fg.TurnID && item.TurnID != fg.NativeTurnID {
@@ -249,6 +252,8 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
 		item := f.Item
+		// Display defaults below are read time, never delivery evidence.
+		confirmed := confirmsUserDispatch(s, item, f.TsMs)
 		if isAgentOutputItemKind(item.Kind) {
 			observeOutput(s, item, f.TsMs, nowMs, res)
 		} else {
@@ -259,7 +264,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				item.StartedAtMs = nowMs
 			}
 		}
-		if confirmsUserDispatch(s, item, f.TsMs) {
+		if confirmed {
 			fg := &s.Foreground
 			fg.Kind = FGActive
 			fg.Dispatched = true

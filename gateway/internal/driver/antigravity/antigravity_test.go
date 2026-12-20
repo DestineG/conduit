@@ -122,6 +122,9 @@ func TestSidecarConnectRPCProtocolAndPagination(t *testing.T) {
 }
 
 func TestControlsModelFoldUnfoldAnd500KWindow(t *testing.T) {
+	// Exercise the built-in labels independently of earlier live catalog lookups.
+	defer flatModels.Store(flatModels.Load())
+	publishModels(nil)
 	if len(antigravityModelDescriptors()) != 7 {
 		t.Fatalf("expected 7 antigravity models")
 	}
@@ -561,6 +564,16 @@ func TestV316ScanTranscriptReferencedFilesWithFullHydrationAndMtimeCache(t *test
 	paths2, mtime2, scanned2 := ScanTranscriptReferencedFiles(brainDir, convID, mtime1)
 	if scanned2 || mtime2 != mtime1 || len(paths2) != 0 {
 		t.Fatalf("expected mtime cache hit, got scanned=%v mtime=%d paths=%+v", scanned2, mtime2, paths2)
+	}
+}
+
+func TestUserInputSourceTime(t *testing.T) {
+	for field, want := range map[string]int64{`"created_at":1700000000000,`: 1700000000000, `"metadata":{"ts":1700000000},`: 1700000000000, "": 0} {
+		line := `{` + field + `"type":"USER_INPUT","userInput":{"text":"repeat"}}`
+		parsed := ParseTranscriptLine("s", "a", "c", 1, line)
+		if len(parsed.Items) != 1 || parsed.Items[0].StartedAtMs != want || parsed.Items[0].UpdatedAtMs != want {
+			t.Fatal(parsed.Items, want)
+		}
 	}
 }
 

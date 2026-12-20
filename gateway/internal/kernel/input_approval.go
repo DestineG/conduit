@@ -197,6 +197,17 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	}
 	actor.mu.Lock()
 	valid := current(actor)
+	if valid && actor.state.SwitchInFlight {
+		actor.mu.Unlock()
+		return model.Approval{}, false, 0, model.NewError(model.ErrorCodeConflict, "account switch in progress")
+	}
+	if valid {
+		if actor.inFlightApprovals == 0 {
+			actor.approvalsDone = make(chan struct{})
+		}
+		actor.inFlightApprovals++
+		defer actor.finishApproval()
+	}
 	actor.mu.Unlock()
 	if !valid {
 		return conflict()
@@ -219,6 +230,16 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 	}
 	rev := k.proj.PublishApproval(model.ApprovalUpdated{Approval: ap})
 	return ap, false, rev, nil
+}
+
+func (a *SessionActor) finishApproval() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.inFlightApprovals--
+	if a.inFlightApprovals == 0 {
+		close(a.approvalsDone)
+		a.approvalsDone = nil
+	}
 }
 
 func (k *Kernel) AckAttention(sessionID string, flagsMask uint32) (uint32, uint64, error) {

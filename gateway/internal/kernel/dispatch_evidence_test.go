@@ -36,7 +36,7 @@ func TestDispatchAcceptanceNeedsEvidence(t *testing.T) {
 			now := clk.NowMs()
 			switch mode {
 			case "echo":
-				Reduce(s, model.FactItemUpsert{Item: model.Item{ItemID: "echo", Kind: model.ItemKindUserMessage, Text: "exact payload"}}, now)
+				Reduce(s, model.FactItemUpsert{Item: model.Item{ItemID: "echo", Kind: model.ItemKindUserMessage, Text: "exact payload", StartedAtMs: now}}, now)
 			case "started":
 				Reduce(s, model.FactTurnStarted{TurnID: s.Foreground.TurnID}, now)
 			case "busy":
@@ -56,6 +56,76 @@ func TestDispatchAcceptanceNeedsEvidence(t *testing.T) {
 		})
 	}
 }
+func TestUndatedUserInputIsDisplayOnly(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		s := NewSessionState(model.SessionRecord{})
+		payload := model.QueueItem{ItemID: "q", Text: "repeat"}
+		s.Foreground = ForegroundSlot{Kind: FGDispatching, TurnID: "new", SendStarted: true, StartedAtMs: 10, SendStartedAtMs: 20}
+		if queued {
+			s.Queue.Items = []model.QueueItem{payload}
+			s.Foreground.QueueItemID = "q"
+		} else {
+			s.Foreground.Unsent = &payload
+		}
+		item := model.Item{ItemID: "conv-L7", Text: "repeat", Kind: model.ItemKindUserMessage}
+		res := Reduce(s, model.FactItemUpsert{FactMeta: model.FactMeta{TsMs: 30}, Item: item}, 30)
+		if len(s.Items) != 1 || s.Items[0].Text != item.Text || s.Items[0].StartedAtMs != 30 || res.QueueDirty ||
+			s.Foreground.Kind != FGDispatching || s.Foreground.HasEvidenceAfterDispatch ||
+			queued && (len(s.Queue.Items) != 1 || s.Queue.Items[0].ItemID != "q") || !queued && s.Foreground.Unsent != &payload {
+			t.Fatal(s.Items, s.Foreground, s.Queue)
+		}
+	}
+}
+
+func TestCancelTimeoutPreservesUnconfirmedDispatch(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		t.Run(source, func(t *testing.T) {
+			caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, TurnLifecycleEvents: true}
+			k, rt, clk, st := newInvariantKernel(t, caps)
+			f := auditFact("s", rt.accID)
+			f.Capabilities = &caps
+			k.IngestFact(f)
+			a, _ := k.getActor("s")
+			a.mu.Lock()
+			spec := dispatchSpec{Text: "preserve"}
+			if source == "queued" {
+				a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: spec.Text}}
+				spec = dispatchSpec{QueueItemID: "q"}
+			}
+			dr, err := k.beginDispatchLocked(a, spec, clk.NowMs())
+			a.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.sendErr = context.DeadlineExceeded
+			rt.onSend = func(driver.SendTurnReq) {
+				if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok || rt.cancelCalls.Load() != 1 {
+					t.Fatal(ok, err)
+				}
+				clk.Advance(10 * time.Second)
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				s := a.state
+				saved := s.Foreground.Saved
+				CheckCancellingTimeout(s, clk.NowMs())
+				if saved == nil || s.Foreground.Kind != FGDispatching || s.Foreground.DeadlineMs != dr.DeadlineMs ||
+					s.Foreground.SendStartedAtMs != saved.SendStartedAtMs || s.Foreground.Unsent != saved.Unsent || s.Foreground.QueueItemID != saved.QueueItemID {
+					t.Fatal(s.Foreground, saved)
+				}
+				Reduce(s, model.FactActivityObserved{State: model.ActivityIdle}, clk.NowMs())
+				clk.Advance(5 * time.Second)
+			}
+			k.dispatchTurnEffect(a, dr)
+			k.IngestFact(model.FactActivityObserved{FactMeta: model.FactMeta{SID: "s"}, State: model.ActivityIdle})
+			q, err := st.LoadQueueState("s")
+			if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" ||
+				q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
+				t.Fatal(q, err)
+			}
+		})
+	}
+}
+
 func TestNilCatalogRejectsWithoutRevision(t *testing.T) {
 	k, rt, _, _ := newInvariantKernel(t, model.Capabilities{SendMessage: true})
 	k.IngestFact(auditFact("s", rt.accID))
@@ -96,12 +166,13 @@ func TestDispatchRequiresFreshExactEcho(t *testing.T) {
 			{ItemID: "other", Text: "go", TurnID: "old", Attachments: payload.Attachments},
 		} {
 			item.Kind = model.ItemKindUserMessage
+			item.UpdatedAtMs = 30
 			Reduce(s, model.FactItemUpsert{Item: item}, 30)
 			if s.Foreground.Kind != FGDispatching || queued && len(s.Queue.Items) != 1 || !queued && s.Foreground.Unsent == nil {
 				t.Fatal(item, s.Foreground)
 			}
 		}
-		Reduce(s, model.FactItemUpsert{Item: model.Item{ItemID: "echo", Kind: model.ItemKindUserMessage, Text: " go ", Attachments: payload.Attachments}}, 31)
+		Reduce(s, model.FactItemUpsert{Item: model.Item{ItemID: "echo", TurnID: "native", Kind: model.ItemKindUserMessage, Text: " go ", Attachments: payload.Attachments}}, 31)
 		if s.Foreground.Kind != FGActive || len(s.Queue.Items) != 0 || s.Foreground.Unsent != nil {
 			t.Fatal(s.Foreground)
 		}

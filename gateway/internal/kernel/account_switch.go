@@ -204,8 +204,19 @@ func (k *Kernel) performAccountSwitchNow(ctx context.Context, actor *SessionActo
 }
 
 func (k *Kernel) performReservedSwitch(ctx context.Context, actor *SessionActor, targetAcc *model.Account, autoResumeQueue, clearPending bool, reservation *portReservation) (result *SwitchAccountResult, retErr error) {
-	now := k.clk.NowMs()
 	actor.mu.Lock()
+	// SwitchInFlight closes admission. Let decisions already on the wire
+	// commit before collecting pending approvals for expiry.
+	if done := actor.approvalsDone; done != nil {
+		actor.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-done:
+		}
+		actor.mu.Lock()
+	}
+	now := k.clk.NowMs()
 	if !k.currentActorLocked(actor) || (reservation != nil && !reservation.validLocked(actor)) {
 		actor.mu.Unlock()
 		return nil, store.ErrNotFound

@@ -438,7 +438,7 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 }
 
 // CheckCancellingTimeout enforces the 10s Cancelling deadline (#459 §3):
-// If Idle hasn't arrived within 10s, restores Active and appends a visible notice ("停止超时，会话仍在运行").
+// Restore the saved slot without treating timeout as delivery evidence.
 func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
 	if s.Foreground.Kind != FGCancelling || s.Foreground.DeadlineMs <= 0 || nowMs < s.Foreground.DeadlineMs {
@@ -446,7 +446,7 @@ func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	}
 	if s.Foreground.Saved != nil {
 		s.Foreground = *s.Foreground.Saved
-		if s.Foreground.Kind == FGDispatching {
+		if s.Foreground.Kind == FGDispatching && s.Foreground.HasEvidenceAfterDispatch {
 			s.Foreground.Kind = FGActive
 		}
 	} else {
@@ -459,7 +459,9 @@ func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 		}
 	}
 	s.Foreground.IdleConfirmCount = 0
-	s.Foreground.LastEvidenceMs = nowMs
+	if s.Foreground.Kind == FGActive {
+		s.Foreground.LastEvidenceMs = nowMs
+	}
 	// #520 Cancel-Then-Dispatch boundary rule 6: on 10s cancel timeout, clear FlushOnIdle so the item
 	// stays safely queued at #1 without unexpectedly firing later.
 	if clearFlushOnIdle(&s.Queue, nowMs) {

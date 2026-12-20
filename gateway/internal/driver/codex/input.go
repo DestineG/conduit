@@ -90,19 +90,23 @@ func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p.cancel = nil
-	if err != nil && ctx.Err() != nil {
+	// A successful Respond passed the generation check at write admission.
+	// Completion may already have retired or replaced this request.
+	if err == nil {
+		if r.pendingInputs[key] == p {
+			delete(r.pendingInputs, key)
+		}
+		return nil
+	}
+	if ctx.Err() != nil {
 		p.inFlight = false
 		return ctx.Err()
 	}
 	if r.pendingInputs[key] != p || r.rpc != rpc || p.gen != r.rpcGen {
 		return model.NewError(model.ErrorCodeConflict, "请求已失效")
 	}
-	if err != nil {
-		p.inFlight = false
-		return err
-	}
-	delete(r.pendingInputs, key)
-	return nil
+	p.inFlight = false
+	return err
 }
 
 func (r *Runtime) handleServerRequest(gen uint64, id json.RawMessage, method string, params json.RawMessage) {

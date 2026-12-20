@@ -1,8 +1,10 @@
 package kernel
 
 import (
-	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"context"
 	"testing"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
 func hotSwitchFixture(t *testing.T) (*Kernel, *SessionActor, *invFakeRuntime) {
@@ -125,5 +127,55 @@ func TestLateInterruptFailurePreservesNewCancel(t *testing.T) {
 	defer a.mu.Unlock()
 	if err == nil || a.state.Foreground.Kind != FGActive || a.state.Foreground.TurnID != "B" || len(a.state.Queue.Items) != 0 {
 		t.Fatal(err, a.state.Foreground, a.state.Queue)
+	}
+}
+
+type switchWaitContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c switchWaitContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestSwitchWaitsForApprovalAfterTurnCompletion(t *testing.T) {
+	k, a, rt := switchFixture(t)
+	meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+	k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "t", NativeTurnID: "t"})
+	k.IngestFact(model.FactApprovalRequested{FactMeta: meta, Approval: model.Approval{ApprovalID: "ap", TurnID: "t", State: model.ApprovalStatePending, Version: 1}})
+	written, resume := make(chan struct{}), make(chan struct{})
+	base := &invFakeDriver{id: "inv", caps: model.Capabilities{AccountSwitchMode: model.AccountSwitchModeRebind}, rt: rt}
+	k.accounts.Pool().RegisterDriver(&delayedSendDriver{base, written, resume})
+	decision := make(chan bool, 1)
+	go func() {
+		ap, conflict, _, err := k.DecideApproval(t.Context(), model.ApprovalDecision{SessionID: "s", ApprovalID: "ap", ExpectedVersion: 1, Action: model.ApprovalActionApproveOnce}, "phone")
+		decision <- err == nil && !conflict && ap.State == model.ApprovalStateApproved
+	}()
+	waitSwitchSignal(t, written)
+	k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "t", Outcome: "completed"})
+	ctx := switchWaitContext{t.Context(), make(chan struct{}, 1)}
+	switched := make(chan error, 1)
+	go func() {
+		_, err := k.SwitchSessionAccount(ctx, "s", "inv/acc2", model.SwitchAccountModeAfterCurrent, false, false)
+		switched <- err
+	}()
+	waitSwitchSignal(t, ctx.waiting)
+	close(resume)
+	if !waitSwitchSignal(t, decision) {
+		t.Fatal("admitted approval did not commit")
+	}
+	if err := waitSwitchSignal(t, switched); err != nil {
+		t.Fatal(err)
+	}
+	ap, err := k.st.GetApproval("ap")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err != nil || ap.State != model.ApprovalStateApproved || ap.Version != 2 || ap.ResolvedBy != "phone" || a.state.Record.AccountID != "inv/acc2" {
+		t.Fatal(ap, err, a.state.Record.AccountID)
 	}
 }
