@@ -101,17 +101,25 @@ func TestS4R6SteerSettlementAfterDiscovery(t *testing.T) {
 	}
 }
 
+func s4r6TriggerDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	// Trigger changes can contend with the actor's background event flush.
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
 func TestS4R6EditRollbackDuringSteer(t *testing.T) {
 	dir := t.TempDir()
 	path, crash := filepath.Join(dir, "queue.db"), filepath.Join(dir, "recovery.db")
 	caps := model.Capabilities{SendMessage: true, Steer: true, TurnLifecycleEvents: true}
 	k, rt, _, st := invariantKernelAt(t, caps, path)
 	_, r := s4r6Enqueue(t, k, rt)
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := s4r6TriggerDB(t, path)
 	if _, err := db.Exec(`CREATE TRIGGER abort_edit BEFORE INSERT ON queue_items
  WHEN NEW.edit_rev>NEW.steer_rev BEGIN SELECT RAISE(ABORT,'failed edit'); END`); err != nil {
 		t.Fatal(err)
@@ -166,11 +174,7 @@ func TestS4R6QueueMutationRollbacks(t *testing.T) {
 	if err := enqueue(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db := s4r6TriggerDB(t, path)
 	a, _ := k.getActor("s")
 	snapshot := func() model.QueueState {
 		a.mu.Lock()
