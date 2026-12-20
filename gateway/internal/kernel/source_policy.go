@@ -27,6 +27,15 @@ func (k *Kernel) install(state model.AgentSources) {
 	}
 	for _, d := range state.Sources {
 		k.policies[d.SourceID] = d
+		if d.Kind == model.SourceKindStandard {
+			if gate := k.agents.Env(state.AgentID).QuotaSelection; gate != nil {
+				rev := state.ConfigRev
+				if !d.SessionsEnabled && !d.UsageEnabled {
+					rev = 0
+				}
+				gate.Store(rev)
+			}
+		}
 	}
 }
 

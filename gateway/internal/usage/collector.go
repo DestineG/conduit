@@ -284,6 +284,10 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	}
 	buf := make([]byte, min(int64(chunk), size-cur.CommittedOffset))
 	var pending []byte
+	// The unconsumed line is outside the verified prefix. A rewrite or
+	// truncation here invalidates its search but not preceding commits.
+	search := state.DeltaSearch
+	state.DeltaSearch = nil
 	for {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -348,7 +352,24 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 						return false, e
 					}
 				}
+				before := state
+				if search != nil {
+					if search.LineHash == sources.Hash("delta-line", string(raw)) {
+						state.DeltaSearch = search
+					}
+					search = nil
+				}
 				row = state.rollout(d, o, l.Limits)
+				if state.DeltaSearch != nil {
+					// No occurrence has been admitted yet. Persist only
+					// verification progress alongside the preceding rows.
+					before.DeltaSearch = state.DeltaSearch
+					before.DeltaSearch.LineHash = sources.Hash("delta-line", string(raw))
+					state = before
+					cur.LineNo--
+					cur.CommittedOffset -= int64(end + 1)
+					break
+				}
 			}
 			if row != nil && d.UsageEnabled {
 				rows = append(rows, *row)
@@ -400,6 +421,9 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 			c.limitsRevision.Add(1)
 		}
 		count.Add(n)
+		if state.DeltaSearch != nil {
+			return true, nil
+		}
 		if finished {
 			return state.Gap, nil
 		}

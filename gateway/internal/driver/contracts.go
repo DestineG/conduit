@@ -48,6 +48,11 @@ type AutomationProvider interface {
 	TriggerAutomation(ctx context.Context, automationID string) (string, error)
 }
 
+// LiveTurnReporter snapshots confirmed, keyed work without starting a runtime.
+type LiveTurnReporter interface {
+	LiveTurnIDs(nativeID string) []string
+}
+
 // Runtime is the standard desktop process contract. InputResponder remains opt-in.
 type Runtime interface {
 	RuntimeLifecycle

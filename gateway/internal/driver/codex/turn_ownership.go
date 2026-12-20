@@ -11,17 +11,21 @@ import (
 // Each send retains its own exclusion and observes early completions.
 type sendToken struct {
 	completed map[string]bool
+	active    bool
 }
 
 type turnOwnership struct {
 	sends       map[*sendToken]bool
 	native      map[string]bool
+	confirmed   map[string]bool
+	replay      []string
 	epoch       uint64
 	latest      string
 	order       []string
 	messages    []rpcMessage
 	recent      []string
 	rolloutTurn string
+	occurrences messageOccurrences
 }
 
 func (r *Runtime) ownersLocked(id string) *turnOwnership {
@@ -30,7 +34,7 @@ func (r *Runtime) ownersLocked(id string) *turnOwnership {
 	}
 	o := r.turnOwners[id]
 	if o == nil {
-		o = &turnOwnership{sends: make(map[*sendToken]bool), native: make(map[string]bool)}
+		o = &turnOwnership{sends: make(map[*sendToken]bool), native: make(map[string]bool), confirmed: make(map[string]bool)}
 		r.turnOwners[id] = o
 	}
 	return o
@@ -68,8 +72,13 @@ func (r *Runtime) finishSend(id string, token *sendToken, accepted string) {
 	if accepted != "" {
 		if token.completed[accepted] {
 			o.remember(accepted)
-		} else if !o.native[accepted] {
-			o.start(accepted)
+		} else {
+			if !o.native[accepted] {
+				o.start(accepted)
+			}
+			if token.active {
+				o.confirmed[accepted] = true
+			}
 		}
 	}
 	r.updateExclusionLocked(id, o)
@@ -79,7 +88,15 @@ func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 	o := r.ownersLocked(id)
 	if started {
 		o.start(turn)
+		o.confirmed[turn] = true
+		// A question may arrive just before its owner is announced.
+		for key, in := range r.pendingInputs {
+			if key.thread == id && in.input.TurnID == "" {
+				in.input.TurnID = turn
+			}
+		}
 	} else {
+		delete(o.confirmed, turn)
 		if turn != "" && o.native[turn] {
 			// The rollout can lag behind both RPC lifecycle notifications.
 			o.remember(turn)
@@ -95,6 +112,20 @@ func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 		}
 	}
 	r.updateExclusionLocked(id, o)
+}
+
+func (r *Runtime) LiveTurnIDs(id string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var live []string
+	if o := r.turnOwners[id]; o != nil {
+		for _, turn := range o.order {
+			if turn != "" && o.confirmed[turn] {
+				live = append(live, turn)
+			}
+		}
+	}
+	return live
 }
 
 // Only identities matter. Equal text in another turn remains visible.
@@ -113,6 +144,27 @@ func (o *turnOwnership) start(id string) {
 	o.order = slices.DeleteFunc(o.order, func(old string) bool { return old == id })
 	o.order = append(o.order, id)
 	o.latest = id
+}
+
+// Count before pagination or RPC suppression, including equal messages
+// already delivered over the wire. Keys live only for an open rollout turn.
+type messageKey struct {
+	turn string
+	kind model.ItemKind
+	text string
+}
+type messageOccurrences map[messageKey]int
+
+func (m *messageOccurrences) next(turn string, kind model.ItemKind, text string) int {
+	if turn == "" || (kind != model.ItemKindMarkdown && kind != model.ItemKindUserMessage) {
+		return 0
+	}
+	if *m == nil {
+		*m = make(messageOccurrences)
+	}
+	key := messageKey{turn, kind, strings.TrimSpace(text)}
+	(*m)[key]++
+	return (*m)[key]
 }
 
 // Track one occurrence per RPC item. Lifecycle coverage alone says

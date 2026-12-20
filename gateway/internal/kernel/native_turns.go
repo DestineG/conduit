@@ -3,6 +3,7 @@ package kernel
 import (
 	"strings"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
@@ -151,6 +152,27 @@ type localRejection struct{ model.FactTurnCompleted }
 type replayedNative struct {
 	model.Fact
 	covered map[string]uint64
+}
+
+// Reconcile only confirmed work. A queued response or an end that
+// beat the response must not extend the local starting lease.
+func (s *SessionState) importLiveTurns(rt driver.Runtime, now int64) {
+	reporter, ok := rt.(driver.LiveTurnReporter)
+	if !ok || s.Record.SourceReadOnly {
+		return
+	}
+	for _, id := range reporter.LiveTurnIDs(s.Record.NativeID) {
+		s.retireNative(id)
+		s.liveNative = append(s.liveNative, model.FactTurnStarted{
+			FactMeta:     model.FactMeta{SID: s.Record.SessionID, AgentID: s.Record.AgentID, SourceID: s.Record.SourceID, NativeID: s.Record.NativeID, TsMs: now},
+			NativeTurnID: id, TurnID: id, KeyedCompletion: true,
+		})
+	}
+	if len(s.liveNative) > 0 && s.Foreground.Kind == FGNone {
+		var res ReduceResult
+		s.restoreNative(now, &res)
+		updatePhase(s, now, &res)
+	}
 }
 
 func (s *SessionState) retireNative(id string) {

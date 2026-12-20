@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
@@ -50,7 +51,7 @@ func (r *Registry) RegisterDriver(d driver.Driver) {
 	if prev := r.slots[d.ID()]; prev != nil && prev.rt == nil && prev.ready == nil {
 		prev.d = d
 	} else if prev == nil {
-		r.slots[d.ID()] = &slot{d: d, env: driver.RuntimeEnv{AgentID: d.ID(), CacheDir: filepath.Join(r.DataDir, "cache")}}
+		r.slots[d.ID()] = &slot{d: d, env: driver.RuntimeEnv{QuotaSelection: new(atomic.Uint64), AgentID: d.ID(), CacheDir: filepath.Join(r.DataDir, "cache")}}
 	}
 }
 

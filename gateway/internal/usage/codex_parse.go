@@ -14,9 +14,11 @@ import (
 )
 
 type parser struct {
-	DeltaGroups                         bool `json:",omitempty"`
-	CrossSourceSteps                    bool `json:",omitempty"`
-	SourceEventIDs                      bool `json:",omitempty"`
+	// Unbounded legacy verification resumes at the unconsumed input line.
+	DeltaSearch                         *deltaSearch `json:",omitempty"`
+	DeltaGroups                         bool         `json:",omitempty"`
+	CrossSourceSteps                    bool         `json:",omitempty"`
+	SourceEventIDs                      bool         `json:",omitempty"`
 	retainedDeltas                      map[int64][]store.RetainedDelta
 	retainedStepTimes                   store.StepTimes // Rebuilt from the active ledger, never serialized.
 	Native, Parent, Model, Turn, Header string
@@ -214,6 +216,9 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 			row.DeltaGroup = "delta/" + sources.Hash(d.AgentID, key)
 			if ordinal == 1 {
 				row.DeltaAliases = p.deltaAliases(d.AgentID, ts, key, gross, last)
+				if p.DeltaSearch != nil {
+					return nil
+				}
 			}
 			old := sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, gross.id(), fmt.Sprint(p.Ordinal))
 			row.LegacyCopyKey = p.rolloutCopyKey(d.AgentID, ts, old, last)
@@ -229,10 +234,12 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 
 // The v1 file ordinal included zero-token lines. Test the full copy
 // identity, including header and gross/net counters, independently of
-// the incoming ordinal. An old cursor without line metadata gets a
-// bounded compatibility window. Never infer a match from counters alone.
+// the incoming ordinal. Never infer a match from counters alone.
 func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net counters) []string {
+	pending := p.DeltaSearch
+	p.DeltaSearch = nil
 	wanted := make(map[string]bool)
+	unknown := make(map[string]store.RetainedDelta)
 	var limit int64
 	var hints []int64
 	for _, r := range p.retainedDeltas[ts] {
@@ -240,6 +247,9 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 			continue
 		}
 		wanted[r.Key] = true
+		if r.Ordinal == 0 {
+			unknown[r.Key] = r
+		}
 		limit = max(limit, r.Ordinal)
 		hints = append(hints, r.Position)
 	}
@@ -270,5 +280,59 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 	for n := int64(1); n <= limit && len(wanted) > 0; n++ {
 		check(n)
 	}
+	// Missing active metadata gives no upper bound. Keep the cursor
+	// before this line until each uncertain peer has been verified.
+	for id, r := range unknown {
+		if !wanted[id] {
+			continue
+		}
+		through := int64(0)
+		if pending != nil && pending.Key == key {
+			through = pending.Through[id]
+		}
+		if through > 0 {
+			// Recheck the last ordinal in case this peer was already
+			// resolved while another one still needed more work.
+			through--
+		}
+		end := through + deltaSearchBatch
+		for n := through + 1; n <= end; n++ {
+			ord := strconv.FormatInt(n, 10)
+			legacy := sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, gross.id(), ord)
+			matched := false
+			for _, disc := range []string{legacy, sources.Hash(key, ord)} {
+				if p.rolloutCopyKey(agent, ts, disc, net) == id {
+					aliases = append(aliases, id)
+					matched = true
+					break
+				}
+				// The v1 event does not depend on the header. Finding
+				// its ordinal with a different copy key proves distinction.
+				if sources.Hash("event-v1", agent, r.Source, p.Native, disc) == r.Event {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				delete(wanted, id)
+				end = n
+				break
+			}
+		}
+		if pending == nil || pending.Key != key {
+			pending = &deltaSearch{Key: key, Through: map[string]int64{}}
+		}
+		pending.Through[id] = end
+		if wanted[id] {
+			p.DeltaSearch = pending
+		}
+	}
 	return aliases
+}
+
+const deltaSearchBatch = 1024
+
+type deltaSearch struct {
+	Key, LineHash string
+	Through       map[string]int64
 }

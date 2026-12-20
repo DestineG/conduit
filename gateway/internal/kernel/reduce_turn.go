@@ -392,7 +392,9 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 
 	switch f.State {
 	case model.ActivityBusy:
-		preemptUnsent(s, nowMs, res)
+		if preemptUnsent(s, nowMs, res) {
+			s.Foreground.NativeTurnID = f.NativeTurnID
+		}
 		if s.AttentionFlags&model.AttentionError != 0 {
 			s.AttentionFlags &^= model.AttentionError
 			s.AttentionSummary = ""
@@ -405,6 +407,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 			s.Foreground = ForegroundSlot{
 				Kind:           FGActive,
 				Provenance:     ProvenanceObserved,
+				NativeTurnID:   f.NativeTurnID,
 				StartedAtMs:    nowMs,
 				LastEvidenceMs: nowMs,
 				Reason:         firstNonEmpty(f.Reason, "桌面端运行中"),
@@ -432,6 +435,9 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 		}
 
 	case model.ActivityIdle:
+		if id := s.Foreground.underlyingTurn().NativeTurnID; id != "" && f.NativeTurnID != "" && id != f.NativeTurnID {
+			return
+		}
 		// A provider without exact endings can acknowledge a single
 		// local send via idle. Never infer retirement of independent work.
 		if len(s.liveNative) > 0 {

@@ -272,6 +272,9 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
 		item := f.Item.Clone()
+		if item.FallbackID && messageAlias(s, item) >= 0 {
+			return
+		}
 		// Display defaults below are read time, never delivery evidence.
 		confirmed := !f.Historical && confirmsUserDispatch(s, item, f.TsMs)
 		if isAgentOutputItemKind(item.Kind) {

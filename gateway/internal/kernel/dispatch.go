@@ -555,6 +555,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	if k.lockForSettlement(actor, dr.OwnerSourceID, req.NativeID) != nil {
 		return
 	}
+	actor.state.importLiveTurns(rt, k.clk.NowMs())
 	var pending []nativeEvent
 	var echoes []model.FactItemUpsert
 	if matches(actor) {

@@ -531,7 +531,11 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	if st.Queue.QuotaBlocked {
 		st.BlockedAtEvidenceRev = actor.currentEvidence()
 	}
+	rt := k.agents.ListActiveRuntimes()[rec.SourceID]
 	k.mu.Lock()
+	// Publish with ownership already installed. Runtime loss takes
+	// the same registry lock when snapshotting its target actors.
+	st.importLiveTurns(rt, k.clk.NowMs())
 	if old := k.actors[rec.SessionID]; old != nil {
 		old.superseded.Store(true)
 	}

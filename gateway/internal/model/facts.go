@@ -93,6 +93,7 @@ const (
 // FactActivityObserved is the single level-triggered activity fact emitted by drivers (#459).
 type FactActivityObserved struct {
 	FactMeta
+	NativeTurnID  string
 	SourceQuality ActivityQuality
 	State         ActivityState
 	Reason        string
@@ -235,6 +236,7 @@ type FactContextUsageUpdated struct {
 func (FactContextUsageUpdated) factMarker() {}
 
 type FactQuotaUpdated struct {
+	SelectionRev uint64
 	FactMeta
 	Windows []QuotaWindow
 	AsOfMs  int64

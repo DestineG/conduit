@@ -202,7 +202,8 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 
 	var resp struct {
 		Turn struct {
-			ID string `json:"id"`
+			Status string
+			ID     string `json:"id"`
 		} `json:"turn"`
 		TurnID string `json:"turnId"`
 	}
@@ -216,7 +217,11 @@ func (r *Runtime) SendTurn(ctx context.Context, req driver.SendTurnReq) (string,
 	if nativeTurnID == "" {
 		nativeTurnID = req.TurnID
 	}
-	accepted = nativeTurnID
+	// An allocated queue ID does not establish active ownership.
+	if !strings.EqualFold(resp.Turn.Status, "queued") {
+		accepted = nativeTurnID
+		token.active = firstNonEmpty(resp.Turn.ID, resp.TurnID) != "" && strings.EqualFold(resp.Turn.Status, "inProgress")
+	}
 	return nativeTurnID, nil
 }
 
@@ -337,8 +342,9 @@ func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageRe
 	var resp struct {
 		Thread struct {
 			Turns []struct {
-				ID    string          `json:"id"`
-				Items []codexWireItem `json:"items"`
+				Status string
+				ID     string          `json:"id"`
+				Items  []codexWireItem `json:"items"`
 			} `json:"turns"`
 		} `json:"thread"`
 	}
@@ -350,9 +356,22 @@ func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageRe
 	}
 	now := time.Now().UnixMilli()
 	var all []model.Item
+	terminal := make(map[string]bool)
 	for _, turn := range resp.Thread.Turns {
+		var counts messageOccurrences
+		status := model.ItemStatusCompleted
+		switch strings.ToLower(turn.Status) {
+		case "completed", "failed", "interrupted", "cancelled", "canceled":
+			terminal[turn.ID] = true
+		case "": // Older servers omit status. A fetch timestamp is not an end.
+		default:
+			status = model.ItemStatusInProgress
+		}
 		for _, wi := range turn.Items {
-			all = append(all, convertCodexWireItem(turn.ID, wi, model.ItemStatusCompleted, now)...)
+			for _, it := range convertCodexWireItem(turn.ID, wi, status, now) {
+				it.MessageOccurrence = counts.next(turn.ID, it.Kind, it.Text)
+				all = append(all, it)
+			}
 		}
 	}
 	limit := req.Limit
@@ -370,7 +389,7 @@ func (r *Runtime) FetchHistoryPage(ctx context.Context, req driver.HistoryPageRe
 	if start < 0 {
 		start = 0
 	}
-	out := driver.HistoryPageResult{Items: append([]model.Item(nil), all[start:end]...)}
+	out := driver.HistoryPageResult{TerminalTurns: terminal, Items: append([]model.Item(nil), all[start:end]...)}
 	if start > 0 {
 		out.HasMore = true
 		out.NextCursor = fmt.Sprintf("%d", start)

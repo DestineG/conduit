@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
@@ -96,7 +97,11 @@ type ReferencedFileScanner interface {
 	ScanReferencedFiles(ctx context.Context, nativeID string, lastMtimeNs int64) (paths []string, newMtimeNs int64, scanned bool)
 }
 
-type RuntimeEnv struct{ AgentID, StandardSourceID, CacheDir string }
+type RuntimeEnv struct {
+	AgentID, StandardSourceID, CacheDir string
+	// Shared with the source coordinator. Zero disables desktop sampling.
+	QuotaSelection *atomic.Uint64
+}
 type SourceLayout struct {
 	Root, Tree, ExtraEnv string
 	Shapes               []string
@@ -159,9 +164,11 @@ type HistoryPageReq struct {
 }
 
 type HistoryPageResult struct {
-	Items      []model.Item
-	HasMore    bool
-	NextCursor string
+	// Non-nil when the provider distinguishes terminal turns from inferred statuses.
+	TerminalTurns map[string]bool
+	Items         []model.Item
+	HasMore       bool
+	NextCursor    string
 }
 
 // InputResponder is an optional interface implemented by runtimes that support answering

@@ -370,9 +370,14 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	approvals, _ := r.retireRequestsLocked("", "")
 	clear(r.activeRPCTurns)
 	// The file cursor and represented messages outlive the RPC connection.
-	for _, o := range r.turnOwners {
+	for id, o := range r.turnOwners {
 		o.epoch++
 		clear(o.sends)
+		// Lost RPC ownership is a replay boundary, not a represented end.
+		if _, seeded := r.rolloutOffsets[id]; !seeded {
+			o.replay = append(o.replay, o.order...)
+		}
+		clear(o.confirmed)
 		clear(o.native)
 		o.order = nil
 		o.latest = ""

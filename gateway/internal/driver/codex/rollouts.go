@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,7 +78,15 @@ func (r *Runtime) rolloutPollOnce() {
 		}
 		off, init := r.rolloutOffsets[m.ThreadID]
 		if !init {
+			if len(owner.sends) > 0 {
+				// Even a different known owner cannot identify this send yet.
+				r.mu.Unlock()
+				continue
+			}
 			known := make(map[string]bool)
+			for _, turn := range owner.replay {
+				known[turn] = true
+			}
 			for turn := range owner.native {
 				known[turn] = true
 			}
@@ -98,12 +107,13 @@ func (r *Runtime) rolloutPollOnce() {
 				continue
 			}
 			off = seed.offset
+			owner.replay = nil
 			owner.rolloutTurn = seed.turn
 			r.rolloutOffsets[id] = off
 			if !seed.replay {
 				r.mu.Unlock()
 				if !inRPC && seed.busy && time.Since(info.ModTime()) <= 10*time.Minute {
-					emit(model.FactActivityObserved{FactMeta: r.sessionMeta(id, time.Now().UnixMilli()), SourceQuality: model.ActivityQualityLifecycle, State: model.ActivityBusy, Reason: "桌面端运行中"})
+					emit(model.FactActivityObserved{FactMeta: r.sessionMeta(id, time.Now().UnixMilli()), NativeTurnID: seed.turn, SourceQuality: model.ActivityQualityLifecycle, State: model.ActivityBusy, Reason: "桌面端运行中"})
 				}
 				continue
 			}
@@ -114,7 +124,7 @@ func (r *Runtime) rolloutPollOnce() {
 			r.mu.Unlock()
 			continue
 		}
-		cursor := rolloutCursor{turn: owner.rolloutTurn, lifecycle: make(map[string]bool, len(owner.recent)), messages: slices.Clone(owner.messages)}
+		cursor := rolloutCursor{occurrences: maps.Clone(owner.occurrences), turn: owner.rolloutTurn, lifecycle: make(map[string]bool, len(owner.recent)), messages: slices.Clone(owner.messages)}
 		for _, turn := range owner.recent {
 			cursor.lifecycle[turn] = true
 		}
@@ -142,6 +152,7 @@ func (r *Runtime) rolloutPollOnce() {
 			}
 			owner.rolloutTurn = cursor.turn
 			owner.messages = cursor.messages
+			owner.occurrences = cursor.occurrences
 			r.rolloutOffsets[id] = newOff
 			r.mu.Unlock()
 			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
@@ -340,6 +351,7 @@ func TailRolloutFromOffset(path, sid, threadID string, offset int64) (activity *
 
 // An unfinished boundary survives a poll ending halfway through a turn.
 type rolloutCursor struct {
+	occurrences messageOccurrences
 	turn        string
 	represented map[string]bool // Fully represented turns.
 	lifecycle   map[string]bool // RPC lifecycle only.
@@ -412,6 +424,7 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 						FactMeta: model.FactMeta{SID: sid, TsMs: tsMs,
 							AgentID: AgentID},
 
+						NativeTurnID:  p.Turn,
 						SourceQuality: model.ActivityQualityLifecycle,
 						State:         model.ActivityBusy,
 						Reason:        "桌面端运行中",
@@ -420,6 +433,11 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 					turn := p.Turn
 					if turn == "" {
 						turn = cursor.turn
+					}
+					for key := range cursor.occurrences {
+						if key.turn == turn {
+							delete(cursor.occurrences, key)
+						}
 					}
 					if turn == cursor.turn {
 						cursor.turn = ""
@@ -431,6 +449,7 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 						FactMeta: model.FactMeta{SID: sid, TsMs: tsMs,
 							AgentID: AgentID},
 
+						NativeTurnID:  turn,
 						SourceQuality: model.ActivityQualityLifecycle,
 						State:         model.ActivityIdle,
 					}
@@ -480,17 +499,20 @@ func (cursor *rolloutCursor) tail(path, sid, threadID string, offset int64) (act
 					if p.Role == "user" {
 						kind = model.ItemKindUserMessage
 					}
+					occurrence := cursor.occurrences.next(turn, kind, fullText)
 					if cursor.consume(turn, strings.TrimSpace(p.ID), kind, fullText) {
 						continue
 					}
 					items = append(items, model.Item{
-						ItemID:      itemID,
-						TurnID:      turn,
-						Kind:        kind,
-						Status:      model.ItemStatusCompleted,
-						Text:        fullText,
-						StartedAtMs: tsMs,
-						UpdatedAtMs: tsMs,
+						ItemID:            itemID,
+						MessageOccurrence: occurrence,
+						FallbackID:        strings.TrimSpace(p.ID) == "",
+						TurnID:            turn,
+						Kind:              kind,
+						Status:            model.ItemStatusCompleted,
+						Text:              fullText,
+						StartedAtMs:       tsMs,
+						UpdatedAtMs:       tsMs,
 					})
 				}
 			}

@@ -27,7 +27,7 @@ func (k *Kernel) IngestFact(fact model.Fact) {
 		return
 	case model.FactQuotaUpdated:
 		if f.SourceID == k.agents.Standard(f.AgentID) && !f.Stale {
-			k.quotas.Push(f.AgentID, f.Windows, f.AsOfMs)
+			k.quotas.PushCaptured(f.AgentID, f.Windows, f.AsOfMs, f.SelectionRev)
 		}
 		return
 	case model.FactAgentHealthChanged:

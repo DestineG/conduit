@@ -103,9 +103,22 @@ func (s *Service) Activity(id string, at int64, reset bool) {
 }
 
 func (s *Service) Push(id string, w []model.QuotaWindow, at int64) {
+	s.PushCaptured(id, w, at, 0)
+}
+
+func (s *Service) CurrentSelection(id string, rev uint64) bool {
+	// Synchronous observations have no separate driver capture.
+	if rev == 0 {
+		return true
+	}
+	gate := s.reg.Env(id).QuotaSelection
+	return gate != nil && gate.Load() == rev
+}
+
+func (s *Service) PushCaptured(id string, w []model.QuotaWindow, at int64, selection uint64) {
 	s.mu.Lock()
 	f := s.get(id)
-	if !s.db.StandardQuotaEnabled(id) || len(w) == 0 || f.latest.ObservedMs > at || at > time.Now().Add(time.Minute).UnixMilli() {
+	if !s.CurrentSelection(id, selection) || !s.db.StandardQuotaEnabled(id) || len(w) == 0 || f.latest.ObservedMs > at || at > time.Now().Add(time.Minute).UnixMilli() {
 		s.mu.Unlock()
 		return
 	}
@@ -113,7 +126,7 @@ func (s *Service) Push(id string, w []model.QuotaWindow, at int64) {
 	s.accept(id, f, w, at)
 	rev := f.evidence.Load()
 	s.mu.Unlock()
-	s.notify(id, rev, 0)
+	s.notify(id, rev, 0, selection)
 }
 
 func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) {
@@ -131,14 +144,14 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) 
 	_ = s.db.UpsertQuotaSample(f.latest)
 }
 
-func (s *Service) notify(id string, rev uint64, startedAtMs int64) {
+func (s *Service) notify(id string, rev uint64, startedAtMs int64, selection uint64) {
 	s.publish(id)
 	// Display election may favor an external rollout. Recovery uses only
 	// the accepted desktop observation, unless superseded during publication.
 	s.mu.Lock()
 	f := *s.get(id)
 	s.mu.Unlock()
-	if f.evidence.Load() != rev || f.failed || !s.db.StandardQuotaEnabled(id) {
+	if !s.CurrentSelection(id, selection) || f.evidence.Load() != rev || f.failed || !s.db.StandardQuotaEnabled(id) {
 		return
 	}
 	sample := f.latest
@@ -146,7 +159,7 @@ func (s *Service) notify(id string, rev uint64, startedAtMs int64) {
 	if sample.Origin == "cli" {
 		signal = model.QuotaSignalDesktopCLI
 	}
-	s.recover(id, &model.AgentQuota{EvidenceRev: rev, StartedAtMs: startedAtMs, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
+	s.recover(id, &model.AgentQuota{SelectionRev: selection, EvidenceRev: rev, StartedAtMs: startedAtMs, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
 }
 
 func (s *Service) Refresh(ctx context.Context, id string, post bool) {
@@ -202,7 +215,7 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	rev := f.evidence.Load()
 	s.mu.Unlock()
 	if valid {
-		s.notify(id, rev, startedAtMs)
+		s.notify(id, rev, startedAtMs, 0)
 	}
 }
 

@@ -178,6 +178,9 @@ func (r *Runtime) GetSubagentGraph(ctx context.Context, nativeID string, boardLi
 }
 
 func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error) {
+	if gate := r.env.QuotaSelection; gate != nil && gate.Load() == 0 {
+		return nil, nil
+	}
 	rpc, err := r.acquireRPC(ctx)
 	if err != nil {
 		return nil, classifyCodexError(err)

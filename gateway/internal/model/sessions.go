@@ -18,6 +18,9 @@ type Item struct {
 	Attachments []AttachmentRef
 	RetryInfo   *StepRetryInfo
 
+	// Match idless transcript rows to paginated provider history one-to-one.
+	MessageOccurrence int  `json:"message_occurrence,omitempty"`
+	FallbackID        bool `json:"fallback_id,omitempty"`
 	// Persist the provider identity when an optimistic user item keeps its display ID.
 	ProviderItemID string `json:"provider_item_id,omitempty"`
 }

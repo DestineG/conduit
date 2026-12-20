@@ -3,6 +3,7 @@ package kernel
 import (
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -89,6 +90,35 @@ func (k *Kernel) restoreWindow(s *SessionState) {
 	}
 }
 
+// Only pair a synthetic identity with a provider identity. Two distinct
+// provider IDs, or two equal occurrences from the same source, stay separate.
+func messageAlias(s *SessionState, it model.Item) int {
+	if it.MessageOccurrence == 0 || it.TurnID == "" {
+		return -1
+	}
+	for i, old := range s.Items {
+		if old.FallbackID != it.FallbackID && old.MessageOccurrence == it.MessageOccurrence && old.Kind == it.Kind &&
+			old.TurnID == it.TurnID && strings.TrimSpace(old.Text) == strings.TrimSpace(it.Text) {
+			return i
+		}
+	}
+	return -1
+}
+
+func protectsStream(prev, it model.Item, page driver.HistoryPageResult, floor uint64) bool {
+	if prev.Status != model.ItemStatusInProgress {
+		return false
+	}
+	if prev.LastSeq > floor || it.Status == model.ItemStatusInProgress || prev.TurnID != it.TurnID {
+		return true
+	}
+	if page.TerminalTurns == nil || page.TerminalTurns[it.TurnID] {
+		return false
+	}
+	// Without an authoritative end only accept a strict extension.
+	return len(it.Text) <= len(prev.Text) || !strings.HasPrefix(it.Text, prev.Text) || prev.Terminal != nil
+}
+
 // Insert missing provider items before their next known neighbour. Preserve
 // journal and local-only rows, including writes that raced the unlocked read.
 func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint64) {
@@ -111,10 +141,21 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 		}
 		idx, ok := s.ItemIndex[it.ItemID]
 		if !ok && it.TurnID != "" {
-			if i := findAbsorbableUserItem(s, it, it.StartedAtMs); i >= 0 && s.Items[i].LastSeq <= readHead && s.Items[i].TurnID == it.TurnID {
+			fg := s.Foreground.underlyingTurn()
+			if i := messageAlias(s, it); i >= 0 && s.Items[i].ProviderItemID == "" {
 				idx, ok = i, true
 				s.Items[i].ProviderItemID = it.ItemID
-				s.AbsorbedUserItems[s.Items[i].ItemID] = true
+			} else if i := findAbsorbableUserItem(s, it, it.StartedAtMs); i >= 0 && s.Items[i].LastSeq <= readHead {
+				prev := &s.Items[i]
+				accepted := fg.UserItemID == prev.ItemID && fg.NativeTurnID == it.TurnID
+				if accepted || prev.TurnID == it.TurnID {
+					idx, ok = i, true
+					prev.ProviderItemID, prev.TurnID = it.ItemID, it.TurnID
+					s.AbsorbedUserItems[prev.ItemID] = true
+					if accepted && fg.Kind == FGDispatching && fg.freshEcho(it, 0) {
+						fg.tentativeEcho = it.ItemID
+					}
+				}
 			}
 		}
 		if ok {
@@ -123,7 +164,7 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 			prev := s.Items[idx]
 			// A provider read may stamp its response at fetch time. It
 			// cannot finish a live stream or supersede a racing mutation.
-			protected := prev.Status == model.ItemStatusInProgress && (prev.LastSeq > s.streamFloor || it.Status == model.ItemStatusInProgress)
+			protected := protectsStream(prev, it, page, s.streamFloor)
 			if prev.LastSeq <= readHead && !protected && it.UpdatedAtMs > prev.UpdatedAtMs && prev.Status != model.ItemStatusFailed {
 				it.ItemID, it.ProviderItemID, it.LastSeq = prev.ItemID, prev.ProviderItemID, prev.LastSeq
 				if len(it.Attachments) == 0 {
@@ -154,6 +195,8 @@ func mergeHistory(s *SessionState, page driver.HistoryPageResult, readHead uint6
 func (a *SessionActor) hydrateLocked(page driver.HistoryPageResult, head uint64, now int64) error {
 	s := a.state
 	old, history := s.Items, s.History
+	fg := s.Foreground.underlyingTurn()
+	tentative := fg.tentativeEcho
 	s.Items = slices.Clone(old)
 	mergeHistory(s, page, head)
 	if s.Record.SourceReadOnly || s.hasReservedHead() {
@@ -166,6 +209,7 @@ func (a *SessionActor) hydrateLocked(page driver.HistoryPageResult, head uint64,
 	snap := a.SnapshotLocked(now)
 	if err := a.st.PublishHistoryWindow(&snap); err != nil {
 		s.Record.HeadSeq--
+		fg.tentativeEcho = tentative
 		s.Items, s.History, s.Hydrated = old, history, false
 		indexWindow(s)
 		return err

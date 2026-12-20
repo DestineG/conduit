@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,13 @@ func (r *Runtime) seenActive(id string) {
 }
 
 func (r *Runtime) handleNotification(method string, params json.RawMessage) {
+	var selection uint64
+	if method == "account/rateLimits/updated" && r.env.QuotaSelection != nil {
+		selection = r.env.QuotaSelection.Load()
+		if selection == 0 {
+			return
+		}
+	}
 	now := time.Now().UnixMilli()
 	switch method {
 	case "thread/started":
@@ -120,6 +128,14 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) == nil && p.ThreadID != "" {
 			r.inputMu.Lock()
 			r.mu.Lock()
+			// A replay from before a newly arrived question cannot retire it,
+			// even if the next start has not supplied its owner yet.
+			o := r.turnOwners[p.ThreadID]
+			if o != nil && !o.native[p.Turn.ID] && slices.Contains(o.recent, p.Turn.ID) {
+				r.mu.Unlock()
+				r.inputMu.Unlock()
+				return
+			}
 			r.nativeTurnLocked(p.ThreadID, p.Turn.ID, false)
 			expired, inputs := r.retireRequestsLocked(p.ThreadID, p.Turn.ID)
 			r.approvalWG.Add(len(expired))
@@ -310,7 +326,7 @@ func (r *Runtime) handleNotification(method string, params json.RawMessage) {
 		}
 	case "account/rateLimits/updated":
 		if wins := limits(params, now); len(wins) > 0 {
-			r.emitFact(model.FactQuotaUpdated{
+			r.emitFact(model.FactQuotaUpdated{SelectionRev: selection,
 				FactMeta: model.FactMeta{TsMs: now,
 					AgentID:  AgentID,
 					SourceID: r.env.StandardSourceID},

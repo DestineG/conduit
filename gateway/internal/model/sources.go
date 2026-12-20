@@ -71,6 +71,7 @@ type CustomSource struct {
 }
 
 type AgentQuota struct {
+	SelectionRev           uint64 // Standard selection at desktop push capture.
 	EvidenceRev            uint64 // Process-local revision of standard desktop evidence.
 	StartedAtMs            int64  // Refresh start. Zero for unsolicited pushes.
 	Windows                []QuotaWindow
