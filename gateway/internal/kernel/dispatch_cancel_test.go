@@ -1,12 +1,152 @@
 package kernel
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
+
+func TestObservedRolloutCompletionNotBlocked(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		t.Run(source, func(t *testing.T) {
+			k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
+			sent := make(chan string, 1)
+			rt.onSend = func(req driver.SendTurnReq) { sent <- req.Text }
+			reserved := clk.NowMs()
+			// Codex publishes the item at read time, then task_complete with
+			// its earlier rollout timestamp, before SendTurn can start.
+			clk.Advance(10 * time.Millisecond)
+			meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+			k.IngestFact(model.FactItemUpsert{FactMeta: meta, Item: model.Item{
+				ItemID: "external", Kind: model.ItemKindMarkdown, Text: "finished", StartedAtMs: reserved + 1,
+			}})
+			a.mu.Lock()
+			fg := a.state.Foreground
+			a.mu.Unlock()
+			if fg.Kind != FGActive || fg.Provenance != ProvenanceObserved || fg.SendStartedAtMs != 0 || fg.StartedAtMs != clk.NowMs() {
+				t.Fatal("expected observed turn to preempt reservation", fg)
+			}
+			meta.TsMs = reserved + 2
+			k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle, SourceQuality: model.ActivityQualityLifecycle})
+			k.dispatchTurnEffect(a, dr)
+			a.mu.Lock()
+			fg = a.state.Foreground
+			a.mu.Unlock()
+			if fg.Kind != FGNone || rt.sendCalls.Load() != 0 {
+				t.Fatal("rollout should finish without sending the old reservation", fg, rt.sendCalls.Load())
+			}
+			clk.Advance(time.Second)
+			k.tryDequeue("s")
+			if got := waitSwitchSignal(t, sent); got != "preserve" {
+				t.Fatal("unexpected resumed input", got)
+			}
+		})
+	}
+}
+
+func TestCancelDeadlineBetweenSweeps(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		for _, connection := range []string{"connected", "disconnected"} {
+			for _, event := range []string{"completion", "idle", "snapshot"} {
+				for _, elapsed := range []int64{9999, 10000, 10500} {
+					t.Run(fmt.Sprintf("%s/%s/%s/%d", source, connection, event, elapsed), func(t *testing.T) {
+						checkCancelDeadline(t, source, connection, event, elapsed)
+					})
+				}
+			}
+		}
+	}
+}
+
+func checkCancelDeadline(t *testing.T, source, connection, event string, elapsed int64) {
+	t.Helper()
+	k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
+	k.dispatchTurnEffect(a, dr)
+	sent := make(chan string, 1)
+	rt.onSend = func(req driver.SendTurnReq) { sent <- req.Text }
+	meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+	native := "nt_" + dr.TurnID
+	k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: native, NativeTurnID: native})
+	if _, _, err := k.SetQueuePaused("s", true, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Millisecond)
+	click := clk.NowMs()
+	b, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Text: "B", Mode: model.SubmitInputModeInterruptAndSend})
+	if err != nil || rt.cancelCalls.Load() != 1 {
+		t.Fatal("expected one successful cancellation request", err)
+	}
+	if connection == "disconnected" {
+		meta.TsMs = click
+		k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityUnknown})
+	}
+	for sec := 1; sec <= 9; sec += 2 {
+		clk.Advance(time.Duration(click+int64(sec)*1000-clk.NowMs()) * time.Millisecond)
+		k.reapLeases(clk.NowMs())
+	}
+	a.mu.Lock()
+	fg := a.state.Foreground
+	cancel := *fg.unwrapUnknown()
+	a.mu.Unlock()
+	if (fg.Kind == FGUnknown) != (connection == "disconnected") || cancel.Kind != FGCancelling || cancel.DeadlineMs != click+10000 {
+		t.Fatal("cancellation lost before deadline", fg, cancel)
+	}
+	sub := a.Subscribe("deadline")
+	defer a.Unsubscribe(sub.ID)
+	clk.Advance(time.Duration(elapsed-9000) * time.Millisecond)
+	// Even a fact captured before expiry must respect the receipt-time deadline.
+	meta.TsMs = click + 9999
+	if event == "completion" {
+		k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: native, NativeTurnID: native, Outcome: "completed"})
+	} else {
+		idle := model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle, SourceQuality: model.ActivityQualityLifecycle}
+		if event == "snapshot" {
+			idle.SourceQuality = model.ActivityQualitySnapshot
+		}
+		k.IngestFact(idle)
+		if event == "snapshot" && elapsed >= 10000 {
+			a.mu.Lock()
+			mid := a.state.Foreground
+			a.mu.Unlock()
+			if mid.Kind != FGActive || mid.IdleConfirmCount != 1 {
+				t.Fatal("restored turn needs a second snapshot", mid)
+			}
+			k.IngestFact(idle)
+		}
+	}
+	if elapsed < 10000 {
+		if got := waitSwitchSignal(t, sent); got != "B" {
+			t.Fatal("expected on-time flush of B", got)
+		}
+		return
+	}
+	q, err := k.st.LoadQueueState("s")
+	if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].ItemID != b.QueueItemID ||
+		q.Items[0].FlushOnIdle || q.Items[0].State != model.QueueItemStateQueued || rt.sendCalls.Load() != 1 {
+		t.Fatal("expired cancellation must leave B paused", q, err, rt.sendCalls.Load())
+	}
+	var patches, notices, completions int
+	for len(sub.Ch) > 0 {
+		ev := <-sub.Ch
+		if ev.DetailPatch != nil && ev.DetailPatch.Queue != nil {
+			patches++
+		}
+		if ev.ItemUpsert != nil && ev.ItemUpsert.Kind == model.ItemKindSystemNotice {
+			notices++
+		}
+		if ev.TurnCompleted != nil && ev.TurnCompleted.Outcome == "completed" {
+			completions++
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if patches != 1 || notices != 1 || completions != 1 || a.state.Foreground.Kind != FGNone || a.state.DriverUnhealthy {
+		t.Fatal("expected one timeout patch, notice and normal completion", patches, notices, completions, a.state.Foreground)
+	}
+}
 
 func TestStaleIdleAfterCancelRollback(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {

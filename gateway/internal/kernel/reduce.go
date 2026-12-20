@@ -46,8 +46,11 @@ func updatePhase(s *SessionState, nowMs int64, res *ReduceResult) {
 	RefreshDerivedFlags(s)
 	next := DerivePhase(s)
 	if next != s.Phase {
+		// Inline cancellation expiry can change phase before the fact does.
+		if !res.PhaseChanged {
+			res.OldPhase = s.Phase
+		}
 		res.PhaseChanged = true
-		res.OldPhase = s.Phase
 		res.NewPhase = next
 		s.Phase = next
 		if next == model.SessionPhaseRunning && s.Foreground.Kind == FGNone && len(s.ChildrenBusy) == 0 && hasDisplayTasks(s) {
@@ -85,6 +88,14 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	var before map[string]model.PendingInput
 	if len(s.PendingInputs) > 0 {
 		before = maps.Clone(s.PendingInputs)
+	}
+	// A completion can beat the next reaper sweep. Expire cancellation at
+	// receipt time, retaining its effects even if the fact is later rejected.
+	if nowMs > 0 {
+		switch fact.(type) {
+		case model.FactTurnCompleted, model.FactActivityObserved:
+			res = CheckCancellingTimeout(s, nowMs)
+		}
 	}
 	if nowMs == 0 {
 		nowMs = fact.TimestampMs()
@@ -311,7 +322,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			fg.Unsent, fg.QueueItemID = nil, ""
 		}
 	}
-	// Some transitions (completion, preemption) already emitted their queue.
+	// Cancellation expiry or preemption may already have emitted this queue.
 	// Turn or item evidence may also finish dispatch before SendTurn returns.
 	if res.QueueDirty {
 		patched := false

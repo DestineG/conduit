@@ -267,17 +267,6 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			res.QueueDirty = true
 		}
 	}
-	if res.QueueDirty {
-		qCopy := s.Queue
-		qCopy.Items = append([]model.QueueItem(nil), s.Queue.Items...)
-		res.Events = append(res.Events, model.SessionEvent{
-			SchemaVersion: 3,
-			SessionID:     s.Record.SessionID,
-			TsMs:          nowMs,
-			Kind:          model.EventDetailPatch,
-			DetailPatch:   &model.SessionDetailPatch{Queue: &qCopy},
-		})
-	}
 	res.DirectoryDirty = true
 	res.DirectoryImmediate = true
 	if s.PendingAccountSwitch != nil {
@@ -352,9 +341,9 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 	if fg.Kind == FGDispatching && f.TsMs > 0 && (f.TsMs < fg.StartedAtMs || f.TsMs <= fg.SendStartedAtMs) {
 		return
 	}
-	// An active turn already has delivery evidence. Allow same-tick idle,
-	// but reject observations from before the send even after cancel rollback.
-	if fg.Kind == FGActive && f.TsMs > 0 && f.TsMs < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+	// Only gateway sends have a send boundary. An observed turn's local
+	// StartedAtMs can be later than task_complete in the same rollout poll.
+	if fg.Kind == FGActive && fg.SendStartedAtMs > 0 && f.TsMs > 0 && f.TsMs < fg.SendStartedAtMs {
 		return
 	}
 	if fg.Kind == FGCancelling && f.TsMs > 0 {
