@@ -94,7 +94,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 			return dispatchResult{}, err
 		}
 		if attempt != nil {
-			attempt.dispatched = true
+			attempt.turnID = turnID
 		}
 
 		head := actor.state.Queue.Items[0]
@@ -590,6 +590,8 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, reason string, now int64) {
 	s := actor.state
 	it := &s.Queue.Items[idx]
+	delete(s.cancels, queueVersion{it.ItemID, it.EditRev})
+	it.CancelRev = nil
 	it.State = model.QueueItemStateNeedsConfirm
 	it.FlushOnIdle = false
 	it.UpdatedAtMs = now

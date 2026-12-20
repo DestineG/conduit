@@ -10,11 +10,13 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/sources"
+	"github.com/conduit-dev/conduit/gateway/internal/store"
 )
 
 type parser struct {
-	CrossSourceSteps                    bool               `json:",omitempty"`
-	retainedStepTimes                   map[string][]int64 // Rebuilt from the active ledger, never serialized.
+	CrossSourceSteps                    bool            `json:",omitempty"`
+	SourceEventIDs                      bool            `json:",omitempty"`
+	retainedStepTimes                   store.StepTimes // Rebuilt from the active ledger, never serialized.
 	Native, Parent, Model, Turn, Header string
 	Total                               counters
 	Epoch, Ordinal                      int64
@@ -86,7 +88,10 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 	// A compact step with explicit zeroes can still override a later sibling.
 	// Its final copy key includes the reconciled counters in selectedUsage.
 	var copyKey, legacyCopyKey string
-	eventID := sources.Hash("event-v1", d.AgentID, d.SourceID, p.Native, disc)
+	eventFor := func(source string) string {
+		return sources.Hash("event-v1", d.AgentID, source, p.Native, disc)
+	}
+	eventID := eventFor(d.SourceID)
 	var recovered []string
 	if strings.HasPrefix(disc, "step/") {
 		// Indexed steps have stable identities even when compact and full
@@ -97,13 +102,23 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 		}
 		legacyCopyKey = legacyKey(ts)
 		seen := map[int64]bool{ts: true}
-		for _, key := range []string{copyKey, eventID} {
-			for _, at := range p.retainedStepTimes[key] {
+		recoverTimes := func(times []int64) {
+			for _, at := range times {
 				if !seen[at] {
 					recovered = append(recovered, legacyKey(at))
 					seen[at] = true
 				}
 			}
+		}
+		recoverTimes(p.retainedStepTimes.ByCopy[copyKey])
+		// Probe the same discriminator in every retained source. These
+		// aliases only link steps. selectedUsage still compares final counters.
+		for source, events := range p.retainedStepTimes.BySource {
+			id := eventID
+			if source != d.SourceID {
+				id = eventFor(source)
+			}
+			recoverTimes(events[id])
 		}
 	} else {
 		if v.Input+v.Cache+v.Output == 0 {

@@ -96,10 +96,11 @@ type queueVersion struct {
 // A synchronous cancel keeps its own receipt after the queue entry is
 // consumed. Only the actor holding this exact revision may dispatch it.
 type cancelAttempt struct {
-	version    queueVersion
-	inserted   bool
-	dispatched bool
-	draft      *model.SessionDraft // Conditional clear while the cancel RPC is pending.
+	version  queueVersion
+	inserted bool
+	saved    *ForegroundSlot     // Identifies the stop RPC shared by priority flushes.
+	turnID   string              // Dispatch receipt, set only after the reservation commits.
+	draft    *model.SessionDraft // Conditional clear while the cancel RPC is pending.
 }
 
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
@@ -460,7 +461,7 @@ func (s *SessionState) setQueuePauseSource(system, quota bool) {
 
 // ClearDraftOnSubmit also accepts a racing save of the submitted text by this device.
 func ClearDraftOnSubmit(cur model.SessionDraft, clearDraft bool, baseDraftRev uint64, deviceID, submittedText string, nowMs int64) (model.SessionDraft, bool) {
-	if !clearDraft {
+	if !clearDraft || baseDraftRev < cur.LastPullRev {
 		return cur, false
 	}
 	empty := baseDraftRev == 0 && cur.Text == "" && len(cur.Attachments) == 0

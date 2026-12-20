@@ -153,29 +153,32 @@ WHERE usage_ledger.rowid=linked.id AND usage_ledger.copy_key<>linked.canonical`,
 	return n > 0, err
 }
 
-// UnaliasedStepTimes finds the timestamps of retained siblings whose v2
-// keys were overwritten by early v3 writers. Only a parser that still has
-// the original step discriminator can reconstruct those keys.
-func (s *Store) UnaliasedStepTimes(agent, source, native string) (map[string][]int64, error) {
-	// The canonical key spans sources. Also retain the local event link for
-	// siblings that still have a timestamp-dependent copy key.
+type StepTimes struct {
+	ByCopy   map[string][]int64
+	BySource map[string]map[string][]int64 // source -> event ID -> timestamps
+}
+
+// UnaliasedStepTimes includes both early v3 rows with rewritten keys and
+// v2 rows whose only stable identity is their source-specific event ID.
+func (s *Store) UnaliasedStepTimes(agent, native string) (StepTimes, error) {
 	rows, err := s.readDB.Query(`SELECT l.source_id,l.event_id,l.copy_key,l.ts_ms FROM usage_ledger l`+activeFile+`
  WHERE l.agent_id=? AND l.native_id=? AND l.legacy_copy_key='' AND l.copy_key GLOB 'step/*'`, agent, native)
 	if err != nil {
-		return nil, err
+		return StepTimes{}, err
 	}
 	defer rows.Close()
-	times := make(map[string][]int64)
+	times := StepTimes{ByCopy: make(map[string][]int64), BySource: make(map[string]map[string][]int64)}
 	for rows.Next() {
 		var src, id, key string
 		var ts int64
 		if err := rows.Scan(&src, &id, &key, &ts); err != nil {
-			return nil, err
+			return StepTimes{}, err
 		}
-		times[key] = append(times[key], ts)
-		if src == source {
-			times[id] = append(times[id], ts)
+		times.ByCopy[key] = append(times.ByCopy[key], ts)
+		if times.BySource[src] == nil {
+			times.BySource[src] = make(map[string][]int64)
 		}
+		times.BySource[src][id] = append(times.BySource[src][id], ts)
 	}
 	return times, rows.Err()
 }

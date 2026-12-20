@@ -235,64 +235,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 				Draft:       draftCopy,
 			}, nil
 		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			// If the original turn ends during cancellation, the replacement
-			// can reserve dispatch before this call receives its reply.
-			item, attempt, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
-			if saveErr != nil {
-				actor.mu.Unlock()
-				return nil, saveErr
-			}
-			if attempt != nil && p.ClearDraft {
-				if draft, ok := ClearDraftOnSubmit(actor.state.Draft, true, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
-					attempt.draft = &draft
-				}
-			}
-			row := BuildSessionRow(actor.state)
-			canSend := caps.SendMessage
-			cancelSaved := actor.state.Foreground.Saved
-			agentID := actor.state.Record.AgentID
-			k.proj.UpsertSessionRow(row, canSend, true)
-			actor.mu.Unlock()
-			if attempt != nil {
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, attempt); cErr != nil {
-					return nil, cErr
-				}
-			}
-			if err := k.lockForSubmit(actor); err != nil {
-				return nil, err
-			}
-			if attempt != nil {
-				// A dispatch already committed its clear. Never clear another
-				// draft written between that commit and the cancel reply.
-				p.ClearDraft = p.ClearDraft && !attempt.dispatched
-				attempt.draft = nil
-			}
-			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
-				if err := k.st.SaveDraft(&nextDraft); err != nil {
-					// The interrupt was accepted. A retry could duplicate the send.
-					k.logger.Printf("persist interrupt draft clear: %v", err)
-				} else {
-					actor.state.Draft = nextDraft
-				}
-			}
-			draftCopy := actor.state.Draft
-			qCopy := actor.state.Queue
-			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-			actor.appendEventsLocked([]model.SessionEvent{{
-				TsMs:        now,
-				Kind:        model.EventDetailPatch,
-				DetailPatch: &model.SessionDetailPatch{Draft: &draftCopy},
-			}})
-			actor.mu.Unlock()
-			return &SubmitInputResult{
-				Disposition:   model.SubmitDispositionQueued,
-				SessionID:     sid,
-				QueueItemID:   item.ItemID,
-				QueuePosition: int32(item.Position),
-				AppliedRev:    k.proj.CurrentRev(),
-				Queue:         qCopy,
-				Draft:         draftCopy,
-			}, nil
+			return k.interruptAndSendLocked(ctx, actor, "", p, atts, now)
 		} else {
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true

@@ -115,21 +115,17 @@ func (k *Kernel) CancelTurn(ctx context.Context, sessionID, turnID string) (bool
 		actor.mu.Unlock()
 		return false, reason, model.NewError(model.ErrorCodeConflict, reason)
 	}
-	sourceID := actor.state.Record.SourceID
-	nativeID := actor.state.Record.NativeID
 	if turnID == "" {
 		turnID = actor.state.Foreground.NativeTurnID
 	}
 	res := BeginCancel(actor.state, now)
-	cancelSaved := actor.state.Foreground.Saved
-	agentID := actor.state.Record.AgentID
 	row := BuildSessionRow(actor.state)
 	canSend := actor.state.Record.Capabilities.SendMessage
 	if res.DirectoryDirty {
 		k.proj.UpsertSessionRow(row, canSend, true)
 	}
-	actor.mu.Unlock()
-	if err := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, turnID, nil); err != nil {
+	defer actor.mu.Unlock()
+	if err := k.cancelTurnSync(ctx, actor, turnID, nil); err != nil {
 		return false, err.Error(), err
 	}
 	return true, "已发送停止信号", nil
@@ -357,31 +353,83 @@ func (k *Kernel) syncInputNotifications(s *SessionState, prev map[string]model.P
 	}
 }
 
-// enqueueCancelThenDispatchLocked persists the message at queue head with FlushOnIdle=true and begins
-// FGCancelling (or places it at position 1 without overwriting if a pending FlushOnIdle item already exists).
-// Caller MUST hold actor.mu. (#515, #526 P1-GW-2)
-func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID, text string, atts []model.AttachmentRef, deviceID string, draftCopy *model.SessionDraft, now int64) (model.QueueItem, *cancelAttempt, string, string, string, error) {
+// interruptAndSendLocked consumes the lock. Only the caller starting the
+// stop waits for the RPC. Joiners acknowledge their queue write immediately.
+func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor, existingItemID string, p SubmitInputParams, atts []model.AttachmentRef, now int64) (*SubmitInputResult, error) {
+	defer actor.mu.Unlock()
+	s := actor.state
+	joining := s.Foreground.Kind == FGCancelling
+	item, attempt, err := k.enqueueCancelThenDispatchLocked(actor, existingItemID, p, atts, now)
+	if err != nil {
+		return nil, err
+	}
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	if attempt != nil && !joining {
+		if draft, ok := ClearDraftOnSubmit(s.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
+			attempt.draft = &draft
+		}
+		err := k.cancelTurnSync(ctx, actor, s.Foreground.NativeTurnID, attempt)
+		attempt.draft = nil
+		if err != nil {
+			return nil, err
+		}
+		now = k.clk.NowMs()
+	}
+
+	// Read a committed dispatch without admitting another write. The turn
+	// may already have started and consumed the queue entry.
+	out := &SubmitInputResult{SessionID: s.Record.SessionID, Queue: cloneQueue(s.Queue),
+		Draft: s.Draft, AppliedRev: k.proj.CurrentRev()}
+	if attempt != nil && attempt.turnID != "" {
+		out.Disposition, out.TurnID = model.SubmitDispositionDispatching, attempt.turnID
+		return out, nil
+	}
+	out.Disposition, out.QueueItemID = model.SubmitDispositionQueued, item.ItemID
+	for _, queued := range s.Queue.Items {
+		if queued.ItemID == item.ItemID {
+			out.QueuePosition = int32(queued.Position)
+			break
+		}
+	}
+	// A pull, edit or removal retired the original request while unlocked.
+	if !p.ClearDraft || !CanEnqueue(s) || attempt != nil && s.cancels[attempt.version] != attempt {
+		return out, nil
+	}
+	if draft, ok := ClearDraftOnSubmit(s.Draft, true, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
+		if err := k.st.SaveDraft(&draft); err != nil {
+			// The interrupt was accepted. A retry could duplicate the send.
+			k.logger.Printf("persist interrupt draft clear: %v", err)
+		} else {
+			s.Draft, out.Draft = draft, draft
+			actor.appendEventsLocked([]model.SessionEvent{{
+				TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Draft: &draft},
+			}})
+		}
+	}
+	return out, nil
+}
+
+func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID string, p SubmitInputParams, atts []model.AttachmentRef, now int64) (model.QueueItem, *cancelAttempt, error) {
 	pendingIdx, alreadyPending := FindPendingFlushItem(actor.state)
-	alreadyCancelling := actor.state.Foreground.Kind == FGCancelling
 	q := cloneQueue(actor.state.Queue)
 
 	var item model.QueueItem
 	if existingItemID != "" {
 		// Preserve the pending flush if the same request is repeated.
 		if alreadyPending && q.Items[pendingIdx].ItemID == existingItemID {
-			return q.Items[pendingIdx], nil, "", "", "", nil
+			return q.Items[pendingIdx], nil, nil
 		}
 		idx := slices.IndexFunc(q.Items, func(it model.QueueItem) bool { return it.ItemID == existingItemID })
 		if idx < 0 {
-			return item, nil, "", "", "", model.NewError(model.ErrorCodeNotFound, "queue item not found")
+			return item, nil, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 		}
 		item = q.Items[idx]
 		q.Items = slices.Delete(q.Items, idx, idx+1)
 	} else {
 		item = model.QueueItem{
 			ItemID: ids.NewPrefixed("qi"), SessionID: actor.state.Record.SessionID,
-			Text: text, Attachments: atts, ConfigMode: model.QueueConfigModeInherit,
-			State: model.QueueItemStateQueued, CreatedByDevice: deviceID, CreatedAtMs: now,
+			Text: p.Text, Attachments: atts, ConfigMode: model.QueueConfigModeInherit,
+			State: model.QueueItemStateQueued, CreatedByDevice: p.DeviceID, CreatedAtMs: now,
 		}
 	}
 	// A second interrupt queues behind the original pending flush.
@@ -392,7 +440,7 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	}
 	item.UpdatedAtMs = now
 	item.FlushOnIdle = !alreadyPending
-	if !alreadyPending && !alreadyCancelling {
+	if !alreadyPending {
 		item.CancelRev = new(item.EditRev)
 	}
 	q.Items = slices.Insert(q.Items, int(item.Position), item)
@@ -401,101 +449,120 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 	}
 	q.Version++
 	if err := k.saveQueueLocked(actor, q); err != nil {
-		return model.QueueItem{}, nil, "", "", "", err
+		return model.QueueItem{}, nil, err
 	}
 
 	var attempt *cancelAttempt
-	var sourceID, nativeID, nativeTurnID string
-	if !alreadyPending && !alreadyCancelling {
-		sourceID = actor.state.Record.SourceID
-		nativeID = actor.state.Record.NativeID
-		nativeTurnID = actor.state.Foreground.NativeTurnID
-		BeginCancel(actor.state, now)
-		attempt = &cancelAttempt{version: queueVersion{item.ItemID, item.EditRev}, inserted: existingItemID == ""}
-		actor.state.cancels[attempt.version] = attempt
-	}
-
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-	actor.appendEventsLocked([]model.SessionEvent{{
-		TsMs:        now,
-		Kind:        model.EventDetailPatch,
-		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: draftCopy},
-	}})
-	if alreadyPending {
-		RefreshDerivedFlags(actor.state)
-	}
-	return item, attempt, sourceID, nativeID, nativeTurnID, nil
-}
-
-// A replacement may already be dispatched by the time cancellation
-// returns. Otherwise only roll back the reservation that issued this RPC.
-func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancelSaved *ForegroundSlot, agentID, sourceID, nativeID, turnID string, attempt *cancelAttempt) error {
-	cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	rt, err := k.agents.AcquireRuntime(cancelCtx, sourceID)
-	if err == nil {
-		err = rt.CancelTurn(cancelCtx, nativeID, turnID)
-	}
-	if err == nil {
-		return nil
-	}
-
-	now := k.clk.NowMs()
-	actor.mu.Lock()
-	defer actor.mu.Unlock()
-	if attempt != nil && attempt.dispatched {
-		return nil
-	}
-	if !k.currentActorLocked(actor) {
-		return err
-	}
-	s := actor.state
-	fg := s.Foreground.unwrapUnknown()
-	// Natural completion already satisfied the stop request.
-	if fg.Kind == FGNone {
-		return nil
-	}
-	k.logger.Printf("cancelTurnSync failed for %s: %v", s.Record.SessionID, err)
-	// Revoke live permission even if the rollback cannot be persisted.
-	// The committed CancelRev then fences both online and restart dispatch.
-	ownsItem := attempt != nil && s.cancels[attempt.version] == attempt
-	if ownsItem {
-		delete(s.cancels, attempt.version)
-	}
-	rec := s.Record
-	if fg.Kind != FGCancelling || cancelSaved == nil || fg.Saved != cancelSaved || fg.TurnID != cancelSaved.TurnID ||
-		rec.AgentID != agentID || rec.SourceID != sourceID || rec.NativeID != nativeID {
-		return err
-	}
-	*fg = *cancelSaved
-	q := cloneQueue(s.Queue)
-	changed := false
-	if attempt == nil {
-		// A standalone stop may have acquired a pending flush during the RPC.
-		changed = clearFlushOnIdle(&q, now)
-	} else if ownsItem {
-		for i := range q.Items {
-			it := &q.Items[i]
-			if (queueVersion{it.ItemID, it.EditRev}) != attempt.version {
-				continue
-			}
-			if attempt.inserted {
-				removeQueueItemByID(&q, it.ItemID)
-			} else {
-				it.FlushOnIdle, it.CancelRev, it.UpdatedAtMs = false, nil, now
-				q.Version++
-			}
-			changed = true
-			break
+	if !alreadyPending {
+		s := actor.state
+		if s.Foreground.Kind != FGCancelling {
+			BeginCancel(s, now)
+		}
+		// A reorder clears priority but does not retire a reservation.
+		// Re-promoting that revision must preserve the original receipt.
+		v := queueVersion{item.ItemID, item.EditRev}
+		attempt = s.cancels[v]
+		if attempt == nil || attempt.saved != s.Foreground.Saved {
+			attempt = &cancelAttempt{version: v, inserted: existingItemID == "", saved: s.Foreground.Saved}
+			s.cancels[v] = attempt
 		}
 	}
-	if changed && k.saveQueueLocked(actor, q) == nil {
-		actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
+	actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
+	RefreshDerivedFlags(actor.state)
+	return item, attempt, nil
+}
+
+// The caller holds actor.mu on entry and return. Release it only for I/O
+// with the driver so the result and receipt share a single snapshot.
+func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, turnID string, owner *cancelAttempt) error {
+	s := actor.state
+	saved := s.Foreground.Saved
+	rec := s.Record
+	err := func() error {
+		actor.mu.Unlock()
+		defer actor.mu.Lock()
+		cancelCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rt, err := k.agents.AcquireRuntime(cancelCtx, rec.SourceID)
+		if err != nil {
+			return err
+		}
+		return rt.CancelTurn(cancelCtx, rec.NativeID, turnID)
+	}()
+	if !k.currentActorLocked(actor) {
+		return model.NewError(model.ErrorCodeNotFound, "session unavailable")
 	}
-	var r ReduceResult
-	updatePhase(s, now, &r)
-	k.proj.UpsertSessionRow(BuildSessionRow(s), rec.Capabilities.SendMessage, true)
+	fg := s.Foreground.unwrapUnknown()
+	// Natural completion or a committed send already satisfied the stop.
+	if fg.Kind == FGNone || owner != nil && owner.turnID != "" {
+		return nil
+	}
+	same := fg.Kind == FGCancelling && saved != nil && fg.Saved == saved && fg.TurnID == saved.TurnID &&
+		s.Record.AgentID == rec.AgentID && s.Record.SourceID == rec.SourceID && s.Record.NativeID == rec.NativeID
+	if err == nil && same {
+		return nil
+	}
+	now := k.clk.NowMs()
+	if err != nil {
+		k.logger.Printf("cancelTurnSync failed for %s: %v", rec.SessionID, err)
+		if same {
+			*fg = *saved
+		}
+	}
+	// Foreground rollback is conditional on the original turn. The queue
+	// reservations belong to this RPC even after a different turn starts.
+	changed := k.settleCancelLocked(actor, saved, owner, err != nil, same, now)
+	if same || changed {
+		var r ReduceResult
+		updatePhase(s, now, &r)
+		k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
+	}
 	return err
+}
+
+func (k *Kernel) settleCancelLocked(actor *SessionActor, saved *ForegroundSlot, owner *cancelAttempt, rejected, same bool, now int64) bool {
+	s := actor.state
+	q := cloneQueue(s.Queue)
+	var affected []int
+	joined := false
+	for i := len(q.Items) - 1; i >= 0; i-- {
+		it := &q.Items[i]
+		v := queueVersion{it.ItemID, it.EditRev}
+		a := s.cancels[v]
+		if a == nil || a.saved != saved {
+			continue
+		}
+		// Revoke permission before attempting a write. The durable marker
+		// still fences restart if SQLite rejects the entire transaction.
+		delete(s.cancels, v)
+		joined = joined || a != owner
+		affected = append(affected, i)
+		if rejected && a == owner && a.inserted {
+			removeQueueItemByID(&q, it.ItemID)
+			continue
+		}
+		it.FlushOnIdle, it.CancelRev, it.UpdatedAtMs = false, nil, now
+		if rejected && a.inserted {
+			// A joiner already got an acknowledgement and may have cleared
+			// its draft. Keep its text available for explicit confirmation.
+			it.State = model.QueueItemStateNeedsConfirm
+			if !q.Paused {
+				q.Paused, q.PausedBySystem, q.PausedReason = true, true, "停止失败，请确认是否重发"
+			}
+		}
+		q.Version++
+	}
+	if len(affected) == 0 {
+		return false
+	}
+	if k.saveQueueLocked(actor, q) == nil {
+		actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(q, now)})
+	} else if !same || joined {
+		// An orphaned or acknowledged revision needs an online resolution
+		// path even while its original marker protects the database.
+		for _, i := range affected {
+			k.requireQueueConfirmationLocked(actor, i, "停止状态未知，请确认是否重发", now)
+		}
+	}
+	return true
 }

@@ -405,25 +405,11 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			_, attempt, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
-			if saveErr != nil {
-				actor.mu.Unlock()
-				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, saveErr
+			out, err := k.interruptAndSendLocked(ctx, actor, it.ItemID, SubmitInputParams{}, nil, now)
+			if err != nil {
+				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, err
 			}
-			qCopy := cloneQueue(actor.state.Queue)
-			row := BuildSessionRow(actor.state)
-			canSend := actor.state.Record.Capabilities.SendMessage
-			cancelSaved := actor.state.Foreground.Saved
-			agentID := actor.state.Record.AgentID
-			rev := k.proj.UpsertSessionRow(row, canSend, true)
-			actor.mu.Unlock()
-			if attempt != nil {
-				// #534/#535: Synchronous cancelTurnSync — never return fake OK on cancel failure!
-				if cErr := k.cancelTurnSync(ctx, actor, cancelSaved, agentID, sourceID, nativeID, nativeTurnID, attempt); cErr != nil {
-					return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, cErr
-				}
-			}
-			return "", model.SubmitDispositionQueued, qCopy, rev, nil
+			return out.TurnID, out.Disposition, out.Queue, out.AppliedRev, nil
 		}
 		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "当前状态无法中断并立即发送")
 		actor.mu.Unlock()

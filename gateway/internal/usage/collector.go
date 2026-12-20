@@ -248,9 +248,9 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	var state parser
 	if prev != nil {
 		same := prev.FileIdentity == id && prev.ParserVersion == cur.ParserVersion && prev.SourceGen == gen
-		// Rebuild unchanged transcripts once if the previous v3 reader
-		// only recovered aliases from the source it was scanning.
-		same = same && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil && (!l.Transcript || state.CrossSourceSteps)
+		// Rebuild once if the old reader only matched other sources by copy key.
+		same = same && json.Unmarshal([]byte(prev.ParserStateJSON), &state) == nil &&
+			(!l.Transcript || state.CrossSourceSteps && state.SourceEventIDs)
 		if same && prev.SizeBytes == size && prev.MtimeNs == mtime && prev.ActiveGeneration == prev.ScanGeneration {
 			return state.Gap, nil
 		}
@@ -266,7 +266,8 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	if l.Transcript {
 		state.Native = strings.Split(filepath.ToSlash(path), "/")[1]
 		state.CrossSourceSteps = true
-		state.retainedStepTimes, e = c.DB.UnaliasedStepTimes(d.AgentID, d.SourceID, state.Native)
+		state.SourceEventIDs = true
+		state.retainedStepTimes, e = c.DB.UnaliasedStepTimes(d.AgentID, state.Native)
 		if e != nil {
 			return false, e
 		}
