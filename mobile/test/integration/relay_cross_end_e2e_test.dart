@@ -15,12 +15,13 @@ import 'package:conduit_mobile/core/link/relay_connector.dart';
 import 'package:conduit_mobile/core/link/link_store.dart';
 import 'package:conduit_mobile/core/storage/device_store.dart';
 import 'package:conduit_mobile/gen/proto/conduit/v3/command.pb.dart';
-import 'package:conduit_mobile/gen/proto/conduit/v3/sources.pb.dart';
 import 'package:conduit_mobile/gen/proto/conduit/wire/v1/wire.pb.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'external_sources.dart';
 
 const _loopback = EndpointKind.ENDPOINT_KIND_LOOPBACK;
 const _relay = EndpointKind.ENDPOINT_KIND_RELAY;
@@ -38,7 +39,6 @@ Future<void> _build() async {
   for (final name in ['conduit-relay', 'conduit']) {
     final result = await Process.run('go', [
       'build',
-      if (name == 'conduit') '-ldflags=-X github.com/conduit-dev/conduit/gateway/internal/buildinfo.Version=3.7.0',
       if (name == 'conduit') '-tags=devfake',
       '-o',
       _exe(name),
@@ -75,6 +75,16 @@ class _Stack {
   late final env = {
     'CONDUIT_HOME': data.path,
     'CONDUIT_EXTRA_ROOTS': '',
+    // Keep Codex discovery and scans inside the temporary fixture.
+    'CODEX_HOME': root.createTempSync('standard-').path,
+    'CONDUIT_EXTRA_CODEX_HOMES': '',
+    'CONDUIT_CODEX_BIN': '',
+    'PATH': root.path,
+    'ProgramFiles': '${root.path}/apps',
+    'ProgramW6432': '${root.path}/apps',
+    'APPDATA': root.path,
+    'XDG_CONFIG_HOME': root.path,
+    'XDG_DATA_HOME': root.path,
     'USERPROFILE': root.path,
     'HOME': root.path,
     'NO_PROXY': '*',
@@ -140,7 +150,7 @@ class _Stack {
       'serve',
       '-data-dir',
       data.path,
-      '-adapters=fake',
+      '-adapters=fake,codex',
       '-addr',
       '${lan ? _ip : "0.0.0.0"}:$lanPort',
       '-lan=$lan',
@@ -217,7 +227,6 @@ class _Stack {
 
   ConduitConnection connection({WebSocketConnector? connector}) {
     final c = ConduitConnection(
-      clientVersion: "conduit-mobile/3.7.0",
       allowLocalRelay: true,
       localRelayDomain: _domain,
       requireEncryptedConfirmation: true,
@@ -315,6 +324,7 @@ void main() {
 
   test('loopback pairing confirms relay in encrypted frame one', () {
     expect(stack.lanChannel.protocol, _confirm);
+    expect(stack.pairing.hostInfo.gatewayVersion, '3.7.0');
     expect(stack.lanChannel.frames.first.pairResponse.accepted, isTrue);
     expect(stack.lanChannel.frames.first.pairResponse.hasHostInfo(), isFalse);
     stack.lanChannel.checkConfirmation(stack.pairing);
@@ -358,51 +368,46 @@ void main() {
     },
   );
 
-  test(
-    'relay carries source CAS, quota refresh and source-filtered usage',
-    () async {
-      final c = stack.connection();
-      await stack.connect(c);
-      final list = await c.sendCommandOrThrow(
-        Command(listDataSources: ListDataSourcesRequest(agentId: 'fake')),
-      );
-      final state = list.listDataSources.state;
-      expect(state.configRev, greaterThan(Int64.ZERO));
-      final source = state.sources.firstWhere(
-        (d) => d.sessionsEnabled && d.usageEnabled,
-      );
-      final result = await c.sendCommandOrThrow(
-        Command(
-          setDataSources: SetDataSourcesRequest(
-            agentId: 'fake',
-            expectedConfigRev: state.configRev,
-            selections: [
-              SourceSelection(
-                sourceId: source.sourceId,
-                sessionsEnabled: true,
-                usageEnabled: true,
-              ),
-            ],
-          ),
-        ),
-      );
-      expect(result.setDataSources.state.agentId, 'fake');
-      final quota = await c.sendCommandOrThrow(
-        Command(refreshAgentQuota: RefreshAgentQuotaRequest(agentId: 'fake')),
-      );
-      expect(quota.refreshAgentQuota.agent.canCreate, isTrue);
-      final usage = await c.sendCommandOrThrow(
-        Command(
-          getUsageStats: GetUsageStatsRequest(
-            range: 'today',
-            agentIdFilter: 'fake',
-            sourceIdFilter: source.sourceId,
-          ),
-        ),
-      );
-      expect(usage.getUsageStats.report.sourceIdFilter, source.sourceId);
-    },
-  );
+  for (final mode in [AccessMode.lanOnly, AccessMode.relayOnly]) {
+    test(
+      '${mode.name} rejects 3.6.1 and reuses the pairing after upgrade',
+      () async {
+        final store = InMemoryDeviceStore(initialSeed: stack.device.seed);
+        await store.saveAccessMode(mode);
+        await store.savePairedHost(stack.host);
+        var stale = true;
+        final link = LinkStore(
+          store: store,
+          connectionFactory: () => stale
+              ? ConduitConnection(
+                  clientVersion: 'conduit-mobile/3.6.1',
+                  allowLocalRelay: true,
+                  localRelayDomain: _domain,
+                  requireEncryptedConfirmation: true,
+                )
+              : stack.connection(),
+        );
+        addTearDown(link.dispose);
+        await link.loadStoredState();
+        await link.connectToHost(stack.host);
+        expect(link.errorCode, ErrorCode.ERROR_CODE_UPGRADE_REQUIRED);
+        expect(link.isConnected, isFalse);
+        final saved = (await store.loadPairedHosts()).single;
+        expect(saved.hostId, stack.host.hostId);
+        stale = false;
+        await link.connectToHost(saved);
+        expect(link.errorCode, isNull);
+        expect(link.isConnected, isTrue);
+        await _usage(link.activeConnection!);
+      },
+    );
+  }
+
+  test('relay separates usage scans from read-only session access', () async {
+    final c = stack.connection();
+    await stack.connect(c);
+    await checkExternalSources(c, stack.root);
+  });
 
   test(
     'gateway forbids PairRequest inside an authenticated relay tunnel',
@@ -455,7 +460,6 @@ void main() {
           submitInput: SubmitInputRequest(
             newSession: NewSessionTarget(
               agentId: 'fake',
-
               workspaceRoot: workspace.path,
             ),
             text: 'create upload session',

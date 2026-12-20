@@ -4,7 +4,7 @@ package buildinfo
 import "strings"
 
 // Version can be overridden at link time with -ldflags -X.
-var Version = "3.6.1"
+var Version = "3.7.0"
 
 // DisplayVersion returns the release label or "dev" for an unversioned build.
 func DisplayVersion() string {
