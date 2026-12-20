@@ -25,10 +25,6 @@ type Capabilities struct {
 	SlashCommandScope       ControlScope
 	PermissionScope         ControlScope
 	SupportedAttachments    []string
-	AccountSwitchMode       AccountSwitchMode
-	DeviceCodeLogin         bool
-	APIKeyProfile           bool
-	OAuthHomeProfile        bool
 	VendorExtensions        []string
 	SupportsClientTurnToken bool
 	TurnLifecycleEvents     bool
@@ -36,14 +32,16 @@ type Capabilities struct {
 }
 
 type AgentInfo struct {
-	AgentID             string
-	DisplayName         string
-	Version             string
-	Available           bool
-	UnavailableReason   string
-	DefaultAccountID    string
-	AutoFailover        bool
-	DefaultCapabilities Capabilities
+	AgentID                              string
+	DisplayName                          string
+	Version                              string
+	Available                            bool
+	UnavailableReason                    string
+	DefaultCapabilities                  Capabilities
+	Quota                                *AgentQuota
+	SourcesRev, UsageRev, CatalogRev     uint64
+	Indexing, CanCreate                  bool
+	SessionSourceCount, UsageSourceCount uint32
 }
 
 type Workspace struct {
@@ -60,70 +58,6 @@ type Workspace struct {
 	Hidden         bool
 	CreatedAtMs    int64
 	UpdatedAtMs    int64
-}
-
-type Account struct {
-	AccountID     string
-	AgentID       string
-	Label         string
-	Kind          AccountKind
-	State         AccountState
-	StateReason   string
-	HomeDir       string // isolated CODEX_HOME / OAUTH_HOME dir (never exposed directly on wire)
-	SecretRef     string // encrypted API key reference (never plaintext!)
-	BaseURL       string
-	Plan          string
-	IdentityHint  string
-	IsDefault     bool
-	SwitchMode    AccountSwitchMode
-	BadgeColor    string
-	QuotaWindows  []QuotaWindow
-	AsOfMs        int64
-	Stale         bool
-	RuntimeActive bool
-	Disabled      bool
-	CreatedAtMs   int64
-	UpdatedAtMs   int64
-}
-
-type AccountLoginChallenge struct {
-	LoginID         string
-	AccountID       string
-	Method          AccountLoginMethod
-	Status          AccountLoginStatus
-	UserCode        string
-	VerificationURL string
-	ExpiresAtMs     int64
-	Message         string
-}
-
-type AccountSwitchSuggestion struct {
-	TargetAccountID    string
-	TargetAccountLabel string
-	Summary            string
-	RemainingPercent   float64
-	AutoResumeQueue    bool
-}
-
-type AccountBrief struct {
-	IsDefault                        bool
-	OfficialGroups, RestrictedGroups int
-	HasOfficial                      bool
-	LowestRemaining                  float64
-	AccountID                        string
-	AgentID                          string
-	Label                            string
-	State                            AccountState
-	HasH5Official                    bool
-	H5RemainingPercent               float64
-	H5ResetAtMs                      int64
-	H5LocalTokens                    int64
-	HasD7Official                    bool
-	D7RemainingPercent               float64
-	D7ResetAtMs                      int64
-	D7LocalTokens                    int64
-	AsOfMs                           int64
-	Stale                            bool
 }
 
 type ModelSelection struct {
@@ -222,7 +156,6 @@ type ModelUsageBreakdown struct {
 	OutputTokens    int64
 	CacheHitRate    float64
 	AgentID         string
-	AccountID       string
 }
 
 type QuotaWindow struct {
@@ -258,9 +191,9 @@ type UsageBucket struct {
 }
 
 type SessionUsageSummary struct {
+	SourceID    string
 	SessionID   string
 	AgentID     string
-	AccountID   string
 	Title       string
 	ModelLabel  string
 	TotalTokens int64
@@ -268,8 +201,8 @@ type SessionUsageSummary struct {
 	UpdatedAtMs int64
 }
 
-type AccountUsageSummary struct {
-	AccountID       string
+type SourceUsageSummary struct {
+	SourceID        string
 	AgentID         string
 	Label           string
 	TotalTokens     int64
@@ -281,27 +214,28 @@ type AccountUsageSummary struct {
 }
 
 type UsageStatsReport struct {
-	Range             string
-	AgentIDFilter     string
-	AccountIDFilter   string
-	TotalTokens       int64
-	InputTokens       int64
-	CacheReadTokens   int64
-	OutputTokens      int64
-	Calls             int64
-	CacheHitRate      float64
-	AvailableAgents   []string
-	AvailableAccounts []AccountUsageSummary
-	Buckets           []UsageBucket
-	ByModel           []ModelUsageBreakdown
-	TopSessions       []SessionUsageSummary
-	GeneratedAtMs     int64
+	Range                string
+	AgentIDFilter        string
+	SourceIDFilter       string
+	TotalTokens          int64
+	InputTokens          int64
+	CacheReadTokens      int64
+	OutputTokens         int64
+	Calls                int64
+	CacheHitRate         float64
+	AvailableAgents      []string
+	BySource             []SourceUsageSummary
+	Revision             uint64
+	Indexing, Incomplete bool
+	Buckets              []UsageBucket
+	ByModel              []ModelUsageBreakdown
+	TopSessions          []SessionUsageSummary
+	GeneratedAtMs        int64
 }
 
 type ControlCatalog struct {
 	AgentID             string
 	SessionID           string
-	AccountID           string
 	Revision            string
 	NotModified         bool
 	ModelScope          ControlScope
@@ -325,14 +259,14 @@ type AttachmentRef struct {
 }
 
 type QueueItem struct {
-	ItemID          string
-	SessionID       string
-	Position        int64
-	Text            string
-	Attachments     []AttachmentRef
-	ConfigMode      QueueConfigMode
-	ConfigSnapshot  *SessionConfig
-	PinnedAccountID string
+	ItemID         string
+	SessionID      string
+	Position       int64
+	Text           string
+	Attachments    []AttachmentRef
+	ConfigMode     QueueConfigMode
+	ConfigSnapshot *SessionConfig
+
 	State           QueueItemState
 	TurnID          string
 	ClientTurnToken string
@@ -367,17 +301,6 @@ type StepRetryInfo struct {
 	RecoveredAttempts int32
 	LastError         string
 	IsRetrying        bool
-}
-
-type AccountSwitchedInfo struct {
-	FromAccountID  string
-	FromLabel      string
-	ToAccountID    string
-	ToLabel        string
-	Mode           AccountSwitchMode
-	PortAttempted  bool
-	PortResult     string
-	HandoffSummary string
 }
 
 type ToolCallData struct {

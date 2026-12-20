@@ -1301,7 +1301,6 @@ type ModelUsageBreakdown struct {
 	OutputTokens    int64                  `protobuf:"varint,7,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
 	CacheHitRate    float64                `protobuf:"fixed64,8,opt,name=cache_hit_rate,json=cacheHitRate,proto3" json:"cache_hit_rate,omitempty"`
 	AgentId         string                 `protobuf:"bytes,9,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AccountId       string                 `protobuf:"bytes,10,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1395,13 +1394,6 @@ func (x *ModelUsageBreakdown) GetCacheHitRate() float64 {
 func (x *ModelUsageBreakdown) GetAgentId() string {
 	if x != nil {
 		return x.AgentId
-	}
-	return ""
-}
-
-func (x *ModelUsageBreakdown) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
 	}
 	return ""
 }
@@ -1505,12 +1497,12 @@ type SessionUsageSummary struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	AgentId       string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	Title         string                 `protobuf:"bytes,4,opt,name=title,proto3" json:"title,omitempty"`
 	ModelLabel    string                 `protobuf:"bytes,5,opt,name=model_label,json=modelLabel,proto3" json:"model_label,omitempty"`
 	TotalTokens   int64                  `protobuf:"varint,6,opt,name=total_tokens,json=totalTokens,proto3" json:"total_tokens,omitempty"`
 	Calls         int64                  `protobuf:"varint,7,opt,name=calls,proto3" json:"calls,omitempty"`
 	UpdatedAtMs   int64                  `protobuf:"varint,8,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
+	SourceId      string                 `protobuf:"bytes,9,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1559,13 +1551,6 @@ func (x *SessionUsageSummary) GetAgentId() string {
 	return ""
 }
 
-func (x *SessionUsageSummary) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
 func (x *SessionUsageSummary) GetTitle() string {
 	if x != nil {
 		return x.Title
@@ -1601,140 +1586,41 @@ func (x *SessionUsageSummary) GetUpdatedAtMs() int64 {
 	return 0
 }
 
-// AccountUsageSummary aggregates ledger token consumption for one account profile.
-type AccountUsageSummary struct {
+func (x *SessionUsageSummary) GetSourceId() string {
+	if x != nil {
+		return x.SourceId
+	}
+	return ""
+}
+
+// UsageStatsReport aggregates gateway usage ledger telemetry across agents and sources.
+type UsageStatsReport struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
-	AccountId       string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	AgentId         string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	Label           string                 `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	Range           string                 `protobuf:"bytes,1,opt,name=range,proto3" json:"range,omitempty"`
+	AgentIdFilter   string                 `protobuf:"bytes,2,opt,name=agent_id_filter,json=agentIdFilter,proto3" json:"agent_id_filter,omitempty"`
 	TotalTokens     int64                  `protobuf:"varint,4,opt,name=total_tokens,json=totalTokens,proto3" json:"total_tokens,omitempty"`
 	InputTokens     int64                  `protobuf:"varint,5,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
 	CacheReadTokens int64                  `protobuf:"varint,6,opt,name=cache_read_tokens,json=cacheReadTokens,proto3" json:"cache_read_tokens,omitempty"`
 	OutputTokens    int64                  `protobuf:"varint,7,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
 	Calls           int64                  `protobuf:"varint,8,opt,name=calls,proto3" json:"calls,omitempty"`
 	CacheHitRate    float64                `protobuf:"fixed64,9,opt,name=cache_hit_rate,json=cacheHitRate,proto3" json:"cache_hit_rate,omitempty"`
+	AvailableAgents []string               `protobuf:"bytes,10,rep,name=available_agents,json=availableAgents,proto3" json:"available_agents,omitempty"`
+	Buckets         []*UsageBucket         `protobuf:"bytes,12,rep,name=buckets,proto3" json:"buckets,omitempty"`
+	ByModel         []*ModelUsageBreakdown `protobuf:"bytes,13,rep,name=by_model,json=byModel,proto3" json:"by_model,omitempty"`
+	TopSessions     []*SessionUsageSummary `protobuf:"bytes,14,rep,name=top_sessions,json=topSessions,proto3" json:"top_sessions,omitempty"`
+	GeneratedAtMs   int64                  `protobuf:"varint,15,opt,name=generated_at_ms,json=generatedAtMs,proto3" json:"generated_at_ms,omitempty"`
+	Revision        uint64                 `protobuf:"varint,16,opt,name=revision,proto3" json:"revision,omitempty"`
+	Indexing        bool                   `protobuf:"varint,17,opt,name=indexing,proto3" json:"indexing,omitempty"`
+	Incomplete      bool                   `protobuf:"varint,18,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
+	BySource        []*SourceUsageSummary  `protobuf:"bytes,19,rep,name=by_source,json=bySource,proto3" json:"by_source,omitempty"`
+	SourceIdFilter  string                 `protobuf:"bytes,20,opt,name=source_id_filter,json=sourceIdFilter,proto3" json:"source_id_filter,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
-func (x *AccountUsageSummary) Reset() {
-	*x = AccountUsageSummary{}
-	mi := &file_conduit_v3_control_proto_msgTypes[12]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AccountUsageSummary) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AccountUsageSummary) ProtoMessage() {}
-
-func (x *AccountUsageSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[12]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AccountUsageSummary.ProtoReflect.Descriptor instead.
-func (*AccountUsageSummary) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{12}
-}
-
-func (x *AccountUsageSummary) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *AccountUsageSummary) GetAgentId() string {
-	if x != nil {
-		return x.AgentId
-	}
-	return ""
-}
-
-func (x *AccountUsageSummary) GetLabel() string {
-	if x != nil {
-		return x.Label
-	}
-	return ""
-}
-
-func (x *AccountUsageSummary) GetTotalTokens() int64 {
-	if x != nil {
-		return x.TotalTokens
-	}
-	return 0
-}
-
-func (x *AccountUsageSummary) GetInputTokens() int64 {
-	if x != nil {
-		return x.InputTokens
-	}
-	return 0
-}
-
-func (x *AccountUsageSummary) GetCacheReadTokens() int64 {
-	if x != nil {
-		return x.CacheReadTokens
-	}
-	return 0
-}
-
-func (x *AccountUsageSummary) GetOutputTokens() int64 {
-	if x != nil {
-		return x.OutputTokens
-	}
-	return 0
-}
-
-func (x *AccountUsageSummary) GetCalls() int64 {
-	if x != nil {
-		return x.Calls
-	}
-	return 0
-}
-
-func (x *AccountUsageSummary) GetCacheHitRate() float64 {
-	if x != nil {
-		return x.CacheHitRate
-	}
-	return 0
-}
-
-// UsageStatsReport aggregates gateway usage_ledger/usage_daily telemetry across agents and accounts.
-type UsageStatsReport struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Range             string                 `protobuf:"bytes,1,opt,name=range,proto3" json:"range,omitempty"`
-	AgentIdFilter     string                 `protobuf:"bytes,2,opt,name=agent_id_filter,json=agentIdFilter,proto3" json:"agent_id_filter,omitempty"`
-	AccountIdFilter   string                 `protobuf:"bytes,3,opt,name=account_id_filter,json=accountIdFilter,proto3" json:"account_id_filter,omitempty"`
-	TotalTokens       int64                  `protobuf:"varint,4,opt,name=total_tokens,json=totalTokens,proto3" json:"total_tokens,omitempty"`
-	InputTokens       int64                  `protobuf:"varint,5,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
-	CacheReadTokens   int64                  `protobuf:"varint,6,opt,name=cache_read_tokens,json=cacheReadTokens,proto3" json:"cache_read_tokens,omitempty"`
-	OutputTokens      int64                  `protobuf:"varint,7,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
-	Calls             int64                  `protobuf:"varint,8,opt,name=calls,proto3" json:"calls,omitempty"`
-	CacheHitRate      float64                `protobuf:"fixed64,9,opt,name=cache_hit_rate,json=cacheHitRate,proto3" json:"cache_hit_rate,omitempty"`
-	AvailableAgents   []string               `protobuf:"bytes,10,rep,name=available_agents,json=availableAgents,proto3" json:"available_agents,omitempty"`
-	AvailableAccounts []*AccountUsageSummary `protobuf:"bytes,11,rep,name=available_accounts,json=availableAccounts,proto3" json:"available_accounts,omitempty"`
-	Buckets           []*UsageBucket         `protobuf:"bytes,12,rep,name=buckets,proto3" json:"buckets,omitempty"`
-	ByModel           []*ModelUsageBreakdown `protobuf:"bytes,13,rep,name=by_model,json=byModel,proto3" json:"by_model,omitempty"`
-	TopSessions       []*SessionUsageSummary `protobuf:"bytes,14,rep,name=top_sessions,json=topSessions,proto3" json:"top_sessions,omitempty"`
-	GeneratedAtMs     int64                  `protobuf:"varint,15,opt,name=generated_at_ms,json=generatedAtMs,proto3" json:"generated_at_ms,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
 func (x *UsageStatsReport) Reset() {
 	*x = UsageStatsReport{}
-	mi := &file_conduit_v3_control_proto_msgTypes[13]
+	mi := &file_conduit_v3_control_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1746,7 +1632,7 @@ func (x *UsageStatsReport) String() string {
 func (*UsageStatsReport) ProtoMessage() {}
 
 func (x *UsageStatsReport) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[13]
+	mi := &file_conduit_v3_control_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1759,7 +1645,7 @@ func (x *UsageStatsReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageStatsReport.ProtoReflect.Descriptor instead.
 func (*UsageStatsReport) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{13}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *UsageStatsReport) GetRange() string {
@@ -1772,13 +1658,6 @@ func (x *UsageStatsReport) GetRange() string {
 func (x *UsageStatsReport) GetAgentIdFilter() string {
 	if x != nil {
 		return x.AgentIdFilter
-	}
-	return ""
-}
-
-func (x *UsageStatsReport) GetAccountIdFilter() string {
-	if x != nil {
-		return x.AccountIdFilter
 	}
 	return ""
 }
@@ -1832,13 +1711,6 @@ func (x *UsageStatsReport) GetAvailableAgents() []string {
 	return nil
 }
 
-func (x *UsageStatsReport) GetAvailableAccounts() []*AccountUsageSummary {
-	if x != nil {
-		return x.AvailableAccounts
-	}
-	return nil
-}
-
 func (x *UsageStatsReport) GetBuckets() []*UsageBucket {
 	if x != nil {
 		return x.Buckets
@@ -1865,6 +1737,41 @@ func (x *UsageStatsReport) GetGeneratedAtMs() int64 {
 		return x.GeneratedAtMs
 	}
 	return 0
+}
+
+func (x *UsageStatsReport) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *UsageStatsReport) GetIndexing() bool {
+	if x != nil {
+		return x.Indexing
+	}
+	return false
+}
+
+func (x *UsageStatsReport) GetIncomplete() bool {
+	if x != nil {
+		return x.Incomplete
+	}
+	return false
+}
+
+func (x *UsageStatsReport) GetBySource() []*SourceUsageSummary {
+	if x != nil {
+		return x.BySource
+	}
+	return nil
+}
+
+func (x *UsageStatsReport) GetSourceIdFilter() string {
+	if x != nil {
+		return x.SourceIdFilter
+	}
+	return ""
 }
 
 // QuotaWindow represents either an official provider rate-limit window (e.g. 5h / 7d)
@@ -1897,7 +1804,7 @@ type QuotaWindow struct {
 
 func (x *QuotaWindow) Reset() {
 	*x = QuotaWindow{}
-	mi := &file_conduit_v3_control_proto_msgTypes[14]
+	mi := &file_conduit_v3_control_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1909,7 +1816,7 @@ func (x *QuotaWindow) String() string {
 func (*QuotaWindow) ProtoMessage() {}
 
 func (x *QuotaWindow) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[14]
+	mi := &file_conduit_v3_control_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1922,7 +1829,7 @@ func (x *QuotaWindow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QuotaWindow.ProtoReflect.Descriptor instead.
 func (*QuotaWindow) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{14}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *QuotaWindow) GetWindowId() string {
@@ -2068,7 +1975,7 @@ type SubagentNode struct {
 
 func (x *SubagentNode) Reset() {
 	*x = SubagentNode{}
-	mi := &file_conduit_v3_control_proto_msgTypes[15]
+	mi := &file_conduit_v3_control_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2080,7 +1987,7 @@ func (x *SubagentNode) String() string {
 func (*SubagentNode) ProtoMessage() {}
 
 func (x *SubagentNode) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[15]
+	mi := &file_conduit_v3_control_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2093,7 +2000,7 @@ func (x *SubagentNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentNode.ProtoReflect.Descriptor instead.
 func (*SubagentNode) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{15}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SubagentNode) GetSessionId() string {
@@ -2165,7 +2072,7 @@ type SubagentThread struct {
 
 func (x *SubagentThread) Reset() {
 	*x = SubagentThread{}
-	mi := &file_conduit_v3_control_proto_msgTypes[16]
+	mi := &file_conduit_v3_control_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2177,7 +2084,7 @@ func (x *SubagentThread) String() string {
 func (*SubagentThread) ProtoMessage() {}
 
 func (x *SubagentThread) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[16]
+	mi := &file_conduit_v3_control_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2190,7 +2097,7 @@ func (x *SubagentThread) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentThread.ProtoReflect.Descriptor instead.
 func (*SubagentThread) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{16}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *SubagentThread) GetId() string {
@@ -2235,7 +2142,7 @@ type SwarmBoardMessage struct {
 
 func (x *SwarmBoardMessage) Reset() {
 	*x = SwarmBoardMessage{}
-	mi := &file_conduit_v3_control_proto_msgTypes[17]
+	mi := &file_conduit_v3_control_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2247,7 +2154,7 @@ func (x *SwarmBoardMessage) String() string {
 func (*SwarmBoardMessage) ProtoMessage() {}
 
 func (x *SwarmBoardMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[17]
+	mi := &file_conduit_v3_control_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2260,7 +2167,7 @@ func (x *SwarmBoardMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SwarmBoardMessage.ProtoReflect.Descriptor instead.
 func (*SwarmBoardMessage) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{17}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *SwarmBoardMessage) GetSeq() uint64 {
@@ -2316,7 +2223,7 @@ type SubagentGraph struct {
 
 func (x *SubagentGraph) Reset() {
 	*x = SubagentGraph{}
-	mi := &file_conduit_v3_control_proto_msgTypes[18]
+	mi := &file_conduit_v3_control_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2328,7 +2235,7 @@ func (x *SubagentGraph) String() string {
 func (*SubagentGraph) ProtoMessage() {}
 
 func (x *SubagentGraph) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[18]
+	mi := &file_conduit_v3_control_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2341,7 +2248,7 @@ func (x *SubagentGraph) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentGraph.ProtoReflect.Descriptor instead.
 func (*SubagentGraph) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{18}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SubagentGraph) GetParentSessionId() string {
@@ -2401,12 +2308,11 @@ func (x *SubagentGraph) GetUpdatedAtMs() int64 {
 }
 
 // ControlCatalog is the unified, revisioned snapshot of control-plane capabilities and options
-// available for a given agent/account (pre-creation) or active session.
+// available for a given agent (pre-creation) or active session.
 type ControlCatalog struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	AgentId             string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	SessionId           string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	AccountId           string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	Revision            string                 `protobuf:"bytes,4,opt,name=revision,proto3" json:"revision,omitempty"`
 	NotModified         bool                   `protobuf:"varint,5,opt,name=not_modified,json=notModified,proto3" json:"not_modified,omitempty"`
 	ModelScope          ControlScope           `protobuf:"varint,6,opt,name=model_scope,json=modelScope,proto3,enum=conduit.v3.ControlScope" json:"model_scope,omitempty"`
@@ -2423,7 +2329,7 @@ type ControlCatalog struct {
 
 func (x *ControlCatalog) Reset() {
 	*x = ControlCatalog{}
-	mi := &file_conduit_v3_control_proto_msgTypes[19]
+	mi := &file_conduit_v3_control_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2435,7 +2341,7 @@ func (x *ControlCatalog) String() string {
 func (*ControlCatalog) ProtoMessage() {}
 
 func (x *ControlCatalog) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_control_proto_msgTypes[19]
+	mi := &file_conduit_v3_control_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2448,7 +2354,7 @@ func (x *ControlCatalog) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlCatalog.ProtoReflect.Descriptor instead.
 func (*ControlCatalog) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_control_proto_rawDescGZIP(), []int{19}
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ControlCatalog) GetAgentId() string {
@@ -2461,13 +2367,6 @@ func (x *ControlCatalog) GetAgentId() string {
 func (x *ControlCatalog) GetSessionId() string {
 	if x != nil {
 		return x.SessionId
-	}
-	return ""
-}
-
-func (x *ControlCatalog) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
 	}
 	return ""
 }
@@ -2540,6 +2439,106 @@ func (x *ControlCatalog) GetQuotaWindows() []*QuotaWindow {
 		return x.QuotaWindows
 	}
 	return nil
+}
+
+type SourceUsageSummary struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SourceId        string                 `protobuf:"bytes,1,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`
+	AgentId         string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	Label           string                 `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	TotalTokens     int64                  `protobuf:"varint,4,opt,name=total_tokens,json=totalTokens,proto3" json:"total_tokens,omitempty"`
+	InputTokens     int64                  `protobuf:"varint,5,opt,name=input_tokens,json=inputTokens,proto3" json:"input_tokens,omitempty"`
+	CacheReadTokens int64                  `protobuf:"varint,6,opt,name=cache_read_tokens,json=cacheReadTokens,proto3" json:"cache_read_tokens,omitempty"`
+	OutputTokens    int64                  `protobuf:"varint,7,opt,name=output_tokens,json=outputTokens,proto3" json:"output_tokens,omitempty"`
+	Calls           int64                  `protobuf:"varint,8,opt,name=calls,proto3" json:"calls,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SourceUsageSummary) Reset() {
+	*x = SourceUsageSummary{}
+	mi := &file_conduit_v3_control_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SourceUsageSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SourceUsageSummary) ProtoMessage() {}
+
+func (x *SourceUsageSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_control_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SourceUsageSummary.ProtoReflect.Descriptor instead.
+func (*SourceUsageSummary) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_control_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *SourceUsageSummary) GetSourceId() string {
+	if x != nil {
+		return x.SourceId
+	}
+	return ""
+}
+
+func (x *SourceUsageSummary) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *SourceUsageSummary) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *SourceUsageSummary) GetTotalTokens() int64 {
+	if x != nil {
+		return x.TotalTokens
+	}
+	return 0
+}
+
+func (x *SourceUsageSummary) GetInputTokens() int64 {
+	if x != nil {
+		return x.InputTokens
+	}
+	return 0
+}
+
+func (x *SourceUsageSummary) GetCacheReadTokens() int64 {
+	if x != nil {
+		return x.CacheReadTokens
+	}
+	return 0
+}
+
+func (x *SourceUsageSummary) GetOutputTokens() int64 {
+	if x != nil {
+		return x.OutputTokens
+	}
+	return 0
+}
+
+func (x *SourceUsageSummary) GetCalls() int64 {
+	if x != nil {
+		return x.Calls
+	}
+	return 0
 }
 
 var File_conduit_v3_control_proto protoreflect.FileDescriptor
@@ -2622,7 +2621,7 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\x1fsession_total_cache_read_tokens\x18\r \x01(\x03R\x1bsessionTotalCacheReadTokens\x12=\n" +
 	"\x1bsession_total_output_tokens\x18\x0e \x01(\x03R\x18sessionTotalOutputTokens\x12.\n" +
 	"\x13is_window_estimated\x18\x0f \x01(\bR\x11isWindowEstimated\x12\x19\n" +
-	"\bmodel_id\x18\x10 \x01(\tR\amodelId\"\xd5\x02\n" +
+	"\bmodel_id\x18\x10 \x01(\tR\amodelId\"\xc8\x02\n" +
 	"\x13ModelUsageBreakdown\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\tR\amodelId\x12#\n" +
 	"\rdisplay_label\x18\x02 \x01(\tR\fdisplayLabel\x12\x14\n" +
@@ -2632,10 +2631,9 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\x11cache_read_tokens\x18\x06 \x01(\x03R\x0fcacheReadTokens\x12#\n" +
 	"\routput_tokens\x18\a \x01(\x03R\foutputTokens\x12$\n" +
 	"\x0ecache_hit_rate\x18\b \x01(\x01R\fcacheHitRate\x12\x19\n" +
-	"\bagent_id\x18\t \x01(\tR\aagentId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\n" +
-	" \x01(\tR\taccountId\"\xf8\x01\n" +
+	"\bagent_id\x18\t \x01(\tR\aagentIdJ\x04\b\n" +
+	"\x10\vR\n" +
+	"account_id\"\xf8\x01\n" +
 	"\vUsageBucket\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12&\n" +
 	"\x0fbucket_start_ms\x18\x02 \x01(\x03R\rbucketStartMs\x12!\n" +
@@ -2643,34 +2641,22 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\finput_tokens\x18\x04 \x01(\x03R\vinputTokens\x12*\n" +
 	"\x11cache_read_tokens\x18\x05 \x01(\x03R\x0fcacheReadTokens\x12#\n" +
 	"\routput_tokens\x18\x06 \x01(\x03R\foutputTokens\x12\x14\n" +
-	"\x05calls\x18\a \x01(\x03R\x05calls\"\x82\x02\n" +
+	"\x05calls\x18\a \x01(\x03R\x05calls\"\x92\x02\n" +
 	"\x13SessionUsageSummary\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x19\n" +
-	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x03 \x01(\tR\taccountId\x12\x14\n" +
+	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x14\n" +
 	"\x05title\x18\x04 \x01(\tR\x05title\x12\x1f\n" +
 	"\vmodel_label\x18\x05 \x01(\tR\n" +
 	"modelLabel\x12!\n" +
 	"\ftotal_tokens\x18\x06 \x01(\x03R\vtotalTokens\x12\x14\n" +
 	"\x05calls\x18\a \x01(\x03R\x05calls\x12\"\n" +
-	"\rupdated_at_ms\x18\b \x01(\x03R\vupdatedAtMs\"\xb8\x02\n" +
-	"\x13AccountUsageSummary\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x19\n" +
-	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x14\n" +
-	"\x05label\x18\x03 \x01(\tR\x05label\x12!\n" +
-	"\ftotal_tokens\x18\x04 \x01(\x03R\vtotalTokens\x12!\n" +
-	"\finput_tokens\x18\x05 \x01(\x03R\vinputTokens\x12*\n" +
-	"\x11cache_read_tokens\x18\x06 \x01(\x03R\x0fcacheReadTokens\x12#\n" +
-	"\routput_tokens\x18\a \x01(\x03R\foutputTokens\x12\x14\n" +
-	"\x05calls\x18\b \x01(\x03R\x05calls\x12$\n" +
-	"\x0ecache_hit_rate\x18\t \x01(\x01R\fcacheHitRate\"\xa5\x05\n" +
+	"\rupdated_at_ms\x18\b \x01(\x03R\vupdatedAtMs\x12\x1b\n" +
+	"\tsource_id\x18\t \x01(\tR\bsourceIdJ\x04\b\x03\x10\x04R\n" +
+	"account_id\"\x9b\x06\n" +
 	"\x10UsageStatsReport\x12\x14\n" +
 	"\x05range\x18\x01 \x01(\tR\x05range\x12&\n" +
-	"\x0fagent_id_filter\x18\x02 \x01(\tR\ragentIdFilter\x12*\n" +
-	"\x11account_id_filter\x18\x03 \x01(\tR\x0faccountIdFilter\x12!\n" +
+	"\x0fagent_id_filter\x18\x02 \x01(\tR\ragentIdFilter\x12!\n" +
 	"\ftotal_tokens\x18\x04 \x01(\x03R\vtotalTokens\x12!\n" +
 	"\finput_tokens\x18\x05 \x01(\x03R\vinputTokens\x12*\n" +
 	"\x11cache_read_tokens\x18\x06 \x01(\x03R\x0fcacheReadTokens\x12#\n" +
@@ -2678,12 +2664,18 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\x05calls\x18\b \x01(\x03R\x05calls\x12$\n" +
 	"\x0ecache_hit_rate\x18\t \x01(\x01R\fcacheHitRate\x12)\n" +
 	"\x10available_agents\x18\n" +
-	" \x03(\tR\x0favailableAgents\x12N\n" +
-	"\x12available_accounts\x18\v \x03(\v2\x1f.conduit.v3.AccountUsageSummaryR\x11availableAccounts\x121\n" +
+	" \x03(\tR\x0favailableAgents\x121\n" +
 	"\abuckets\x18\f \x03(\v2\x17.conduit.v3.UsageBucketR\abuckets\x12:\n" +
 	"\bby_model\x18\r \x03(\v2\x1f.conduit.v3.ModelUsageBreakdownR\abyModel\x12B\n" +
 	"\ftop_sessions\x18\x0e \x03(\v2\x1f.conduit.v3.SessionUsageSummaryR\vtopSessions\x12&\n" +
-	"\x0fgenerated_at_ms\x18\x0f \x01(\x03R\rgeneratedAtMs\"\xfc\x04\n" +
+	"\x0fgenerated_at_ms\x18\x0f \x01(\x03R\rgeneratedAtMs\x12\x1a\n" +
+	"\brevision\x18\x10 \x01(\x04R\brevision\x12\x1a\n" +
+	"\bindexing\x18\x11 \x01(\bR\bindexing\x12\x1e\n" +
+	"\n" +
+	"incomplete\x18\x12 \x01(\bR\n" +
+	"incomplete\x12;\n" +
+	"\tby_source\x18\x13 \x03(\v2\x1e.conduit.v3.SourceUsageSummaryR\bbySource\x12(\n" +
+	"\x10source_id_filter\x18\x14 \x01(\tR\x0esourceIdFilterJ\x04\b\x03\x10\x04J\x04\b\v\x10\fR\x11account_id_filterR\x12available_accounts\"\xfc\x04\n" +
 	"\vQuotaWindow\x12\x1b\n" +
 	"\twindow_id\x18\x01 \x01(\tR\bwindowId\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12/\n" +
@@ -2735,13 +2727,11 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	"\x05nodes\x18\x05 \x03(\v2\x18.conduit.v3.SubagentNodeR\x05nodes\x124\n" +
 	"\athreads\x18\x06 \x03(\v2\x1a.conduit.v3.SubagentThreadR\athreads\x12D\n" +
 	"\x0eboard_messages\x18\a \x03(\v2\x1d.conduit.v3.SwarmBoardMessageR\rboardMessages\x12\"\n" +
-	"\rupdated_at_ms\x18\b \x01(\x03R\vupdatedAtMs\"\x98\x05\n" +
+	"\rupdated_at_ms\x18\b \x01(\x03R\vupdatedAtMs\"\x8b\x05\n" +
 	"\x0eControlCatalog\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x03 \x01(\tR\taccountId\x12\x1a\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\tR\brevision\x12!\n" +
 	"\fnot_modified\x18\x05 \x01(\bR\vnotModified\x129\n" +
 	"\vmodel_scope\x18\x06 \x01(\x0e2\x18.conduit.v3.ControlScopeR\n" +
@@ -2753,7 +2743,17 @@ const file_conduit_v3_control_proto_rawDesc = "" +
 	" \x03(\v2\x18.conduit.v3.SlashCommandR\rslashCommands\x129\n" +
 	"\bsettings\x18\v \x03(\v2\x1d.conduit.v3.SettingDescriptorR\bsettings\x12E\n" +
 	"\rcontext_usage\x18\f \x01(\v2 .conduit.v3.ContextUsageSnapshotR\fcontextUsage\x12<\n" +
-	"\rquota_windows\x18\r \x03(\v2\x17.conduit.v3.QuotaWindowR\fquotaWindows*\xc5\x01\n" +
+	"\rquota_windows\x18\r \x03(\v2\x17.conduit.v3.QuotaWindowR\fquotaWindowsJ\x04\b\x03\x10\x04R\n" +
+	"account_id\"\x8f\x02\n" +
+	"\x12SourceUsageSummary\x12\x1b\n" +
+	"\tsource_id\x18\x01 \x01(\tR\bsourceId\x12\x19\n" +
+	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\x12!\n" +
+	"\ftotal_tokens\x18\x04 \x01(\x03R\vtotalTokens\x12!\n" +
+	"\finput_tokens\x18\x05 \x01(\x03R\vinputTokens\x12*\n" +
+	"\x11cache_read_tokens\x18\x06 \x01(\x03R\x0fcacheReadTokens\x12#\n" +
+	"\routput_tokens\x18\a \x01(\x03R\foutputTokens\x12\x14\n" +
+	"\x05calls\x18\b \x01(\x03R\x05calls*\xc5\x01\n" +
 	"\fControlScope\x12\x1d\n" +
 	"\x19CONTROL_SCOPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19CONTROL_SCOPE_UNSUPPORTED\x10\x01\x12\x1b\n" +
@@ -2840,14 +2840,14 @@ var file_conduit_v3_control_proto_goTypes = []any{
 	(*ModelUsageBreakdown)(nil),    // 17: conduit.v3.ModelUsageBreakdown
 	(*UsageBucket)(nil),            // 18: conduit.v3.UsageBucket
 	(*SessionUsageSummary)(nil),    // 19: conduit.v3.SessionUsageSummary
-	(*AccountUsageSummary)(nil),    // 20: conduit.v3.AccountUsageSummary
-	(*UsageStatsReport)(nil),       // 21: conduit.v3.UsageStatsReport
-	(*QuotaWindow)(nil),            // 22: conduit.v3.QuotaWindow
-	(*SubagentNode)(nil),           // 23: conduit.v3.SubagentNode
-	(*SubagentThread)(nil),         // 24: conduit.v3.SubagentThread
-	(*SwarmBoardMessage)(nil),      // 25: conduit.v3.SwarmBoardMessage
-	(*SubagentGraph)(nil),          // 26: conduit.v3.SubagentGraph
-	(*ControlCatalog)(nil),         // 27: conduit.v3.ControlCatalog
+	(*UsageStatsReport)(nil),       // 20: conduit.v3.UsageStatsReport
+	(*QuotaWindow)(nil),            // 21: conduit.v3.QuotaWindow
+	(*SubagentNode)(nil),           // 22: conduit.v3.SubagentNode
+	(*SubagentThread)(nil),         // 23: conduit.v3.SubagentThread
+	(*SwarmBoardMessage)(nil),      // 24: conduit.v3.SwarmBoardMessage
+	(*SubagentGraph)(nil),          // 25: conduit.v3.SubagentGraph
+	(*ControlCatalog)(nil),         // 26: conduit.v3.ControlCatalog
+	(*SourceUsageSummary)(nil),     // 27: conduit.v3.SourceUsageSummary
 	(RiskLevel)(0),                 // 28: conduit.v3.RiskLevel
 }
 var file_conduit_v3_control_proto_depIdxs = []int32{
@@ -2864,23 +2864,23 @@ var file_conduit_v3_control_proto_depIdxs = []int32{
 	28, // 10: conduit.v3.SettingValue.risk_level:type_name -> conduit.v3.RiskLevel
 	8,  // 11: conduit.v3.SessionConfig.model:type_name -> conduit.v3.ModelSelection
 	14, // 12: conduit.v3.SessionConfig.settings:type_name -> conduit.v3.SettingValue
-	20, // 13: conduit.v3.UsageStatsReport.available_accounts:type_name -> conduit.v3.AccountUsageSummary
-	18, // 14: conduit.v3.UsageStatsReport.buckets:type_name -> conduit.v3.UsageBucket
-	17, // 15: conduit.v3.UsageStatsReport.by_model:type_name -> conduit.v3.ModelUsageBreakdown
-	19, // 16: conduit.v3.UsageStatsReport.top_sessions:type_name -> conduit.v3.SessionUsageSummary
+	18, // 13: conduit.v3.UsageStatsReport.buckets:type_name -> conduit.v3.UsageBucket
+	17, // 14: conduit.v3.UsageStatsReport.by_model:type_name -> conduit.v3.ModelUsageBreakdown
+	19, // 15: conduit.v3.UsageStatsReport.top_sessions:type_name -> conduit.v3.SessionUsageSummary
+	27, // 16: conduit.v3.UsageStatsReport.by_source:type_name -> conduit.v3.SourceUsageSummary
 	6,  // 17: conduit.v3.QuotaWindow.source:type_name -> conduit.v3.QuotaSource
 	17, // 18: conduit.v3.QuotaWindow.by_model:type_name -> conduit.v3.ModelUsageBreakdown
 	7,  // 19: conduit.v3.SubagentNode.status:type_name -> conduit.v3.SubagentStatus
-	23, // 20: conduit.v3.SubagentGraph.nodes:type_name -> conduit.v3.SubagentNode
-	24, // 21: conduit.v3.SubagentGraph.threads:type_name -> conduit.v3.SubagentThread
-	25, // 22: conduit.v3.SubagentGraph.board_messages:type_name -> conduit.v3.SwarmBoardMessage
+	22, // 20: conduit.v3.SubagentGraph.nodes:type_name -> conduit.v3.SubagentNode
+	23, // 21: conduit.v3.SubagentGraph.threads:type_name -> conduit.v3.SubagentThread
+	24, // 22: conduit.v3.SubagentGraph.board_messages:type_name -> conduit.v3.SwarmBoardMessage
 	0,  // 23: conduit.v3.ControlCatalog.model_scope:type_name -> conduit.v3.ControlScope
 	10, // 24: conduit.v3.ControlCatalog.models:type_name -> conduit.v3.ModelDescriptor
 	0,  // 25: conduit.v3.ControlCatalog.slash_command_scope:type_name -> conduit.v3.ControlScope
 	11, // 26: conduit.v3.ControlCatalog.slash_commands:type_name -> conduit.v3.SlashCommand
 	13, // 27: conduit.v3.ControlCatalog.settings:type_name -> conduit.v3.SettingDescriptor
 	16, // 28: conduit.v3.ControlCatalog.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
-	22, // 29: conduit.v3.ControlCatalog.quota_windows:type_name -> conduit.v3.QuotaWindow
+	21, // 29: conduit.v3.ControlCatalog.quota_windows:type_name -> conduit.v3.QuotaWindow
 	30, // [30:30] is the sub-list for method output_type
 	30, // [30:30] is the sub-list for method input_type
 	30, // [30:30] is the sub-list for extension type_name

@@ -1,23 +1,22 @@
 package model
 
 type Item struct {
-	ItemID          string
-	TurnID          string
-	StepID          string
-	Kind            ItemKind
-	Status          ItemStatus
-	Text            string
-	ToolCall        *ToolCallData
-	FileDiff        *FileDiffData
-	Terminal        *TerminalOutputData
-	Artifact        *ArtifactData
-	Subagent        *SubagentSpawnData
-	StartedAtMs     int64
-	UpdatedAtMs     int64
-	LastSeq         uint64
-	Attachments     []AttachmentRef
-	RetryInfo       *StepRetryInfo
-	AccountSwitched *AccountSwitchedInfo
+	ItemID      string
+	TurnID      string
+	StepID      string
+	Kind        ItemKind
+	Status      ItemStatus
+	Text        string
+	ToolCall    *ToolCallData
+	FileDiff    *FileDiffData
+	Terminal    *TerminalOutputData
+	Artifact    *ArtifactData
+	Subagent    *SubagentSpawnData
+	StartedAtMs int64
+	UpdatedAtMs int64
+	LastSeq     uint64
+	Attachments []AttachmentRef
+	RetryInfo   *StepRetryInfo
 }
 
 type Approval struct {
@@ -70,15 +69,6 @@ type RunInfo struct {
 	PendingCloseCount int
 }
 
-type PendingAccountSwitch struct {
-	TargetAccountID            string
-	TargetAccountLabel         string
-	Mode                       SwitchAccountMode
-	AutoResumeQueue            bool
-	AutoContinueAfterInterrupt bool
-	RequestedAtMs              int64
-}
-
 type HistoryWindow struct {
 	HasOlder     bool
 	OldestCursor string
@@ -109,18 +99,6 @@ type SessionAnnotation struct {
 	UpdatedAtMs int64
 }
 
-type SessionBinding struct {
-	SessionID   string
-	Ordinal     int32
-	AccountID   string
-	NativeID    string
-	SwitchMode  AccountSwitchMode
-	PortAttempt bool
-	PortResult  string
-	Active      bool
-	CreatedAtMs int64
-}
-
 type SessionLineage struct {
 	SessionID       string
 	ParentSessionID string
@@ -135,7 +113,10 @@ type SessionRecord struct {
 	DetachedAtMs    int64
 	SessionID       string
 	AgentID         string
-	AccountID       string
+	SourceID        string
+	SourceLabel     string
+	SourceReadOnly  bool
+	SessionGen      uint64
 	NativeID        string
 	WorkspaceID     string
 	WorkspaceRoot   string
@@ -158,8 +139,9 @@ type SessionRow struct {
 	WorkspaceID          string
 	WorkspaceName        string
 	AgentID              string
-	AccountID            string
-	AccountLabel         string
+	SourceID             string
+	SourceLabel          string
+	SourceReadOnly       bool
 	Title                string
 	Phase                SessionPhase
 	PhaseLabel           string
@@ -192,21 +174,19 @@ type SessionRow struct {
 }
 
 type SessionDetail struct {
-	Row                     SessionRow
-	NativeID                string
-	Capabilities            Capabilities
-	ReadonlyHint            string
-	Config                  SessionConfig
-	PendingAccountSwitch    *PendingAccountSwitch
-	Runs                    []RunInfo
-	History                 HistoryWindow
-	Collaboration           CollaborationSummary
-	Usage                   UsageMetrics
-	ContextUsage            *ContextUsage
-	Tags                    []string
-	AccountSwitchSuggestion *AccountSwitchSuggestion
-	HeadSeq                 uint64
-	PendingInputs           []PendingInput `json:"-"` // Rebuilt from runtime facts, never replay stale questions.
+	Row           SessionRow
+	NativeID      string
+	Capabilities  Capabilities
+	ReadonlyHint  string
+	Config        SessionConfig
+	Runs          []RunInfo
+	History       HistoryWindow
+	Collaboration CollaborationSummary
+	Usage         UsageMetrics
+	ContextUsage  *ContextUsage
+	Tags          []string
+	HeadSeq       uint64
+	PendingInputs []PendingInput `json:"-"` // Rebuilt from runtime facts, never replay stale questions.
 }
 
 type SubagentNode struct {
@@ -265,16 +245,15 @@ type AutomationJob struct {
 }
 
 type HostNotification struct {
-	NotifID                 string
-	Kind                    NotificationKind
-	SessionID               string
-	Title                   string
-	Body                    string
-	CollapseKey             string
-	HighPriority            bool
-	SwitchAccountSuggestion *AccountSwitchSuggestion
-	CreatedAtMs             int64
-	Acked                   bool
+	NotifID      string
+	Kind         NotificationKind
+	SessionID    string
+	Title        string
+	Body         string
+	CollapseKey  string
+	HighPriority bool
+	CreatedAtMs  int64
+	Acked        bool
 }
 
 type NotificationAcked struct {
@@ -292,7 +271,6 @@ type HostSummary struct {
 	QueueTotal           int32
 	TopRows              []SessionRow
 	QuotaSummaryLine     string
-	Accounts             []AccountBrief
 	UpdatedAtMs          int64
 }
 
@@ -312,7 +290,6 @@ const (
 
 type TurnStartedPayload struct {
 	TurnID        string
-	AccountID     string
 	PromptPreview string
 }
 
@@ -334,18 +311,15 @@ type ItemDeltaPayload struct {
 }
 
 type SessionDetailPatch struct {
-	Detail                      *SessionDetail
-	Queue                       *QueueState
-	Draft                       *SessionDraft
-	Config                      *SessionConfig
-	PendingAccountSwitch        *PendingAccountSwitch
-	PendingAccountSwitchCleared bool
-	Runs                        []RunInfo
-	ReplaceRuns                 bool
-	Capabilities                *Capabilities
-	ActiveAccountID             string
-	ContextUsage                *ContextUsage
-	SubagentGraph               *SubagentGraph
+	Detail        *SessionDetail
+	Queue         *QueueState
+	Draft         *SessionDraft
+	Config        *SessionConfig
+	Runs          []RunInfo
+	ReplaceRuns   bool
+	Capabilities  *Capabilities
+	ContextUsage  *ContextUsage
+	SubagentGraph *SubagentGraph
 }
 
 type ExtensionPayload struct {
@@ -390,7 +364,6 @@ type DirectorySnapshot struct {
 	Rev                 uint64
 	Sessions            []SessionRow
 	Workspaces          []Workspace
-	Accounts            []Account
 	Agents              []AgentInfo
 	Summary             HostSummary
 	UnreadNotifications []HostNotification
@@ -403,11 +376,6 @@ type DirectoryPatch struct {
 	RemovedSessionIDs   []string
 	UpsertedWorkspaces  []Workspace
 	RemovedWorkspaceIDs []string
-}
-
-type AccountsPatch struct {
-	UpsertedAccounts  []Account
-	RemovedAccountIDs []string
 }
 
 type AgentsPatch struct {
@@ -431,12 +399,10 @@ type HostDeltaKind string
 const (
 	HostDeltaDirectorySnapshot HostDeltaKind = "directory_snapshot"
 	HostDeltaDirectory         HostDeltaKind = "directory"
-	HostDeltaAccounts          HostDeltaKind = "accounts"
 	HostDeltaAgents            HostDeltaKind = "agents"
 	HostDeltaSummary           HostDeltaKind = "summary"
 	HostDeltaNotification      HostDeltaKind = "notification"
 	HostDeltaNotificationAcked HostDeltaKind = "notification_acked"
-	HostDeltaAccountLogin      HostDeltaKind = "account_login"
 	HostDeltaSubagentGraph     HostDeltaKind = "subagent_graph"
 	HostDeltaAutomation        HostDeltaKind = "automation"
 	HostDeltaApproval          HostDeltaKind = "approval"
@@ -450,31 +416,12 @@ type HostDelta struct {
 	Kind              HostDeltaKind
 	DirectorySnapshot *DirectorySnapshot
 	Directory         *DirectoryPatch
-	Accounts          *AccountsPatch
 	Agents            *AgentsPatch
 	Summary           *HostSummary
 	Notification      *HostNotification
 	NotificationAcked *NotificationAcked
-	AccountLogin      *AccountLoginChallenge
 	SubagentGraph     *SubagentGraph
 	Automation        *AutomationJob
 	Approval          *ApprovalUpdated
 	Resync            *ResyncRequired
-}
-
-type UsageLedgerEntry struct {
-	ID              string
-	TsMs            int64
-	AgentID         string
-	AccountID       string
-	SessionID       string
-	TurnID          string
-	ModelID         string
-	ModelLabel      string
-	ModelGroup      string
-	InputTokens     int64
-	CacheReadTokens int64
-	OutputTokens    int64
-	ReasoningTokens int64
-	Calls           int64
 }

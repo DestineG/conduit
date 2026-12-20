@@ -9,14 +9,14 @@ type Fact interface {
 }
 
 type FactMeta struct {
-	OwnerAgentID, OwnerAccountID, OwnerNativeID string
-	SID                                         string
-	TsMs                                        int64
+	AgentID, SourceID, NativeID string
+	SID                         string
+	TsMs                        int64
 }
 
-// OwnerTuple identifies the native session even when a switch has made SID stale.
-func (m FactMeta) OwnerTuple() (agentID, accountID, nativeID string) {
-	return m.OwnerAgentID, m.OwnerAccountID, m.OwnerNativeID
+// OwnerTuple identifies the native session independently of SID.
+func (m FactMeta) OwnerTuple() (agentID, sourceID, nativeID string) {
+	return m.AgentID, m.SourceID, m.NativeID
 }
 func (m FactMeta) SessionID() string  { return m.SID }
 func (m FactMeta) TimestampMs() int64 { return m.TsMs }
@@ -24,13 +24,10 @@ func (m FactMeta) TimestampMs() int64 { return m.TsMs }
 type FactSessionDiscovered struct {
 	PartialUpdate        bool  // Sparse push: never create or reload an actor.
 	HasRemoteAnnotations bool  // Full authoritative pin, star and archive baseline.
-	AllowRevive          bool  // Confirmed online discovery in this account.
+	AllowRevive          bool  // Confirmed online discovery in this source.
 	ArchivedOverride     *bool // Archive-only push, taking precedence over Archived.
 
 	FactMeta
-	AgentID              string
-	AccountID            string
-	NativeID             string
 	Title                string
 	WorkspaceRoot        string
 	VirtualWorkspaceID   string
@@ -48,7 +45,7 @@ type FactSessionDiscovered struct {
 	UpdatedAtMs          int64
 	HasOlderHistory      bool
 	OldestCursor         string
-	AccountScoped        *bool
+	DesktopScoped        *bool
 	Pinned               bool
 	Starred              bool
 	Archived             bool
@@ -70,8 +67,6 @@ type FactTopLevelSnapshot struct {
 	AuthGen, RuntimeGen uint64
 	IncludeArchived     bool
 	FactMeta
-	AgentID           string
-	AccountID         string
 	TopLevelNativeIDs []string
 }
 
@@ -92,15 +87,12 @@ const (
 	ActivityIdle    ActivityState = 1
 	ActivityBusy    ActivityState = 2
 	ActivityUnknown ActivityState = 3
-	ActivityHealthy ActivityState = 4 // #466 P0(c): account-level recovery signal clearing DriverUnhealthy only
+	ActivityHealthy ActivityState = 4 // #466 P0(c): agent-level recovery signal clearing DriverUnhealthy only
 )
 
 // FactActivityObserved is the single level-triggered activity fact emitted by drivers (#459).
-// When SID == "" and AccountID != "", it is an account-level health/connectivity signal (e.g. LS unreachable).
 type FactActivityObserved struct {
 	FactMeta
-	AgentID       string
-	AccountID     string
 	SourceQuality ActivityQuality
 	State         ActivityState
 	Reason        string
@@ -112,9 +104,7 @@ func (FactActivityObserved) factMarker() {}
 // exited unexpectedly so Dispatching/Active(Ours) turns fail cleanly instead of hanging (#459 M4).
 type FactRuntimeLost struct {
 	FactMeta
-	AgentID   string
-	AccountID string
-	Reason    string
+	Reason string
 }
 
 func (FactRuntimeLost) factMarker() {}
@@ -124,8 +114,8 @@ type FactTurnStarted struct {
 	TurnID          string
 	NativeTurnID    string
 	ClientTurnToken string
-	AccountID       string
-	PromptPreview   string
+
+	PromptPreview string
 }
 
 func (FactTurnStarted) factMarker() {}
@@ -230,17 +220,7 @@ func (FactInputResolved) factMarker() {}
 
 type FactUsageObserved struct {
 	FactMeta
-	AgentID         string
-	AccountID       string
-	TurnID          string
-	ModelID         string
-	ModelLabel      string
-	ModelGroup      string
-	InputTokens     int64
-	CacheReadTokens int64
-	OutputTokens    int64
-	ReasoningTokens int64
-	Calls           int64
+	Observation UsageObservation
 }
 
 func (FactUsageObserved) factMarker() {}
@@ -254,26 +234,21 @@ func (FactContextUsageUpdated) factMarker() {}
 
 type FactQuotaUpdated struct {
 	FactMeta
-	AgentID   string
-	AccountID string
-	Windows   []QuotaWindow
-	AsOfMs    int64
-	Stale     bool
+	Windows []QuotaWindow
+	AsOfMs  int64
+	Stale   bool
 }
 
 func (FactQuotaUpdated) factMarker() {}
 
-type FactAccountStatusChanged struct {
+type FactAgentHealthChanged struct {
 	FactMeta
-	AgentID      string
-	AccountID    string
-	State        AccountState
-	Reason       string
-	Plan         string
-	IdentityHint string
+	Healthy bool
+	Code    ErrorCode
+	Reason  string
 }
 
-func (FactAccountStatusChanged) factMarker() {}
+func (FactAgentHealthChanged) factMarker() {}
 
 type FactSubagentGraphUpdated struct {
 	FactMeta
@@ -323,9 +298,7 @@ type LiveTask struct {
 // Emitting an empty Tasks slice clears all tasks for SID.
 type FactTasksObserved struct {
 	FactMeta
-	AgentID   string
-	AccountID string
-	Tasks     []LiveTask
+	Tasks []LiveTask
 }
 
 func (FactTasksObserved) factMarker() {}

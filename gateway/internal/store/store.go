@@ -23,7 +23,7 @@ var (
 	ErrConflict = errors.New("store: conflict")
 )
 
-const CurrentSchemaVersion = 6
+const CurrentSchemaVersion = 7
 
 type HostIdentity struct {
 	HostID      string
@@ -81,12 +81,16 @@ type TranscriptCursor struct {
 }
 
 type Store struct {
-	dbPath   string
-	isMemory bool
-	writeDB  *sql.DB
-	readDB   *sql.DB
-	writeMu  sync.Mutex
-	resolver *workspace.Resolver
+	// Process-local leases distinguish interrupted scans without modifying v7 on open.
+	scanning      sync.Map
+	standardRoots map[string]string
+	dataDir       string
+	dbPath        string
+	isMemory      bool
+	writeDB       *sql.DB
+	readDB        *sql.DB
+	writeMu       sync.Mutex
+	resolver      *workspace.Resolver
 }
 
 // DeriveID computes lowercase_hex(SHA256(pub)[0:16]) (32 ASCII chars).
@@ -104,13 +108,14 @@ func ValidateDBPath(path string) error {
 	return nil
 }
 
-// Open opens (or creates) the SQLite WAL database at dbPath, running v3 migration if needed.
-func Open(dbPath string) (*Store, error) {
-	return OpenWithResolver(dbPath, workspace.NewResolver())
+// Open opens (or creates) the SQLite WAL database at dbPath, running migrations if needed.
+// File-backed callers hold the gateway's canonical database lock through Close.
+func Open(dbPath string, opts ...Option) (*Store, error) {
+	return OpenWithResolver(dbPath, workspace.NewResolver(), opts...)
 }
 
 // OpenWithResolver opens the database using an explicit workspace.Resolver (useful for tests).
-func OpenWithResolver(dbPath string, res *workspace.Resolver) (*Store, error) {
+func OpenWithResolver(dbPath string, res *workspace.Resolver, opts ...Option) (*Store, error) {
 	if err := ValidateDBPath(dbPath); err != nil {
 		return nil, err
 	}
@@ -151,6 +156,12 @@ func OpenWithResolver(dbPath string, res *workspace.Resolver) (*Store, error) {
 		writeDB:  writeDB,
 		readDB:   writeDB,
 		resolver: res,
+	}
+	if !isMemory {
+		s.dataDir = filepath.Dir(dbPath)
+	}
+	for _, opt := range opts {
+		opt(s)
 	}
 	if err := s.migrate(); err != nil {
 		_ = s.Close()

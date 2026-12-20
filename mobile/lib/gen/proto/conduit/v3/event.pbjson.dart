@@ -62,9 +62,12 @@ const ItemKind$json = {
     {'1': 'ITEM_KIND_ARTIFACT', '2': 7},
     {'1': 'ITEM_KIND_SUBAGENT_SPAWN', '2': 8},
     {'1': 'ITEM_KIND_SYSTEM_NOTICE', '2': 9},
-    {'1': 'ITEM_KIND_ACCOUNT_SWITCHED', '2': 10},
     {'1': 'ITEM_KIND_RETRY_NOTICE', '2': 11},
   ],
+  '4': [
+    {'1': 10, '2': 10},
+  ],
+  '5': ['ITEM_KIND_ACCOUNT_SWITCHED'],
 };
 
 /// Descriptor for `ItemKind`. Decode as a `google.protobuf.EnumDescriptorProto`.
@@ -74,8 +77,8 @@ final $typed_data.Uint8List itemKindDescriptor = $convert.base64Decode(
     'EAMSFwoTSVRFTV9LSU5EX1RPT0xfQ0FMTBAEEhcKE0lURU1fS0lORF9GSUxFX0RJRkYQBRIdCh'
     'lJVEVNX0tJTkRfVEVSTUlOQUxfT1VUUFVUEAYSFgoSSVRFTV9LSU5EX0FSVElGQUNUEAcSHAoY'
     'SVRFTV9LSU5EX1NVQkFHRU5UX1NQQVdOEAgSGwoXSVRFTV9LSU5EX1NZU1RFTV9OT1RJQ0UQCR'
-    'IeChpJVEVNX0tJTkRfQUNDT1VOVF9TV0lUQ0hFRBAKEhoKFklURU1fS0lORF9SRVRSWV9OT1RJ'
-    'Q0UQCw==');
+    'IaChZJVEVNX0tJTkRfUkVUUllfTk9USUNFEAsiBAgKEAoqGklURU1fS0lORF9BQ0NPVU5UX1NX'
+    'SVRDSEVE');
 
 @$core.Deprecated('Use itemStatusDescriptor instead')
 const ItemStatus$json = {
@@ -125,9 +128,10 @@ const NotificationKind$json = {
     {'1': 'NOTIFICATION_KIND_QUOTA_EXHAUSTED', '2': 4},
     {'1': 'NOTIFICATION_KIND_QUEUE_PAUSED', '2': 5},
     {'1': 'NOTIFICATION_KIND_NEEDS_CONFIRM', '2': 6},
-    {'1': 'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED', '2': 7},
+    {'1': 'NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED', '2': 7},
     {'1': 'NOTIFICATION_KIND_NEEDS_INPUT', '2': 8},
   ],
+  '5': ['NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED'],
 };
 
 /// Descriptor for `NotificationKind`. Decode as a `google.protobuf.EnumDescriptorProto`.
@@ -137,8 +141,9 @@ final $typed_data.Uint8List notificationKindDescriptor = $convert.base64Decode(
     'RFNfQVBQUk9WQUwQAhIgChxOT1RJRklDQVRJT05fS0lORF9UVVJOX0VSUk9SEAMSJQohTk9USU'
     'ZJQ0FUSU9OX0tJTkRfUVVPVEFfRVhIQVVTVEVEEAQSIgoeTk9USUZJQ0FUSU9OX0tJTkRfUVVF'
     'VUVfUEFVU0VEEAUSIwofTk9USUZJQ0FUSU9OX0tJTkRfTkVFRFNfQ09ORklSTRAGEisKJ05PVE'
-    'lGSUNBVElPTl9LSU5EX0FDQ09VTlRfQVVUSF9SRVFVSVJFRBAHEiEKHU5PVElGSUNBVElPTl9L'
-    'SU5EX05FRURTX0lOUFVUEAg=');
+    'lGSUNBVElPTl9LSU5EX0RFU0tUT1BfQVVUSF9SRVFVSVJFRBAHEiEKHU5PVElGSUNBVElPTl9L'
+    'SU5EX05FRURTX0lOUFVUEAgqJ05PVElGSUNBVElPTl9LSU5EX0FDQ09VTlRfQVVUSF9SRVFVSV'
+    'JFRA==');
 
 @$core.Deprecated('Use attachmentRefDescriptor instead')
 const AttachmentRef$json = {
@@ -193,7 +198,6 @@ const QueueItem$json = {
       '6': '.conduit.v3.SessionConfig',
       '10': 'configSnapshot'
     },
-    {'1': 'pinned_account_id', '3': 8, '4': 1, '5': 9, '10': 'pinnedAccountId'},
     {
       '1': 'state',
       '3': 9,
@@ -214,6 +218,10 @@ const QueueItem$json = {
     {'1': 'updated_at_ms', '3': 13, '4': 1, '5': 3, '10': 'updatedAtMs'},
     {'1': 'flush_on_idle', '3': 14, '4': 1, '5': 8, '10': 'flushOnIdle'},
   ],
+  '9': [
+    {'1': 8, '2': 9},
+  ],
+  '10': ['pinned_account_id'],
 };
 
 /// Descriptor for `QueueItem`. Decode as a `google.protobuf.DescriptorProto`.
@@ -223,12 +231,12 @@ final $typed_data.Uint8List queueItemDescriptor = $convert.base64Decode(
     'dGV4dBI7CgthdHRhY2htZW50cxgFIAMoCzIZLmNvbmR1aXQudjMuQXR0YWNobWVudFJlZlILYX'
     'R0YWNobWVudHMSPAoLY29uZmlnX21vZGUYBiABKA4yGy5jb25kdWl0LnYzLlF1ZXVlQ29uZmln'
     'TW9kZVIKY29uZmlnTW9kZRJCCg9jb25maWdfc25hcHNob3QYByABKAsyGS5jb25kdWl0LnYzLl'
-    'Nlc3Npb25Db25maWdSDmNvbmZpZ1NuYXBzaG90EioKEXBpbm5lZF9hY2NvdW50X2lkGAggASgJ'
-    'Ug9waW5uZWRBY2NvdW50SWQSMAoFc3RhdGUYCSABKA4yGi5jb25kdWl0LnYzLlF1ZXVlSXRlbV'
-    'N0YXRlUgVzdGF0ZRIXCgd0dXJuX2lkGAogASgJUgZ0dXJuSWQSKgoRY3JlYXRlZF9ieV9kZXZp'
-    'Y2UYCyABKAlSD2NyZWF0ZWRCeURldmljZRIiCg1jcmVhdGVkX2F0X21zGAwgASgDUgtjcmVhdG'
-    'VkQXRNcxIiCg11cGRhdGVkX2F0X21zGA0gASgDUgt1cGRhdGVkQXRNcxIiCg1mbHVzaF9vbl9p'
-    'ZGxlGA4gASgIUgtmbHVzaE9uSWRsZQ==');
+    'Nlc3Npb25Db25maWdSDmNvbmZpZ1NuYXBzaG90EjAKBXN0YXRlGAkgASgOMhouY29uZHVpdC52'
+    'My5RdWV1ZUl0ZW1TdGF0ZVIFc3RhdGUSFwoHdHVybl9pZBgKIAEoCVIGdHVybklkEioKEWNyZW'
+    'F0ZWRfYnlfZGV2aWNlGAsgASgJUg9jcmVhdGVkQnlEZXZpY2USIgoNY3JlYXRlZF9hdF9tcxgM'
+    'IAEoA1ILY3JlYXRlZEF0TXMSIgoNdXBkYXRlZF9hdF9tcxgNIAEoA1ILdXBkYXRlZEF0TXMSIg'
+    'oNZmx1c2hfb25faWRsZRgOIAEoCFILZmx1c2hPbklkbGVKBAgIEAlSEXBpbm5lZF9hY2NvdW50'
+    'X2lk');
 
 @$core.Deprecated('Use queueStateDescriptor instead')
 const QueueState$json = {
@@ -308,37 +316,6 @@ final $typed_data.Uint8List stepRetryInfoDescriptor = $convert.base64Decode(
     '1wdBIhCgxtYXhfYXR0ZW1wdHMYAiABKAVSC21heEF0dGVtcHRzEi0KEnJlY292ZXJlZF9hdHRl'
     'bXB0cxgDIAEoBVIRcmVjb3ZlcmVkQXR0ZW1wdHMSHQoKbGFzdF9lcnJvchgEIAEoCVIJbGFzdE'
     'Vycm9yEh8KC2lzX3JldHJ5aW5nGAUgASgIUgppc1JldHJ5aW5n');
-
-@$core.Deprecated('Use accountSwitchedInfoDescriptor instead')
-const AccountSwitchedInfo$json = {
-  '1': 'AccountSwitchedInfo',
-  '2': [
-    {'1': 'from_account_id', '3': 1, '4': 1, '5': 9, '10': 'fromAccountId'},
-    {'1': 'from_label', '3': 2, '4': 1, '5': 9, '10': 'fromLabel'},
-    {'1': 'to_account_id', '3': 3, '4': 1, '5': 9, '10': 'toAccountId'},
-    {'1': 'to_label', '3': 4, '4': 1, '5': 9, '10': 'toLabel'},
-    {
-      '1': 'mode',
-      '3': 5,
-      '4': 1,
-      '5': 14,
-      '6': '.conduit.v3.AccountSwitchMode',
-      '10': 'mode'
-    },
-    {'1': 'port_attempted', '3': 6, '4': 1, '5': 8, '10': 'portAttempted'},
-    {'1': 'port_result', '3': 7, '4': 1, '5': 9, '10': 'portResult'},
-    {'1': 'handoff_summary', '3': 8, '4': 1, '5': 9, '10': 'handoffSummary'},
-  ],
-};
-
-/// Descriptor for `AccountSwitchedInfo`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List accountSwitchedInfoDescriptor = $convert.base64Decode(
-    'ChNBY2NvdW50U3dpdGNoZWRJbmZvEiYKD2Zyb21fYWNjb3VudF9pZBgBIAEoCVINZnJvbUFjY2'
-    '91bnRJZBIdCgpmcm9tX2xhYmVsGAIgASgJUglmcm9tTGFiZWwSIgoNdG9fYWNjb3VudF9pZBgD'
-    'IAEoCVILdG9BY2NvdW50SWQSGQoIdG9fbGFiZWwYBCABKAlSB3RvTGFiZWwSMQoEbW9kZRgFIA'
-    'EoDjIdLmNvbmR1aXQudjMuQWNjb3VudFN3aXRjaE1vZGVSBG1vZGUSJQoOcG9ydF9hdHRlbXB0'
-    'ZWQYBiABKAhSDXBvcnRBdHRlbXB0ZWQSHwoLcG9ydF9yZXN1bHQYByABKAlSCnBvcnRSZXN1bH'
-    'QSJwoPaGFuZG9mZl9zdW1tYXJ5GAggASgJUg5oYW5kb2ZmU3VtbWFyeQ==');
 
 @$core.Deprecated('Use toolCallDataDescriptor instead')
 const ToolCallData$json = {
@@ -566,15 +543,11 @@ const Item$json = {
       '6': '.conduit.v3.StepRetryInfo',
       '10': 'retryInfo'
     },
-    {
-      '1': 'account_switched',
-      '3': 17,
-      '4': 1,
-      '5': 11,
-      '6': '.conduit.v3.AccountSwitchedInfo',
-      '10': 'accountSwitched'
-    },
   ],
+  '9': [
+    {'1': 17, '2': 18},
+  ],
+  '10': ['account_switched'],
 };
 
 /// Descriptor for `Item`. Decode as a `google.protobuf.DescriptorProto`.
@@ -591,24 +564,25 @@ final $typed_data.Uint8List itemDescriptor = $convert.base64Decode(
     'N0YXJ0ZWRBdE1zEiIKDXVwZGF0ZWRfYXRfbXMYDSABKANSC3VwZGF0ZWRBdE1zEhkKCGxhc3Rf'
     'c2VxGA4gASgEUgdsYXN0U2VxEjsKC2F0dGFjaG1lbnRzGA8gAygLMhkuY29uZHVpdC52My5BdH'
     'RhY2htZW50UmVmUgthdHRhY2htZW50cxI4CgpyZXRyeV9pbmZvGBAgASgLMhkuY29uZHVpdC52'
-    'My5TdGVwUmV0cnlJbmZvUglyZXRyeUluZm8SSgoQYWNjb3VudF9zd2l0Y2hlZBgRIAEoCzIfLm'
-    'NvbmR1aXQudjMuQWNjb3VudFN3aXRjaGVkSW5mb1IPYWNjb3VudFN3aXRjaGVk');
+    'My5TdGVwUmV0cnlJbmZvUglyZXRyeUluZm9KBAgREBJSEGFjY291bnRfc3dpdGNoZWQ=');
 
 @$core.Deprecated('Use turnStartedEventDescriptor instead')
 const TurnStartedEvent$json = {
   '1': 'TurnStartedEvent',
   '2': [
     {'1': 'turn_id', '3': 1, '4': 1, '5': 9, '10': 'turnId'},
-    {'1': 'account_id', '3': 2, '4': 1, '5': 9, '10': 'accountId'},
     {'1': 'prompt_preview', '3': 3, '4': 1, '5': 9, '10': 'promptPreview'},
   ],
+  '9': [
+    {'1': 2, '2': 3},
+  ],
+  '10': ['account_id'],
 };
 
 /// Descriptor for `TurnStartedEvent`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List turnStartedEventDescriptor = $convert.base64Decode(
-    'ChBUdXJuU3RhcnRlZEV2ZW50EhcKB3R1cm5faWQYASABKAlSBnR1cm5JZBIdCgphY2NvdW50X2'
-    'lkGAIgASgJUglhY2NvdW50SWQSJQoOcHJvbXB0X3ByZXZpZXcYAyABKAlSDXByb21wdFByZXZp'
-    'ZXc=');
+    'ChBUdXJuU3RhcnRlZEV2ZW50EhcKB3R1cm5faWQYASABKAlSBnR1cm5JZBIlCg5wcm9tcHRfcH'
+    'JldmlldxgDIAEoCVINcHJvbXB0UHJldmlld0oECAIQA1IKYWNjb3VudF9pZA==');
 
 @$core.Deprecated('Use turnCompletedEventDescriptor instead')
 const TurnCompletedEvent$json = {
@@ -761,21 +735,6 @@ const SessionDetailPatch$json = {
       '10': 'config'
     },
     {
-      '1': 'pending_account_switch',
-      '3': 5,
-      '4': 1,
-      '5': 11,
-      '6': '.conduit.v3.PendingAccountSwitch',
-      '10': 'pendingAccountSwitch'
-    },
-    {
-      '1': 'pending_account_switch_cleared',
-      '3': 6,
-      '4': 1,
-      '5': 8,
-      '10': 'pendingAccountSwitchCleared'
-    },
-    {
       '1': 'runs',
       '3': 7,
       '4': 3,
@@ -791,13 +750,6 @@ const SessionDetailPatch$json = {
       '5': 11,
       '6': '.conduit.v3.Capabilities',
       '10': 'capabilities'
-    },
-    {
-      '1': 'active_account_id',
-      '3': 10,
-      '4': 1,
-      '5': 9,
-      '10': 'activeAccountId'
     },
     {
       '1': 'context_usage',
@@ -816,6 +768,16 @@ const SessionDetailPatch$json = {
       '10': 'subagentGraph'
     },
   ],
+  '9': [
+    {'1': 5, '2': 6},
+    {'1': 6, '2': 7},
+    {'1': 10, '2': 11},
+  ],
+  '10': [
+    'pending_account_switch',
+    'pending_account_switch_cleared',
+    'active_account_id'
+  ],
 };
 
 /// Descriptor for `SessionDetailPatch`. Decode as a `google.protobuf.DescriptorProto`.
@@ -823,16 +785,14 @@ final $typed_data.Uint8List sessionDetailPatchDescriptor = $convert.base64Decode
     'ChJTZXNzaW9uRGV0YWlsUGF0Y2gSMQoGZGV0YWlsGAEgASgLMhkuY29uZHVpdC52My5TZXNzaW'
     '9uRGV0YWlsUgZkZXRhaWwSLAoFcXVldWUYAiABKAsyFi5jb25kdWl0LnYzLlF1ZXVlU3RhdGVS'
     'BXF1ZXVlEi4KBWRyYWZ0GAMgASgLMhguY29uZHVpdC52My5TZXNzaW9uRHJhZnRSBWRyYWZ0Ej'
-    'EKBmNvbmZpZxgEIAEoCzIZLmNvbmR1aXQudjMuU2Vzc2lvbkNvbmZpZ1IGY29uZmlnElYKFnBl'
-    'bmRpbmdfYWNjb3VudF9zd2l0Y2gYBSABKAsyIC5jb25kdWl0LnYzLlBlbmRpbmdBY2NvdW50U3'
-    'dpdGNoUhRwZW5kaW5nQWNjb3VudFN3aXRjaBJDCh5wZW5kaW5nX2FjY291bnRfc3dpdGNoX2Ns'
-    'ZWFyZWQYBiABKAhSG3BlbmRpbmdBY2NvdW50U3dpdGNoQ2xlYXJlZBInCgRydW5zGAcgAygLMh'
-    'MuY29uZHVpdC52My5SdW5JbmZvUgRydW5zEiEKDHJlcGxhY2VfcnVucxgIIAEoCFILcmVwbGFj'
-    'ZVJ1bnMSPAoMY2FwYWJpbGl0aWVzGAkgASgLMhguY29uZHVpdC52My5DYXBhYmlsaXRpZXNSDG'
-    'NhcGFiaWxpdGllcxIqChFhY3RpdmVfYWNjb3VudF9pZBgKIAEoCVIPYWN0aXZlQWNjb3VudElk'
-    'EkUKDWNvbnRleHRfdXNhZ2UYCyABKAsyIC5jb25kdWl0LnYzLkNvbnRleHRVc2FnZVNuYXBzaG'
-    '90Ugxjb250ZXh0VXNhZ2USQAoOc3ViYWdlbnRfZ3JhcGgYDCABKAsyGS5jb25kdWl0LnYzLlN1'
-    'YmFnZW50R3JhcGhSDXN1YmFnZW50R3JhcGg=');
+    'EKBmNvbmZpZxgEIAEoCzIZLmNvbmR1aXQudjMuU2Vzc2lvbkNvbmZpZ1IGY29uZmlnEicKBHJ1'
+    'bnMYByADKAsyEy5jb25kdWl0LnYzLlJ1bkluZm9SBHJ1bnMSIQoMcmVwbGFjZV9ydW5zGAggAS'
+    'gIUgtyZXBsYWNlUnVucxI8CgxjYXBhYmlsaXRpZXMYCSABKAsyGC5jb25kdWl0LnYzLkNhcGFi'
+    'aWxpdGllc1IMY2FwYWJpbGl0aWVzEkUKDWNvbnRleHRfdXNhZ2UYCyABKAsyIC5jb25kdWl0Ln'
+    'YzLkNvbnRleHRVc2FnZVNuYXBzaG90Ugxjb250ZXh0VXNhZ2USQAoOc3ViYWdlbnRfZ3JhcGgY'
+    'DCABKAsyGS5jb25kdWl0LnYzLlN1YmFnZW50R3JhcGhSDXN1YmFnZW50R3JhcGhKBAgFEAZKBA'
+    'gGEAdKBAgKEAtSFnBlbmRpbmdfYWNjb3VudF9zd2l0Y2hSHnBlbmRpbmdfYWNjb3VudF9zd2l0'
+    'Y2hfY2xlYXJlZFIRYWN0aXZlX2FjY291bnRfaWQ=');
 
 @$core.Deprecated('Use extensionEventDescriptor instead')
 const ExtensionEvent$json = {
@@ -1102,14 +1062,6 @@ const DirectorySnapshot$json = {
       '10': 'workspaces'
     },
     {
-      '1': 'accounts',
-      '3': 5,
-      '4': 3,
-      '5': 11,
-      '6': '.conduit.v3.AccountRow',
-      '10': 'accounts'
-    },
-    {
       '1': 'agents',
       '3': 6,
       '4': 3,
@@ -1151,6 +1103,10 @@ const DirectorySnapshot$json = {
       '10': 'widgetSecret',
     },
   ],
+  '9': [
+    {'1': 5, '2': 6},
+  ],
+  '10': ['accounts'],
 };
 
 /// Descriptor for `DirectorySnapshot`. Decode as a `google.protobuf.DescriptorProto`.
@@ -1158,13 +1114,13 @@ final $typed_data.Uint8List directorySnapshotDescriptor = $convert.base64Decode(
     'ChFEaXJlY3RvcnlTbmFwc2hvdBIdCgpob3N0X2Vwb2NoGAEgASgJUglob3N0RXBvY2gSEAoDcm'
     'V2GAIgASgEUgNyZXYSMgoIc2Vzc2lvbnMYAyADKAsyFi5jb25kdWl0LnYzLlNlc3Npb25Sb3dS'
     'CHNlc3Npb25zEjgKCndvcmtzcGFjZXMYBCADKAsyGC5jb25kdWl0LnYzLldvcmtzcGFjZVJvd1'
-    'IKd29ya3NwYWNlcxIyCghhY2NvdW50cxgFIAMoCzIWLmNvbmR1aXQudjMuQWNjb3VudFJvd1II'
-    'YWNjb3VudHMSLAoGYWdlbnRzGAYgAygLMhQuY29uZHVpdC52My5BZ2VudFJvd1IGYWdlbnRzEj'
-    'EKB3N1bW1hcnkYByABKAsyFy5jb25kdWl0LnYzLkhvc3RTdW1tYXJ5UgdzdW1tYXJ5Ek8KFHVu'
-    'cmVhZF9ub3RpZmljYXRpb25zGAggAygLMhwuY29uZHVpdC52My5Ib3N0Tm90aWZpY2F0aW9uUh'
-    'N1bnJlYWROb3RpZmljYXRpb25zEjsKC2F1dG9tYXRpb25zGAkgAygLMhkuY29uZHVpdC52My5B'
-    'dXRvbWF0aW9uSm9iUgthdXRvbWF0aW9ucxImCg9nZW5lcmF0ZWRfYXRfbXMYCiABKANSDWdlbm'
-    'VyYXRlZEF0TXMSJwoNd2lkZ2V0X3NlY3JldBgLIAEoDEICGAFSDHdpZGdldFNlY3JldA==');
+    'IKd29ya3NwYWNlcxIsCgZhZ2VudHMYBiADKAsyFC5jb25kdWl0LnYzLkFnZW50Um93UgZhZ2Vu'
+    'dHMSMQoHc3VtbWFyeRgHIAEoCzIXLmNvbmR1aXQudjMuSG9zdFN1bW1hcnlSB3N1bW1hcnkSTw'
+    'oUdW5yZWFkX25vdGlmaWNhdGlvbnMYCCADKAsyHC5jb25kdWl0LnYzLkhvc3ROb3RpZmljYXRp'
+    'b25SE3VucmVhZE5vdGlmaWNhdGlvbnMSOwoLYXV0b21hdGlvbnMYCSADKAsyGS5jb25kdWl0Ln'
+    'YzLkF1dG9tYXRpb25Kb2JSC2F1dG9tYXRpb25zEiYKD2dlbmVyYXRlZF9hdF9tcxgKIAEoA1IN'
+    'Z2VuZXJhdGVkQXRNcxInCg13aWRnZXRfc2VjcmV0GAsgASgMQgIYAVIMd2lkZ2V0U2VjcmV0Sg'
+    'QIBRAGUghhY2NvdW50cw==');
 
 @$core.Deprecated('Use directoryPatchDescriptor instead')
 const DirectoryPatch$json = {
@@ -1210,34 +1166,6 @@ final $typed_data.Uint8List directoryPatchDescriptor = $convert.base64Decode(
     'AygJUhFyZW1vdmVkU2Vzc2lvbklkcxJJChN1cHNlcnRlZF93b3Jrc3BhY2VzGAMgAygLMhguY2'
     '9uZHVpdC52My5Xb3Jrc3BhY2VSb3dSEnVwc2VydGVkV29ya3NwYWNlcxIyChVyZW1vdmVkX3dv'
     'cmtzcGFjZV9pZHMYBCADKAlSE3JlbW92ZWRXb3Jrc3BhY2VJZHM=');
-
-@$core.Deprecated('Use accountsPatchDescriptor instead')
-const AccountsPatch$json = {
-  '1': 'AccountsPatch',
-  '2': [
-    {
-      '1': 'upserted_accounts',
-      '3': 1,
-      '4': 3,
-      '5': 11,
-      '6': '.conduit.v3.AccountRow',
-      '10': 'upsertedAccounts'
-    },
-    {
-      '1': 'removed_account_ids',
-      '3': 2,
-      '4': 3,
-      '5': 9,
-      '10': 'removedAccountIds'
-    },
-  ],
-};
-
-/// Descriptor for `AccountsPatch`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List accountsPatchDescriptor = $convert.base64Decode(
-    'Cg1BY2NvdW50c1BhdGNoEkMKEXVwc2VydGVkX2FjY291bnRzGAEgAygLMhYuY29uZHVpdC52My'
-    '5BY2NvdW50Um93UhB1cHNlcnRlZEFjY291bnRzEi4KE3JlbW92ZWRfYWNjb3VudF9pZHMYAiAD'
-    'KAlSEXJlbW92ZWRBY2NvdW50SWRz');
 
 @$core.Deprecated('Use agentsPatchDescriptor instead')
 const AgentsPatch$json = {
@@ -1288,16 +1216,12 @@ const HostSummary$json = {
       '5': 9,
       '10': 'quotaSummaryLine'
     },
-    {
-      '1': 'accounts',
-      '3': 7,
-      '4': 3,
-      '5': 11,
-      '6': '.conduit.v3.AccountBrief',
-      '10': 'accounts'
-    },
     {'1': 'updated_at_ms', '3': 8, '4': 1, '5': 3, '10': 'updatedAtMs'},
   ],
+  '9': [
+    {'1': 7, '2': 8},
+  ],
+  '10': ['accounts'],
 };
 
 /// Descriptor for `HostSummary`. Decode as a `google.protobuf.DescriptorProto`.
@@ -1306,9 +1230,8 @@ final $typed_data.Uint8List hostSummaryDescriptor = $convert.base64Decode(
     'FpdGluZ19hcHByb3ZhbF9jb3VudBgCIAEoBVIUd2FpdGluZ0FwcHJvdmFsQ291bnQSHwoLZXJy'
     'b3JfY291bnQYAyABKAVSCmVycm9yQ291bnQSHwoLcXVldWVfdG90YWwYBCABKAVSCnF1ZXVlVG'
     '90YWwSMQoIdG9wX3Jvd3MYBSADKAsyFi5jb25kdWl0LnYzLlNlc3Npb25Sb3dSB3RvcFJvd3MS'
-    'LAoScXVvdGFfc3VtbWFyeV9saW5lGAYgASgJUhBxdW90YVN1bW1hcnlMaW5lEjQKCGFjY291bn'
-    'RzGAcgAygLMhguY29uZHVpdC52My5BY2NvdW50QnJpZWZSCGFjY291bnRzEiIKDXVwZGF0ZWRf'
-    'YXRfbXMYCCABKANSC3VwZGF0ZWRBdE1z');
+    'LAoScXVvdGFfc3VtbWFyeV9saW5lGAYgASgJUhBxdW90YVN1bW1hcnlMaW5lEiIKDXVwZGF0ZW'
+    'RfYXRfbXMYCCABKANSC3VwZGF0ZWRBdE1zSgQIBxAIUghhY2NvdW50cw==');
 
 @$core.Deprecated('Use hostNotificationDescriptor instead')
 const HostNotification$json = {
@@ -1328,17 +1251,13 @@ const HostNotification$json = {
     {'1': 'body', '3': 5, '4': 1, '5': 9, '10': 'body'},
     {'1': 'collapse_key', '3': 6, '4': 1, '5': 9, '10': 'collapseKey'},
     {'1': 'high_priority', '3': 7, '4': 1, '5': 8, '10': 'highPriority'},
-    {
-      '1': 'switch_account_suggestion',
-      '3': 8,
-      '4': 1,
-      '5': 11,
-      '6': '.conduit.v3.AccountSwitchSuggestion',
-      '10': 'switchAccountSuggestion'
-    },
     {'1': 'created_at_ms', '3': 9, '4': 1, '5': 3, '10': 'createdAtMs'},
     {'1': 'acked', '3': 10, '4': 1, '5': 8, '10': 'acked'},
   ],
+  '9': [
+    {'1': 8, '2': 9},
+  ],
+  '10': ['switch_account_suggestion'],
 };
 
 /// Descriptor for `HostNotification`. Decode as a `google.protobuf.DescriptorProto`.
@@ -1347,10 +1266,8 @@ final $typed_data.Uint8List hostNotificationDescriptor = $convert.base64Decode(
     'ABKA4yHC5jb25kdWl0LnYzLk5vdGlmaWNhdGlvbktpbmRSBGtpbmQSHQoKc2Vzc2lvbl9pZBgD'
     'IAEoCVIJc2Vzc2lvbklkEhQKBXRpdGxlGAQgASgJUgV0aXRsZRISCgRib2R5GAUgASgJUgRib2'
     'R5EiEKDGNvbGxhcHNlX2tleRgGIAEoCVILY29sbGFwc2VLZXkSIwoNaGlnaF9wcmlvcml0eRgH'
-    'IAEoCFIMaGlnaFByaW9yaXR5El8KGXN3aXRjaF9hY2NvdW50X3N1Z2dlc3Rpb24YCCABKAsyIy'
-    '5jb25kdWl0LnYzLkFjY291bnRTd2l0Y2hTdWdnZXN0aW9uUhdzd2l0Y2hBY2NvdW50U3VnZ2Vz'
-    'dGlvbhIiCg1jcmVhdGVkX2F0X21zGAkgASgDUgtjcmVhdGVkQXRNcxIUCgVhY2tlZBgKIAEoCF'
-    'IFYWNrZWQ=');
+    'IAEoCFIMaGlnaFByaW9yaXR5EiIKDWNyZWF0ZWRfYXRfbXMYCSABKANSC2NyZWF0ZWRBdE1zEh'
+    'QKBWFja2VkGAogASgIUgVhY2tlZEoECAgQCVIZc3dpdGNoX2FjY291bnRfc3VnZ2VzdGlvbg==');
 
 @$core.Deprecated('Use notificationAckedEventDescriptor instead')
 const NotificationAckedEvent$json = {
@@ -1382,27 +1299,6 @@ final $typed_data.Uint8List notificationAckedEventDescriptor = $convert.base64De
     'Nlc3Npb25faWQYAiABKAlSCXNlc3Npb25JZBIxChVhY2tlZF9hbGxfZm9yX3Nlc3Npb24YAyAB'
     'KAhSEmFja2VkQWxsRm9yU2Vzc2lvbhIrChJhY2tlZF9ieV9kZXZpY2VfaWQYBCABKAlSD2Fja2'
     'VkQnlEZXZpY2VJZBIeCgthY2tlZF9hdF9tcxgFIAEoA1IJYWNrZWRBdE1z');
-
-@$core.Deprecated('Use accountLoginUpdatedEventDescriptor instead')
-const AccountLoginUpdatedEvent$json = {
-  '1': 'AccountLoginUpdatedEvent',
-  '2': [
-    {
-      '1': 'challenge',
-      '3': 1,
-      '4': 1,
-      '5': 11,
-      '6': '.conduit.v3.AccountLoginChallenge',
-      '10': 'challenge'
-    },
-  ],
-};
-
-/// Descriptor for `AccountLoginUpdatedEvent`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List accountLoginUpdatedEventDescriptor =
-    $convert.base64Decode(
-        'ChhBY2NvdW50TG9naW5VcGRhdGVkRXZlbnQSPwoJY2hhbGxlbmdlGAEgASgLMiEuY29uZHVpdC'
-        '52My5BY2NvdW50TG9naW5DaGFsbGVuZ2VSCWNoYWxsZW5nZQ==');
 
 @$core.Deprecated('Use subagentGraphUpdatedEventDescriptor instead')
 const SubagentGraphUpdatedEvent$json = {
@@ -1523,15 +1419,6 @@ const HostDelta$json = {
       '10': 'directory'
     },
     {
-      '1': 'accounts',
-      '3': 12,
-      '4': 1,
-      '5': 11,
-      '6': '.conduit.v3.AccountsPatch',
-      '9': 0,
-      '10': 'accounts'
-    },
-    {
       '1': 'agents',
       '3': 13,
       '4': 1,
@@ -1566,15 +1453,6 @@ const HostDelta$json = {
       '6': '.conduit.v3.NotificationAckedEvent',
       '9': 0,
       '10': 'notificationAcked'
-    },
-    {
-      '1': 'account_login_updated',
-      '3': 17,
-      '4': 1,
-      '5': 11,
-      '6': '.conduit.v3.AccountLoginUpdatedEvent',
-      '9': 0,
-      '10': 'accountLoginUpdated'
     },
     {
       '1': 'subagent_graph',
@@ -1616,6 +1494,11 @@ const HostDelta$json = {
   '8': [
     {'1': 'body'},
   ],
+  '9': [
+    {'1': 12, '2': 13},
+    {'1': 17, '2': 18},
+  ],
+  '10': ['accounts', 'account_login_updated'],
 };
 
 /// Descriptor for `HostDelta`. Decode as a `google.protobuf.DescriptorProto`.
@@ -1624,16 +1507,14 @@ final $typed_data.Uint8List hostDeltaDescriptor = $convert.base64Decode(
     'IDcmV2EhMKBXRzX21zGAMgASgDUgR0c01zEk4KEmRpcmVjdG9yeV9zbmFwc2hvdBgKIAEoCzId'
     'LmNvbmR1aXQudjMuRGlyZWN0b3J5U25hcHNob3RIAFIRZGlyZWN0b3J5U25hcHNob3QSOgoJZG'
     'lyZWN0b3J5GAsgASgLMhouY29uZHVpdC52My5EaXJlY3RvcnlQYXRjaEgAUglkaXJlY3RvcnkS'
-    'NwoIYWNjb3VudHMYDCABKAsyGS5jb25kdWl0LnYzLkFjY291bnRzUGF0Y2hIAFIIYWNjb3VudH'
-    'MSMQoGYWdlbnRzGA0gASgLMhcuY29uZHVpdC52My5BZ2VudHNQYXRjaEgAUgZhZ2VudHMSMwoH'
-    'c3VtbWFyeRgOIAEoCzIXLmNvbmR1aXQudjMuSG9zdFN1bW1hcnlIAFIHc3VtbWFyeRJCCgxub3'
-    'RpZmljYXRpb24YDyABKAsyHC5jb25kdWl0LnYzLkhvc3ROb3RpZmljYXRpb25IAFIMbm90aWZp'
-    'Y2F0aW9uElMKEm5vdGlmaWNhdGlvbl9hY2tlZBgQIAEoCzIiLmNvbmR1aXQudjMuTm90aWZpY2'
-    'F0aW9uQWNrZWRFdmVudEgAUhFub3RpZmljYXRpb25BY2tlZBJaChVhY2NvdW50X2xvZ2luX3Vw'
-    'ZGF0ZWQYESABKAsyJC5jb25kdWl0LnYzLkFjY291bnRMb2dpblVwZGF0ZWRFdmVudEgAUhNhY2'
-    'NvdW50TG9naW5VcGRhdGVkEk4KDnN1YmFnZW50X2dyYXBoGBIgASgLMiUuY29uZHVpdC52My5T'
-    'dWJhZ2VudEdyYXBoVXBkYXRlZEV2ZW50SABSDXN1YmFnZW50R3JhcGgSRAoKYXV0b21hdGlvbh'
-    'gTIAEoCzIiLmNvbmR1aXQudjMuQXV0b21hdGlvblVwZGF0ZWRFdmVudEgAUgphdXRvbWF0aW9u'
-    'Ej4KCGFwcHJvdmFsGBQgASgLMiAuY29uZHVpdC52My5BcHByb3ZhbFVwZGF0ZWRFdmVudEgAUg'
-    'hhcHByb3ZhbBI0CgZyZXN5bmMYFSABKAsyGi5jb25kdWl0LnYzLlJlc3luY1JlcXVpcmVkSABS'
-    'BnJlc3luY0IGCgRib2R5');
+    'MQoGYWdlbnRzGA0gASgLMhcuY29uZHVpdC52My5BZ2VudHNQYXRjaEgAUgZhZ2VudHMSMwoHc3'
+    'VtbWFyeRgOIAEoCzIXLmNvbmR1aXQudjMuSG9zdFN1bW1hcnlIAFIHc3VtbWFyeRJCCgxub3Rp'
+    'ZmljYXRpb24YDyABKAsyHC5jb25kdWl0LnYzLkhvc3ROb3RpZmljYXRpb25IAFIMbm90aWZpY2'
+    'F0aW9uElMKEm5vdGlmaWNhdGlvbl9hY2tlZBgQIAEoCzIiLmNvbmR1aXQudjMuTm90aWZpY2F0'
+    'aW9uQWNrZWRFdmVudEgAUhFub3RpZmljYXRpb25BY2tlZBJOCg5zdWJhZ2VudF9ncmFwaBgSIA'
+    'EoCzIlLmNvbmR1aXQudjMuU3ViYWdlbnRHcmFwaFVwZGF0ZWRFdmVudEgAUg1zdWJhZ2VudEdy'
+    'YXBoEkQKCmF1dG9tYXRpb24YEyABKAsyIi5jb25kdWl0LnYzLkF1dG9tYXRpb25VcGRhdGVkRX'
+    'ZlbnRIAFIKYXV0b21hdGlvbhI+CghhcHByb3ZhbBgUIAEoCzIgLmNvbmR1aXQudjMuQXBwcm92'
+    'YWxVcGRhdGVkRXZlbnRIAFIIYXBwcm92YWwSNAoGcmVzeW5jGBUgASgLMhouY29uZHVpdC52My'
+    '5SZXN5bmNSZXF1aXJlZEgAUgZyZXN5bmNCBgoEYm9keUoECAwQDUoECBEQElIIYWNjb3VudHNS'
+    'FWFjY291bnRfbG9naW5fdXBkYXRlZA==');

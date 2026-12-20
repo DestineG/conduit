@@ -4,7 +4,7 @@ package conduit.v3;
 
 option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
 
-import "conduit/v3/account.proto";
+import "conduit/v3/sources.proto";
 import "conduit/v3/approval.proto";
 import "conduit/v3/control.proto";
 import "conduit/v3/event.proto";
@@ -46,10 +46,11 @@ enum DispatchConfirmAction {
 
 // NewSessionTarget creates a new managed session atomically as part of SubmitInput.
 message NewSessionTarget {
+  reserved 4;
+  reserved "account_id";
   string agent_id = 1;
   string workspace_id = 2;
   string workspace_root = 3;
-  string account_id = 4;
   string title = 5;
   SessionConfig initial_config = 6;
 }
@@ -101,6 +102,8 @@ message PutDraftResponse {
 
 // EditQueueItemRequest updates one queued turn's text, attachments, or PINNED/INHERIT config mode.
 message EditQueueItemRequest {
+  reserved 8;
+  reserved "pinned_account_id";
   string session_id = 1;
   string item_id = 2;
   uint64 expected_queue_version = 3;
@@ -108,7 +111,6 @@ message EditQueueItemRequest {
   repeated string attachment_blob_ids = 5;
   QueueConfigMode config_mode = 6;
   SessionConfig config_snapshot = 7;
-  string pinned_account_id = 8;
 }
 
 // EditQueueItemResponse returns the updated authoritative QueueState.
@@ -333,11 +335,12 @@ message SetSessionConfigResponse {
 }
 
 // GetControlCatalogRequest fetches available models, slash commands, settings, context usage,
-// and quota windows for either an active session or a pre-creation (agent, account, workspace) target.
+// and quota windows for either an active session or a pre-creation (agent, workspace) target.
 message GetControlCatalogRequest {
+  reserved 3;
+  reserved "account_id";
   string agent_id = 1;
   string session_id = 2;
-  string account_id = 3;
   string workspace_id = 4;
   string workspace_root = 5;
   string known_revision = 6;
@@ -400,124 +403,46 @@ message DeleteSessionResponse {
   uint64 applied_rev = 4;
 }
 
-// AddAccountRequest creates a new isolated provider account profile (OAUTH_HOME or API_KEY).
-message AddAccountRequest {
+message ListDataSourcesRequest {
   string agent_id = 1;
-  string label = 2;
-  AccountKind kind = 3;
-  string api_key = 4;
-  string base_url = 5;
-  bool set_as_default = 6;
-  string badge_color = 7;
+  bool rediscover = 2;
 }
 
-// AddAccountResponse returns the newly created AccountRow projection.
-message AddAccountResponse {
-  AccountRow account = 1;
-  uint64 applied_rev = 2;
+message ListDataSourcesResponse {
+  AgentSources state = 1;
 }
 
-// UpdateAccountRequest updates an existing account profile's metadata, API key, base URL, or enabled state.
-message UpdateAccountRequest {
-  string account_id = 1;
-  optional string label = 2;
-  optional string api_key = 3;
-  optional string base_url = 4;
-  optional bool disabled = 5;
-  optional string badge_color = 6;
-}
-
-// UpdateAccountResponse returns the updated AccountRow projection.
-message UpdateAccountResponse {
-  AccountRow account = 1;
-  uint64 applied_rev = 2;
-}
-
-// RemoveAccountRequest removes a non-host-managed account profile (optionally purging isolated home dir).
-message RemoveAccountRequest {
-  string account_id = 1;
-  bool purge_home_dir = 2;
-}
-
-// RemoveAccountResponse confirms account removal.
-message RemoveAccountResponse {
-  string account_id = 1;
-  bool removed = 2;
-  uint64 applied_rev = 3;
-}
-
-// StartAccountLoginRequest initiates an interactive login flow (e.g. chatgptDeviceCode or API key).
-message StartAccountLoginRequest {
-  string account_id = 1;
-  AccountLoginMethod method = 2;
-  string api_key = 3;
-}
-
-// StartAccountLoginResponse returns the initial login challenge (e.g. user_code + verification_url).
-message StartAccountLoginResponse {
-  AccountLoginChallenge challenge = 1;
-}
-
-// CancelAccountLoginRequest cancels an in-flight interactive login flow.
-message CancelAccountLoginRequest {
-  string account_id = 1;
-  string login_id = 2;
-}
-
-// CancelAccountLoginResponse confirms login cancellation.
-message CancelAccountLoginResponse {
-  bool cancelled = 1;
-}
-
-// SetAgentDefaultAccountRequest updates which account profile is used for newly created sessions
-// and optionally toggles automatic quota failover for an agent.
-message SetAgentDefaultAccountRequest {
+message SetDataSourcesRequest {
   string agent_id = 1;
-  string account_id = 2;
-  optional bool auto_failover = 3;
+  uint64 expected_config_rev = 2;
+  repeated SourceSelection selections = 3;
+  repeated CustomSource add = 4;
+  repeated string forget_custom_ids = 5;
 }
 
-// SetAgentDefaultAccountResponse returns the updated AgentRow projection.
-message SetAgentDefaultAccountResponse {
+message SetDataSourcesResponse {
+  AgentSources state = 1;
+  uint64 applied_rev = 2;
+  int64 retracted_usage_rows = 3;
+  int64 scanned_usage_rows = 4;
+}
+
+message RefreshAgentQuotaRequest {
+  string agent_id = 1;
+}
+
+message RefreshAgentQuotaResponse {
   AgentRow agent = 1;
   uint64 applied_rev = 2;
 }
 
-// SwitchSessionAccountRequest binds a session to a different account profile of the same agent.
-// Applies immediately when IDLE, or at the next Turn boundary (AFTER_CURRENT) / after cancel (INTERRUPT).
-message SwitchSessionAccountRequest {
-  string session_id = 1;
-  string target_account_id = 2;
-  SwitchAccountMode mode = 3;
-  bool auto_resume_queue = 4;
-  bool auto_continue_after_interrupt = 5;
-}
-
-// SwitchSessionAccountResponse reports the resolved continuation level and timing.
-message SwitchSessionAccountResponse {
-  AccountSwitchMode resolved_mode = 1;
-  bool effective_next_turn = 2;
-  SessionDetail detail = 3;
-  string notice = 4;
-  uint64 applied_rev = 5;
-}
-
-// RefreshAccountQuotaRequest triggers an explicit on-demand quota/health refresh for one account.
-message RefreshAccountQuotaRequest {
-  string account_id = 1;
-}
-
-// RefreshAccountQuotaResponse returns the refreshed AccountRow projection.
-message RefreshAccountQuotaResponse {
-  AccountRow account = 1;
-  uint64 applied_rev = 2;
-}
-
-// GetUsageStatsRequest queries gateway usage_ledger/usage_daily analytics across agents and accounts.
+// GetUsageStatsRequest queries gateway usage ledger analytics across agents and sources.
 message GetUsageStatsRequest {
+  reserved 3;
+  reserved "account_id_filter";
   string range = 1;
   string agent_id_filter = 2;
-  string account_id_filter = 3;
+  string source_id_filter = 4;
 }
 
 // GetUsageStatsResponse returns the aggregated UsageStatsReport.
@@ -669,6 +594,8 @@ message InvokeExtensionResponse {
 
 // Command is an idempotent client-to-gateway intent keyed by cmd_id.
 message Command {
+  reserved 33, 34, 35, 36, 37, 38, 39, 40;
+  reserved "add_account", "update_account", "remove_account", "start_account_login", "cancel_account_login", "set_agent_default_account", "switch_session_account", "refresh_account_quota";
   string cmd_id = 1;
   int64 sent_at_ms = 2;
   oneof body {
@@ -699,16 +626,6 @@ message Command {
     AnnotateSessionRequest annotate_session = 31;
     DeleteSessionRequest delete_session = 32;
 
-    // Account Pool & Switching Intents
-    AddAccountRequest add_account = 33;
-    UpdateAccountRequest update_account = 34;
-    RemoveAccountRequest remove_account = 35;
-    StartAccountLoginRequest start_account_login = 36;
-    CancelAccountLoginRequest cancel_account_login = 37;
-    SetAgentDefaultAccountRequest set_agent_default_account = 38;
-    SwitchSessionAccountRequest switch_session_account = 39;
-    RefreshAccountQuotaRequest refresh_account_quota = 40;
-
     // Analytics, Automations, Collaboration & VFS Intents
     GetUsageStatsRequest get_usage_stats = 41;
     ListAutomationsRequest list_automations = 42;
@@ -721,11 +638,16 @@ message Command {
     UploadBlobChunkRequest upload_blob_chunk = 49;
     InvokeExtensionRequest invoke_extension = 50;
     RespondInputRequest respond_input = 51;
+    ListDataSourcesRequest list_data_sources = 52;
+    SetDataSourcesRequest set_data_sources = 53;
+    RefreshAgentQuotaRequest refresh_agent_quota = 54;
   }
 }
 
 // CommandResult is the gateway's correlated response to a Command.
 message CommandResult {
+  reserved 33, 34, 35, 36, 37, 38, 39, 40;
+  reserved "add_account", "update_account", "remove_account", "start_account_login", "cancel_account_login", "set_agent_default_account", "switch_session_account", "refresh_account_quota";
   string cmd_id = 1;
   bool ok = 2;
   conduit.wire.v1.ProtocolError error = 3;
@@ -756,15 +678,6 @@ message CommandResult {
     AnnotateSessionResponse annotate_session = 31;
     DeleteSessionResponse delete_session = 32;
 
-    AddAccountResponse add_account = 33;
-    UpdateAccountResponse update_account = 34;
-    RemoveAccountResponse remove_account = 35;
-    StartAccountLoginResponse start_account_login = 36;
-    CancelAccountLoginResponse cancel_account_login = 37;
-    SetAgentDefaultAccountResponse set_agent_default_account = 38;
-    SwitchSessionAccountResponse switch_session_account = 39;
-    RefreshAccountQuotaResponse refresh_account_quota = 40;
-
     GetUsageStatsResponse get_usage_stats = 41;
     ListAutomationsResponse list_automations = 42;
     TriggerAutomationResponse trigger_automation = 43;
@@ -776,6 +689,9 @@ message CommandResult {
     UploadBlobChunkResponse upload_blob_chunk = 49;
     InvokeExtensionResponse invoke_extension = 50;
     RespondInputResponse respond_input = 51;
+    ListDataSourcesResponse list_data_sources = 52;
+    SetDataSourcesResponse set_data_sources = 53;
+    RefreshAgentQuotaResponse refresh_agent_quota = 54;
   }
 }
 

@@ -89,8 +89,6 @@ class ItemKind extends $pb.ProtobufEnum {
       ItemKind._(8, _omitEnumNames ? '' : 'ITEM_KIND_SUBAGENT_SPAWN');
   static const ItemKind ITEM_KIND_SYSTEM_NOTICE =
       ItemKind._(9, _omitEnumNames ? '' : 'ITEM_KIND_SYSTEM_NOTICE');
-  static const ItemKind ITEM_KIND_ACCOUNT_SWITCHED =
-      ItemKind._(10, _omitEnumNames ? '' : 'ITEM_KIND_ACCOUNT_SWITCHED');
   static const ItemKind ITEM_KIND_RETRY_NOTICE =
       ItemKind._(11, _omitEnumNames ? '' : 'ITEM_KIND_RETRY_NOTICE');
 
@@ -105,7 +103,6 @@ class ItemKind extends $pb.ProtobufEnum {
     ITEM_KIND_ARTIFACT,
     ITEM_KIND_SUBAGENT_SPAWN,
     ITEM_KIND_SYSTEM_NOTICE,
-    ITEM_KIND_ACCOUNT_SWITCHED,
     ITEM_KIND_RETRY_NOTICE,
   ];
 
@@ -198,9 +195,9 @@ class NotificationKind extends $pb.ProtobufEnum {
   static const NotificationKind NOTIFICATION_KIND_NEEDS_CONFIRM =
       NotificationKind._(
           6, _omitEnumNames ? '' : 'NOTIFICATION_KIND_NEEDS_CONFIRM');
-  static const NotificationKind NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED =
+  static const NotificationKind NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED =
       NotificationKind._(
-          7, _omitEnumNames ? '' : 'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED');
+          7, _omitEnumNames ? '' : 'NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED');
   static const NotificationKind NOTIFICATION_KIND_NEEDS_INPUT =
       NotificationKind._(
           8, _omitEnumNames ? '' : 'NOTIFICATION_KIND_NEEDS_INPUT');
@@ -213,7 +210,7 @@ class NotificationKind extends $pb.ProtobufEnum {
     NOTIFICATION_KIND_QUOTA_EXHAUSTED,
     NOTIFICATION_KIND_QUEUE_PAUSED,
     NOTIFICATION_KIND_NEEDS_CONFIRM,
-    NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED,
+    NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED,
     NOTIFICATION_KIND_NEEDS_INPUT,
   ];
 

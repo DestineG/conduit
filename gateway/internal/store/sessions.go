@@ -105,15 +105,16 @@ func upsertSession(db interface {
 		wsRoot = sql.NullString{String: rec.WorkspaceRoot, Valid: true}
 	}
 
-	_, err := db.Exec(`
+	res, err := db.Exec(`
 		INSERT INTO sessions (
-			session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
+			session_id, agent_id, source_id, native_id, workspace_id, workspace_root,
 			authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
 			readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms, remote_archived, detached_at_ms
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+FROM data_sources WHERE source_id=? AND agent_id=? AND sessions_enabled=1 AND (?=0 OR session_gen=?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			agent_id = excluded.agent_id,
-			account_id = excluded.account_id,
+			source_id = excluded.source_id,
 			native_id = excluded.native_id,
 			workspace_id = excluded.workspace_id,
 			workspace_root = excluded.workspace_root,
@@ -128,19 +129,35 @@ func upsertSession(db interface {
 			tags_json = excluded.tags_json,
 			updated_at_ms = excluded.updated_at_ms,
 			remote_archived = excluded.remote_archived, detached_at_ms = excluded.detached_at_ms,
-			deleted_at_ms = MAX(sessions.deleted_at_ms, excluded.deleted_at_ms)`,
-		rec.SessionID, rec.AgentID, rec.AccountID, rec.NativeID, wsID, wsRoot,
+			deleted_at_ms = MAX(sessions.deleted_at_ms, excluded.deleted_at_ms)
+WHERE sessions.agent_id=excluded.agent_id AND sessions.source_id=excluded.source_id AND (sessions.native_id=excluded.native_id OR sessions.native_id='')`,
+		rec.SessionID, rec.AgentID, rec.SourceID, rec.NativeID, wsID, wsRoot,
 		string(authRoots), rec.Title, int32(rec.Origin), int32(rec.Kind), rec.HeadSeq,
 		string(cfgJSON), string(capsJSON), rec.ReadonlyHint, string(tagsJSON),
-		rec.CreatedAtMs, rec.UpdatedAtMs, rec.DeletedAtMs, rec.RemoteArchived, rec.DetachedAtMs,
+		rec.CreatedAtMs, rec.UpdatedAtMs, rec.DeletedAtMs, rec.RemoteArchived, rec.DetachedAtMs, rec.SourceID, rec.AgentID, rec.SessionGen, rec.SessionGen,
 	)
+	if err != nil {
+		return err
+	}
+	return requireChanged(res)
+}
+
+func requireChanged(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrConflict
+	}
 	return err
 }
 
-const selectSessions = `SELECT session_id, agent_id, account_id, native_id, workspace_id, workspace_root,
-		       authorized_roots_json, title, origin, kind, head_seq, config_json, capabilities_json,
-		       readonly_hint, tags_json, created_at_ms, updated_at_ms, deleted_at_ms, remote_archived, detached_at_ms
-		FROM sessions`
+const visibleNotification = `NOT EXISTS(SELECT 1 FROM sessions s JOIN data_sources d ON d.source_id=s.source_id
+ WHERE s.session_id=notifications.session_id AND (d.sessions_enabled=0 OR s.deleted_at_ms<>0 OR s.detached_at_ms<>0))`
+
+const selectSessions = `SELECT session_id, agent_id, source_id, native_id, workspace_id, workspace_root,
+		       authorized_roots_json, title, origin, sessions.kind, head_seq, config_json, capabilities_json,
+		       readonly_hint, tags_json, created_at_ms, sessions.updated_at_ms, deleted_at_ms, remote_archived, detached_at_ms,
+               session_gen, data_sources.label, data_sources.kind!='standard'
+		FROM sessions JOIN data_sources USING(agent_id,source_id)`
 
 func (s *Store) GetSession(sessionID string) (*model.SessionRecord, error) {
 	row := s.readDB.QueryRow(selectSessions+` WHERE session_id = ?`, sessionID)
@@ -154,9 +171,9 @@ func (s *Store) GetSession(sessionID string) (*model.SessionRecord, error) {
 func (s *Store) ListSessions(includeDeleted bool) ([]model.SessionRecord, error) {
 	q := selectSessions
 	if !includeDeleted {
-		q += ` WHERE deleted_at_ms = 0 AND detached_at_ms = 0`
+		q += ` WHERE deleted_at_ms = 0 AND detached_at_ms = 0 AND sessions_enabled=1`
 	}
-	q += ` ORDER BY updated_at_ms DESC`
+	q += ` ORDER BY sessions.updated_at_ms DESC`
 	rows, err := s.readDB.Query(q)
 	if err != nil {
 		return nil, err
@@ -205,9 +222,9 @@ func scanSessionRow(sc scannable) (*model.SessionRecord, error) {
 	var authJSON, cfgJSON, capsJSON, tagsJSON string
 	var origin, kind int
 	err := sc.Scan(
-		&rec.SessionID, &rec.AgentID, &rec.AccountID, &rec.NativeID, &wsID, &wsRoot,
+		&rec.SessionID, &rec.AgentID, &rec.SourceID, &rec.NativeID, &wsID, &wsRoot,
 		&authJSON, &rec.Title, &origin, &kind, &rec.HeadSeq, &cfgJSON, &capsJSON,
-		&rec.ReadonlyHint, &tagsJSON, &rec.CreatedAtMs, &rec.UpdatedAtMs, &rec.DeletedAtMs, &rec.RemoteArchived, &rec.DetachedAtMs,
+		&rec.ReadonlyHint, &tagsJSON, &rec.CreatedAtMs, &rec.UpdatedAtMs, &rec.DeletedAtMs, &rec.RemoteArchived, &rec.DetachedAtMs, &rec.SessionGen, &rec.SourceLabel, &rec.SourceReadOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -220,6 +237,12 @@ func scanSessionRow(sc scannable) (*model.SessionRecord, error) {
 	_ = json.Unmarshal([]byte(cfgJSON), &rec.ActiveConfig)
 	_ = json.Unmarshal([]byte(capsJSON), &rec.Capabilities)
 	_ = json.Unmarshal([]byte(tagsJSON), &rec.Tags)
+	// Retain the original record on disk, but never grant authority from a saved external workspace.
+	if rec.SourceReadOnly {
+		rec.WorkspaceID, rec.WorkspaceRoot = "", ""
+		rec.AuthorizedRoots = nil
+		rec.Capabilities = model.Capabilities{HistoryPagination: true}
+	}
 	return &rec, nil
 }
 
@@ -339,121 +362,10 @@ func (s *Store) ListAnnotations() (map[string]model.SessionAnnotation, error) {
 	return out, rows.Err()
 }
 
-// --- Session Bindings & Lineage ---
-
-func (s *Store) AddSessionBinding(b *model.SessionBinding) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if b.CreatedAtMs == 0 {
-		b.CreatedAtMs = time.Now().UnixMilli()
-	}
-	tx, err := s.writeDB.Begin()
-	if err != nil {
-		return err
-	}
-
-	defer tx.Rollback()
-	if err := insertBinding(tx, b); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func (s *Store) IsNativeSessionDeleted(agentID, accountID, nativeID string) (bool, error) {
+func (s *Store) IsNativeSessionDeleted(agentID, sourceID, nativeID string) (bool, error) {
 	var deleted bool
-	err := s.readDB.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE agent_id=? AND account_id=? AND native_id=? AND deleted_at_ms>0)", agentID, accountID, nativeID).Scan(&deleted)
+	err := s.readDB.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE agent_id=? AND source_id=? AND native_id=? AND deleted_at_ms>0)", agentID, sourceID, nativeID).Scan(&deleted)
 	return deleted, err
-}
-
-// CommitSessionAccountSwitch retires the racing discovery and transfers ownership atomically.
-func (s *Store) CommitSessionAccountSwitch(rec *model.SessionRecord, b *model.SessionBinding, conflictSessionID string, expired ...model.Approval) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	tx, err := s.writeDB.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var target model.Account
-	var disabled int
-	if err := tx.QueryRow("SELECT state, kind, disabled FROM accounts WHERE account_id = ?", rec.AccountID).Scan(&target.State, &target.Kind, &disabled); err != nil {
-		return err
-	}
-	target.Disabled = disabled != 0
-	if !target.EligibleSwitchTarget() {
-		return model.NewError(model.ErrorCodeAccountAuthRequired, "target account unavailable")
-	}
-	if conflictSessionID != "" && conflictSessionID != rec.SessionID {
-		if b.SwitchMode != model.AccountSwitchModeRebind {
-			return ErrNotFound
-		}
-		if err := retireStub(tx, rec, conflictSessionID); err != nil {
-			return err
-		}
-	}
-	if err := insertBinding(tx, b); err != nil {
-		return err
-	}
-	for i := range expired {
-		if err := upsertApproval(tx, &expired[i]); err != nil {
-			return err
-		}
-	}
-	res, err := tx.Exec("UPDATE sessions SET account_id=?,native_id=?,updated_at_ms=? WHERE session_id=? AND deleted_at_ms=0 AND detached_at_ms=0", rec.AccountID, rec.NativeID, rec.UpdatedAtMs, rec.SessionID)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n != 1 {
-		return ErrNotFound
-	}
-	return tx.Commit()
-}
-
-func insertBinding(tx *sql.Tx, b *model.SessionBinding) error {
-	if b.Active {
-		if _, err := tx.Exec("UPDATE session_bindings SET active = 0 WHERE session_id = ?", b.SessionID); err != nil {
-			return err
-		}
-	}
-
-	portAtt, active := 0, 0
-	if b.PortAttempt {
-		portAtt = 1
-	}
-	if b.Active {
-		active = 1
-	}
-	_, err := tx.Exec(`
-INSERT OR REPLACE INTO session_bindings (session_id, ordinal, account_id, native_id, switch_mode, port_attempted, port_result, active, created_at_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		b.SessionID, b.Ordinal, b.AccountID, b.NativeID, int32(b.SwitchMode), portAtt, b.PortResult, active, b.CreatedAtMs,
-	)
-	return err
-}
-
-func (s *Store) ListSessionBindings(sessionID string) ([]model.SessionBinding, error) {
-	rows, err := s.readDB.Query(`
-		SELECT session_id, ordinal, account_id, native_id, switch_mode, port_attempted, port_result, active, created_at_ms
-		FROM session_bindings WHERE session_id = ? ORDER BY ordinal ASC`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []model.SessionBinding
-	for rows.Next() {
-		var b model.SessionBinding
-		var mode, portAtt, active int
-		if err := rows.Scan(&b.SessionID, &b.Ordinal, &b.AccountID, &b.NativeID, &mode, &portAtt, &b.PortResult, &active, &b.CreatedAtMs); err != nil {
-			return nil, err
-		}
-		b.SwitchMode = model.AccountSwitchMode(mode)
-		b.PortAttempt = portAtt != 0
-		b.Active = active != 0
-		out = append(out, b)
-	}
-	return out, rows.Err()
 }
 
 func (s *Store) UpsertSessionLineage(l *model.SessionLineage) error {
@@ -529,15 +441,10 @@ func (s *Store) TryInsertNotification(n *model.HostNotification) (bool, error) {
 	if n.Acked {
 		acked = 1
 	}
-	sugJSON := ""
-	if n.SwitchAccountSuggestion != nil {
-		b, _ := json.Marshal(n.SwitchAccountSuggestion)
-		sugJSON = string(b)
-	}
 	result, err := s.writeDB.Exec(`
- INSERT OR IGNORE INTO notifications (notif_id, kind, session_id, title, body, collapse_key, high_priority, suggestion_json, created_at_ms, acked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		n.NotifID, int32(n.Kind), n.SessionID, n.Title, n.Body, n.CollapseKey, hp, sugJSON, n.CreatedAtMs, acked,
+ INSERT OR IGNORE INTO notifications (notif_id, kind, session_id, title, body, collapse_key, high_priority, created_at_ms, acked)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		n.NotifID, int32(n.Kind), n.SessionID, n.Title, n.Body, n.CollapseKey, hp, n.CreatedAtMs, acked,
 	)
 	if err != nil {
 		return false, err
@@ -564,8 +471,8 @@ func (s *Store) ListUnreadNotifications(limit int) ([]model.HostNotification, er
 		limit = 500
 	}
 	rows, err := s.readDB.Query(`
-		SELECT notif_id, kind, session_id, title, body, collapse_key, high_priority, suggestion_json, created_at_ms, acked
-		FROM notifications WHERE acked = 0 ORDER BY high_priority DESC, created_at_ms DESC, notif_id DESC LIMIT ?`, limit)
+		SELECT notif_id, kind, session_id, title, body, collapse_key, high_priority, created_at_ms, acked
+		FROM notifications WHERE acked = 0 AND `+visibleNotification+` ORDER BY high_priority DESC, created_at_ms DESC, notif_id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -574,19 +481,12 @@ func (s *Store) ListUnreadNotifications(limit int) ([]model.HostNotification, er
 	for rows.Next() {
 		var n model.HostNotification
 		var kind, hp, acked int
-		var sugJSON string
-		if err := rows.Scan(&n.NotifID, &kind, &n.SessionID, &n.Title, &n.Body, &n.CollapseKey, &hp, &sugJSON, &n.CreatedAtMs, &acked); err != nil {
+		if err := rows.Scan(&n.NotifID, &kind, &n.SessionID, &n.Title, &n.Body, &n.CollapseKey, &hp, &n.CreatedAtMs, &acked); err != nil {
 			return nil, err
 		}
 		n.Kind = model.NotificationKind(kind)
 		n.HighPriority = hp != 0
 		n.Acked = acked != 0
-		if sugJSON != "" {
-			var sug model.AccountSwitchSuggestion
-			if json.Unmarshal([]byte(sugJSON), &sug) == nil {
-				n.SwitchAccountSuggestion = &sug
-			}
-		}
 		out = append(out, n)
 	}
 	return out, rows.Err()
@@ -594,7 +494,7 @@ func (s *Store) ListUnreadNotifications(limit int) ([]model.HostNotification, er
 
 // UnreadInputNotifications loads IDs and titles beyond the first page of the feed.
 func (s *Store) UnreadInputNotifications() (map[string][]model.HostNotification, error) {
-	rows, err := s.readDB.Query("SELECT session_id,notif_id,title FROM notifications WHERE acked=0 AND kind=?", model.NotificationKindNeedsInput)
+	rows, err := s.readDB.Query("SELECT session_id,notif_id,title FROM notifications WHERE acked=0 AND kind=? AND "+visibleNotification, model.NotificationKindNeedsInput)
 	if err != nil {
 		return nil, err
 	}
@@ -610,8 +510,8 @@ func (s *Store) UnreadInputNotifications() (map[string][]model.HostNotification,
 	return result, rows.Err()
 }
 
-func (s *Store) FindSessionByNative(agentID, accountID, nativeID string) (*model.SessionRecord, error) {
-	rec, err := scanSessionRow(s.readDB.QueryRow(selectSessions+` WHERE agent_id=? AND account_id=? AND native_id=? AND native_id!='' AND deleted_at_ms=0`, agentID, accountID, nativeID))
+func (s *Store) FindSessionByNative(agentID, sourceID, nativeID string) (*model.SessionRecord, error) {
+	rec, err := scanSessionRow(s.readDB.QueryRow(selectSessions+` WHERE agent_id=? AND source_id=? AND native_id=? AND native_id!='' AND deleted_at_ms=0`, agentID, sourceID, nativeID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -645,10 +545,10 @@ func (s *Store) DeleteWorkspace(workspaceID string) error {
 
 func retireStub(tx *sql.Tx, rec *model.SessionRecord, conflictSessionID string) error {
 	retired, err := tx.Exec(`UPDATE sessions SET deleted_at_ms=?
-WHERE session_id=? AND agent_id=? AND account_id=? AND native_id=?
+WHERE session_id=? AND agent_id=? AND source_id=? AND native_id=?
 AND deleted_at_ms=0 AND detached_at_ms=0 AND head_seq=0 AND origin<>?
 AND NOT EXISTS(SELECT 1 FROM session_annotations WHERE session_id=?)`,
-		time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.AccountID, rec.NativeID, model.SessionOriginManaged, conflictSessionID)
+		time.Now().UnixMilli(), conflictSessionID, rec.AgentID, rec.SourceID, rec.NativeID, model.SessionOriginManaged, conflictSessionID)
 	if err != nil {
 		return err
 	}
@@ -657,13 +557,10 @@ AND NOT EXISTS(SELECT 1 FROM session_annotations WHERE session_id=?)`,
 	} else if n != 1 {
 		return ErrNotFound
 	}
-	if _, err = tx.Exec("UPDATE session_bindings SET active=0 WHERE session_id=?", conflictSessionID); err != nil {
-		return err
-	}
 	return nil
 }
 
-// RegisterManagedSession replaces any temporary discovery binding atomically.
+// RegisterManagedSession replaces any temporary discovery stub atomically.
 func (s *Store) RegisterManagedSession(rec *model.SessionRecord, stubID string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -672,15 +569,19 @@ func (s *Store) RegisterManagedSession(rec *model.SessionRecord, stubID string) 
 		return err
 	}
 	defer tx.Rollback()
+	var ok bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM data_sources WHERE source_id=? AND kind='standard' AND sessions_enabled=1)", rec.SourceID).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return ErrConflict
+	}
 	if stubID != "" {
 		if err := retireStub(tx, rec, stubID); err != nil {
 			return err
 		}
 	}
 	if err := upsertSession(tx, rec); err != nil {
-		return err
-	}
-	if err := insertBinding(tx, &model.SessionBinding{SessionID: rec.SessionID, AccountID: rec.AccountID, NativeID: rec.NativeID, Active: true, CreatedAtMs: rec.CreatedAtMs}); err != nil {
 		return err
 	}
 	return tx.Commit()

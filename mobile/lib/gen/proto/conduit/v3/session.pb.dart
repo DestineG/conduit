@@ -15,9 +15,9 @@ import 'dart:core' as $core;
 import 'package:fixnum/fixnum.dart' as $fixnum;
 import 'package:protobuf/protobuf.dart' as $pb;
 
-import 'account.pb.dart' as $1;
-import 'control.pb.dart' as $0;
+import 'control.pb.dart' as $1;
 import 'session.pbenum.dart';
+import 'sources.pb.dart' as $0;
 
 export 'package:protobuf/protobuf.dart' show GeneratedMessageGenericExtensions;
 
@@ -365,14 +365,10 @@ class Capabilities extends $pb.GeneratedMessage {
     $core.bool? canPinSession,
     $core.bool? canArchiveSession,
     $core.bool? canDeleteSession,
-    $0.ControlScope? modelScope,
-    $0.ControlScope? slashCommandScope,
-    $0.ControlScope? permissionScope,
+    $1.ControlScope? modelScope,
+    $1.ControlScope? slashCommandScope,
+    $1.ControlScope? permissionScope,
     $core.Iterable<$core.String>? supportedAttachments,
-    $1.AccountSwitchMode? accountSwitchMode,
-    $core.bool? deviceCodeLogin,
-    $core.bool? apiKeyProfile,
-    $core.bool? oauthHomeProfile,
     $core.Iterable<$core.String>? vendorExtensions,
     InputCapability? interactiveInput,
   }) {
@@ -406,10 +402,6 @@ class Capabilities extends $pb.GeneratedMessage {
     if (permissionScope != null) result.permissionScope = permissionScope;
     if (supportedAttachments != null)
       result.supportedAttachments.addAll(supportedAttachments);
-    if (accountSwitchMode != null) result.accountSwitchMode = accountSwitchMode;
-    if (deviceCodeLogin != null) result.deviceCodeLogin = deviceCodeLogin;
-    if (apiKeyProfile != null) result.apiKeyProfile = apiKeyProfile;
-    if (oauthHomeProfile != null) result.oauthHomeProfile = oauthHomeProfile;
     if (vendorExtensions != null)
       result.vendorExtensions.addAll(vendorExtensions);
     if (interactiveInput != null) result.interactiveInput = interactiveInput;
@@ -452,18 +444,13 @@ class Capabilities extends $pb.GeneratedMessage {
     ..aOB(18, _omitFieldNames ? '' : 'canPinSession')
     ..aOB(19, _omitFieldNames ? '' : 'canArchiveSession')
     ..aOB(20, _omitFieldNames ? '' : 'canDeleteSession')
-    ..aE<$0.ControlScope>(21, _omitFieldNames ? '' : 'modelScope',
-        enumValues: $0.ControlScope.values)
-    ..aE<$0.ControlScope>(22, _omitFieldNames ? '' : 'slashCommandScope',
-        enumValues: $0.ControlScope.values)
-    ..aE<$0.ControlScope>(23, _omitFieldNames ? '' : 'permissionScope',
-        enumValues: $0.ControlScope.values)
+    ..aE<$1.ControlScope>(21, _omitFieldNames ? '' : 'modelScope',
+        enumValues: $1.ControlScope.values)
+    ..aE<$1.ControlScope>(22, _omitFieldNames ? '' : 'slashCommandScope',
+        enumValues: $1.ControlScope.values)
+    ..aE<$1.ControlScope>(23, _omitFieldNames ? '' : 'permissionScope',
+        enumValues: $1.ControlScope.values)
     ..pPS(24, _omitFieldNames ? '' : 'supportedAttachments')
-    ..aE<$1.AccountSwitchMode>(25, _omitFieldNames ? '' : 'accountSwitchMode',
-        enumValues: $1.AccountSwitchMode.values)
-    ..aOB(26, _omitFieldNames ? '' : 'deviceCodeLogin')
-    ..aOB(27, _omitFieldNames ? '' : 'apiKeyProfile')
-    ..aOB(28, _omitFieldNames ? '' : 'oauthHomeProfile')
     ..pPS(29, _omitFieldNames ? '' : 'vendorExtensions')
     ..aE<InputCapability>(30, _omitFieldNames ? '' : 'interactiveInput',
         enumValues: InputCapability.values)
@@ -672,27 +659,27 @@ class Capabilities extends $pb.GeneratedMessage {
   void clearCanDeleteSession() => $_clearField(20);
 
   @$pb.TagNumber(21)
-  $0.ControlScope get modelScope => $_getN(20);
+  $1.ControlScope get modelScope => $_getN(20);
   @$pb.TagNumber(21)
-  set modelScope($0.ControlScope value) => $_setField(21, value);
+  set modelScope($1.ControlScope value) => $_setField(21, value);
   @$pb.TagNumber(21)
   $core.bool hasModelScope() => $_has(20);
   @$pb.TagNumber(21)
   void clearModelScope() => $_clearField(21);
 
   @$pb.TagNumber(22)
-  $0.ControlScope get slashCommandScope => $_getN(21);
+  $1.ControlScope get slashCommandScope => $_getN(21);
   @$pb.TagNumber(22)
-  set slashCommandScope($0.ControlScope value) => $_setField(22, value);
+  set slashCommandScope($1.ControlScope value) => $_setField(22, value);
   @$pb.TagNumber(22)
   $core.bool hasSlashCommandScope() => $_has(21);
   @$pb.TagNumber(22)
   void clearSlashCommandScope() => $_clearField(22);
 
   @$pb.TagNumber(23)
-  $0.ControlScope get permissionScope => $_getN(22);
+  $1.ControlScope get permissionScope => $_getN(22);
   @$pb.TagNumber(23)
-  set permissionScope($0.ControlScope value) => $_setField(23, value);
+  set permissionScope($1.ControlScope value) => $_setField(23, value);
   @$pb.TagNumber(23)
   $core.bool hasPermissionScope() => $_has(22);
   @$pb.TagNumber(23)
@@ -701,52 +688,16 @@ class Capabilities extends $pb.GeneratedMessage {
   @$pb.TagNumber(24)
   $pb.PbList<$core.String> get supportedAttachments => $_getList(23);
 
-  @$pb.TagNumber(25)
-  $1.AccountSwitchMode get accountSwitchMode => $_getN(24);
-  @$pb.TagNumber(25)
-  set accountSwitchMode($1.AccountSwitchMode value) => $_setField(25, value);
-  @$pb.TagNumber(25)
-  $core.bool hasAccountSwitchMode() => $_has(24);
-  @$pb.TagNumber(25)
-  void clearAccountSwitchMode() => $_clearField(25);
-
-  @$pb.TagNumber(26)
-  $core.bool get deviceCodeLogin => $_getBF(25);
-  @$pb.TagNumber(26)
-  set deviceCodeLogin($core.bool value) => $_setBool(25, value);
-  @$pb.TagNumber(26)
-  $core.bool hasDeviceCodeLogin() => $_has(25);
-  @$pb.TagNumber(26)
-  void clearDeviceCodeLogin() => $_clearField(26);
-
-  @$pb.TagNumber(27)
-  $core.bool get apiKeyProfile => $_getBF(26);
-  @$pb.TagNumber(27)
-  set apiKeyProfile($core.bool value) => $_setBool(26, value);
-  @$pb.TagNumber(27)
-  $core.bool hasApiKeyProfile() => $_has(26);
-  @$pb.TagNumber(27)
-  void clearApiKeyProfile() => $_clearField(27);
-
-  @$pb.TagNumber(28)
-  $core.bool get oauthHomeProfile => $_getBF(27);
-  @$pb.TagNumber(28)
-  set oauthHomeProfile($core.bool value) => $_setBool(27, value);
-  @$pb.TagNumber(28)
-  $core.bool hasOauthHomeProfile() => $_has(27);
-  @$pb.TagNumber(28)
-  void clearOauthHomeProfile() => $_clearField(28);
-
   /// Strictly reserved for true single-vendor experimental extensions; never for core features.
   @$pb.TagNumber(29)
-  $pb.PbList<$core.String> get vendorExtensions => $_getList(28);
+  $pb.PbList<$core.String> get vendorExtensions => $_getList(24);
 
   @$pb.TagNumber(30)
-  InputCapability get interactiveInput => $_getN(29);
+  InputCapability get interactiveInput => $_getN(25);
   @$pb.TagNumber(30)
   set interactiveInput(InputCapability value) => $_setField(30, value);
   @$pb.TagNumber(30)
-  $core.bool hasInteractiveInput() => $_has(29);
+  $core.bool hasInteractiveInput() => $_has(25);
   @$pb.TagNumber(30)
   void clearInteractiveInput() => $_clearField(30);
 }
@@ -759,9 +710,15 @@ class AgentRow extends $pb.GeneratedMessage {
     $core.String? version,
     $core.bool? available,
     $core.String? unavailableReason,
-    $core.String? defaultAccountId,
-    $core.bool? autoFailover,
     Capabilities? defaultCapabilities,
+    $0.AgentQuota? quota,
+    $fixnum.Int64? sourcesRev,
+    $fixnum.Int64? usageRev,
+    $core.bool? indexing,
+    $fixnum.Int64? catalogRev,
+    $core.bool? canCreate,
+    $core.int? sessionSourceCount,
+    $core.int? usageSourceCount,
   }) {
     final result = AgentRow._();
     if (agentId != null) result.agentId = agentId;
@@ -769,10 +726,17 @@ class AgentRow extends $pb.GeneratedMessage {
     if (version != null) result.version = version;
     if (available != null) result.available = available;
     if (unavailableReason != null) result.unavailableReason = unavailableReason;
-    if (defaultAccountId != null) result.defaultAccountId = defaultAccountId;
-    if (autoFailover != null) result.autoFailover = autoFailover;
     if (defaultCapabilities != null)
       result.defaultCapabilities = defaultCapabilities;
+    if (quota != null) result.quota = quota;
+    if (sourcesRev != null) result.sourcesRev = sourcesRev;
+    if (usageRev != null) result.usageRev = usageRev;
+    if (indexing != null) result.indexing = indexing;
+    if (catalogRev != null) result.catalogRev = catalogRev;
+    if (canCreate != null) result.canCreate = canCreate;
+    if (sessionSourceCount != null)
+      result.sessionSourceCount = sessionSourceCount;
+    if (usageSourceCount != null) result.usageSourceCount = usageSourceCount;
     return result;
   }
 
@@ -794,10 +758,25 @@ class AgentRow extends $pb.GeneratedMessage {
     ..aOS(3, _omitFieldNames ? '' : 'version')
     ..aOB(4, _omitFieldNames ? '' : 'available')
     ..aOS(5, _omitFieldNames ? '' : 'unavailableReason')
-    ..aOS(6, _omitFieldNames ? '' : 'defaultAccountId')
-    ..aOB(7, _omitFieldNames ? '' : 'autoFailover')
     ..aOM<Capabilities>(8, _omitFieldNames ? '' : 'defaultCapabilities',
         subBuilder: Capabilities.$_createMessage)
+    ..aOM<$0.AgentQuota>(9, _omitFieldNames ? '' : 'quota',
+        subBuilder: $0.AgentQuota.$_createMessage)
+    ..a<$fixnum.Int64>(
+        10, _omitFieldNames ? '' : 'sourcesRev', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..a<$fixnum.Int64>(
+        11, _omitFieldNames ? '' : 'usageRev', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..aOB(12, _omitFieldNames ? '' : 'indexing')
+    ..a<$fixnum.Int64>(
+        13, _omitFieldNames ? '' : 'catalogRev', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..aOB(14, _omitFieldNames ? '' : 'canCreate')
+    ..aI(15, _omitFieldNames ? '' : 'sessionSourceCount',
+        fieldType: $pb.PbFieldType.OU3)
+    ..aI(16, _omitFieldNames ? '' : 'usageSourceCount',
+        fieldType: $pb.PbFieldType.OU3)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -865,34 +844,90 @@ class AgentRow extends $pb.GeneratedMessage {
   @$pb.TagNumber(5)
   void clearUnavailableReason() => $_clearField(5);
 
-  @$pb.TagNumber(6)
-  $core.String get defaultAccountId => $_getSZ(5);
-  @$pb.TagNumber(6)
-  set defaultAccountId($core.String value) => $_setString(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasDefaultAccountId() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearDefaultAccountId() => $_clearField(6);
-
-  @$pb.TagNumber(7)
-  $core.bool get autoFailover => $_getBF(6);
-  @$pb.TagNumber(7)
-  set autoFailover($core.bool value) => $_setBool(6, value);
-  @$pb.TagNumber(7)
-  $core.bool hasAutoFailover() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearAutoFailover() => $_clearField(7);
-
   @$pb.TagNumber(8)
-  Capabilities get defaultCapabilities => $_getN(7);
+  Capabilities get defaultCapabilities => $_getN(5);
   @$pb.TagNumber(8)
   set defaultCapabilities(Capabilities value) => $_setField(8, value);
   @$pb.TagNumber(8)
-  $core.bool hasDefaultCapabilities() => $_has(7);
+  $core.bool hasDefaultCapabilities() => $_has(5);
   @$pb.TagNumber(8)
   void clearDefaultCapabilities() => $_clearField(8);
   @$pb.TagNumber(8)
-  Capabilities ensureDefaultCapabilities() => $_ensure(7);
+  Capabilities ensureDefaultCapabilities() => $_ensure(5);
+
+  @$pb.TagNumber(9)
+  $0.AgentQuota get quota => $_getN(6);
+  @$pb.TagNumber(9)
+  set quota($0.AgentQuota value) => $_setField(9, value);
+  @$pb.TagNumber(9)
+  $core.bool hasQuota() => $_has(6);
+  @$pb.TagNumber(9)
+  void clearQuota() => $_clearField(9);
+  @$pb.TagNumber(9)
+  $0.AgentQuota ensureQuota() => $_ensure(6);
+
+  @$pb.TagNumber(10)
+  $fixnum.Int64 get sourcesRev => $_getI64(7);
+  @$pb.TagNumber(10)
+  set sourcesRev($fixnum.Int64 value) => $_setInt64(7, value);
+  @$pb.TagNumber(10)
+  $core.bool hasSourcesRev() => $_has(7);
+  @$pb.TagNumber(10)
+  void clearSourcesRev() => $_clearField(10);
+
+  @$pb.TagNumber(11)
+  $fixnum.Int64 get usageRev => $_getI64(8);
+  @$pb.TagNumber(11)
+  set usageRev($fixnum.Int64 value) => $_setInt64(8, value);
+  @$pb.TagNumber(11)
+  $core.bool hasUsageRev() => $_has(8);
+  @$pb.TagNumber(11)
+  void clearUsageRev() => $_clearField(11);
+
+  @$pb.TagNumber(12)
+  $core.bool get indexing => $_getBF(9);
+  @$pb.TagNumber(12)
+  set indexing($core.bool value) => $_setBool(9, value);
+  @$pb.TagNumber(12)
+  $core.bool hasIndexing() => $_has(9);
+  @$pb.TagNumber(12)
+  void clearIndexing() => $_clearField(12);
+
+  @$pb.TagNumber(13)
+  $fixnum.Int64 get catalogRev => $_getI64(10);
+  @$pb.TagNumber(13)
+  set catalogRev($fixnum.Int64 value) => $_setInt64(10, value);
+  @$pb.TagNumber(13)
+  $core.bool hasCatalogRev() => $_has(10);
+  @$pb.TagNumber(13)
+  void clearCatalogRev() => $_clearField(13);
+
+  @$pb.TagNumber(14)
+  $core.bool get canCreate => $_getBF(11);
+  @$pb.TagNumber(14)
+  set canCreate($core.bool value) => $_setBool(11, value);
+  @$pb.TagNumber(14)
+  $core.bool hasCanCreate() => $_has(11);
+  @$pb.TagNumber(14)
+  void clearCanCreate() => $_clearField(14);
+
+  @$pb.TagNumber(15)
+  $core.int get sessionSourceCount => $_getIZ(12);
+  @$pb.TagNumber(15)
+  set sessionSourceCount($core.int value) => $_setUnsignedInt32(12, value);
+  @$pb.TagNumber(15)
+  $core.bool hasSessionSourceCount() => $_has(12);
+  @$pb.TagNumber(15)
+  void clearSessionSourceCount() => $_clearField(15);
+
+  @$pb.TagNumber(16)
+  $core.int get usageSourceCount => $_getIZ(13);
+  @$pb.TagNumber(16)
+  set usageSourceCount($core.int value) => $_setUnsignedInt32(13, value);
+  @$pb.TagNumber(16)
+  $core.bool hasUsageSourceCount() => $_has(13);
+  @$pb.TagNumber(16)
+  void clearUsageSourceCount() => $_clearField(16);
 }
 
 /// WorkspaceRow is the normalized cross-agent project/repository anchor owned by the gateway.
@@ -1215,103 +1250,6 @@ class RunInfo extends $pb.GeneratedMessage {
   void clearClosedAtMs() => $_clearField(9);
 }
 
-/// PendingAccountSwitch indicates an account switch scheduled for the next turn boundary.
-class PendingAccountSwitch extends $pb.GeneratedMessage {
-  factory PendingAccountSwitch({
-    $core.String? targetAccountId,
-    $core.String? targetAccountLabel,
-    SwitchAccountMode? mode,
-    $fixnum.Int64? requestedAtMs,
-  }) {
-    final result = PendingAccountSwitch._();
-    if (targetAccountId != null) result.targetAccountId = targetAccountId;
-    if (targetAccountLabel != null)
-      result.targetAccountLabel = targetAccountLabel;
-    if (mode != null) result.mode = mode;
-    if (requestedAtMs != null) result.requestedAtMs = requestedAtMs;
-    return result;
-  }
-
-  PendingAccountSwitch._();
-
-  factory PendingAccountSwitch.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      PendingAccountSwitch()..mergeFromBuffer(data, registry);
-  factory PendingAccountSwitch.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      PendingAccountSwitch()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'PendingAccountSwitch',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: PendingAccountSwitch.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'targetAccountId')
-    ..aOS(2, _omitFieldNames ? '' : 'targetAccountLabel')
-    ..aE<SwitchAccountMode>(3, _omitFieldNames ? '' : 'mode',
-        enumValues: SwitchAccountMode.values)
-    ..aInt64(4, _omitFieldNames ? '' : 'requestedAtMs')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  PendingAccountSwitch clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  PendingAccountSwitch copyWith(void Function(PendingAccountSwitch) updates) =>
-      super.copyWith((message) => updates(message as PendingAccountSwitch))
-          as PendingAccountSwitch;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use PendingAccountSwitch() / PendingAccountSwitch.new instead')
-  static PendingAccountSwitch create() => PendingAccountSwitch._();
-  static $pb.GeneratedMessage $_createMessage() => PendingAccountSwitch._();
-  @$core.override
-  PendingAccountSwitch createEmptyInstance() => PendingAccountSwitch._();
-  @$core.pragma('dart2js:noInline')
-  static PendingAccountSwitch getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<PendingAccountSwitch>(
-          PendingAccountSwitch.$_createMessage);
-  static PendingAccountSwitch? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get targetAccountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set targetAccountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasTargetAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearTargetAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get targetAccountLabel => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set targetAccountLabel($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasTargetAccountLabel() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearTargetAccountLabel() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  SwitchAccountMode get mode => $_getN(2);
-  @$pb.TagNumber(3)
-  set mode(SwitchAccountMode value) => $_setField(3, value);
-  @$pb.TagNumber(3)
-  $core.bool hasMode() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearMode() => $_clearField(3);
-
-  @$pb.TagNumber(4)
-  $fixnum.Int64 get requestedAtMs => $_getI64(3);
-  @$pb.TagNumber(4)
-  set requestedAtMs($fixnum.Int64 value) => $_setInt64(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasRequestedAtMs() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearRequestedAtMs() => $_clearField(4);
-}
-
 /// HistoryWindow tracks upward pagination availability for cold historical transcript pages.
 class HistoryWindow extends $pb.GeneratedMessage {
   factory HistoryWindow({
@@ -1604,8 +1542,6 @@ class SessionRow extends $pb.GeneratedMessage {
     $core.String? workspaceId,
     $core.String? workspaceName,
     $core.String? agentId,
-    $core.String? accountId,
-    $core.String? accountLabel,
     $core.String? title,
     SessionPhase? phase,
     $core.String? phaseLabel,
@@ -1635,14 +1571,15 @@ class SessionRow extends $pb.GeneratedMessage {
     $core.String? phaseReason,
     $core.int? actionMask,
     $core.String? actionBlockReason,
+    $core.String? sourceId,
+    $core.String? sourceLabel,
+    $core.bool? sourceReadOnly,
   }) {
     final result = SessionRow._();
     if (sessionId != null) result.sessionId = sessionId;
     if (workspaceId != null) result.workspaceId = workspaceId;
     if (workspaceName != null) result.workspaceName = workspaceName;
     if (agentId != null) result.agentId = agentId;
-    if (accountId != null) result.accountId = accountId;
-    if (accountLabel != null) result.accountLabel = accountLabel;
     if (title != null) result.title = title;
     if (phase != null) result.phase = phase;
     if (phaseLabel != null) result.phaseLabel = phaseLabel;
@@ -1673,6 +1610,9 @@ class SessionRow extends $pb.GeneratedMessage {
     if (phaseReason != null) result.phaseReason = phaseReason;
     if (actionMask != null) result.actionMask = actionMask;
     if (actionBlockReason != null) result.actionBlockReason = actionBlockReason;
+    if (sourceId != null) result.sourceId = sourceId;
+    if (sourceLabel != null) result.sourceLabel = sourceLabel;
+    if (sourceReadOnly != null) result.sourceReadOnly = sourceReadOnly;
     return result;
   }
 
@@ -1693,8 +1633,6 @@ class SessionRow extends $pb.GeneratedMessage {
     ..aOS(2, _omitFieldNames ? '' : 'workspaceId')
     ..aOS(3, _omitFieldNames ? '' : 'workspaceName')
     ..aOS(4, _omitFieldNames ? '' : 'agentId')
-    ..aOS(5, _omitFieldNames ? '' : 'accountId')
-    ..aOS(6, _omitFieldNames ? '' : 'accountLabel')
     ..aOS(7, _omitFieldNames ? '' : 'title')
     ..aE<SessionPhase>(8, _omitFieldNames ? '' : 'phase',
         enumValues: SessionPhase.values)
@@ -1730,6 +1668,9 @@ class SessionRow extends $pb.GeneratedMessage {
     ..aI(34, _omitFieldNames ? '' : 'actionMask',
         fieldType: $pb.PbFieldType.OU3)
     ..aOS(35, _omitFieldNames ? '' : 'actionBlockReason')
+    ..aOS(36, _omitFieldNames ? '' : 'sourceId')
+    ..aOS(37, _omitFieldNames ? '' : 'sourceLabel')
+    ..aOB(38, _omitFieldNames ? '' : 'sourceReadOnly')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1788,288 +1729,297 @@ class SessionRow extends $pb.GeneratedMessage {
   @$pb.TagNumber(4)
   void clearAgentId() => $_clearField(4);
 
-  @$pb.TagNumber(5)
-  $core.String get accountId => $_getSZ(4);
-  @$pb.TagNumber(5)
-  set accountId($core.String value) => $_setString(4, value);
-  @$pb.TagNumber(5)
-  $core.bool hasAccountId() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearAccountId() => $_clearField(5);
-
-  @$pb.TagNumber(6)
-  $core.String get accountLabel => $_getSZ(5);
-  @$pb.TagNumber(6)
-  set accountLabel($core.String value) => $_setString(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasAccountLabel() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearAccountLabel() => $_clearField(6);
-
   @$pb.TagNumber(7)
-  $core.String get title => $_getSZ(6);
+  $core.String get title => $_getSZ(4);
   @$pb.TagNumber(7)
-  set title($core.String value) => $_setString(6, value);
+  set title($core.String value) => $_setString(4, value);
   @$pb.TagNumber(7)
-  $core.bool hasTitle() => $_has(6);
+  $core.bool hasTitle() => $_has(4);
   @$pb.TagNumber(7)
   void clearTitle() => $_clearField(7);
 
   @$pb.TagNumber(8)
-  SessionPhase get phase => $_getN(7);
+  SessionPhase get phase => $_getN(5);
   @$pb.TagNumber(8)
   set phase(SessionPhase value) => $_setField(8, value);
   @$pb.TagNumber(8)
-  $core.bool hasPhase() => $_has(7);
+  $core.bool hasPhase() => $_has(5);
   @$pb.TagNumber(8)
   void clearPhase() => $_clearField(8);
 
   @$pb.TagNumber(9)
-  $core.String get phaseLabel => $_getSZ(8);
+  $core.String get phaseLabel => $_getSZ(6);
   @$pb.TagNumber(9)
-  set phaseLabel($core.String value) => $_setString(8, value);
+  set phaseLabel($core.String value) => $_setString(6, value);
   @$pb.TagNumber(9)
-  $core.bool hasPhaseLabel() => $_has(8);
+  $core.bool hasPhaseLabel() => $_has(6);
   @$pb.TagNumber(9)
   void clearPhaseLabel() => $_clearField(9);
 
   @$pb.TagNumber(10)
-  $fixnum.Int64 get phaseSinceMs => $_getI64(9);
+  $fixnum.Int64 get phaseSinceMs => $_getI64(7);
   @$pb.TagNumber(10)
-  set phaseSinceMs($fixnum.Int64 value) => $_setInt64(9, value);
+  set phaseSinceMs($fixnum.Int64 value) => $_setInt64(7, value);
   @$pb.TagNumber(10)
-  $core.bool hasPhaseSinceMs() => $_has(9);
+  $core.bool hasPhaseSinceMs() => $_has(7);
   @$pb.TagNumber(10)
   void clearPhaseSinceMs() => $_clearField(10);
 
   @$pb.TagNumber(11)
-  $core.int get attentionFlags => $_getIZ(10);
+  $core.int get attentionFlags => $_getIZ(8);
   @$pb.TagNumber(11)
-  set attentionFlags($core.int value) => $_setUnsignedInt32(10, value);
+  set attentionFlags($core.int value) => $_setUnsignedInt32(8, value);
   @$pb.TagNumber(11)
-  $core.bool hasAttentionFlags() => $_has(10);
+  $core.bool hasAttentionFlags() => $_has(8);
   @$pb.TagNumber(11)
   void clearAttentionFlags() => $_clearField(11);
 
   @$pb.TagNumber(12)
-  $core.String get attentionSummary => $_getSZ(11);
+  $core.String get attentionSummary => $_getSZ(9);
   @$pb.TagNumber(12)
-  set attentionSummary($core.String value) => $_setString(11, value);
+  set attentionSummary($core.String value) => $_setString(9, value);
   @$pb.TagNumber(12)
-  $core.bool hasAttentionSummary() => $_has(11);
+  $core.bool hasAttentionSummary() => $_has(9);
   @$pb.TagNumber(12)
   void clearAttentionSummary() => $_clearField(12);
 
   @$pb.TagNumber(13)
-  $core.int get pendingApprovalCount => $_getIZ(12);
+  $core.int get pendingApprovalCount => $_getIZ(10);
   @$pb.TagNumber(13)
-  set pendingApprovalCount($core.int value) => $_setSignedInt32(12, value);
+  set pendingApprovalCount($core.int value) => $_setSignedInt32(10, value);
   @$pb.TagNumber(13)
-  $core.bool hasPendingApprovalCount() => $_has(12);
+  $core.bool hasPendingApprovalCount() => $_has(10);
   @$pb.TagNumber(13)
   void clearPendingApprovalCount() => $_clearField(13);
 
   @$pb.TagNumber(14)
-  $core.int get queueCount => $_getIZ(13);
+  $core.int get queueCount => $_getIZ(11);
   @$pb.TagNumber(14)
-  set queueCount($core.int value) => $_setSignedInt32(13, value);
+  set queueCount($core.int value) => $_setSignedInt32(11, value);
   @$pb.TagNumber(14)
-  $core.bool hasQueueCount() => $_has(13);
+  $core.bool hasQueueCount() => $_has(11);
   @$pb.TagNumber(14)
   void clearQueueCount() => $_clearField(14);
 
   @$pb.TagNumber(15)
-  $core.bool get queuePaused => $_getBF(14);
+  $core.bool get queuePaused => $_getBF(12);
   @$pb.TagNumber(15)
-  set queuePaused($core.bool value) => $_setBool(14, value);
+  set queuePaused($core.bool value) => $_setBool(12, value);
   @$pb.TagNumber(15)
-  $core.bool hasQueuePaused() => $_has(14);
+  $core.bool hasQueuePaused() => $_has(12);
   @$pb.TagNumber(15)
   void clearQueuePaused() => $_clearField(15);
 
   @$pb.TagNumber(16)
-  $core.int get activeChildren => $_getIZ(15);
+  $core.int get activeChildren => $_getIZ(13);
   @$pb.TagNumber(16)
-  set activeChildren($core.int value) => $_setSignedInt32(15, value);
+  set activeChildren($core.int value) => $_setSignedInt32(13, value);
   @$pb.TagNumber(16)
-  $core.bool hasActiveChildren() => $_has(15);
+  $core.bool hasActiveChildren() => $_has(13);
   @$pb.TagNumber(16)
   void clearActiveChildren() => $_clearField(16);
 
   @$pb.TagNumber(17)
-  $core.int get activeRuns => $_getIZ(16);
+  $core.int get activeRuns => $_getIZ(14);
   @$pb.TagNumber(17)
-  set activeRuns($core.int value) => $_setSignedInt32(16, value);
+  set activeRuns($core.int value) => $_setSignedInt32(14, value);
   @$pb.TagNumber(17)
-  $core.bool hasActiveRuns() => $_has(16);
+  $core.bool hasActiveRuns() => $_has(14);
   @$pb.TagNumber(17)
   void clearActiveRuns() => $_clearField(17);
 
   @$pb.TagNumber(18)
-  $core.String get activeModelLabel => $_getSZ(17);
+  $core.String get activeModelLabel => $_getSZ(15);
   @$pb.TagNumber(18)
-  set activeModelLabel($core.String value) => $_setString(17, value);
+  set activeModelLabel($core.String value) => $_setString(15, value);
   @$pb.TagNumber(18)
-  $core.bool hasActiveModelLabel() => $_has(17);
+  $core.bool hasActiveModelLabel() => $_has(15);
   @$pb.TagNumber(18)
   void clearActiveModelLabel() => $_clearField(18);
 
   @$pb.TagNumber(19)
-  $core.bool get hasDraft => $_getBF(18);
+  $core.bool get hasDraft => $_getBF(16);
   @$pb.TagNumber(19)
-  set hasDraft($core.bool value) => $_setBool(18, value);
+  set hasDraft($core.bool value) => $_setBool(16, value);
   @$pb.TagNumber(19)
-  $core.bool hasHasDraft() => $_has(18);
+  $core.bool hasHasDraft() => $_has(16);
   @$pb.TagNumber(19)
   void clearHasDraft() => $_clearField(19);
 
   @$pb.TagNumber(20)
-  $core.bool get pinned => $_getBF(19);
+  $core.bool get pinned => $_getBF(17);
   @$pb.TagNumber(20)
-  set pinned($core.bool value) => $_setBool(19, value);
+  set pinned($core.bool value) => $_setBool(17, value);
   @$pb.TagNumber(20)
-  $core.bool hasPinned() => $_has(19);
+  $core.bool hasPinned() => $_has(17);
   @$pb.TagNumber(20)
   void clearPinned() => $_clearField(20);
 
   @$pb.TagNumber(21)
-  $core.bool get starred => $_getBF(20);
+  $core.bool get starred => $_getBF(18);
   @$pb.TagNumber(21)
-  set starred($core.bool value) => $_setBool(20, value);
+  set starred($core.bool value) => $_setBool(18, value);
   @$pb.TagNumber(21)
-  $core.bool hasStarred() => $_has(20);
+  $core.bool hasStarred() => $_has(18);
   @$pb.TagNumber(21)
   void clearStarred() => $_clearField(21);
 
   @$pb.TagNumber(22)
-  $core.bool get archived => $_getBF(21);
+  $core.bool get archived => $_getBF(19);
   @$pb.TagNumber(22)
-  set archived($core.bool value) => $_setBool(21, value);
+  set archived($core.bool value) => $_setBool(19, value);
   @$pb.TagNumber(22)
-  $core.bool hasArchived() => $_has(21);
+  $core.bool hasArchived() => $_has(19);
   @$pb.TagNumber(22)
   void clearArchived() => $_clearField(22);
 
   @$pb.TagNumber(23)
-  SessionKind get kind => $_getN(22);
+  SessionKind get kind => $_getN(20);
   @$pb.TagNumber(23)
   set kind(SessionKind value) => $_setField(23, value);
   @$pb.TagNumber(23)
-  $core.bool hasKind() => $_has(22);
+  $core.bool hasKind() => $_has(20);
   @$pb.TagNumber(23)
   void clearKind() => $_clearField(23);
 
   @$pb.TagNumber(24)
-  SessionOrigin get origin => $_getN(23);
+  SessionOrigin get origin => $_getN(21);
   @$pb.TagNumber(24)
   set origin(SessionOrigin value) => $_setField(24, value);
   @$pb.TagNumber(24)
-  $core.bool hasOrigin() => $_has(23);
+  $core.bool hasOrigin() => $_has(21);
   @$pb.TagNumber(24)
   void clearOrigin() => $_clearField(24);
 
   @$pb.TagNumber(25)
-  $core.String get parentSessionId => $_getSZ(24);
+  $core.String get parentSessionId => $_getSZ(22);
   @$pb.TagNumber(25)
-  set parentSessionId($core.String value) => $_setString(24, value);
+  set parentSessionId($core.String value) => $_setString(22, value);
   @$pb.TagNumber(25)
-  $core.bool hasParentSessionId() => $_has(24);
+  $core.bool hasParentSessionId() => $_has(22);
   @$pb.TagNumber(25)
   void clearParentSessionId() => $_clearField(25);
 
   @$pb.TagNumber(26)
-  $core.int get branchCount => $_getIZ(25);
+  $core.int get branchCount => $_getIZ(23);
   @$pb.TagNumber(26)
-  set branchCount($core.int value) => $_setSignedInt32(25, value);
+  set branchCount($core.int value) => $_setSignedInt32(23, value);
   @$pb.TagNumber(26)
-  $core.bool hasBranchCount() => $_has(25);
+  $core.bool hasBranchCount() => $_has(23);
   @$pb.TagNumber(26)
   void clearBranchCount() => $_clearField(26);
 
   @$pb.TagNumber(27)
-  DirectorySection get section => $_getN(26);
+  DirectorySection get section => $_getN(24);
   @$pb.TagNumber(27)
   set section(DirectorySection value) => $_setField(27, value);
   @$pb.TagNumber(27)
-  $core.bool hasSection() => $_has(26);
+  $core.bool hasSection() => $_has(24);
   @$pb.TagNumber(27)
   void clearSection() => $_clearField(27);
 
   @$pb.TagNumber(28)
-  $core.bool get visibleInMain => $_getBF(27);
+  $core.bool get visibleInMain => $_getBF(25);
   @$pb.TagNumber(28)
-  set visibleInMain($core.bool value) => $_setBool(27, value);
+  set visibleInMain($core.bool value) => $_setBool(25, value);
   @$pb.TagNumber(28)
-  $core.bool hasVisibleInMain() => $_has(27);
+  $core.bool hasVisibleInMain() => $_has(25);
   @$pb.TagNumber(28)
   void clearVisibleInMain() => $_clearField(28);
 
   @$pb.TagNumber(29)
-  $core.String get sortKey => $_getSZ(28);
+  $core.String get sortKey => $_getSZ(26);
   @$pb.TagNumber(29)
-  set sortKey($core.String value) => $_setString(28, value);
+  set sortKey($core.String value) => $_setString(26, value);
   @$pb.TagNumber(29)
-  $core.bool hasSortKey() => $_has(28);
+  $core.bool hasSortKey() => $_has(26);
   @$pb.TagNumber(29)
   void clearSortKey() => $_clearField(29);
 
   @$pb.TagNumber(30)
-  $fixnum.Int64 get createdAtMs => $_getI64(29);
+  $fixnum.Int64 get createdAtMs => $_getI64(27);
   @$pb.TagNumber(30)
-  set createdAtMs($fixnum.Int64 value) => $_setInt64(29, value);
+  set createdAtMs($fixnum.Int64 value) => $_setInt64(27, value);
   @$pb.TagNumber(30)
-  $core.bool hasCreatedAtMs() => $_has(29);
+  $core.bool hasCreatedAtMs() => $_has(27);
   @$pb.TagNumber(30)
   void clearCreatedAtMs() => $_clearField(30);
 
   /// Updated ONLY on turn boundaries or new user-visible Items (1s coalesced; NEVER per ItemDelta).
   @$pb.TagNumber(31)
-  $fixnum.Int64 get updatedAtMs => $_getI64(30);
+  $fixnum.Int64 get updatedAtMs => $_getI64(28);
   @$pb.TagNumber(31)
-  set updatedAtMs($fixnum.Int64 value) => $_setInt64(30, value);
+  set updatedAtMs($fixnum.Int64 value) => $_setInt64(28, value);
   @$pb.TagNumber(31)
-  $core.bool hasUpdatedAtMs() => $_has(30);
+  $core.bool hasUpdatedAtMs() => $_has(28);
   @$pb.TagNumber(31)
   void clearUpdatedAtMs() => $_clearField(31);
 
   @$pb.TagNumber(32)
-  $core.int get pendingInputCount => $_getIZ(31);
+  $core.int get pendingInputCount => $_getIZ(29);
   @$pb.TagNumber(32)
-  set pendingInputCount($core.int value) => $_setSignedInt32(31, value);
+  set pendingInputCount($core.int value) => $_setSignedInt32(29, value);
   @$pb.TagNumber(32)
-  $core.bool hasPendingInputCount() => $_has(31);
+  $core.bool hasPendingInputCount() => $_has(29);
   @$pb.TagNumber(32)
   void clearPendingInputCount() => $_clearField(32);
 
   /// Static human-readable provenance of current phase (no ticking seconds; e.g. "正在回复", "子代理 architect 工作中").
   @$pb.TagNumber(33)
-  $core.String get phaseReason => $_getSZ(32);
+  $core.String get phaseReason => $_getSZ(30);
   @$pb.TagNumber(33)
-  set phaseReason($core.String value) => $_setString(32, value);
+  set phaseReason($core.String value) => $_setString(30, value);
   @$pb.TagNumber(33)
-  $core.bool hasPhaseReason() => $_has(32);
+  $core.bool hasPhaseReason() => $_has(30);
   @$pb.TagNumber(33)
   void clearPhaseReason() => $_clearField(33);
 
   /// Bitmask of SessionActionFlag values currently permitted on this session.
   @$pb.TagNumber(34)
-  $core.int get actionMask => $_getIZ(33);
+  $core.int get actionMask => $_getIZ(31);
   @$pb.TagNumber(34)
-  set actionMask($core.int value) => $_setUnsignedInt32(33, value);
+  set actionMask($core.int value) => $_setUnsignedInt32(31, value);
   @$pb.TagNumber(34)
-  $core.bool hasActionMask() => $_has(33);
+  $core.bool hasActionMask() => $_has(31);
   @$pb.TagNumber(34)
   void clearActionMask() => $_clearField(34);
 
   /// Human-readable reason explaining why immediate dispatch/flush is currently unavailable.
   @$pb.TagNumber(35)
-  $core.String get actionBlockReason => $_getSZ(34);
+  $core.String get actionBlockReason => $_getSZ(32);
   @$pb.TagNumber(35)
-  set actionBlockReason($core.String value) => $_setString(34, value);
+  set actionBlockReason($core.String value) => $_setString(32, value);
   @$pb.TagNumber(35)
-  $core.bool hasActionBlockReason() => $_has(34);
+  $core.bool hasActionBlockReason() => $_has(32);
   @$pb.TagNumber(35)
   void clearActionBlockReason() => $_clearField(35);
+
+  @$pb.TagNumber(36)
+  $core.String get sourceId => $_getSZ(33);
+  @$pb.TagNumber(36)
+  set sourceId($core.String value) => $_setString(33, value);
+  @$pb.TagNumber(36)
+  $core.bool hasSourceId() => $_has(33);
+  @$pb.TagNumber(36)
+  void clearSourceId() => $_clearField(36);
+
+  @$pb.TagNumber(37)
+  $core.String get sourceLabel => $_getSZ(34);
+  @$pb.TagNumber(37)
+  set sourceLabel($core.String value) => $_setString(34, value);
+  @$pb.TagNumber(37)
+  $core.bool hasSourceLabel() => $_has(34);
+  @$pb.TagNumber(37)
+  void clearSourceLabel() => $_clearField(37);
+
+  @$pb.TagNumber(38)
+  $core.bool get sourceReadOnly => $_getBF(35);
+  @$pb.TagNumber(38)
+  set sourceReadOnly($core.bool value) => $_setBool(35, value);
+  @$pb.TagNumber(38)
+  $core.bool hasSourceReadOnly() => $_has(35);
+  @$pb.TagNumber(38)
+  void clearSourceReadOnly() => $_clearField(38);
 }
 
 /// SessionDetail carries the complete per-session control/runtime state delivered on AttachSession,
@@ -2080,15 +2030,13 @@ class SessionDetail extends $pb.GeneratedMessage {
     $core.String? nativeId,
     Capabilities? capabilities,
     $core.String? readonlyHint,
-    $0.SessionConfig? config,
-    PendingAccountSwitch? pendingAccountSwitch,
+    $1.SessionConfig? config,
     $core.Iterable<RunInfo>? runs,
     HistoryWindow? history,
     CollaborationSummary? collaboration,
     UsageMetrics? usage,
-    $0.ContextUsageSnapshot? contextUsage,
+    $1.ContextUsageSnapshot? contextUsage,
     $core.Iterable<$core.String>? tags,
-    $1.AccountSwitchSuggestion? accountSwitchSuggestion,
     $fixnum.Int64? headSeq,
     $core.Iterable<PendingInput>? pendingInputs,
   }) {
@@ -2098,16 +2046,12 @@ class SessionDetail extends $pb.GeneratedMessage {
     if (capabilities != null) result.capabilities = capabilities;
     if (readonlyHint != null) result.readonlyHint = readonlyHint;
     if (config != null) result.config = config;
-    if (pendingAccountSwitch != null)
-      result.pendingAccountSwitch = pendingAccountSwitch;
     if (runs != null) result.runs.addAll(runs);
     if (history != null) result.history = history;
     if (collaboration != null) result.collaboration = collaboration;
     if (usage != null) result.usage = usage;
     if (contextUsage != null) result.contextUsage = contextUsage;
     if (tags != null) result.tags.addAll(tags);
-    if (accountSwitchSuggestion != null)
-      result.accountSwitchSuggestion = accountSwitchSuggestion;
     if (headSeq != null) result.headSeq = headSeq;
     if (pendingInputs != null) result.pendingInputs.addAll(pendingInputs);
     return result;
@@ -2132,11 +2076,8 @@ class SessionDetail extends $pb.GeneratedMessage {
     ..aOM<Capabilities>(3, _omitFieldNames ? '' : 'capabilities',
         subBuilder: Capabilities.$_createMessage)
     ..aOS(4, _omitFieldNames ? '' : 'readonlyHint')
-    ..aOM<$0.SessionConfig>(5, _omitFieldNames ? '' : 'config',
-        subBuilder: $0.SessionConfig.$_createMessage)
-    ..aOM<PendingAccountSwitch>(
-        6, _omitFieldNames ? '' : 'pendingAccountSwitch',
-        subBuilder: PendingAccountSwitch.$_createMessage)
+    ..aOM<$1.SessionConfig>(5, _omitFieldNames ? '' : 'config',
+        subBuilder: $1.SessionConfig.$_createMessage)
     ..pPM<RunInfo>(7, _omitFieldNames ? '' : 'runs',
         subBuilder: RunInfo.$_createMessage)
     ..aOM<HistoryWindow>(8, _omitFieldNames ? '' : 'history',
@@ -2145,12 +2086,9 @@ class SessionDetail extends $pb.GeneratedMessage {
         subBuilder: CollaborationSummary.$_createMessage)
     ..aOM<UsageMetrics>(10, _omitFieldNames ? '' : 'usage',
         subBuilder: UsageMetrics.$_createMessage)
-    ..aOM<$0.ContextUsageSnapshot>(11, _omitFieldNames ? '' : 'contextUsage',
-        subBuilder: $0.ContextUsageSnapshot.$_createMessage)
+    ..aOM<$1.ContextUsageSnapshot>(11, _omitFieldNames ? '' : 'contextUsage',
+        subBuilder: $1.ContextUsageSnapshot.$_createMessage)
     ..pPS(12, _omitFieldNames ? '' : 'tags')
-    ..aOM<$1.AccountSwitchSuggestion>(
-        13, _omitFieldNames ? '' : 'accountSwitchSuggestion',
-        subBuilder: $1.AccountSwitchSuggestion.$_createMessage)
     ..a<$fixnum.Int64>(
         14, _omitFieldNames ? '' : 'headSeq', $pb.PbFieldType.OU6,
         defaultOrMaker: $fixnum.Int64.ZERO)
@@ -2221,100 +2159,77 @@ class SessionDetail extends $pb.GeneratedMessage {
   void clearReadonlyHint() => $_clearField(4);
 
   @$pb.TagNumber(5)
-  $0.SessionConfig get config => $_getN(4);
+  $1.SessionConfig get config => $_getN(4);
   @$pb.TagNumber(5)
-  set config($0.SessionConfig value) => $_setField(5, value);
+  set config($1.SessionConfig value) => $_setField(5, value);
   @$pb.TagNumber(5)
   $core.bool hasConfig() => $_has(4);
   @$pb.TagNumber(5)
   void clearConfig() => $_clearField(5);
   @$pb.TagNumber(5)
-  $0.SessionConfig ensureConfig() => $_ensure(4);
-
-  @$pb.TagNumber(6)
-  PendingAccountSwitch get pendingAccountSwitch => $_getN(5);
-  @$pb.TagNumber(6)
-  set pendingAccountSwitch(PendingAccountSwitch value) => $_setField(6, value);
-  @$pb.TagNumber(6)
-  $core.bool hasPendingAccountSwitch() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearPendingAccountSwitch() => $_clearField(6);
-  @$pb.TagNumber(6)
-  PendingAccountSwitch ensurePendingAccountSwitch() => $_ensure(5);
+  $1.SessionConfig ensureConfig() => $_ensure(4);
 
   @$pb.TagNumber(7)
-  $pb.PbList<RunInfo> get runs => $_getList(6);
+  $pb.PbList<RunInfo> get runs => $_getList(5);
 
   @$pb.TagNumber(8)
-  HistoryWindow get history => $_getN(7);
+  HistoryWindow get history => $_getN(6);
   @$pb.TagNumber(8)
   set history(HistoryWindow value) => $_setField(8, value);
   @$pb.TagNumber(8)
-  $core.bool hasHistory() => $_has(7);
+  $core.bool hasHistory() => $_has(6);
   @$pb.TagNumber(8)
   void clearHistory() => $_clearField(8);
   @$pb.TagNumber(8)
-  HistoryWindow ensureHistory() => $_ensure(7);
+  HistoryWindow ensureHistory() => $_ensure(6);
 
   @$pb.TagNumber(9)
-  CollaborationSummary get collaboration => $_getN(8);
+  CollaborationSummary get collaboration => $_getN(7);
   @$pb.TagNumber(9)
   set collaboration(CollaborationSummary value) => $_setField(9, value);
   @$pb.TagNumber(9)
-  $core.bool hasCollaboration() => $_has(8);
+  $core.bool hasCollaboration() => $_has(7);
   @$pb.TagNumber(9)
   void clearCollaboration() => $_clearField(9);
   @$pb.TagNumber(9)
-  CollaborationSummary ensureCollaboration() => $_ensure(8);
+  CollaborationSummary ensureCollaboration() => $_ensure(7);
 
   @$pb.TagNumber(10)
-  UsageMetrics get usage => $_getN(9);
+  UsageMetrics get usage => $_getN(8);
   @$pb.TagNumber(10)
   set usage(UsageMetrics value) => $_setField(10, value);
   @$pb.TagNumber(10)
-  $core.bool hasUsage() => $_has(9);
+  $core.bool hasUsage() => $_has(8);
   @$pb.TagNumber(10)
   void clearUsage() => $_clearField(10);
   @$pb.TagNumber(10)
-  UsageMetrics ensureUsage() => $_ensure(9);
+  UsageMetrics ensureUsage() => $_ensure(8);
 
   @$pb.TagNumber(11)
-  $0.ContextUsageSnapshot get contextUsage => $_getN(10);
+  $1.ContextUsageSnapshot get contextUsage => $_getN(9);
   @$pb.TagNumber(11)
-  set contextUsage($0.ContextUsageSnapshot value) => $_setField(11, value);
+  set contextUsage($1.ContextUsageSnapshot value) => $_setField(11, value);
   @$pb.TagNumber(11)
-  $core.bool hasContextUsage() => $_has(10);
+  $core.bool hasContextUsage() => $_has(9);
   @$pb.TagNumber(11)
   void clearContextUsage() => $_clearField(11);
   @$pb.TagNumber(11)
-  $0.ContextUsageSnapshot ensureContextUsage() => $_ensure(10);
+  $1.ContextUsageSnapshot ensureContextUsage() => $_ensure(9);
 
   @$pb.TagNumber(12)
-  $pb.PbList<$core.String> get tags => $_getList(11);
-
-  @$pb.TagNumber(13)
-  $1.AccountSwitchSuggestion get accountSwitchSuggestion => $_getN(12);
-  @$pb.TagNumber(13)
-  set accountSwitchSuggestion($1.AccountSwitchSuggestion value) =>
-      $_setField(13, value);
-  @$pb.TagNumber(13)
-  $core.bool hasAccountSwitchSuggestion() => $_has(12);
-  @$pb.TagNumber(13)
-  void clearAccountSwitchSuggestion() => $_clearField(13);
-  @$pb.TagNumber(13)
-  $1.AccountSwitchSuggestion ensureAccountSwitchSuggestion() => $_ensure(12);
+  $pb.PbList<$core.String> get tags => $_getList(10);
 
   @$pb.TagNumber(14)
-  $fixnum.Int64 get headSeq => $_getI64(13);
+  $fixnum.Int64 get headSeq => $_getI64(11);
   @$pb.TagNumber(14)
-  set headSeq($fixnum.Int64 value) => $_setInt64(13, value);
+  set headSeq($fixnum.Int64 value) => $_setInt64(11, value);
   @$pb.TagNumber(14)
-  $core.bool hasHeadSeq() => $_has(13);
+  $core.bool hasHeadSeq() => $_has(11);
   @$pb.TagNumber(14)
   void clearHeadSeq() => $_clearField(14);
 
   @$pb.TagNumber(15)
-  $pb.PbList<PendingInput> get pendingInputs => $_getList(14);
+  $pb.PbList<PendingInput> get pendingInputs => $_getList(12);
 }
 
 /// AutomationJob describes a read-only or safely triggerable host-level automation/sidecar item.

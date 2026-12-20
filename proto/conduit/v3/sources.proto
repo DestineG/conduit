@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package conduit.v3;
+
+option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
+
+import "conduit/v3/control.proto";
+
+enum SourceKind {
+  SOURCE_KIND_UNSPECIFIED = 0;
+  SOURCE_KIND_STANDARD = 1;
+  SOURCE_KIND_DISCOVERED = 2;
+  SOURCE_KIND_CUSTOM = 3;
+  SOURCE_KIND_HISTORY = 4;
+}
+
+enum ScanState {
+  SCAN_STATE_UNSPECIFIED = 0;
+  SCAN_STATE_IDLE = 1;
+  SCAN_STATE_PENDING = 2;
+  SCAN_STATE_SCANNING = 3;
+  SCAN_STATE_READY = 4;
+  SCAN_STATE_UNAVAILABLE = 5;
+  SCAN_STATE_ERROR = 6;
+}
+
+enum QuotaSignal {
+  QUOTA_SIGNAL_UNSPECIFIED = 0;
+  QUOTA_SIGNAL_DESKTOP_RPC = 1;
+  QUOTA_SIGNAL_DESKTOP_CLI = 2;
+  QUOTA_SIGNAL_ROLLOUT = 3;
+  QUOTA_SIGNAL_LOCAL = 4;
+}
+
+message DataSource {
+  string source_id = 1;
+  SourceKind kind = 2;
+  string label = 3;
+  string path_hint = 4;
+  bool sessions_enabled = 5;
+  bool usage_enabled = 6;
+  bool read_only = 7;
+  bool available = 8;
+  ScanState scan_state = 9;
+  int64 last_scan_ms = 10;
+  string error_code = 11;
+  bool supports_usage = 12;
+  bool supports_sessions = 13;
+  int64 recent_session_count = 14;
+  int64 last_activity_ms = 15;
+}
+
+message AgentSources {
+  string agent_id = 1;
+  uint64 config_rev = 2;
+  repeated DataSource sources = 3;
+  uint64 usage_rev = 4;
+}
+
+message SourceSelection {
+  string source_id = 1;
+  bool sessions_enabled = 2;
+  bool usage_enabled = 3;
+}
+
+message CustomSource {
+  string root = 1;
+  string label = 2;
+  bool sessions_enabled = 3;
+  bool usage_enabled = 4;
+}
+
+message AgentQuota {
+  repeated QuotaWindow windows = 1;
+  QuotaSignal signal = 2;
+  string source_id = 3;
+  string source_label = 4;
+  int64 observed_ms = 5;
+  bool stale = 6;
+  string status_code = 7;
+  string source_note = 8;
+}

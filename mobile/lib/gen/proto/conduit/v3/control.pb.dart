@@ -1175,7 +1175,6 @@ class ModelUsageBreakdown extends $pb.GeneratedMessage {
     $fixnum.Int64? outputTokens,
     $core.double? cacheHitRate,
     $core.String? agentId,
-    $core.String? accountId,
   }) {
     final result = ModelUsageBreakdown._();
     if (modelId != null) result.modelId = modelId;
@@ -1187,7 +1186,6 @@ class ModelUsageBreakdown extends $pb.GeneratedMessage {
     if (outputTokens != null) result.outputTokens = outputTokens;
     if (cacheHitRate != null) result.cacheHitRate = cacheHitRate;
     if (agentId != null) result.agentId = agentId;
-    if (accountId != null) result.accountId = accountId;
     return result;
   }
 
@@ -1213,7 +1211,6 @@ class ModelUsageBreakdown extends $pb.GeneratedMessage {
     ..aInt64(7, _omitFieldNames ? '' : 'outputTokens')
     ..aD(8, _omitFieldNames ? '' : 'cacheHitRate')
     ..aOS(9, _omitFieldNames ? '' : 'agentId')
-    ..aOS(10, _omitFieldNames ? '' : 'accountId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1319,15 +1316,6 @@ class ModelUsageBreakdown extends $pb.GeneratedMessage {
   $core.bool hasAgentId() => $_has(8);
   @$pb.TagNumber(9)
   void clearAgentId() => $_clearField(9);
-
-  @$pb.TagNumber(10)
-  $core.String get accountId => $_getSZ(9);
-  @$pb.TagNumber(10)
-  set accountId($core.String value) => $_setString(9, value);
-  @$pb.TagNumber(10)
-  $core.bool hasAccountId() => $_has(9);
-  @$pb.TagNumber(10)
-  void clearAccountId() => $_clearField(10);
 }
 
 /// UsageBucket aggregates token consumption for one time bucket (e.g. 2h bucket for "today"
@@ -1466,22 +1454,22 @@ class SessionUsageSummary extends $pb.GeneratedMessage {
   factory SessionUsageSummary({
     $core.String? sessionId,
     $core.String? agentId,
-    $core.String? accountId,
     $core.String? title,
     $core.String? modelLabel,
     $fixnum.Int64? totalTokens,
     $fixnum.Int64? calls,
     $fixnum.Int64? updatedAtMs,
+    $core.String? sourceId,
   }) {
     final result = SessionUsageSummary._();
     if (sessionId != null) result.sessionId = sessionId;
     if (agentId != null) result.agentId = agentId;
-    if (accountId != null) result.accountId = accountId;
     if (title != null) result.title = title;
     if (modelLabel != null) result.modelLabel = modelLabel;
     if (totalTokens != null) result.totalTokens = totalTokens;
     if (calls != null) result.calls = calls;
     if (updatedAtMs != null) result.updatedAtMs = updatedAtMs;
+    if (sourceId != null) result.sourceId = sourceId;
     return result;
   }
 
@@ -1500,12 +1488,12 @@ class SessionUsageSummary extends $pb.GeneratedMessage {
       createEmptyInstance: SessionUsageSummary.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'sessionId')
     ..aOS(2, _omitFieldNames ? '' : 'agentId')
-    ..aOS(3, _omitFieldNames ? '' : 'accountId')
     ..aOS(4, _omitFieldNames ? '' : 'title')
     ..aOS(5, _omitFieldNames ? '' : 'modelLabel')
     ..aInt64(6, _omitFieldNames ? '' : 'totalTokens')
     ..aInt64(7, _omitFieldNames ? '' : 'calls')
     ..aInt64(8, _omitFieldNames ? '' : 'updatedAtMs')
+    ..aOS(9, _omitFieldNames ? '' : 'sourceId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1549,222 +1537,66 @@ class SessionUsageSummary extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   void clearAgentId() => $_clearField(2);
 
-  @$pb.TagNumber(3)
-  $core.String get accountId => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set accountId($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAccountId() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAccountId() => $_clearField(3);
-
   @$pb.TagNumber(4)
-  $core.String get title => $_getSZ(3);
+  $core.String get title => $_getSZ(2);
   @$pb.TagNumber(4)
-  set title($core.String value) => $_setString(3, value);
+  set title($core.String value) => $_setString(2, value);
   @$pb.TagNumber(4)
-  $core.bool hasTitle() => $_has(3);
+  $core.bool hasTitle() => $_has(2);
   @$pb.TagNumber(4)
   void clearTitle() => $_clearField(4);
 
   @$pb.TagNumber(5)
-  $core.String get modelLabel => $_getSZ(4);
+  $core.String get modelLabel => $_getSZ(3);
   @$pb.TagNumber(5)
-  set modelLabel($core.String value) => $_setString(4, value);
+  set modelLabel($core.String value) => $_setString(3, value);
   @$pb.TagNumber(5)
-  $core.bool hasModelLabel() => $_has(4);
+  $core.bool hasModelLabel() => $_has(3);
   @$pb.TagNumber(5)
   void clearModelLabel() => $_clearField(5);
 
   @$pb.TagNumber(6)
-  $fixnum.Int64 get totalTokens => $_getI64(5);
+  $fixnum.Int64 get totalTokens => $_getI64(4);
   @$pb.TagNumber(6)
-  set totalTokens($fixnum.Int64 value) => $_setInt64(5, value);
+  set totalTokens($fixnum.Int64 value) => $_setInt64(4, value);
   @$pb.TagNumber(6)
-  $core.bool hasTotalTokens() => $_has(5);
+  $core.bool hasTotalTokens() => $_has(4);
   @$pb.TagNumber(6)
   void clearTotalTokens() => $_clearField(6);
 
   @$pb.TagNumber(7)
-  $fixnum.Int64 get calls => $_getI64(6);
+  $fixnum.Int64 get calls => $_getI64(5);
   @$pb.TagNumber(7)
-  set calls($fixnum.Int64 value) => $_setInt64(6, value);
+  set calls($fixnum.Int64 value) => $_setInt64(5, value);
   @$pb.TagNumber(7)
-  $core.bool hasCalls() => $_has(6);
+  $core.bool hasCalls() => $_has(5);
   @$pb.TagNumber(7)
   void clearCalls() => $_clearField(7);
 
   @$pb.TagNumber(8)
-  $fixnum.Int64 get updatedAtMs => $_getI64(7);
+  $fixnum.Int64 get updatedAtMs => $_getI64(6);
   @$pb.TagNumber(8)
-  set updatedAtMs($fixnum.Int64 value) => $_setInt64(7, value);
+  set updatedAtMs($fixnum.Int64 value) => $_setInt64(6, value);
   @$pb.TagNumber(8)
-  $core.bool hasUpdatedAtMs() => $_has(7);
+  $core.bool hasUpdatedAtMs() => $_has(6);
   @$pb.TagNumber(8)
   void clearUpdatedAtMs() => $_clearField(8);
+
+  @$pb.TagNumber(9)
+  $core.String get sourceId => $_getSZ(7);
+  @$pb.TagNumber(9)
+  set sourceId($core.String value) => $_setString(7, value);
+  @$pb.TagNumber(9)
+  $core.bool hasSourceId() => $_has(7);
+  @$pb.TagNumber(9)
+  void clearSourceId() => $_clearField(9);
 }
 
-/// AccountUsageSummary aggregates ledger token consumption for one account profile.
-class AccountUsageSummary extends $pb.GeneratedMessage {
-  factory AccountUsageSummary({
-    $core.String? accountId,
-    $core.String? agentId,
-    $core.String? label,
-    $fixnum.Int64? totalTokens,
-    $fixnum.Int64? inputTokens,
-    $fixnum.Int64? cacheReadTokens,
-    $fixnum.Int64? outputTokens,
-    $fixnum.Int64? calls,
-    $core.double? cacheHitRate,
-  }) {
-    final result = AccountUsageSummary._();
-    if (accountId != null) result.accountId = accountId;
-    if (agentId != null) result.agentId = agentId;
-    if (label != null) result.label = label;
-    if (totalTokens != null) result.totalTokens = totalTokens;
-    if (inputTokens != null) result.inputTokens = inputTokens;
-    if (cacheReadTokens != null) result.cacheReadTokens = cacheReadTokens;
-    if (outputTokens != null) result.outputTokens = outputTokens;
-    if (calls != null) result.calls = calls;
-    if (cacheHitRate != null) result.cacheHitRate = cacheHitRate;
-    return result;
-  }
-
-  AccountUsageSummary._();
-
-  factory AccountUsageSummary.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountUsageSummary()..mergeFromBuffer(data, registry);
-  factory AccountUsageSummary.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountUsageSummary()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'AccountUsageSummary',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: AccountUsageSummary.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..aOS(2, _omitFieldNames ? '' : 'agentId')
-    ..aOS(3, _omitFieldNames ? '' : 'label')
-    ..aInt64(4, _omitFieldNames ? '' : 'totalTokens')
-    ..aInt64(5, _omitFieldNames ? '' : 'inputTokens')
-    ..aInt64(6, _omitFieldNames ? '' : 'cacheReadTokens')
-    ..aInt64(7, _omitFieldNames ? '' : 'outputTokens')
-    ..aInt64(8, _omitFieldNames ? '' : 'calls')
-    ..aD(9, _omitFieldNames ? '' : 'cacheHitRate')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountUsageSummary clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountUsageSummary copyWith(void Function(AccountUsageSummary) updates) =>
-      super.copyWith((message) => updates(message as AccountUsageSummary))
-          as AccountUsageSummary;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core
-      .Deprecated('Use AccountUsageSummary() / AccountUsageSummary.new instead')
-  static AccountUsageSummary create() => AccountUsageSummary._();
-  static $pb.GeneratedMessage $_createMessage() => AccountUsageSummary._();
-  @$core.override
-  AccountUsageSummary createEmptyInstance() => AccountUsageSummary._();
-  @$core.pragma('dart2js:noInline')
-  static AccountUsageSummary getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<AccountUsageSummary>(
-          AccountUsageSummary.$_createMessage);
-  static AccountUsageSummary? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get agentId => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set agentId($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasAgentId() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearAgentId() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.String get label => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set label($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasLabel() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearLabel() => $_clearField(3);
-
-  @$pb.TagNumber(4)
-  $fixnum.Int64 get totalTokens => $_getI64(3);
-  @$pb.TagNumber(4)
-  set totalTokens($fixnum.Int64 value) => $_setInt64(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasTotalTokens() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearTotalTokens() => $_clearField(4);
-
-  @$pb.TagNumber(5)
-  $fixnum.Int64 get inputTokens => $_getI64(4);
-  @$pb.TagNumber(5)
-  set inputTokens($fixnum.Int64 value) => $_setInt64(4, value);
-  @$pb.TagNumber(5)
-  $core.bool hasInputTokens() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearInputTokens() => $_clearField(5);
-
-  @$pb.TagNumber(6)
-  $fixnum.Int64 get cacheReadTokens => $_getI64(5);
-  @$pb.TagNumber(6)
-  set cacheReadTokens($fixnum.Int64 value) => $_setInt64(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasCacheReadTokens() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearCacheReadTokens() => $_clearField(6);
-
-  @$pb.TagNumber(7)
-  $fixnum.Int64 get outputTokens => $_getI64(6);
-  @$pb.TagNumber(7)
-  set outputTokens($fixnum.Int64 value) => $_setInt64(6, value);
-  @$pb.TagNumber(7)
-  $core.bool hasOutputTokens() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearOutputTokens() => $_clearField(7);
-
-  @$pb.TagNumber(8)
-  $fixnum.Int64 get calls => $_getI64(7);
-  @$pb.TagNumber(8)
-  set calls($fixnum.Int64 value) => $_setInt64(7, value);
-  @$pb.TagNumber(8)
-  $core.bool hasCalls() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearCalls() => $_clearField(8);
-
-  @$pb.TagNumber(9)
-  $core.double get cacheHitRate => $_getN(8);
-  @$pb.TagNumber(9)
-  set cacheHitRate($core.double value) => $_setDouble(8, value);
-  @$pb.TagNumber(9)
-  $core.bool hasCacheHitRate() => $_has(8);
-  @$pb.TagNumber(9)
-  void clearCacheHitRate() => $_clearField(9);
-}
-
-/// UsageStatsReport aggregates gateway usage_ledger/usage_daily telemetry across agents and accounts.
+/// UsageStatsReport aggregates gateway usage ledger telemetry across agents and sources.
 class UsageStatsReport extends $pb.GeneratedMessage {
   factory UsageStatsReport({
     $core.String? range,
     $core.String? agentIdFilter,
-    $core.String? accountIdFilter,
     $fixnum.Int64? totalTokens,
     $fixnum.Int64? inputTokens,
     $fixnum.Int64? cacheReadTokens,
@@ -1772,16 +1604,19 @@ class UsageStatsReport extends $pb.GeneratedMessage {
     $fixnum.Int64? calls,
     $core.double? cacheHitRate,
     $core.Iterable<$core.String>? availableAgents,
-    $core.Iterable<AccountUsageSummary>? availableAccounts,
     $core.Iterable<UsageBucket>? buckets,
     $core.Iterable<ModelUsageBreakdown>? byModel,
     $core.Iterable<SessionUsageSummary>? topSessions,
     $fixnum.Int64? generatedAtMs,
+    $fixnum.Int64? revision,
+    $core.bool? indexing,
+    $core.bool? incomplete,
+    $core.Iterable<SourceUsageSummary>? bySource,
+    $core.String? sourceIdFilter,
   }) {
     final result = UsageStatsReport._();
     if (range != null) result.range = range;
     if (agentIdFilter != null) result.agentIdFilter = agentIdFilter;
-    if (accountIdFilter != null) result.accountIdFilter = accountIdFilter;
     if (totalTokens != null) result.totalTokens = totalTokens;
     if (inputTokens != null) result.inputTokens = inputTokens;
     if (cacheReadTokens != null) result.cacheReadTokens = cacheReadTokens;
@@ -1789,12 +1624,15 @@ class UsageStatsReport extends $pb.GeneratedMessage {
     if (calls != null) result.calls = calls;
     if (cacheHitRate != null) result.cacheHitRate = cacheHitRate;
     if (availableAgents != null) result.availableAgents.addAll(availableAgents);
-    if (availableAccounts != null)
-      result.availableAccounts.addAll(availableAccounts);
     if (buckets != null) result.buckets.addAll(buckets);
     if (byModel != null) result.byModel.addAll(byModel);
     if (topSessions != null) result.topSessions.addAll(topSessions);
     if (generatedAtMs != null) result.generatedAtMs = generatedAtMs;
+    if (revision != null) result.revision = revision;
+    if (indexing != null) result.indexing = indexing;
+    if (incomplete != null) result.incomplete = incomplete;
+    if (bySource != null) result.bySource.addAll(bySource);
+    if (sourceIdFilter != null) result.sourceIdFilter = sourceIdFilter;
     return result;
   }
 
@@ -1813,7 +1651,6 @@ class UsageStatsReport extends $pb.GeneratedMessage {
       createEmptyInstance: UsageStatsReport.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'range')
     ..aOS(2, _omitFieldNames ? '' : 'agentIdFilter')
-    ..aOS(3, _omitFieldNames ? '' : 'accountIdFilter')
     ..aInt64(4, _omitFieldNames ? '' : 'totalTokens')
     ..aInt64(5, _omitFieldNames ? '' : 'inputTokens')
     ..aInt64(6, _omitFieldNames ? '' : 'cacheReadTokens')
@@ -1821,8 +1658,6 @@ class UsageStatsReport extends $pb.GeneratedMessage {
     ..aInt64(8, _omitFieldNames ? '' : 'calls')
     ..aD(9, _omitFieldNames ? '' : 'cacheHitRate')
     ..pPS(10, _omitFieldNames ? '' : 'availableAgents')
-    ..pPM<AccountUsageSummary>(11, _omitFieldNames ? '' : 'availableAccounts',
-        subBuilder: AccountUsageSummary.$_createMessage)
     ..pPM<UsageBucket>(12, _omitFieldNames ? '' : 'buckets',
         subBuilder: UsageBucket.$_createMessage)
     ..pPM<ModelUsageBreakdown>(13, _omitFieldNames ? '' : 'byModel',
@@ -1830,6 +1665,14 @@ class UsageStatsReport extends $pb.GeneratedMessage {
     ..pPM<SessionUsageSummary>(14, _omitFieldNames ? '' : 'topSessions',
         subBuilder: SessionUsageSummary.$_createMessage)
     ..aInt64(15, _omitFieldNames ? '' : 'generatedAtMs')
+    ..a<$fixnum.Int64>(
+        16, _omitFieldNames ? '' : 'revision', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..aOB(17, _omitFieldNames ? '' : 'indexing')
+    ..aOB(18, _omitFieldNames ? '' : 'incomplete')
+    ..pPM<SourceUsageSummary>(19, _omitFieldNames ? '' : 'bySource',
+        subBuilder: SourceUsageSummary.$_createMessage)
+    ..aOS(20, _omitFieldNames ? '' : 'sourceIdFilter')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1872,92 +1715,119 @@ class UsageStatsReport extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   void clearAgentIdFilter() => $_clearField(2);
 
-  @$pb.TagNumber(3)
-  $core.String get accountIdFilter => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set accountIdFilter($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAccountIdFilter() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAccountIdFilter() => $_clearField(3);
-
   @$pb.TagNumber(4)
-  $fixnum.Int64 get totalTokens => $_getI64(3);
+  $fixnum.Int64 get totalTokens => $_getI64(2);
   @$pb.TagNumber(4)
-  set totalTokens($fixnum.Int64 value) => $_setInt64(3, value);
+  set totalTokens($fixnum.Int64 value) => $_setInt64(2, value);
   @$pb.TagNumber(4)
-  $core.bool hasTotalTokens() => $_has(3);
+  $core.bool hasTotalTokens() => $_has(2);
   @$pb.TagNumber(4)
   void clearTotalTokens() => $_clearField(4);
 
   @$pb.TagNumber(5)
-  $fixnum.Int64 get inputTokens => $_getI64(4);
+  $fixnum.Int64 get inputTokens => $_getI64(3);
   @$pb.TagNumber(5)
-  set inputTokens($fixnum.Int64 value) => $_setInt64(4, value);
+  set inputTokens($fixnum.Int64 value) => $_setInt64(3, value);
   @$pb.TagNumber(5)
-  $core.bool hasInputTokens() => $_has(4);
+  $core.bool hasInputTokens() => $_has(3);
   @$pb.TagNumber(5)
   void clearInputTokens() => $_clearField(5);
 
   @$pb.TagNumber(6)
-  $fixnum.Int64 get cacheReadTokens => $_getI64(5);
+  $fixnum.Int64 get cacheReadTokens => $_getI64(4);
   @$pb.TagNumber(6)
-  set cacheReadTokens($fixnum.Int64 value) => $_setInt64(5, value);
+  set cacheReadTokens($fixnum.Int64 value) => $_setInt64(4, value);
   @$pb.TagNumber(6)
-  $core.bool hasCacheReadTokens() => $_has(5);
+  $core.bool hasCacheReadTokens() => $_has(4);
   @$pb.TagNumber(6)
   void clearCacheReadTokens() => $_clearField(6);
 
   @$pb.TagNumber(7)
-  $fixnum.Int64 get outputTokens => $_getI64(6);
+  $fixnum.Int64 get outputTokens => $_getI64(5);
   @$pb.TagNumber(7)
-  set outputTokens($fixnum.Int64 value) => $_setInt64(6, value);
+  set outputTokens($fixnum.Int64 value) => $_setInt64(5, value);
   @$pb.TagNumber(7)
-  $core.bool hasOutputTokens() => $_has(6);
+  $core.bool hasOutputTokens() => $_has(5);
   @$pb.TagNumber(7)
   void clearOutputTokens() => $_clearField(7);
 
   @$pb.TagNumber(8)
-  $fixnum.Int64 get calls => $_getI64(7);
+  $fixnum.Int64 get calls => $_getI64(6);
   @$pb.TagNumber(8)
-  set calls($fixnum.Int64 value) => $_setInt64(7, value);
+  set calls($fixnum.Int64 value) => $_setInt64(6, value);
   @$pb.TagNumber(8)
-  $core.bool hasCalls() => $_has(7);
+  $core.bool hasCalls() => $_has(6);
   @$pb.TagNumber(8)
   void clearCalls() => $_clearField(8);
 
   @$pb.TagNumber(9)
-  $core.double get cacheHitRate => $_getN(8);
+  $core.double get cacheHitRate => $_getN(7);
   @$pb.TagNumber(9)
-  set cacheHitRate($core.double value) => $_setDouble(8, value);
+  set cacheHitRate($core.double value) => $_setDouble(7, value);
   @$pb.TagNumber(9)
-  $core.bool hasCacheHitRate() => $_has(8);
+  $core.bool hasCacheHitRate() => $_has(7);
   @$pb.TagNumber(9)
   void clearCacheHitRate() => $_clearField(9);
 
   @$pb.TagNumber(10)
-  $pb.PbList<$core.String> get availableAgents => $_getList(9);
-
-  @$pb.TagNumber(11)
-  $pb.PbList<AccountUsageSummary> get availableAccounts => $_getList(10);
+  $pb.PbList<$core.String> get availableAgents => $_getList(8);
 
   @$pb.TagNumber(12)
-  $pb.PbList<UsageBucket> get buckets => $_getList(11);
+  $pb.PbList<UsageBucket> get buckets => $_getList(9);
 
   @$pb.TagNumber(13)
-  $pb.PbList<ModelUsageBreakdown> get byModel => $_getList(12);
+  $pb.PbList<ModelUsageBreakdown> get byModel => $_getList(10);
 
   @$pb.TagNumber(14)
-  $pb.PbList<SessionUsageSummary> get topSessions => $_getList(13);
+  $pb.PbList<SessionUsageSummary> get topSessions => $_getList(11);
 
   @$pb.TagNumber(15)
-  $fixnum.Int64 get generatedAtMs => $_getI64(14);
+  $fixnum.Int64 get generatedAtMs => $_getI64(12);
   @$pb.TagNumber(15)
-  set generatedAtMs($fixnum.Int64 value) => $_setInt64(14, value);
+  set generatedAtMs($fixnum.Int64 value) => $_setInt64(12, value);
   @$pb.TagNumber(15)
-  $core.bool hasGeneratedAtMs() => $_has(14);
+  $core.bool hasGeneratedAtMs() => $_has(12);
   @$pb.TagNumber(15)
   void clearGeneratedAtMs() => $_clearField(15);
+
+  @$pb.TagNumber(16)
+  $fixnum.Int64 get revision => $_getI64(13);
+  @$pb.TagNumber(16)
+  set revision($fixnum.Int64 value) => $_setInt64(13, value);
+  @$pb.TagNumber(16)
+  $core.bool hasRevision() => $_has(13);
+  @$pb.TagNumber(16)
+  void clearRevision() => $_clearField(16);
+
+  @$pb.TagNumber(17)
+  $core.bool get indexing => $_getBF(14);
+  @$pb.TagNumber(17)
+  set indexing($core.bool value) => $_setBool(14, value);
+  @$pb.TagNumber(17)
+  $core.bool hasIndexing() => $_has(14);
+  @$pb.TagNumber(17)
+  void clearIndexing() => $_clearField(17);
+
+  @$pb.TagNumber(18)
+  $core.bool get incomplete => $_getBF(15);
+  @$pb.TagNumber(18)
+  set incomplete($core.bool value) => $_setBool(15, value);
+  @$pb.TagNumber(18)
+  $core.bool hasIncomplete() => $_has(15);
+  @$pb.TagNumber(18)
+  void clearIncomplete() => $_clearField(18);
+
+  @$pb.TagNumber(19)
+  $pb.PbList<SourceUsageSummary> get bySource => $_getList(16);
+
+  @$pb.TagNumber(20)
+  $core.String get sourceIdFilter => $_getSZ(17);
+  @$pb.TagNumber(20)
+  set sourceIdFilter($core.String value) => $_setString(17, value);
+  @$pb.TagNumber(20)
+  $core.bool hasSourceIdFilter() => $_has(17);
+  @$pb.TagNumber(20)
+  void clearSourceIdFilter() => $_clearField(20);
 }
 
 /// QuotaWindow represents either an official provider rate-limit window (e.g. 5h / 7d)
@@ -2688,12 +2558,11 @@ class SubagentGraph extends $pb.GeneratedMessage {
 }
 
 /// ControlCatalog is the unified, revisioned snapshot of control-plane capabilities and options
-/// available for a given agent/account (pre-creation) or active session.
+/// available for a given agent (pre-creation) or active session.
 class ControlCatalog extends $pb.GeneratedMessage {
   factory ControlCatalog({
     $core.String? agentId,
     $core.String? sessionId,
-    $core.String? accountId,
     $core.String? revision,
     $core.bool? notModified,
     ControlScope? modelScope,
@@ -2708,7 +2577,6 @@ class ControlCatalog extends $pb.GeneratedMessage {
     final result = ControlCatalog._();
     if (agentId != null) result.agentId = agentId;
     if (sessionId != null) result.sessionId = sessionId;
-    if (accountId != null) result.accountId = accountId;
     if (revision != null) result.revision = revision;
     if (notModified != null) result.notModified = notModified;
     if (modelScope != null) result.modelScope = modelScope;
@@ -2738,7 +2606,6 @@ class ControlCatalog extends $pb.GeneratedMessage {
       createEmptyInstance: ControlCatalog.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'agentId')
     ..aOS(2, _omitFieldNames ? '' : 'sessionId')
-    ..aOS(3, _omitFieldNames ? '' : 'accountId')
     ..aOS(4, _omitFieldNames ? '' : 'revision')
     ..aOB(5, _omitFieldNames ? '' : 'notModified')
     ..aE<ControlScope>(6, _omitFieldNames ? '' : 'modelScope',
@@ -2798,82 +2665,214 @@ class ControlCatalog extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   void clearSessionId() => $_clearField(2);
 
-  @$pb.TagNumber(3)
-  $core.String get accountId => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set accountId($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAccountId() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAccountId() => $_clearField(3);
-
   @$pb.TagNumber(4)
-  $core.String get revision => $_getSZ(3);
+  $core.String get revision => $_getSZ(2);
   @$pb.TagNumber(4)
-  set revision($core.String value) => $_setString(3, value);
+  set revision($core.String value) => $_setString(2, value);
   @$pb.TagNumber(4)
-  $core.bool hasRevision() => $_has(3);
+  $core.bool hasRevision() => $_has(2);
   @$pb.TagNumber(4)
   void clearRevision() => $_clearField(4);
 
   @$pb.TagNumber(5)
-  $core.bool get notModified => $_getBF(4);
+  $core.bool get notModified => $_getBF(3);
   @$pb.TagNumber(5)
-  set notModified($core.bool value) => $_setBool(4, value);
+  set notModified($core.bool value) => $_setBool(3, value);
   @$pb.TagNumber(5)
-  $core.bool hasNotModified() => $_has(4);
+  $core.bool hasNotModified() => $_has(3);
   @$pb.TagNumber(5)
   void clearNotModified() => $_clearField(5);
 
   @$pb.TagNumber(6)
-  ControlScope get modelScope => $_getN(5);
+  ControlScope get modelScope => $_getN(4);
   @$pb.TagNumber(6)
   set modelScope(ControlScope value) => $_setField(6, value);
   @$pb.TagNumber(6)
-  $core.bool hasModelScope() => $_has(5);
+  $core.bool hasModelScope() => $_has(4);
   @$pb.TagNumber(6)
   void clearModelScope() => $_clearField(6);
 
   @$pb.TagNumber(7)
-  $core.String get modelReadOnlyReason => $_getSZ(6);
+  $core.String get modelReadOnlyReason => $_getSZ(5);
   @$pb.TagNumber(7)
-  set modelReadOnlyReason($core.String value) => $_setString(6, value);
+  set modelReadOnlyReason($core.String value) => $_setString(5, value);
   @$pb.TagNumber(7)
-  $core.bool hasModelReadOnlyReason() => $_has(6);
+  $core.bool hasModelReadOnlyReason() => $_has(5);
   @$pb.TagNumber(7)
   void clearModelReadOnlyReason() => $_clearField(7);
 
   @$pb.TagNumber(8)
-  $pb.PbList<ModelDescriptor> get models => $_getList(7);
+  $pb.PbList<ModelDescriptor> get models => $_getList(6);
 
   @$pb.TagNumber(9)
-  ControlScope get slashCommandScope => $_getN(8);
+  ControlScope get slashCommandScope => $_getN(7);
   @$pb.TagNumber(9)
   set slashCommandScope(ControlScope value) => $_setField(9, value);
   @$pb.TagNumber(9)
-  $core.bool hasSlashCommandScope() => $_has(8);
+  $core.bool hasSlashCommandScope() => $_has(7);
   @$pb.TagNumber(9)
   void clearSlashCommandScope() => $_clearField(9);
 
   @$pb.TagNumber(10)
-  $pb.PbList<SlashCommand> get slashCommands => $_getList(9);
+  $pb.PbList<SlashCommand> get slashCommands => $_getList(8);
 
   @$pb.TagNumber(11)
-  $pb.PbList<SettingDescriptor> get settings => $_getList(10);
+  $pb.PbList<SettingDescriptor> get settings => $_getList(9);
 
   @$pb.TagNumber(12)
-  ContextUsageSnapshot get contextUsage => $_getN(11);
+  ContextUsageSnapshot get contextUsage => $_getN(10);
   @$pb.TagNumber(12)
   set contextUsage(ContextUsageSnapshot value) => $_setField(12, value);
   @$pb.TagNumber(12)
-  $core.bool hasContextUsage() => $_has(11);
+  $core.bool hasContextUsage() => $_has(10);
   @$pb.TagNumber(12)
   void clearContextUsage() => $_clearField(12);
   @$pb.TagNumber(12)
-  ContextUsageSnapshot ensureContextUsage() => $_ensure(11);
+  ContextUsageSnapshot ensureContextUsage() => $_ensure(10);
 
   @$pb.TagNumber(13)
-  $pb.PbList<QuotaWindow> get quotaWindows => $_getList(12);
+  $pb.PbList<QuotaWindow> get quotaWindows => $_getList(11);
+}
+
+class SourceUsageSummary extends $pb.GeneratedMessage {
+  factory SourceUsageSummary({
+    $core.String? sourceId,
+    $core.String? agentId,
+    $core.String? label,
+    $fixnum.Int64? totalTokens,
+    $fixnum.Int64? inputTokens,
+    $fixnum.Int64? cacheReadTokens,
+    $fixnum.Int64? outputTokens,
+    $fixnum.Int64? calls,
+  }) {
+    final result = SourceUsageSummary._();
+    if (sourceId != null) result.sourceId = sourceId;
+    if (agentId != null) result.agentId = agentId;
+    if (label != null) result.label = label;
+    if (totalTokens != null) result.totalTokens = totalTokens;
+    if (inputTokens != null) result.inputTokens = inputTokens;
+    if (cacheReadTokens != null) result.cacheReadTokens = cacheReadTokens;
+    if (outputTokens != null) result.outputTokens = outputTokens;
+    if (calls != null) result.calls = calls;
+    return result;
+  }
+
+  SourceUsageSummary._();
+
+  factory SourceUsageSummary.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SourceUsageSummary()..mergeFromBuffer(data, registry);
+  factory SourceUsageSummary.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SourceUsageSummary()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'SourceUsageSummary',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: SourceUsageSummary.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'sourceId')
+    ..aOS(2, _omitFieldNames ? '' : 'agentId')
+    ..aOS(3, _omitFieldNames ? '' : 'label')
+    ..aInt64(4, _omitFieldNames ? '' : 'totalTokens')
+    ..aInt64(5, _omitFieldNames ? '' : 'inputTokens')
+    ..aInt64(6, _omitFieldNames ? '' : 'cacheReadTokens')
+    ..aInt64(7, _omitFieldNames ? '' : 'outputTokens')
+    ..aInt64(8, _omitFieldNames ? '' : 'calls')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SourceUsageSummary clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SourceUsageSummary copyWith(void Function(SourceUsageSummary) updates) =>
+      super.copyWith((message) => updates(message as SourceUsageSummary))
+          as SourceUsageSummary;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated('Use SourceUsageSummary() / SourceUsageSummary.new instead')
+  static SourceUsageSummary create() => SourceUsageSummary._();
+  static $pb.GeneratedMessage $_createMessage() => SourceUsageSummary._();
+  @$core.override
+  SourceUsageSummary createEmptyInstance() => SourceUsageSummary._();
+  @$core.pragma('dart2js:noInline')
+  static SourceUsageSummary getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<SourceUsageSummary>(
+          SourceUsageSummary.$_createMessage);
+  static SourceUsageSummary? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get sourceId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set sourceId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasSourceId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearSourceId() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $core.String get agentId => $_getSZ(1);
+  @$pb.TagNumber(2)
+  set agentId($core.String value) => $_setString(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasAgentId() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearAgentId() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $core.String get label => $_getSZ(2);
+  @$pb.TagNumber(3)
+  set label($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasLabel() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearLabel() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $fixnum.Int64 get totalTokens => $_getI64(3);
+  @$pb.TagNumber(4)
+  set totalTokens($fixnum.Int64 value) => $_setInt64(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasTotalTokens() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearTotalTokens() => $_clearField(4);
+
+  @$pb.TagNumber(5)
+  $fixnum.Int64 get inputTokens => $_getI64(4);
+  @$pb.TagNumber(5)
+  set inputTokens($fixnum.Int64 value) => $_setInt64(4, value);
+  @$pb.TagNumber(5)
+  $core.bool hasInputTokens() => $_has(4);
+  @$pb.TagNumber(5)
+  void clearInputTokens() => $_clearField(5);
+
+  @$pb.TagNumber(6)
+  $fixnum.Int64 get cacheReadTokens => $_getI64(5);
+  @$pb.TagNumber(6)
+  set cacheReadTokens($fixnum.Int64 value) => $_setInt64(5, value);
+  @$pb.TagNumber(6)
+  $core.bool hasCacheReadTokens() => $_has(5);
+  @$pb.TagNumber(6)
+  void clearCacheReadTokens() => $_clearField(6);
+
+  @$pb.TagNumber(7)
+  $fixnum.Int64 get outputTokens => $_getI64(6);
+  @$pb.TagNumber(7)
+  set outputTokens($fixnum.Int64 value) => $_setInt64(6, value);
+  @$pb.TagNumber(7)
+  $core.bool hasOutputTokens() => $_has(6);
+  @$pb.TagNumber(7)
+  void clearOutputTokens() => $_clearField(7);
+
+  @$pb.TagNumber(8)
+  $fixnum.Int64 get calls => $_getI64(7);
+  @$pb.TagNumber(8)
+  set calls($fixnum.Int64 value) => $_setInt64(7, value);
+  @$pb.TagNumber(8)
+  $core.bool hasCalls() => $_has(7);
+  @$pb.TagNumber(8)
+  void clearCalls() => $_clearField(8);
 }
 
 const $core.bool _omitFieldNames =

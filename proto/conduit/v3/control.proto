@@ -173,6 +173,8 @@ message ContextUsageSnapshot {
 // ModelUsageBreakdown summarizes token consumption for one model inside a QuotaWindow
 // or a cross-agent UsageStatsReport.
 message ModelUsageBreakdown {
+  reserved 10;
+  reserved "account_id";
   string model_id = 1;
   string display_label = 2;
   string group = 3;
@@ -182,7 +184,6 @@ message ModelUsageBreakdown {
   int64 output_tokens = 7;
   double cache_hit_rate = 8;
   string agent_id = 9;
-  string account_id = 10;
 }
 
 // UsageBucket aggregates token consumption for one time bucket (e.g. 2h bucket for "today"
@@ -199,34 +200,24 @@ message UsageBucket {
 
 // SessionUsageSummary ranks one high-consumption session within a UsageStatsReport window.
 message SessionUsageSummary {
+  reserved 3;
+  reserved "account_id";
   string session_id = 1;
   string agent_id = 2;
-  string account_id = 3;
   string title = 4;
   string model_label = 5;
   int64 total_tokens = 6;
   int64 calls = 7;
   int64 updated_at_ms = 8;
+  string source_id = 9;
 }
 
-// AccountUsageSummary aggregates ledger token consumption for one account profile.
-message AccountUsageSummary {
-  string account_id = 1;
-  string agent_id = 2;
-  string label = 3;
-  int64 total_tokens = 4;
-  int64 input_tokens = 5;
-  int64 cache_read_tokens = 6;
-  int64 output_tokens = 7;
-  int64 calls = 8;
-  double cache_hit_rate = 9;
-}
-
-// UsageStatsReport aggregates gateway usage_ledger/usage_daily telemetry across agents and accounts.
+// UsageStatsReport aggregates gateway usage ledger telemetry across agents and sources.
 message UsageStatsReport {
+  reserved 3, 11;
+  reserved "account_id_filter", "available_accounts";
   string range = 1;
   string agent_id_filter = 2;
-  string account_id_filter = 3;
   int64 total_tokens = 4;
   int64 input_tokens = 5;
   int64 cache_read_tokens = 6;
@@ -234,11 +225,15 @@ message UsageStatsReport {
   int64 calls = 8;
   double cache_hit_rate = 9;
   repeated string available_agents = 10;
-  repeated AccountUsageSummary available_accounts = 11;
   repeated UsageBucket buckets = 12;
   repeated ModelUsageBreakdown by_model = 13;
   repeated SessionUsageSummary top_sessions = 14;
   int64 generated_at_ms = 15;
+  uint64 revision = 16;
+  bool indexing = 17;
+  bool incomplete = 18;
+  repeated SourceUsageSummary by_source = 19;
+  string source_id_filter = 20;
 }
 
 // QuotaWindow represents either an official provider rate-limit window (e.g. 5h / 7d)
@@ -322,11 +317,12 @@ message SubagentGraph {
 }
 
 // ControlCatalog is the unified, revisioned snapshot of control-plane capabilities and options
-// available for a given agent/account (pre-creation) or active session.
+// available for a given agent (pre-creation) or active session.
 message ControlCatalog {
+  reserved 3;
+  reserved "account_id";
   string agent_id = 1;
   string session_id = 2;
-  string account_id = 3;
   string revision = 4;
   bool not_modified = 5;
   ControlScope model_scope = 6;
@@ -337,4 +333,15 @@ message ControlCatalog {
   repeated SettingDescriptor settings = 11;
   ContextUsageSnapshot context_usage = 12;
   repeated QuotaWindow quota_windows = 13;
+}
+
+message SourceUsageSummary {
+  string source_id = 1;
+  string agent_id = 2;
+  string label = 3;
+  int64 total_tokens = 4;
+  int64 input_tokens = 5;
+  int64 cache_read_tokens = 6;
+  int64 output_tokens = 7;
+  int64 calls = 8;
 }

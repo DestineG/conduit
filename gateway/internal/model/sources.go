@@ -1,0 +1,113 @@
+package model
+
+type SourceKind string
+
+const (
+	SourceKindUnspecified SourceKind = ""
+	SourceKindStandard    SourceKind = "standard"
+	SourceKindDiscovered  SourceKind = "discovered"
+	SourceKindCustom      SourceKind = "custom"
+	SourceKindHistory     SourceKind = "history"
+)
+
+type ScanState string
+
+const (
+	ScanStateUnspecified ScanState = ""
+	ScanStateIdle        ScanState = "idle"
+	ScanStatePending     ScanState = "pending"
+	ScanStateScanning    ScanState = "scanning"
+	ScanStateReady       ScanState = "ready"
+	ScanStateUnavailable ScanState = "unavailable"
+	ScanStateError       ScanState = "error"
+)
+
+type QuotaSignal int32
+
+const (
+	QuotaSignalUnspecified QuotaSignal = iota
+	QuotaSignalDesktopRPC
+	QuotaSignalDesktopCLI
+	QuotaSignalRollout
+	QuotaSignalLocal
+)
+
+type AgentDataState struct {
+	AgentID                         string
+	ConfigRev, UsageRev, CatalogRev uint64
+}
+
+// DataSource contains local metadata. Only PathHint may be sent to a client.
+type DataSource struct {
+	SourceID, AgentID                  string
+	Kind                               SourceKind
+	RootPath, PathKey                  string `json:"-"`
+	Label, PathHint                    string
+	SessionsEnabled, UsageEnabled      bool
+	ReadOnly, Available                bool
+	SessionGen, UsageGen               uint64
+	ScanState                          ScanState
+	LastScanMs, UpdatedAtMs            int64
+	ErrorCode                          string
+	SupportsUsage, SupportsSessions    bool
+	RecentSessionCount, LastActivityMs int64
+}
+
+type AgentSources struct {
+	AgentID             string
+	ConfigRev, UsageRev uint64
+	Sources             []DataSource
+}
+
+type SourceSelection struct {
+	SourceID                      string
+	SessionsEnabled, UsageEnabled bool
+}
+
+type CustomSource struct {
+	Root                          string `json:"-"`
+	Label                         string
+	SessionsEnabled, UsageEnabled bool
+}
+
+type AgentQuota struct {
+	Windows                []QuotaWindow
+	Signal                 QuotaSignal
+	SourceID, SourceLabel  string
+	ObservedMs             int64
+	Stale                  bool
+	StatusCode, SourceNote string
+}
+
+type UsageObservation struct {
+	EventID, CopyKey                            string
+	TsMs                                        int64
+	AgentID, SourceID, NativeID, ParentNativeID string
+	SessionID, TurnID                           string
+	ModelID, ModelLabel, ModelGroup             string
+	// InputTokens excludes cache hits. ReasoningTokens is a subset of output.
+	InputTokens, CacheReadTokens, OutputTokens, ReasoningTokens, Calls int64
+}
+
+type UsageScanCursor struct {
+	SourceID, FileKey, Purpose                  string
+	RelPath, FileIdentity                       string
+	SizeBytes, MtimeNs                          int64
+	PrefixHash, BoundaryHash                    string
+	CommittedOffset, LineNo                     int64
+	NativeID                                    string
+	ParserVersion                               int
+	ParserStateJSON                             string
+	ActiveGeneration, ScanGeneration, SourceGen uint64
+	LastScanMs                                  int64
+}
+
+type QuotaSample struct {
+	SourceID, Origin, FileKey string
+	ObservedMs, ActivityMs    int64
+	Windows                   []QuotaWindow
+}
+
+type HistoryLocator struct {
+	SessionID, HomeLeaf, NativeID, RootIdentity string
+}

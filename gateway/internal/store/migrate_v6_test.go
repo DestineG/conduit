@@ -1,13 +1,15 @@
 package store
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
-func TestUpgradeV5AccountScope(t *testing.T) {
-	s, err := Open(":memory:")
+func TestUpgradeV5SourceScope(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	s := &Store{writeDB: db, readDB: db, isMemory: true}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,11 +20,11 @@ func TestUpgradeV5AccountScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before, err := s.HostEpoch()
-	check(err)
-	r := model.SessionRecord{SessionID: "one", AgentID: "codex", AccountID: "a", NativeID: "same"}
-	check(s.UpsertSession(&r))
-	_, err = s.writeDB.Exec(`DROP INDEX idx_sessions_agent_account_native; DROP INDEX idx_sessions_noncodex_native;
+	before := "before"
+	_, err = db.Exec(commonSchema + legacySchema + `
+INSERT INTO meta VALUES('host_epoch','before');
+INSERT INTO sessions(session_id,agent_id,account_id,native_id,created_at_ms,updated_at_ms) VALUES('one','codex','a','same',1,1);
+INSERT INTO accounts(account_id,agent_id,label,kind,created_at_ms,updated_at_ms) VALUES('b','codex','b',1,1,1);
 CREATE UNIQUE INDEX idx_sessions_agent_native ON sessions(agent_id,native_id) WHERE native_id!='' AND deleted_at_ms=0;
 ALTER TABLE sessions DROP COLUMN remote_archived;
 ALTER TABLE sessions DROP COLUMN detached_at_ms;
@@ -40,11 +42,12 @@ PRAGMA user_version=5;`)
 	if got.RemoteArchived || got.DetachedAtMs != 0 {
 		t.Fatal(got)
 	}
+	r := *got
 	r.SessionID = "two"
 	if s.UpsertSession(&r) == nil {
-		t.Fatal("duplicate account/native allowed")
+		t.Fatal("duplicate source/native allowed")
 	}
-	r.AccountID = "b"
+	r.SourceID = sourceHash("history", "codex", "b\x00")
 	r.RemoteArchived = true
 	check(s.UpsertSession(&r))
 	title, on := "saved", true
@@ -55,7 +58,7 @@ PRAGMA user_version=5;`)
 	if len(rows) != 1 || rows[0].SessionID != "one" {
 		t.Fatal(rows)
 	}
-	got, err = s.FindSessionByNative("codex", "b", "same")
+	got, err = s.FindSessionByNative("codex", r.SourceID, "same")
 	check(err)
 	if !got.RemoteArchived || got.DetachedAtMs != 123 || got.DeletedAtMs != 0 {
 		t.Fatal(got)
@@ -79,42 +82,7 @@ PRAGMA user_version=5;`)
 	}
 	r.AgentID = "antigravity"
 	r.SessionID = "ag"
-	check(s.UpsertSession(&r))
-	r.SessionID = "ag2"
-	r.AccountID = "other"
 	if s.UpsertSession(&r) == nil {
-		t.Fatal("duplicate non-codex native")
-	}
-}
-func TestSwitchRollbackRestoresStubAndBindings(t *testing.T) {
-	s, err := Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for _, id := range []string{"original", "stub"} {
-		if err := s.UpsertSession(&model.SessionRecord{SessionID: id, AgentID: "codex", AccountID: id, NativeID: "n"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.AddSessionBinding(&model.SessionBinding{SessionID: id, AccountID: id, NativeID: "n", Active: true}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.writeDB.Exec(`CREATE TRIGGER reject_switch BEFORE UPDATE OF account_id ON sessions BEGIN SELECT RAISE(ABORT,'failed switch'); END;`); err != nil {
-		t.Fatal(err)
-	}
-	err = s.CommitSessionAccountSwitch(&model.SessionRecord{SessionID: "original", AgentID: "codex", AccountID: "stub", NativeID: "n"}, &model.SessionBinding{SessionID: "original", Ordinal: 1, AccountID: "stub", NativeID: "n", Active: true}, "stub")
-	if err == nil {
-		t.Fatal("expected rollback")
-	}
-	for _, id := range []string{"original", "stub"} {
-		rec, err := s.FindSessionByNative("codex", id, "n")
-		if err != nil || rec.SessionID != id {
-			t.Fatal(rec, err)
-		}
-		bindings, err := s.ListSessionBindings(id)
-		if err != nil || len(bindings) != 1 || !bindings[0].Active {
-			t.Fatal(bindings, err)
-		}
+		t.Fatal("mismatched source agent accepted")
 	}
 }

@@ -15,7 +15,6 @@ import 'dart:core' as $core;
 import 'package:fixnum/fixnum.dart' as $fixnum;
 import 'package:protobuf/protobuf.dart' as $pb;
 
-import 'account.pb.dart' as $3;
 import 'approval.pb.dart' as $2;
 import 'control.pb.dart' as $0;
 import 'event.pbenum.dart';
@@ -166,7 +165,6 @@ class QueueItem extends $pb.GeneratedMessage {
     $core.Iterable<AttachmentRef>? attachments,
     QueueConfigMode? configMode,
     $0.SessionConfig? configSnapshot,
-    $core.String? pinnedAccountId,
     QueueItemState? state,
     $core.String? turnId,
     $core.String? createdByDevice,
@@ -182,7 +180,6 @@ class QueueItem extends $pb.GeneratedMessage {
     if (attachments != null) result.attachments.addAll(attachments);
     if (configMode != null) result.configMode = configMode;
     if (configSnapshot != null) result.configSnapshot = configSnapshot;
-    if (pinnedAccountId != null) result.pinnedAccountId = pinnedAccountId;
     if (state != null) result.state = state;
     if (turnId != null) result.turnId = turnId;
     if (createdByDevice != null) result.createdByDevice = createdByDevice;
@@ -215,7 +212,6 @@ class QueueItem extends $pb.GeneratedMessage {
         enumValues: QueueConfigMode.values)
     ..aOM<$0.SessionConfig>(7, _omitFieldNames ? '' : 'configSnapshot',
         subBuilder: $0.SessionConfig.$_createMessage)
-    ..aOS(8, _omitFieldNames ? '' : 'pinnedAccountId')
     ..aE<QueueItemState>(9, _omitFieldNames ? '' : 'state',
         enumValues: QueueItemState.values)
     ..aOS(10, _omitFieldNames ? '' : 'turnId')
@@ -304,67 +300,58 @@ class QueueItem extends $pb.GeneratedMessage {
   @$pb.TagNumber(7)
   $0.SessionConfig ensureConfigSnapshot() => $_ensure(6);
 
-  @$pb.TagNumber(8)
-  $core.String get pinnedAccountId => $_getSZ(7);
-  @$pb.TagNumber(8)
-  set pinnedAccountId($core.String value) => $_setString(7, value);
-  @$pb.TagNumber(8)
-  $core.bool hasPinnedAccountId() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearPinnedAccountId() => $_clearField(8);
-
   @$pb.TagNumber(9)
-  QueueItemState get state => $_getN(8);
+  QueueItemState get state => $_getN(7);
   @$pb.TagNumber(9)
   set state(QueueItemState value) => $_setField(9, value);
   @$pb.TagNumber(9)
-  $core.bool hasState() => $_has(8);
+  $core.bool hasState() => $_has(7);
   @$pb.TagNumber(9)
   void clearState() => $_clearField(9);
 
   @$pb.TagNumber(10)
-  $core.String get turnId => $_getSZ(9);
+  $core.String get turnId => $_getSZ(8);
   @$pb.TagNumber(10)
-  set turnId($core.String value) => $_setString(9, value);
+  set turnId($core.String value) => $_setString(8, value);
   @$pb.TagNumber(10)
-  $core.bool hasTurnId() => $_has(9);
+  $core.bool hasTurnId() => $_has(8);
   @$pb.TagNumber(10)
   void clearTurnId() => $_clearField(10);
 
   @$pb.TagNumber(11)
-  $core.String get createdByDevice => $_getSZ(10);
+  $core.String get createdByDevice => $_getSZ(9);
   @$pb.TagNumber(11)
-  set createdByDevice($core.String value) => $_setString(10, value);
+  set createdByDevice($core.String value) => $_setString(9, value);
   @$pb.TagNumber(11)
-  $core.bool hasCreatedByDevice() => $_has(10);
+  $core.bool hasCreatedByDevice() => $_has(9);
   @$pb.TagNumber(11)
   void clearCreatedByDevice() => $_clearField(11);
 
   @$pb.TagNumber(12)
-  $fixnum.Int64 get createdAtMs => $_getI64(11);
+  $fixnum.Int64 get createdAtMs => $_getI64(10);
   @$pb.TagNumber(12)
-  set createdAtMs($fixnum.Int64 value) => $_setInt64(11, value);
+  set createdAtMs($fixnum.Int64 value) => $_setInt64(10, value);
   @$pb.TagNumber(12)
-  $core.bool hasCreatedAtMs() => $_has(11);
+  $core.bool hasCreatedAtMs() => $_has(10);
   @$pb.TagNumber(12)
   void clearCreatedAtMs() => $_clearField(12);
 
   @$pb.TagNumber(13)
-  $fixnum.Int64 get updatedAtMs => $_getI64(12);
+  $fixnum.Int64 get updatedAtMs => $_getI64(11);
   @$pb.TagNumber(13)
-  set updatedAtMs($fixnum.Int64 value) => $_setInt64(12, value);
+  set updatedAtMs($fixnum.Int64 value) => $_setInt64(11, value);
   @$pb.TagNumber(13)
-  $core.bool hasUpdatedAtMs() => $_has(12);
+  $core.bool hasUpdatedAtMs() => $_has(11);
   @$pb.TagNumber(13)
   void clearUpdatedAtMs() => $_clearField(13);
 
   /// Durable marker for atomic Cancel-Then-Dispatch: dispatches immediately upon foreground cancellation/completion.
   @$pb.TagNumber(14)
-  $core.bool get flushOnIdle => $_getBF(13);
+  $core.bool get flushOnIdle => $_getBF(12);
   @$pb.TagNumber(14)
-  set flushOnIdle($core.bool value) => $_setBool(13, value);
+  set flushOnIdle($core.bool value) => $_setBool(12, value);
   @$pb.TagNumber(14)
-  $core.bool hasFlushOnIdle() => $_has(13);
+  $core.bool hasFlushOnIdle() => $_has(12);
   @$pb.TagNumber(14)
   void clearFlushOnIdle() => $_clearField(14);
 }
@@ -689,151 +676,6 @@ class StepRetryInfo extends $pb.GeneratedMessage {
   $core.bool hasIsRetrying() => $_has(4);
   @$pb.TagNumber(5)
   void clearIsRetrying() => $_clearField(5);
-}
-
-/// AccountSwitchedInfo renders a clear timeline divider whenever a session switches accounts
-/// while keeping the user-facing conduit session_id continuous.
-class AccountSwitchedInfo extends $pb.GeneratedMessage {
-  factory AccountSwitchedInfo({
-    $core.String? fromAccountId,
-    $core.String? fromLabel,
-    $core.String? toAccountId,
-    $core.String? toLabel,
-    $3.AccountSwitchMode? mode,
-    $core.bool? portAttempted,
-    $core.String? portResult,
-    $core.String? handoffSummary,
-  }) {
-    final result = AccountSwitchedInfo._();
-    if (fromAccountId != null) result.fromAccountId = fromAccountId;
-    if (fromLabel != null) result.fromLabel = fromLabel;
-    if (toAccountId != null) result.toAccountId = toAccountId;
-    if (toLabel != null) result.toLabel = toLabel;
-    if (mode != null) result.mode = mode;
-    if (portAttempted != null) result.portAttempted = portAttempted;
-    if (portResult != null) result.portResult = portResult;
-    if (handoffSummary != null) result.handoffSummary = handoffSummary;
-    return result;
-  }
-
-  AccountSwitchedInfo._();
-
-  factory AccountSwitchedInfo.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountSwitchedInfo()..mergeFromBuffer(data, registry);
-  factory AccountSwitchedInfo.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountSwitchedInfo()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'AccountSwitchedInfo',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: AccountSwitchedInfo.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'fromAccountId')
-    ..aOS(2, _omitFieldNames ? '' : 'fromLabel')
-    ..aOS(3, _omitFieldNames ? '' : 'toAccountId')
-    ..aOS(4, _omitFieldNames ? '' : 'toLabel')
-    ..aE<$3.AccountSwitchMode>(5, _omitFieldNames ? '' : 'mode',
-        enumValues: $3.AccountSwitchMode.values)
-    ..aOB(6, _omitFieldNames ? '' : 'portAttempted')
-    ..aOS(7, _omitFieldNames ? '' : 'portResult')
-    ..aOS(8, _omitFieldNames ? '' : 'handoffSummary')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountSwitchedInfo clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountSwitchedInfo copyWith(void Function(AccountSwitchedInfo) updates) =>
-      super.copyWith((message) => updates(message as AccountSwitchedInfo))
-          as AccountSwitchedInfo;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core
-      .Deprecated('Use AccountSwitchedInfo() / AccountSwitchedInfo.new instead')
-  static AccountSwitchedInfo create() => AccountSwitchedInfo._();
-  static $pb.GeneratedMessage $_createMessage() => AccountSwitchedInfo._();
-  @$core.override
-  AccountSwitchedInfo createEmptyInstance() => AccountSwitchedInfo._();
-  @$core.pragma('dart2js:noInline')
-  static AccountSwitchedInfo getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<AccountSwitchedInfo>(
-          AccountSwitchedInfo.$_createMessage);
-  static AccountSwitchedInfo? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get fromAccountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set fromAccountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasFromAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearFromAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get fromLabel => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set fromLabel($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasFromLabel() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearFromLabel() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.String get toAccountId => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set toAccountId($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasToAccountId() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearToAccountId() => $_clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.String get toLabel => $_getSZ(3);
-  @$pb.TagNumber(4)
-  set toLabel($core.String value) => $_setString(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasToLabel() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearToLabel() => $_clearField(4);
-
-  @$pb.TagNumber(5)
-  $3.AccountSwitchMode get mode => $_getN(4);
-  @$pb.TagNumber(5)
-  set mode($3.AccountSwitchMode value) => $_setField(5, value);
-  @$pb.TagNumber(5)
-  $core.bool hasMode() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearMode() => $_clearField(5);
-
-  @$pb.TagNumber(6)
-  $core.bool get portAttempted => $_getBF(5);
-  @$pb.TagNumber(6)
-  set portAttempted($core.bool value) => $_setBool(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasPortAttempted() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearPortAttempted() => $_clearField(6);
-
-  @$pb.TagNumber(7)
-  $core.String get portResult => $_getSZ(6);
-  @$pb.TagNumber(7)
-  set portResult($core.String value) => $_setString(6, value);
-  @$pb.TagNumber(7)
-  $core.bool hasPortResult() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearPortResult() => $_clearField(7);
-
-  @$pb.TagNumber(8)
-  $core.String get handoffSummary => $_getSZ(7);
-  @$pb.TagNumber(8)
-  set handoffSummary($core.String value) => $_setString(7, value);
-  @$pb.TagNumber(8)
-  $core.bool hasHandoffSummary() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearHandoffSummary() => $_clearField(8);
 }
 
 /// ToolCallData holds structured tool invocation metadata and bounded result previews.
@@ -1521,7 +1363,6 @@ class Item extends $pb.GeneratedMessage {
     $fixnum.Int64? lastSeq,
     $core.Iterable<AttachmentRef>? attachments,
     StepRetryInfo? retryInfo,
-    AccountSwitchedInfo? accountSwitched,
   }) {
     final result = Item._();
     if (itemId != null) result.itemId = itemId;
@@ -1540,7 +1381,6 @@ class Item extends $pb.GeneratedMessage {
     if (lastSeq != null) result.lastSeq = lastSeq;
     if (attachments != null) result.attachments.addAll(attachments);
     if (retryInfo != null) result.retryInfo = retryInfo;
-    if (accountSwitched != null) result.accountSwitched = accountSwitched;
     return result;
   }
 
@@ -1584,8 +1424,6 @@ class Item extends $pb.GeneratedMessage {
         subBuilder: AttachmentRef.$_createMessage)
     ..aOM<StepRetryInfo>(16, _omitFieldNames ? '' : 'retryInfo',
         subBuilder: StepRetryInfo.$_createMessage)
-    ..aOM<AccountSwitchedInfo>(17, _omitFieldNames ? '' : 'accountSwitched',
-        subBuilder: AccountSwitchedInfo.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -1757,29 +1595,16 @@ class Item extends $pb.GeneratedMessage {
   void clearRetryInfo() => $_clearField(16);
   @$pb.TagNumber(16)
   StepRetryInfo ensureRetryInfo() => $_ensure(15);
-
-  @$pb.TagNumber(17)
-  AccountSwitchedInfo get accountSwitched => $_getN(16);
-  @$pb.TagNumber(17)
-  set accountSwitched(AccountSwitchedInfo value) => $_setField(17, value);
-  @$pb.TagNumber(17)
-  $core.bool hasAccountSwitched() => $_has(16);
-  @$pb.TagNumber(17)
-  void clearAccountSwitched() => $_clearField(17);
-  @$pb.TagNumber(17)
-  AccountSwitchedInfo ensureAccountSwitched() => $_ensure(16);
 }
 
 /// TurnStartedEvent marks the start of a new user/agent execution turn.
 class TurnStartedEvent extends $pb.GeneratedMessage {
   factory TurnStartedEvent({
     $core.String? turnId,
-    $core.String? accountId,
     $core.String? promptPreview,
   }) {
     final result = TurnStartedEvent._();
     if (turnId != null) result.turnId = turnId;
-    if (accountId != null) result.accountId = accountId;
     if (promptPreview != null) result.promptPreview = promptPreview;
     return result;
   }
@@ -1798,7 +1623,6 @@ class TurnStartedEvent extends $pb.GeneratedMessage {
       package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
       createEmptyInstance: TurnStartedEvent.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'turnId')
-    ..aOS(2, _omitFieldNames ? '' : 'accountId')
     ..aOS(3, _omitFieldNames ? '' : 'promptPreview')
     ..hasRequiredFields = false;
 
@@ -1833,21 +1657,12 @@ class TurnStartedEvent extends $pb.GeneratedMessage {
   @$pb.TagNumber(1)
   void clearTurnId() => $_clearField(1);
 
-  @$pb.TagNumber(2)
-  $core.String get accountId => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set accountId($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasAccountId() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearAccountId() => $_clearField(2);
-
   @$pb.TagNumber(3)
-  $core.String get promptPreview => $_getSZ(2);
+  $core.String get promptPreview => $_getSZ(1);
   @$pb.TagNumber(3)
-  set promptPreview($core.String value) => $_setString(2, value);
+  set promptPreview($core.String value) => $_setString(1, value);
   @$pb.TagNumber(3)
-  $core.bool hasPromptPreview() => $_has(2);
+  $core.bool hasPromptPreview() => $_has(1);
   @$pb.TagNumber(3)
   void clearPromptPreview() => $_clearField(3);
 }
@@ -2275,12 +2090,9 @@ class SessionDetailPatch extends $pb.GeneratedMessage {
     QueueState? queue,
     SessionDraft? draft,
     $0.SessionConfig? config,
-    $1.PendingAccountSwitch? pendingAccountSwitch,
-    $core.bool? pendingAccountSwitchCleared,
     $core.Iterable<$1.RunInfo>? runs,
     $core.bool? replaceRuns,
     $1.Capabilities? capabilities,
-    $core.String? activeAccountId,
     $0.ContextUsageSnapshot? contextUsage,
     $0.SubagentGraph? subagentGraph,
   }) {
@@ -2289,14 +2101,9 @@ class SessionDetailPatch extends $pb.GeneratedMessage {
     if (queue != null) result.queue = queue;
     if (draft != null) result.draft = draft;
     if (config != null) result.config = config;
-    if (pendingAccountSwitch != null)
-      result.pendingAccountSwitch = pendingAccountSwitch;
-    if (pendingAccountSwitchCleared != null)
-      result.pendingAccountSwitchCleared = pendingAccountSwitchCleared;
     if (runs != null) result.runs.addAll(runs);
     if (replaceRuns != null) result.replaceRuns = replaceRuns;
     if (capabilities != null) result.capabilities = capabilities;
-    if (activeAccountId != null) result.activeAccountId = activeAccountId;
     if (contextUsage != null) result.contextUsage = contextUsage;
     if (subagentGraph != null) result.subagentGraph = subagentGraph;
     return result;
@@ -2323,16 +2130,11 @@ class SessionDetailPatch extends $pb.GeneratedMessage {
         subBuilder: SessionDraft.$_createMessage)
     ..aOM<$0.SessionConfig>(4, _omitFieldNames ? '' : 'config',
         subBuilder: $0.SessionConfig.$_createMessage)
-    ..aOM<$1.PendingAccountSwitch>(
-        5, _omitFieldNames ? '' : 'pendingAccountSwitch',
-        subBuilder: $1.PendingAccountSwitch.$_createMessage)
-    ..aOB(6, _omitFieldNames ? '' : 'pendingAccountSwitchCleared')
     ..pPM<$1.RunInfo>(7, _omitFieldNames ? '' : 'runs',
         subBuilder: $1.RunInfo.$_createMessage)
     ..aOB(8, _omitFieldNames ? '' : 'replaceRuns')
     ..aOM<$1.Capabilities>(9, _omitFieldNames ? '' : 'capabilities',
         subBuilder: $1.Capabilities.$_createMessage)
-    ..aOS(10, _omitFieldNames ? '' : 'activeAccountId')
     ..aOM<$0.ContextUsageSnapshot>(11, _omitFieldNames ? '' : 'contextUsage',
         subBuilder: $0.ContextUsageSnapshot.$_createMessage)
     ..aOM<$0.SubagentGraph>(12, _omitFieldNames ? '' : 'subagentGraph',
@@ -2405,80 +2207,50 @@ class SessionDetailPatch extends $pb.GeneratedMessage {
   @$pb.TagNumber(4)
   $0.SessionConfig ensureConfig() => $_ensure(3);
 
-  @$pb.TagNumber(5)
-  $1.PendingAccountSwitch get pendingAccountSwitch => $_getN(4);
-  @$pb.TagNumber(5)
-  set pendingAccountSwitch($1.PendingAccountSwitch value) =>
-      $_setField(5, value);
-  @$pb.TagNumber(5)
-  $core.bool hasPendingAccountSwitch() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearPendingAccountSwitch() => $_clearField(5);
-  @$pb.TagNumber(5)
-  $1.PendingAccountSwitch ensurePendingAccountSwitch() => $_ensure(4);
-
-  @$pb.TagNumber(6)
-  $core.bool get pendingAccountSwitchCleared => $_getBF(5);
-  @$pb.TagNumber(6)
-  set pendingAccountSwitchCleared($core.bool value) => $_setBool(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasPendingAccountSwitchCleared() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearPendingAccountSwitchCleared() => $_clearField(6);
-
   @$pb.TagNumber(7)
-  $pb.PbList<$1.RunInfo> get runs => $_getList(6);
+  $pb.PbList<$1.RunInfo> get runs => $_getList(4);
 
   @$pb.TagNumber(8)
-  $core.bool get replaceRuns => $_getBF(7);
+  $core.bool get replaceRuns => $_getBF(5);
   @$pb.TagNumber(8)
-  set replaceRuns($core.bool value) => $_setBool(7, value);
+  set replaceRuns($core.bool value) => $_setBool(5, value);
   @$pb.TagNumber(8)
-  $core.bool hasReplaceRuns() => $_has(7);
+  $core.bool hasReplaceRuns() => $_has(5);
   @$pb.TagNumber(8)
   void clearReplaceRuns() => $_clearField(8);
 
   @$pb.TagNumber(9)
-  $1.Capabilities get capabilities => $_getN(8);
+  $1.Capabilities get capabilities => $_getN(6);
   @$pb.TagNumber(9)
   set capabilities($1.Capabilities value) => $_setField(9, value);
   @$pb.TagNumber(9)
-  $core.bool hasCapabilities() => $_has(8);
+  $core.bool hasCapabilities() => $_has(6);
   @$pb.TagNumber(9)
   void clearCapabilities() => $_clearField(9);
   @$pb.TagNumber(9)
-  $1.Capabilities ensureCapabilities() => $_ensure(8);
-
-  @$pb.TagNumber(10)
-  $core.String get activeAccountId => $_getSZ(9);
-  @$pb.TagNumber(10)
-  set activeAccountId($core.String value) => $_setString(9, value);
-  @$pb.TagNumber(10)
-  $core.bool hasActiveAccountId() => $_has(9);
-  @$pb.TagNumber(10)
-  void clearActiveAccountId() => $_clearField(10);
+  $1.Capabilities ensureCapabilities() => $_ensure(6);
 
   @$pb.TagNumber(11)
-  $0.ContextUsageSnapshot get contextUsage => $_getN(10);
+  $0.ContextUsageSnapshot get contextUsage => $_getN(7);
   @$pb.TagNumber(11)
   set contextUsage($0.ContextUsageSnapshot value) => $_setField(11, value);
   @$pb.TagNumber(11)
-  $core.bool hasContextUsage() => $_has(10);
+  $core.bool hasContextUsage() => $_has(7);
   @$pb.TagNumber(11)
   void clearContextUsage() => $_clearField(11);
   @$pb.TagNumber(11)
-  $0.ContextUsageSnapshot ensureContextUsage() => $_ensure(10);
+  $0.ContextUsageSnapshot ensureContextUsage() => $_ensure(7);
 
   @$pb.TagNumber(12)
-  $0.SubagentGraph get subagentGraph => $_getN(11);
+  $0.SubagentGraph get subagentGraph => $_getN(8);
   @$pb.TagNumber(12)
   set subagentGraph($0.SubagentGraph value) => $_setField(12, value);
   @$pb.TagNumber(12)
-  $core.bool hasSubagentGraph() => $_has(11);
+  $core.bool hasSubagentGraph() => $_has(8);
   @$pb.TagNumber(12)
   void clearSubagentGraph() => $_clearField(12);
   @$pb.TagNumber(12)
-  $0.SubagentGraph ensureSubagentGraph() => $_ensure(11);
+  $0.SubagentGraph ensureSubagentGraph() => $_ensure(8);
 }
 
 /// ExtensionEvent preserves rare single-vendor semantics without breaking generic clients.
@@ -3278,7 +3050,6 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
     $fixnum.Int64? rev,
     $core.Iterable<$1.SessionRow>? sessions,
     $core.Iterable<$1.WorkspaceRow>? workspaces,
-    $core.Iterable<$3.AccountRow>? accounts,
     $core.Iterable<$1.AgentRow>? agents,
     HostSummary? summary,
     $core.Iterable<HostNotification>? unreadNotifications,
@@ -3292,7 +3063,6 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
     if (rev != null) result.rev = rev;
     if (sessions != null) result.sessions.addAll(sessions);
     if (workspaces != null) result.workspaces.addAll(workspaces);
-    if (accounts != null) result.accounts.addAll(accounts);
     if (agents != null) result.agents.addAll(agents);
     if (summary != null) result.summary = summary;
     if (unreadNotifications != null)
@@ -3323,8 +3093,6 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
         subBuilder: $1.SessionRow.$_createMessage)
     ..pPM<$1.WorkspaceRow>(4, _omitFieldNames ? '' : 'workspaces',
         subBuilder: $1.WorkspaceRow.$_createMessage)
-    ..pPM<$3.AccountRow>(5, _omitFieldNames ? '' : 'accounts',
-        subBuilder: $3.AccountRow.$_createMessage)
     ..pPM<$1.AgentRow>(6, _omitFieldNames ? '' : 'agents',
         subBuilder: $1.AgentRow.$_createMessage)
     ..aOM<HostSummary>(7, _omitFieldNames ? '' : 'summary',
@@ -3384,48 +3152,45 @@ class DirectorySnapshot extends $pb.GeneratedMessage {
   @$pb.TagNumber(4)
   $pb.PbList<$1.WorkspaceRow> get workspaces => $_getList(3);
 
-  @$pb.TagNumber(5)
-  $pb.PbList<$3.AccountRow> get accounts => $_getList(4);
-
   @$pb.TagNumber(6)
-  $pb.PbList<$1.AgentRow> get agents => $_getList(5);
+  $pb.PbList<$1.AgentRow> get agents => $_getList(4);
 
   @$pb.TagNumber(7)
-  HostSummary get summary => $_getN(6);
+  HostSummary get summary => $_getN(5);
   @$pb.TagNumber(7)
   set summary(HostSummary value) => $_setField(7, value);
   @$pb.TagNumber(7)
-  $core.bool hasSummary() => $_has(6);
+  $core.bool hasSummary() => $_has(5);
   @$pb.TagNumber(7)
   void clearSummary() => $_clearField(7);
   @$pb.TagNumber(7)
-  HostSummary ensureSummary() => $_ensure(6);
+  HostSummary ensureSummary() => $_ensure(5);
 
   @$pb.TagNumber(8)
-  $pb.PbList<HostNotification> get unreadNotifications => $_getList(7);
+  $pb.PbList<HostNotification> get unreadNotifications => $_getList(6);
 
   @$pb.TagNumber(9)
-  $pb.PbList<$1.AutomationJob> get automations => $_getList(8);
+  $pb.PbList<$1.AutomationJob> get automations => $_getList(7);
 
   @$pb.TagNumber(10)
-  $fixnum.Int64 get generatedAtMs => $_getI64(9);
+  $fixnum.Int64 get generatedAtMs => $_getI64(8);
   @$pb.TagNumber(10)
-  set generatedAtMs($fixnum.Int64 value) => $_setInt64(9, value);
+  set generatedAtMs($fixnum.Int64 value) => $_setInt64(8, value);
   @$pb.TagNumber(10)
-  $core.bool hasGeneratedAtMs() => $_has(9);
+  $core.bool hasGeneratedAtMs() => $_has(8);
   @$pb.TagNumber(10)
   void clearGeneratedAtMs() => $_clearField(10);
 
   /// Retired. Kept for wire compatibility.
   @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
-  $core.List<$core.int> get widgetSecret => $_getN(10);
+  $core.List<$core.int> get widgetSecret => $_getN(9);
   @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
-  set widgetSecret($core.List<$core.int> value) => $_setBytes(10, value);
+  set widgetSecret($core.List<$core.int> value) => $_setBytes(9, value);
   @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
-  $core.bool hasWidgetSecret() => $_has(10);
+  $core.bool hasWidgetSecret() => $_has(9);
   @$core.Deprecated('This field is deprecated.')
   @$pb.TagNumber(11)
   void clearWidgetSecret() => $_clearField(11);
@@ -3507,68 +3272,7 @@ class DirectoryPatch extends $pb.GeneratedMessage {
   $pb.PbList<$core.String> get removedWorkspaceIds => $_getList(3);
 }
 
-/// AccountsPatch carries incremental updates to provider account profiles and quota snapshots.
-class AccountsPatch extends $pb.GeneratedMessage {
-  factory AccountsPatch({
-    $core.Iterable<$3.AccountRow>? upsertedAccounts,
-    $core.Iterable<$core.String>? removedAccountIds,
-  }) {
-    final result = AccountsPatch._();
-    if (upsertedAccounts != null)
-      result.upsertedAccounts.addAll(upsertedAccounts);
-    if (removedAccountIds != null)
-      result.removedAccountIds.addAll(removedAccountIds);
-    return result;
-  }
-
-  AccountsPatch._();
-
-  factory AccountsPatch.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountsPatch()..mergeFromBuffer(data, registry);
-  factory AccountsPatch.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountsPatch()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'AccountsPatch',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: AccountsPatch.$_createMessage)
-    ..pPM<$3.AccountRow>(1, _omitFieldNames ? '' : 'upsertedAccounts',
-        subBuilder: $3.AccountRow.$_createMessage)
-    ..pPS(2, _omitFieldNames ? '' : 'removedAccountIds')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountsPatch clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountsPatch copyWith(void Function(AccountsPatch) updates) =>
-      super.copyWith((message) => updates(message as AccountsPatch))
-          as AccountsPatch;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated('Use AccountsPatch() / AccountsPatch.new instead')
-  static AccountsPatch create() => AccountsPatch._();
-  static $pb.GeneratedMessage $_createMessage() => AccountsPatch._();
-  @$core.override
-  AccountsPatch createEmptyInstance() => AccountsPatch._();
-  @$core.pragma('dart2js:noInline')
-  static AccountsPatch getDefault() =>
-      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<AccountsPatch>(
-          AccountsPatch.$_createMessage);
-  static AccountsPatch? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $pb.PbList<$3.AccountRow> get upsertedAccounts => $_getList(0);
-
-  @$pb.TagNumber(2)
-  $pb.PbList<$core.String> get removedAccountIds => $_getList(1);
-}
-
-/// AgentsPatch carries runtime availability, default account, and capability updates for drivers.
+/// AgentsPatch carries runtime availability, and capability updates for drivers.
 class AgentsPatch extends $pb.GeneratedMessage {
   factory AgentsPatch({
     $core.Iterable<$1.AgentRow>? upsertedAgents,
@@ -3630,7 +3334,6 @@ class HostSummary extends $pb.GeneratedMessage {
     $core.int? queueTotal,
     $core.Iterable<$1.SessionRow>? topRows,
     $core.String? quotaSummaryLine,
-    $core.Iterable<$3.AccountBrief>? accounts,
     $fixnum.Int64? updatedAtMs,
   }) {
     final result = HostSummary._();
@@ -3641,7 +3344,6 @@ class HostSummary extends $pb.GeneratedMessage {
     if (queueTotal != null) result.queueTotal = queueTotal;
     if (topRows != null) result.topRows.addAll(topRows);
     if (quotaSummaryLine != null) result.quotaSummaryLine = quotaSummaryLine;
-    if (accounts != null) result.accounts.addAll(accounts);
     if (updatedAtMs != null) result.updatedAtMs = updatedAtMs;
     return result;
   }
@@ -3666,8 +3368,6 @@ class HostSummary extends $pb.GeneratedMessage {
     ..pPM<$1.SessionRow>(5, _omitFieldNames ? '' : 'topRows',
         subBuilder: $1.SessionRow.$_createMessage)
     ..aOS(6, _omitFieldNames ? '' : 'quotaSummaryLine')
-    ..pPM<$3.AccountBrief>(7, _omitFieldNames ? '' : 'accounts',
-        subBuilder: $3.AccountBrief.$_createMessage)
     ..aInt64(8, _omitFieldNames ? '' : 'updatedAtMs')
     ..hasRequiredFields = false;
 
@@ -3741,15 +3441,12 @@ class HostSummary extends $pb.GeneratedMessage {
   @$pb.TagNumber(6)
   void clearQuotaSummaryLine() => $_clearField(6);
 
-  @$pb.TagNumber(7)
-  $pb.PbList<$3.AccountBrief> get accounts => $_getList(6);
-
   @$pb.TagNumber(8)
-  $fixnum.Int64 get updatedAtMs => $_getI64(7);
+  $fixnum.Int64 get updatedAtMs => $_getI64(6);
   @$pb.TagNumber(8)
-  set updatedAtMs($fixnum.Int64 value) => $_setInt64(7, value);
+  set updatedAtMs($fixnum.Int64 value) => $_setInt64(6, value);
   @$pb.TagNumber(8)
-  $core.bool hasUpdatedAtMs() => $_has(7);
+  $core.bool hasUpdatedAtMs() => $_has(6);
   @$pb.TagNumber(8)
   void clearUpdatedAtMs() => $_clearField(8);
 }
@@ -3765,7 +3462,6 @@ class HostNotification extends $pb.GeneratedMessage {
     $core.String? body,
     $core.String? collapseKey,
     $core.bool? highPriority,
-    $3.AccountSwitchSuggestion? switchAccountSuggestion,
     $fixnum.Int64? createdAtMs,
     $core.bool? acked,
   }) {
@@ -3777,8 +3473,6 @@ class HostNotification extends $pb.GeneratedMessage {
     if (body != null) result.body = body;
     if (collapseKey != null) result.collapseKey = collapseKey;
     if (highPriority != null) result.highPriority = highPriority;
-    if (switchAccountSuggestion != null)
-      result.switchAccountSuggestion = switchAccountSuggestion;
     if (createdAtMs != null) result.createdAtMs = createdAtMs;
     if (acked != null) result.acked = acked;
     return result;
@@ -3805,9 +3499,6 @@ class HostNotification extends $pb.GeneratedMessage {
     ..aOS(5, _omitFieldNames ? '' : 'body')
     ..aOS(6, _omitFieldNames ? '' : 'collapseKey')
     ..aOB(7, _omitFieldNames ? '' : 'highPriority')
-    ..aOM<$3.AccountSwitchSuggestion>(
-        8, _omitFieldNames ? '' : 'switchAccountSuggestion',
-        subBuilder: $3.AccountSwitchSuggestion.$_createMessage)
     ..aInt64(9, _omitFieldNames ? '' : 'createdAtMs')
     ..aOB(10, _omitFieldNames ? '' : 'acked')
     ..hasRequiredFields = false;
@@ -3897,33 +3588,21 @@ class HostNotification extends $pb.GeneratedMessage {
   @$pb.TagNumber(7)
   void clearHighPriority() => $_clearField(7);
 
-  @$pb.TagNumber(8)
-  $3.AccountSwitchSuggestion get switchAccountSuggestion => $_getN(7);
-  @$pb.TagNumber(8)
-  set switchAccountSuggestion($3.AccountSwitchSuggestion value) =>
-      $_setField(8, value);
-  @$pb.TagNumber(8)
-  $core.bool hasSwitchAccountSuggestion() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearSwitchAccountSuggestion() => $_clearField(8);
-  @$pb.TagNumber(8)
-  $3.AccountSwitchSuggestion ensureSwitchAccountSuggestion() => $_ensure(7);
-
   @$pb.TagNumber(9)
-  $fixnum.Int64 get createdAtMs => $_getI64(8);
+  $fixnum.Int64 get createdAtMs => $_getI64(7);
   @$pb.TagNumber(9)
-  set createdAtMs($fixnum.Int64 value) => $_setInt64(8, value);
+  set createdAtMs($fixnum.Int64 value) => $_setInt64(7, value);
   @$pb.TagNumber(9)
-  $core.bool hasCreatedAtMs() => $_has(8);
+  $core.bool hasCreatedAtMs() => $_has(7);
   @$pb.TagNumber(9)
   void clearCreatedAtMs() => $_clearField(9);
 
   @$pb.TagNumber(10)
-  $core.bool get acked => $_getBF(9);
+  $core.bool get acked => $_getBF(8);
   @$pb.TagNumber(10)
-  set acked($core.bool value) => $_setBool(9, value);
+  set acked($core.bool value) => $_setBool(8, value);
   @$pb.TagNumber(10)
-  $core.bool hasAcked() => $_has(9);
+  $core.bool hasAcked() => $_has(8);
   @$pb.TagNumber(10)
   void clearAcked() => $_clearField(10);
 }
@@ -4035,70 +3714,6 @@ class NotificationAckedEvent extends $pb.GeneratedMessage {
   $core.bool hasAckedAtMs() => $_has(4);
   @$pb.TagNumber(5)
   void clearAckedAtMs() => $_clearField(5);
-}
-
-/// AccountLoginUpdatedEvent streams asynchronous state transitions for an interactive account login flow.
-class AccountLoginUpdatedEvent extends $pb.GeneratedMessage {
-  factory AccountLoginUpdatedEvent({
-    $3.AccountLoginChallenge? challenge,
-  }) {
-    final result = AccountLoginUpdatedEvent._();
-    if (challenge != null) result.challenge = challenge;
-    return result;
-  }
-
-  AccountLoginUpdatedEvent._();
-
-  factory AccountLoginUpdatedEvent.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountLoginUpdatedEvent()..mergeFromBuffer(data, registry);
-  factory AccountLoginUpdatedEvent.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AccountLoginUpdatedEvent()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'AccountLoginUpdatedEvent',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: AccountLoginUpdatedEvent.$_createMessage)
-    ..aOM<$3.AccountLoginChallenge>(1, _omitFieldNames ? '' : 'challenge',
-        subBuilder: $3.AccountLoginChallenge.$_createMessage)
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountLoginUpdatedEvent clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AccountLoginUpdatedEvent copyWith(
-          void Function(AccountLoginUpdatedEvent) updates) =>
-      super.copyWith((message) => updates(message as AccountLoginUpdatedEvent))
-          as AccountLoginUpdatedEvent;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use AccountLoginUpdatedEvent() / AccountLoginUpdatedEvent.new instead')
-  static AccountLoginUpdatedEvent create() => AccountLoginUpdatedEvent._();
-  static $pb.GeneratedMessage $_createMessage() => AccountLoginUpdatedEvent._();
-  @$core.override
-  AccountLoginUpdatedEvent createEmptyInstance() =>
-      AccountLoginUpdatedEvent._();
-  @$core.pragma('dart2js:noInline')
-  static AccountLoginUpdatedEvent getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<AccountLoginUpdatedEvent>(
-          AccountLoginUpdatedEvent.$_createMessage);
-  static AccountLoginUpdatedEvent? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $3.AccountLoginChallenge get challenge => $_getN(0);
-  @$pb.TagNumber(1)
-  set challenge($3.AccountLoginChallenge value) => $_setField(1, value);
-  @$pb.TagNumber(1)
-  $core.bool hasChallenge() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChallenge() => $_clearField(1);
-  @$pb.TagNumber(1)
-  $3.AccountLoginChallenge ensureChallenge() => $_ensure(0);
 }
 
 /// SubagentGraphUpdatedEvent pushes updated multi-agent collaboration topology snapshots.
@@ -4404,12 +4019,10 @@ class ResyncRequired extends $pb.GeneratedMessage {
 enum HostDelta_Body {
   directorySnapshot,
   directory,
-  accounts,
   agents,
   summary,
   notification,
   notificationAcked,
-  accountLoginUpdated,
   subagentGraph,
   automation,
   approval,
@@ -4425,12 +4038,10 @@ class HostDelta extends $pb.GeneratedMessage {
     $fixnum.Int64? tsMs,
     DirectorySnapshot? directorySnapshot,
     DirectoryPatch? directory,
-    AccountsPatch? accounts,
     AgentsPatch? agents,
     HostSummary? summary,
     HostNotification? notification,
     NotificationAckedEvent? notificationAcked,
-    AccountLoginUpdatedEvent? accountLoginUpdated,
     SubagentGraphUpdatedEvent? subagentGraph,
     AutomationUpdatedEvent? automation,
     ApprovalUpdatedEvent? approval,
@@ -4442,13 +4053,10 @@ class HostDelta extends $pb.GeneratedMessage {
     if (tsMs != null) result.tsMs = tsMs;
     if (directorySnapshot != null) result.directorySnapshot = directorySnapshot;
     if (directory != null) result.directory = directory;
-    if (accounts != null) result.accounts = accounts;
     if (agents != null) result.agents = agents;
     if (summary != null) result.summary = summary;
     if (notification != null) result.notification = notification;
     if (notificationAcked != null) result.notificationAcked = notificationAcked;
-    if (accountLoginUpdated != null)
-      result.accountLoginUpdated = accountLoginUpdated;
     if (subagentGraph != null) result.subagentGraph = subagentGraph;
     if (automation != null) result.automation = automation;
     if (approval != null) result.approval = approval;
@@ -4468,12 +4076,10 @@ class HostDelta extends $pb.GeneratedMessage {
   static const $core.Map<$core.int, HostDelta_Body> _HostDelta_BodyByTag = {
     10: HostDelta_Body.directorySnapshot,
     11: HostDelta_Body.directory,
-    12: HostDelta_Body.accounts,
     13: HostDelta_Body.agents,
     14: HostDelta_Body.summary,
     15: HostDelta_Body.notification,
     16: HostDelta_Body.notificationAcked,
-    17: HostDelta_Body.accountLoginUpdated,
     18: HostDelta_Body.subagentGraph,
     19: HostDelta_Body.automation,
     20: HostDelta_Body.approval,
@@ -4484,7 +4090,7 @@ class HostDelta extends $pb.GeneratedMessage {
       _omitMessageNames ? '' : 'HostDelta',
       package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
       createEmptyInstance: HostDelta.$_createMessage)
-    ..oo(0, [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
+    ..oo(0, [10, 11, 13, 14, 15, 16, 18, 19, 20, 21])
     ..aOS(1, _omitFieldNames ? '' : 'hostEpoch')
     ..a<$fixnum.Int64>(2, _omitFieldNames ? '' : 'rev', $pb.PbFieldType.OU6,
         defaultOrMaker: $fixnum.Int64.ZERO)
@@ -4493,8 +4099,6 @@ class HostDelta extends $pb.GeneratedMessage {
         subBuilder: DirectorySnapshot.$_createMessage)
     ..aOM<DirectoryPatch>(11, _omitFieldNames ? '' : 'directory',
         subBuilder: DirectoryPatch.$_createMessage)
-    ..aOM<AccountsPatch>(12, _omitFieldNames ? '' : 'accounts',
-        subBuilder: AccountsPatch.$_createMessage)
     ..aOM<AgentsPatch>(13, _omitFieldNames ? '' : 'agents',
         subBuilder: AgentsPatch.$_createMessage)
     ..aOM<HostSummary>(14, _omitFieldNames ? '' : 'summary',
@@ -4504,9 +4108,6 @@ class HostDelta extends $pb.GeneratedMessage {
     ..aOM<NotificationAckedEvent>(
         16, _omitFieldNames ? '' : 'notificationAcked',
         subBuilder: NotificationAckedEvent.$_createMessage)
-    ..aOM<AccountLoginUpdatedEvent>(
-        17, _omitFieldNames ? '' : 'accountLoginUpdated',
-        subBuilder: AccountLoginUpdatedEvent.$_createMessage)
     ..aOM<SubagentGraphUpdatedEvent>(18, _omitFieldNames ? '' : 'subagentGraph',
         subBuilder: SubagentGraphUpdatedEvent.$_createMessage)
     ..aOM<AutomationUpdatedEvent>(19, _omitFieldNames ? '' : 'automation',
@@ -4539,12 +4140,10 @@ class HostDelta extends $pb.GeneratedMessage {
 
   @$pb.TagNumber(10)
   @$pb.TagNumber(11)
-  @$pb.TagNumber(12)
   @$pb.TagNumber(13)
   @$pb.TagNumber(14)
   @$pb.TagNumber(15)
   @$pb.TagNumber(16)
-  @$pb.TagNumber(17)
   @$pb.TagNumber(18)
   @$pb.TagNumber(19)
   @$pb.TagNumber(20)
@@ -4552,12 +4151,10 @@ class HostDelta extends $pb.GeneratedMessage {
   HostDelta_Body whichBody() => _HostDelta_BodyByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(10)
   @$pb.TagNumber(11)
-  @$pb.TagNumber(12)
   @$pb.TagNumber(13)
   @$pb.TagNumber(14)
   @$pb.TagNumber(15)
   @$pb.TagNumber(16)
-  @$pb.TagNumber(17)
   @$pb.TagNumber(18)
   @$pb.TagNumber(19)
   @$pb.TagNumber(20)
@@ -4613,116 +4210,93 @@ class HostDelta extends $pb.GeneratedMessage {
   @$pb.TagNumber(11)
   DirectoryPatch ensureDirectory() => $_ensure(4);
 
-  @$pb.TagNumber(12)
-  AccountsPatch get accounts => $_getN(5);
-  @$pb.TagNumber(12)
-  set accounts(AccountsPatch value) => $_setField(12, value);
-  @$pb.TagNumber(12)
-  $core.bool hasAccounts() => $_has(5);
-  @$pb.TagNumber(12)
-  void clearAccounts() => $_clearField(12);
-  @$pb.TagNumber(12)
-  AccountsPatch ensureAccounts() => $_ensure(5);
-
   @$pb.TagNumber(13)
-  AgentsPatch get agents => $_getN(6);
+  AgentsPatch get agents => $_getN(5);
   @$pb.TagNumber(13)
   set agents(AgentsPatch value) => $_setField(13, value);
   @$pb.TagNumber(13)
-  $core.bool hasAgents() => $_has(6);
+  $core.bool hasAgents() => $_has(5);
   @$pb.TagNumber(13)
   void clearAgents() => $_clearField(13);
   @$pb.TagNumber(13)
-  AgentsPatch ensureAgents() => $_ensure(6);
+  AgentsPatch ensureAgents() => $_ensure(5);
 
   @$pb.TagNumber(14)
-  HostSummary get summary => $_getN(7);
+  HostSummary get summary => $_getN(6);
   @$pb.TagNumber(14)
   set summary(HostSummary value) => $_setField(14, value);
   @$pb.TagNumber(14)
-  $core.bool hasSummary() => $_has(7);
+  $core.bool hasSummary() => $_has(6);
   @$pb.TagNumber(14)
   void clearSummary() => $_clearField(14);
   @$pb.TagNumber(14)
-  HostSummary ensureSummary() => $_ensure(7);
+  HostSummary ensureSummary() => $_ensure(6);
 
   @$pb.TagNumber(15)
-  HostNotification get notification => $_getN(8);
+  HostNotification get notification => $_getN(7);
   @$pb.TagNumber(15)
   set notification(HostNotification value) => $_setField(15, value);
   @$pb.TagNumber(15)
-  $core.bool hasNotification() => $_has(8);
+  $core.bool hasNotification() => $_has(7);
   @$pb.TagNumber(15)
   void clearNotification() => $_clearField(15);
   @$pb.TagNumber(15)
-  HostNotification ensureNotification() => $_ensure(8);
+  HostNotification ensureNotification() => $_ensure(7);
 
   @$pb.TagNumber(16)
-  NotificationAckedEvent get notificationAcked => $_getN(9);
+  NotificationAckedEvent get notificationAcked => $_getN(8);
   @$pb.TagNumber(16)
   set notificationAcked(NotificationAckedEvent value) => $_setField(16, value);
   @$pb.TagNumber(16)
-  $core.bool hasNotificationAcked() => $_has(9);
+  $core.bool hasNotificationAcked() => $_has(8);
   @$pb.TagNumber(16)
   void clearNotificationAcked() => $_clearField(16);
   @$pb.TagNumber(16)
-  NotificationAckedEvent ensureNotificationAcked() => $_ensure(9);
-
-  @$pb.TagNumber(17)
-  AccountLoginUpdatedEvent get accountLoginUpdated => $_getN(10);
-  @$pb.TagNumber(17)
-  set accountLoginUpdated(AccountLoginUpdatedEvent value) =>
-      $_setField(17, value);
-  @$pb.TagNumber(17)
-  $core.bool hasAccountLoginUpdated() => $_has(10);
-  @$pb.TagNumber(17)
-  void clearAccountLoginUpdated() => $_clearField(17);
-  @$pb.TagNumber(17)
-  AccountLoginUpdatedEvent ensureAccountLoginUpdated() => $_ensure(10);
+  NotificationAckedEvent ensureNotificationAcked() => $_ensure(8);
 
   @$pb.TagNumber(18)
-  SubagentGraphUpdatedEvent get subagentGraph => $_getN(11);
+  SubagentGraphUpdatedEvent get subagentGraph => $_getN(9);
   @$pb.TagNumber(18)
   set subagentGraph(SubagentGraphUpdatedEvent value) => $_setField(18, value);
   @$pb.TagNumber(18)
-  $core.bool hasSubagentGraph() => $_has(11);
+  $core.bool hasSubagentGraph() => $_has(9);
   @$pb.TagNumber(18)
   void clearSubagentGraph() => $_clearField(18);
   @$pb.TagNumber(18)
-  SubagentGraphUpdatedEvent ensureSubagentGraph() => $_ensure(11);
+  SubagentGraphUpdatedEvent ensureSubagentGraph() => $_ensure(9);
 
   @$pb.TagNumber(19)
-  AutomationUpdatedEvent get automation => $_getN(12);
+  AutomationUpdatedEvent get automation => $_getN(10);
   @$pb.TagNumber(19)
   set automation(AutomationUpdatedEvent value) => $_setField(19, value);
   @$pb.TagNumber(19)
-  $core.bool hasAutomation() => $_has(12);
+  $core.bool hasAutomation() => $_has(10);
   @$pb.TagNumber(19)
   void clearAutomation() => $_clearField(19);
   @$pb.TagNumber(19)
-  AutomationUpdatedEvent ensureAutomation() => $_ensure(12);
+  AutomationUpdatedEvent ensureAutomation() => $_ensure(10);
 
   @$pb.TagNumber(20)
-  ApprovalUpdatedEvent get approval => $_getN(13);
+  ApprovalUpdatedEvent get approval => $_getN(11);
   @$pb.TagNumber(20)
   set approval(ApprovalUpdatedEvent value) => $_setField(20, value);
   @$pb.TagNumber(20)
-  $core.bool hasApproval() => $_has(13);
+  $core.bool hasApproval() => $_has(11);
   @$pb.TagNumber(20)
   void clearApproval() => $_clearField(20);
   @$pb.TagNumber(20)
-  ApprovalUpdatedEvent ensureApproval() => $_ensure(13);
+  ApprovalUpdatedEvent ensureApproval() => $_ensure(11);
 
   @$pb.TagNumber(21)
-  ResyncRequired get resync => $_getN(14);
+  ResyncRequired get resync => $_getN(12);
   @$pb.TagNumber(21)
   set resync(ResyncRequired value) => $_setField(21, value);
   @$pb.TagNumber(21)
-  $core.bool hasResync() => $_has(14);
+  $core.bool hasResync() => $_has(12);
   @$pb.TagNumber(21)
   void clearResync() => $_clearField(21);
   @$pb.TagNumber(21)
-  ResyncRequired ensureResync() => $_ensure(14);
+  ResyncRequired ensureResync() => $_ensure(12);
 }
 
 const $core.bool _omitFieldNames =

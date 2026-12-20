@@ -130,18 +130,17 @@ func (QueueItemState) EnumDescriptor() ([]byte, []int) {
 type ItemKind int32
 
 const (
-	ItemKind_ITEM_KIND_UNSPECIFIED      ItemKind = 0
-	ItemKind_ITEM_KIND_USER_MESSAGE     ItemKind = 1
-	ItemKind_ITEM_KIND_MARKDOWN         ItemKind = 2
-	ItemKind_ITEM_KIND_THINKING         ItemKind = 3
-	ItemKind_ITEM_KIND_TOOL_CALL        ItemKind = 4
-	ItemKind_ITEM_KIND_FILE_DIFF        ItemKind = 5
-	ItemKind_ITEM_KIND_TERMINAL_OUTPUT  ItemKind = 6
-	ItemKind_ITEM_KIND_ARTIFACT         ItemKind = 7
-	ItemKind_ITEM_KIND_SUBAGENT_SPAWN   ItemKind = 8
-	ItemKind_ITEM_KIND_SYSTEM_NOTICE    ItemKind = 9
-	ItemKind_ITEM_KIND_ACCOUNT_SWITCHED ItemKind = 10
-	ItemKind_ITEM_KIND_RETRY_NOTICE     ItemKind = 11
+	ItemKind_ITEM_KIND_UNSPECIFIED     ItemKind = 0
+	ItemKind_ITEM_KIND_USER_MESSAGE    ItemKind = 1
+	ItemKind_ITEM_KIND_MARKDOWN        ItemKind = 2
+	ItemKind_ITEM_KIND_THINKING        ItemKind = 3
+	ItemKind_ITEM_KIND_TOOL_CALL       ItemKind = 4
+	ItemKind_ITEM_KIND_FILE_DIFF       ItemKind = 5
+	ItemKind_ITEM_KIND_TERMINAL_OUTPUT ItemKind = 6
+	ItemKind_ITEM_KIND_ARTIFACT        ItemKind = 7
+	ItemKind_ITEM_KIND_SUBAGENT_SPAWN  ItemKind = 8
+	ItemKind_ITEM_KIND_SYSTEM_NOTICE   ItemKind = 9
+	ItemKind_ITEM_KIND_RETRY_NOTICE    ItemKind = 11
 )
 
 // Enum value maps for ItemKind.
@@ -157,22 +156,20 @@ var (
 		7:  "ITEM_KIND_ARTIFACT",
 		8:  "ITEM_KIND_SUBAGENT_SPAWN",
 		9:  "ITEM_KIND_SYSTEM_NOTICE",
-		10: "ITEM_KIND_ACCOUNT_SWITCHED",
 		11: "ITEM_KIND_RETRY_NOTICE",
 	}
 	ItemKind_value = map[string]int32{
-		"ITEM_KIND_UNSPECIFIED":      0,
-		"ITEM_KIND_USER_MESSAGE":     1,
-		"ITEM_KIND_MARKDOWN":         2,
-		"ITEM_KIND_THINKING":         3,
-		"ITEM_KIND_TOOL_CALL":        4,
-		"ITEM_KIND_FILE_DIFF":        5,
-		"ITEM_KIND_TERMINAL_OUTPUT":  6,
-		"ITEM_KIND_ARTIFACT":         7,
-		"ITEM_KIND_SUBAGENT_SPAWN":   8,
-		"ITEM_KIND_SYSTEM_NOTICE":    9,
-		"ITEM_KIND_ACCOUNT_SWITCHED": 10,
-		"ITEM_KIND_RETRY_NOTICE":     11,
+		"ITEM_KIND_UNSPECIFIED":     0,
+		"ITEM_KIND_USER_MESSAGE":    1,
+		"ITEM_KIND_MARKDOWN":        2,
+		"ITEM_KIND_THINKING":        3,
+		"ITEM_KIND_TOOL_CALL":       4,
+		"ITEM_KIND_FILE_DIFF":       5,
+		"ITEM_KIND_TERMINAL_OUTPUT": 6,
+		"ITEM_KIND_ARTIFACT":        7,
+		"ITEM_KIND_SUBAGENT_SPAWN":  8,
+		"ITEM_KIND_SYSTEM_NOTICE":   9,
+		"ITEM_KIND_RETRY_NOTICE":    11,
 	}
 )
 
@@ -326,7 +323,7 @@ const (
 	NotificationKind_NOTIFICATION_KIND_QUOTA_EXHAUSTED       NotificationKind = 4
 	NotificationKind_NOTIFICATION_KIND_QUEUE_PAUSED          NotificationKind = 5
 	NotificationKind_NOTIFICATION_KIND_NEEDS_CONFIRM         NotificationKind = 6
-	NotificationKind_NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED NotificationKind = 7
+	NotificationKind_NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED NotificationKind = 7
 	NotificationKind_NOTIFICATION_KIND_NEEDS_INPUT           NotificationKind = 8
 )
 
@@ -340,7 +337,7 @@ var (
 		4: "NOTIFICATION_KIND_QUOTA_EXHAUSTED",
 		5: "NOTIFICATION_KIND_QUEUE_PAUSED",
 		6: "NOTIFICATION_KIND_NEEDS_CONFIRM",
-		7: "NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED",
+		7: "NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED",
 		8: "NOTIFICATION_KIND_NEEDS_INPUT",
 	}
 	NotificationKind_value = map[string]int32{
@@ -351,7 +348,7 @@ var (
 		"NOTIFICATION_KIND_QUOTA_EXHAUSTED":       4,
 		"NOTIFICATION_KIND_QUEUE_PAUSED":          5,
 		"NOTIFICATION_KIND_NEEDS_CONFIRM":         6,
-		"NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED": 7,
+		"NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED": 7,
 		"NOTIFICATION_KIND_NEEDS_INPUT":           8,
 	}
 )
@@ -487,7 +484,6 @@ type QueueItem struct {
 	Attachments     []*AttachmentRef       `protobuf:"bytes,5,rep,name=attachments,proto3" json:"attachments,omitempty"`
 	ConfigMode      QueueConfigMode        `protobuf:"varint,6,opt,name=config_mode,json=configMode,proto3,enum=conduit.v3.QueueConfigMode" json:"config_mode,omitempty"`
 	ConfigSnapshot  *SessionConfig         `protobuf:"bytes,7,opt,name=config_snapshot,json=configSnapshot,proto3" json:"config_snapshot,omitempty"`
-	PinnedAccountId string                 `protobuf:"bytes,8,opt,name=pinned_account_id,json=pinnedAccountId,proto3" json:"pinned_account_id,omitempty"`
 	State           QueueItemState         `protobuf:"varint,9,opt,name=state,proto3,enum=conduit.v3.QueueItemState" json:"state,omitempty"`
 	TurnId          string                 `protobuf:"bytes,10,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
 	CreatedByDevice string                 `protobuf:"bytes,11,opt,name=created_by_device,json=createdByDevice,proto3" json:"created_by_device,omitempty"`
@@ -576,13 +572,6 @@ func (x *QueueItem) GetConfigSnapshot() *SessionConfig {
 		return x.ConfigSnapshot
 	}
 	return nil
-}
-
-func (x *QueueItem) GetPinnedAccountId() string {
-	if x != nil {
-		return x.PinnedAccountId
-	}
-	return ""
 }
 
 func (x *QueueItem) GetState() QueueItemState {
@@ -868,108 +857,6 @@ func (x *StepRetryInfo) GetIsRetrying() bool {
 	return false
 }
 
-// AccountSwitchedInfo renders a clear timeline divider whenever a session switches accounts
-// while keeping the user-facing conduit session_id continuous.
-type AccountSwitchedInfo struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	FromAccountId  string                 `protobuf:"bytes,1,opt,name=from_account_id,json=fromAccountId,proto3" json:"from_account_id,omitempty"`
-	FromLabel      string                 `protobuf:"bytes,2,opt,name=from_label,json=fromLabel,proto3" json:"from_label,omitempty"`
-	ToAccountId    string                 `protobuf:"bytes,3,opt,name=to_account_id,json=toAccountId,proto3" json:"to_account_id,omitempty"`
-	ToLabel        string                 `protobuf:"bytes,4,opt,name=to_label,json=toLabel,proto3" json:"to_label,omitempty"`
-	Mode           AccountSwitchMode      `protobuf:"varint,5,opt,name=mode,proto3,enum=conduit.v3.AccountSwitchMode" json:"mode,omitempty"`
-	PortAttempted  bool                   `protobuf:"varint,6,opt,name=port_attempted,json=portAttempted,proto3" json:"port_attempted,omitempty"`
-	PortResult     string                 `protobuf:"bytes,7,opt,name=port_result,json=portResult,proto3" json:"port_result,omitempty"`
-	HandoffSummary string                 `protobuf:"bytes,8,opt,name=handoff_summary,json=handoffSummary,proto3" json:"handoff_summary,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *AccountSwitchedInfo) Reset() {
-	*x = AccountSwitchedInfo{}
-	mi := &file_conduit_v3_event_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AccountSwitchedInfo) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AccountSwitchedInfo) ProtoMessage() {}
-
-func (x *AccountSwitchedInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AccountSwitchedInfo.ProtoReflect.Descriptor instead.
-func (*AccountSwitchedInfo) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *AccountSwitchedInfo) GetFromAccountId() string {
-	if x != nil {
-		return x.FromAccountId
-	}
-	return ""
-}
-
-func (x *AccountSwitchedInfo) GetFromLabel() string {
-	if x != nil {
-		return x.FromLabel
-	}
-	return ""
-}
-
-func (x *AccountSwitchedInfo) GetToAccountId() string {
-	if x != nil {
-		return x.ToAccountId
-	}
-	return ""
-}
-
-func (x *AccountSwitchedInfo) GetToLabel() string {
-	if x != nil {
-		return x.ToLabel
-	}
-	return ""
-}
-
-func (x *AccountSwitchedInfo) GetMode() AccountSwitchMode {
-	if x != nil {
-		return x.Mode
-	}
-	return AccountSwitchMode_ACCOUNT_SWITCH_MODE_UNSPECIFIED
-}
-
-func (x *AccountSwitchedInfo) GetPortAttempted() bool {
-	if x != nil {
-		return x.PortAttempted
-	}
-	return false
-}
-
-func (x *AccountSwitchedInfo) GetPortResult() string {
-	if x != nil {
-		return x.PortResult
-	}
-	return ""
-}
-
-func (x *AccountSwitchedInfo) GetHandoffSummary() string {
-	if x != nil {
-		return x.HandoffSummary
-	}
-	return ""
-}
-
 // ToolCallData holds structured tool invocation metadata and bounded result previews.
 type ToolCallData struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -987,7 +874,7 @@ type ToolCallData struct {
 
 func (x *ToolCallData) Reset() {
 	*x = ToolCallData{}
-	mi := &file_conduit_v3_event_proto_msgTypes[6]
+	mi := &file_conduit_v3_event_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -999,7 +886,7 @@ func (x *ToolCallData) String() string {
 func (*ToolCallData) ProtoMessage() {}
 
 func (x *ToolCallData) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[6]
+	mi := &file_conduit_v3_event_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1012,7 +899,7 @@ func (x *ToolCallData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolCallData.ProtoReflect.Descriptor instead.
 func (*ToolCallData) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{6}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ToolCallData) GetToolCallId() string {
@@ -1088,7 +975,7 @@ type FileDiffData struct {
 
 func (x *FileDiffData) Reset() {
 	*x = FileDiffData{}
-	mi := &file_conduit_v3_event_proto_msgTypes[7]
+	mi := &file_conduit_v3_event_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1100,7 +987,7 @@ func (x *FileDiffData) String() string {
 func (*FileDiffData) ProtoMessage() {}
 
 func (x *FileDiffData) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[7]
+	mi := &file_conduit_v3_event_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1113,7 +1000,7 @@ func (x *FileDiffData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FileDiffData.ProtoReflect.Descriptor instead.
 func (*FileDiffData) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{7}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *FileDiffData) GetFilePath() string {
@@ -1188,7 +1075,7 @@ type TerminalOutputData struct {
 
 func (x *TerminalOutputData) Reset() {
 	*x = TerminalOutputData{}
-	mi := &file_conduit_v3_event_proto_msgTypes[8]
+	mi := &file_conduit_v3_event_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1200,7 +1087,7 @@ func (x *TerminalOutputData) String() string {
 func (*TerminalOutputData) ProtoMessage() {}
 
 func (x *TerminalOutputData) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[8]
+	mi := &file_conduit_v3_event_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1213,7 +1100,7 @@ func (x *TerminalOutputData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TerminalOutputData.ProtoReflect.Descriptor instead.
 func (*TerminalOutputData) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{8}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *TerminalOutputData) GetCommandLine() string {
@@ -1282,7 +1169,7 @@ type ArtifactData struct {
 
 func (x *ArtifactData) Reset() {
 	*x = ArtifactData{}
-	mi := &file_conduit_v3_event_proto_msgTypes[9]
+	mi := &file_conduit_v3_event_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1294,7 +1181,7 @@ func (x *ArtifactData) String() string {
 func (*ArtifactData) ProtoMessage() {}
 
 func (x *ArtifactData) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[9]
+	mi := &file_conduit_v3_event_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1307,7 +1194,7 @@ func (x *ArtifactData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactData.ProtoReflect.Descriptor instead.
 func (*ArtifactData) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{9}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ArtifactData) GetArtifactId() string {
@@ -1380,7 +1267,7 @@ type SubagentSpawnData struct {
 
 func (x *SubagentSpawnData) Reset() {
 	*x = SubagentSpawnData{}
-	mi := &file_conduit_v3_event_proto_msgTypes[10]
+	mi := &file_conduit_v3_event_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1392,7 +1279,7 @@ func (x *SubagentSpawnData) String() string {
 func (*SubagentSpawnData) ProtoMessage() {}
 
 func (x *SubagentSpawnData) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[10]
+	mi := &file_conduit_v3_event_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1405,7 +1292,7 @@ func (x *SubagentSpawnData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentSpawnData.ProtoReflect.Descriptor instead.
 func (*SubagentSpawnData) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{10}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SubagentSpawnData) GetChildSessionId() string {
@@ -1445,31 +1332,30 @@ func (x *SubagentSpawnData) GetChildPhase() SessionPhase {
 
 // Item is a logical timeline block used both during live updates and in compacted snapshots.
 type Item struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ItemId          string                 `protobuf:"bytes,1,opt,name=item_id,json=itemId,proto3" json:"item_id,omitempty"`
-	TurnId          string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
-	StepId          string                 `protobuf:"bytes,3,opt,name=step_id,json=stepId,proto3" json:"step_id,omitempty"`
-	Kind            ItemKind               `protobuf:"varint,4,opt,name=kind,proto3,enum=conduit.v3.ItemKind" json:"kind,omitempty"`
-	Status          ItemStatus             `protobuf:"varint,5,opt,name=status,proto3,enum=conduit.v3.ItemStatus" json:"status,omitempty"`
-	Text            string                 `protobuf:"bytes,6,opt,name=text,proto3" json:"text,omitempty"`
-	ToolCall        *ToolCallData          `protobuf:"bytes,7,opt,name=tool_call,json=toolCall,proto3" json:"tool_call,omitempty"`
-	FileDiff        *FileDiffData          `protobuf:"bytes,8,opt,name=file_diff,json=fileDiff,proto3" json:"file_diff,omitempty"`
-	Terminal        *TerminalOutputData    `protobuf:"bytes,9,opt,name=terminal,proto3" json:"terminal,omitempty"`
-	Artifact        *ArtifactData          `protobuf:"bytes,10,opt,name=artifact,proto3" json:"artifact,omitempty"`
-	Subagent        *SubagentSpawnData     `protobuf:"bytes,11,opt,name=subagent,proto3" json:"subagent,omitempty"`
-	StartedAtMs     int64                  `protobuf:"varint,12,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"`
-	UpdatedAtMs     int64                  `protobuf:"varint,13,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
-	LastSeq         uint64                 `protobuf:"varint,14,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
-	Attachments     []*AttachmentRef       `protobuf:"bytes,15,rep,name=attachments,proto3" json:"attachments,omitempty"`
-	RetryInfo       *StepRetryInfo         `protobuf:"bytes,16,opt,name=retry_info,json=retryInfo,proto3" json:"retry_info,omitempty"`
-	AccountSwitched *AccountSwitchedInfo   `protobuf:"bytes,17,opt,name=account_switched,json=accountSwitched,proto3" json:"account_switched,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ItemId        string                 `protobuf:"bytes,1,opt,name=item_id,json=itemId,proto3" json:"item_id,omitempty"`
+	TurnId        string                 `protobuf:"bytes,2,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
+	StepId        string                 `protobuf:"bytes,3,opt,name=step_id,json=stepId,proto3" json:"step_id,omitempty"`
+	Kind          ItemKind               `protobuf:"varint,4,opt,name=kind,proto3,enum=conduit.v3.ItemKind" json:"kind,omitempty"`
+	Status        ItemStatus             `protobuf:"varint,5,opt,name=status,proto3,enum=conduit.v3.ItemStatus" json:"status,omitempty"`
+	Text          string                 `protobuf:"bytes,6,opt,name=text,proto3" json:"text,omitempty"`
+	ToolCall      *ToolCallData          `protobuf:"bytes,7,opt,name=tool_call,json=toolCall,proto3" json:"tool_call,omitempty"`
+	FileDiff      *FileDiffData          `protobuf:"bytes,8,opt,name=file_diff,json=fileDiff,proto3" json:"file_diff,omitempty"`
+	Terminal      *TerminalOutputData    `protobuf:"bytes,9,opt,name=terminal,proto3" json:"terminal,omitempty"`
+	Artifact      *ArtifactData          `protobuf:"bytes,10,opt,name=artifact,proto3" json:"artifact,omitempty"`
+	Subagent      *SubagentSpawnData     `protobuf:"bytes,11,opt,name=subagent,proto3" json:"subagent,omitempty"`
+	StartedAtMs   int64                  `protobuf:"varint,12,opt,name=started_at_ms,json=startedAtMs,proto3" json:"started_at_ms,omitempty"`
+	UpdatedAtMs   int64                  `protobuf:"varint,13,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
+	LastSeq       uint64                 `protobuf:"varint,14,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
+	Attachments   []*AttachmentRef       `protobuf:"bytes,15,rep,name=attachments,proto3" json:"attachments,omitempty"`
+	RetryInfo     *StepRetryInfo         `protobuf:"bytes,16,opt,name=retry_info,json=retryInfo,proto3" json:"retry_info,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Item) Reset() {
 	*x = Item{}
-	mi := &file_conduit_v3_event_proto_msgTypes[11]
+	mi := &file_conduit_v3_event_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1481,7 +1367,7 @@ func (x *Item) String() string {
 func (*Item) ProtoMessage() {}
 
 func (x *Item) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[11]
+	mi := &file_conduit_v3_event_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1494,7 +1380,7 @@ func (x *Item) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Item.ProtoReflect.Descriptor instead.
 func (*Item) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{11}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Item) GetItemId() string {
@@ -1609,18 +1495,10 @@ func (x *Item) GetRetryInfo() *StepRetryInfo {
 	return nil
 }
 
-func (x *Item) GetAccountSwitched() *AccountSwitchedInfo {
-	if x != nil {
-		return x.AccountSwitched
-	}
-	return nil
-}
-
 // TurnStartedEvent marks the start of a new user/agent execution turn.
 type TurnStartedEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TurnId        string                 `protobuf:"bytes,1,opt,name=turn_id,json=turnId,proto3" json:"turn_id,omitempty"`
-	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	PromptPreview string                 `protobuf:"bytes,3,opt,name=prompt_preview,json=promptPreview,proto3" json:"prompt_preview,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1628,7 +1506,7 @@ type TurnStartedEvent struct {
 
 func (x *TurnStartedEvent) Reset() {
 	*x = TurnStartedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[12]
+	mi := &file_conduit_v3_event_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1640,7 +1518,7 @@ func (x *TurnStartedEvent) String() string {
 func (*TurnStartedEvent) ProtoMessage() {}
 
 func (x *TurnStartedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[12]
+	mi := &file_conduit_v3_event_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1653,19 +1531,12 @@ func (x *TurnStartedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnStartedEvent.ProtoReflect.Descriptor instead.
 func (*TurnStartedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{12}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TurnStartedEvent) GetTurnId() string {
 	if x != nil {
 		return x.TurnId
-	}
-	return ""
-}
-
-func (x *TurnStartedEvent) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
 	}
 	return ""
 }
@@ -1691,7 +1562,7 @@ type TurnCompletedEvent struct {
 
 func (x *TurnCompletedEvent) Reset() {
 	*x = TurnCompletedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[13]
+	mi := &file_conduit_v3_event_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1703,7 +1574,7 @@ func (x *TurnCompletedEvent) String() string {
 func (*TurnCompletedEvent) ProtoMessage() {}
 
 func (x *TurnCompletedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[13]
+	mi := &file_conduit_v3_event_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1716,7 +1587,7 @@ func (x *TurnCompletedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TurnCompletedEvent.ProtoReflect.Descriptor instead.
 func (*TurnCompletedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{13}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *TurnCompletedEvent) GetTurnId() string {
@@ -1764,7 +1635,7 @@ type ItemUpsertEvent struct {
 
 func (x *ItemUpsertEvent) Reset() {
 	*x = ItemUpsertEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[14]
+	mi := &file_conduit_v3_event_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1776,7 +1647,7 @@ func (x *ItemUpsertEvent) String() string {
 func (*ItemUpsertEvent) ProtoMessage() {}
 
 func (x *ItemUpsertEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[14]
+	mi := &file_conduit_v3_event_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1789,7 +1660,7 @@ func (x *ItemUpsertEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ItemUpsertEvent.ProtoReflect.Descriptor instead.
 func (*ItemUpsertEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{14}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ItemUpsertEvent) GetItem() *Item {
@@ -1814,7 +1685,7 @@ type ItemDeltaEvent struct {
 
 func (x *ItemDeltaEvent) Reset() {
 	*x = ItemDeltaEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[15]
+	mi := &file_conduit_v3_event_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1826,7 +1697,7 @@ func (x *ItemDeltaEvent) String() string {
 func (*ItemDeltaEvent) ProtoMessage() {}
 
 func (x *ItemDeltaEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[15]
+	mi := &file_conduit_v3_event_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1839,7 +1710,7 @@ func (x *ItemDeltaEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ItemDeltaEvent.ProtoReflect.Descriptor instead.
 func (*ItemDeltaEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{15}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ItemDeltaEvent) GetItemId() string {
@@ -1894,7 +1765,7 @@ type ApprovalRequestedEvent struct {
 
 func (x *ApprovalRequestedEvent) Reset() {
 	*x = ApprovalRequestedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[16]
+	mi := &file_conduit_v3_event_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1906,7 +1777,7 @@ func (x *ApprovalRequestedEvent) String() string {
 func (*ApprovalRequestedEvent) ProtoMessage() {}
 
 func (x *ApprovalRequestedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[16]
+	mi := &file_conduit_v3_event_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1919,7 +1790,7 @@ func (x *ApprovalRequestedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalRequestedEvent.ProtoReflect.Descriptor instead.
 func (*ApprovalRequestedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{16}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ApprovalRequestedEvent) GetApproval() *Approval {
@@ -1939,7 +1810,7 @@ type ApprovalResolvedEvent struct {
 
 func (x *ApprovalResolvedEvent) Reset() {
 	*x = ApprovalResolvedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[17]
+	mi := &file_conduit_v3_event_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1951,7 +1822,7 @@ func (x *ApprovalResolvedEvent) String() string {
 func (*ApprovalResolvedEvent) ProtoMessage() {}
 
 func (x *ApprovalResolvedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[17]
+	mi := &file_conduit_v3_event_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1964,7 +1835,7 @@ func (x *ApprovalResolvedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalResolvedEvent.ProtoReflect.Descriptor instead.
 func (*ApprovalResolvedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{17}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ApprovalResolvedEvent) GetApproval() *Approval {
@@ -1977,26 +1848,23 @@ func (x *ApprovalResolvedEvent) GetApproval() *Approval {
 // SessionDetailPatch carries partial authoritative updates to per-session state for attached clients.
 // Omitted message fields leave existing client mirror fields untouched.
 type SessionDetailPatch struct {
-	state                       protoimpl.MessageState `protogen:"open.v1"`
-	Detail                      *SessionDetail         `protobuf:"bytes,1,opt,name=detail,proto3" json:"detail,omitempty"`
-	Queue                       *QueueState            `protobuf:"bytes,2,opt,name=queue,proto3" json:"queue,omitempty"`
-	Draft                       *SessionDraft          `protobuf:"bytes,3,opt,name=draft,proto3" json:"draft,omitempty"`
-	Config                      *SessionConfig         `protobuf:"bytes,4,opt,name=config,proto3" json:"config,omitempty"`
-	PendingAccountSwitch        *PendingAccountSwitch  `protobuf:"bytes,5,opt,name=pending_account_switch,json=pendingAccountSwitch,proto3" json:"pending_account_switch,omitempty"`
-	PendingAccountSwitchCleared bool                   `protobuf:"varint,6,opt,name=pending_account_switch_cleared,json=pendingAccountSwitchCleared,proto3" json:"pending_account_switch_cleared,omitempty"`
-	Runs                        []*RunInfo             `protobuf:"bytes,7,rep,name=runs,proto3" json:"runs,omitempty"`
-	ReplaceRuns                 bool                   `protobuf:"varint,8,opt,name=replace_runs,json=replaceRuns,proto3" json:"replace_runs,omitempty"`
-	Capabilities                *Capabilities          `protobuf:"bytes,9,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	ActiveAccountId             string                 `protobuf:"bytes,10,opt,name=active_account_id,json=activeAccountId,proto3" json:"active_account_id,omitempty"`
-	ContextUsage                *ContextUsageSnapshot  `protobuf:"bytes,11,opt,name=context_usage,json=contextUsage,proto3" json:"context_usage,omitempty"`
-	SubagentGraph               *SubagentGraph         `protobuf:"bytes,12,opt,name=subagent_graph,json=subagentGraph,proto3" json:"subagent_graph,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Detail        *SessionDetail         `protobuf:"bytes,1,opt,name=detail,proto3" json:"detail,omitempty"`
+	Queue         *QueueState            `protobuf:"bytes,2,opt,name=queue,proto3" json:"queue,omitempty"`
+	Draft         *SessionDraft          `protobuf:"bytes,3,opt,name=draft,proto3" json:"draft,omitempty"`
+	Config        *SessionConfig         `protobuf:"bytes,4,opt,name=config,proto3" json:"config,omitempty"`
+	Runs          []*RunInfo             `protobuf:"bytes,7,rep,name=runs,proto3" json:"runs,omitempty"`
+	ReplaceRuns   bool                   `protobuf:"varint,8,opt,name=replace_runs,json=replaceRuns,proto3" json:"replace_runs,omitempty"`
+	Capabilities  *Capabilities          `protobuf:"bytes,9,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	ContextUsage  *ContextUsageSnapshot  `protobuf:"bytes,11,opt,name=context_usage,json=contextUsage,proto3" json:"context_usage,omitempty"`
+	SubagentGraph *SubagentGraph         `protobuf:"bytes,12,opt,name=subagent_graph,json=subagentGraph,proto3" json:"subagent_graph,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SessionDetailPatch) Reset() {
 	*x = SessionDetailPatch{}
-	mi := &file_conduit_v3_event_proto_msgTypes[18]
+	mi := &file_conduit_v3_event_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2008,7 +1876,7 @@ func (x *SessionDetailPatch) String() string {
 func (*SessionDetailPatch) ProtoMessage() {}
 
 func (x *SessionDetailPatch) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[18]
+	mi := &file_conduit_v3_event_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2021,7 +1889,7 @@ func (x *SessionDetailPatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionDetailPatch.ProtoReflect.Descriptor instead.
 func (*SessionDetailPatch) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{18}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SessionDetailPatch) GetDetail() *SessionDetail {
@@ -2052,20 +1920,6 @@ func (x *SessionDetailPatch) GetConfig() *SessionConfig {
 	return nil
 }
 
-func (x *SessionDetailPatch) GetPendingAccountSwitch() *PendingAccountSwitch {
-	if x != nil {
-		return x.PendingAccountSwitch
-	}
-	return nil
-}
-
-func (x *SessionDetailPatch) GetPendingAccountSwitchCleared() bool {
-	if x != nil {
-		return x.PendingAccountSwitchCleared
-	}
-	return false
-}
-
 func (x *SessionDetailPatch) GetRuns() []*RunInfo {
 	if x != nil {
 		return x.Runs
@@ -2085,13 +1939,6 @@ func (x *SessionDetailPatch) GetCapabilities() *Capabilities {
 		return x.Capabilities
 	}
 	return nil
-}
-
-func (x *SessionDetailPatch) GetActiveAccountId() string {
-	if x != nil {
-		return x.ActiveAccountId
-	}
-	return ""
 }
 
 func (x *SessionDetailPatch) GetContextUsage() *ContextUsageSnapshot {
@@ -2121,7 +1968,7 @@ type ExtensionEvent struct {
 
 func (x *ExtensionEvent) Reset() {
 	*x = ExtensionEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[19]
+	mi := &file_conduit_v3_event_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2133,7 +1980,7 @@ func (x *ExtensionEvent) String() string {
 func (*ExtensionEvent) ProtoMessage() {}
 
 func (x *ExtensionEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[19]
+	mi := &file_conduit_v3_event_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2146,7 +1993,7 @@ func (x *ExtensionEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtensionEvent.ProtoReflect.Descriptor instead.
 func (*ExtensionEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{19}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ExtensionEvent) GetNamespace() string {
@@ -2204,7 +2051,7 @@ type SessionEvent struct {
 
 func (x *SessionEvent) Reset() {
 	*x = SessionEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[20]
+	mi := &file_conduit_v3_event_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2216,7 +2063,7 @@ func (x *SessionEvent) String() string {
 func (*SessionEvent) ProtoMessage() {}
 
 func (x *SessionEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[20]
+	mi := &file_conduit_v3_event_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2229,7 +2076,7 @@ func (x *SessionEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionEvent.ProtoReflect.Descriptor instead.
 func (*SessionEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{20}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *SessionEvent) GetSchemaVersion() uint32 {
@@ -2430,7 +2277,7 @@ type SessionSnapshot struct {
 
 func (x *SessionSnapshot) Reset() {
 	*x = SessionSnapshot{}
-	mi := &file_conduit_v3_event_proto_msgTypes[21]
+	mi := &file_conduit_v3_event_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2442,7 +2289,7 @@ func (x *SessionSnapshot) String() string {
 func (*SessionSnapshot) ProtoMessage() {}
 
 func (x *SessionSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[21]
+	mi := &file_conduit_v3_event_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2455,7 +2302,7 @@ func (x *SessionSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionSnapshot.ProtoReflect.Descriptor instead.
 func (*SessionSnapshot) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{21}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *SessionSnapshot) GetDetail() *SessionDetail {
@@ -2525,7 +2372,7 @@ type ReplayComplete struct {
 
 func (x *ReplayComplete) Reset() {
 	*x = ReplayComplete{}
-	mi := &file_conduit_v3_event_proto_msgTypes[22]
+	mi := &file_conduit_v3_event_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2537,7 +2384,7 @@ func (x *ReplayComplete) String() string {
 func (*ReplayComplete) ProtoMessage() {}
 
 func (x *ReplayComplete) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[22]
+	mi := &file_conduit_v3_event_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2550,7 +2397,7 @@ func (x *ReplayComplete) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplayComplete.ProtoReflect.Descriptor instead.
 func (*ReplayComplete) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{22}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ReplayComplete) GetSessionId() string {
@@ -2580,7 +2427,7 @@ type EventAck struct {
 
 func (x *EventAck) Reset() {
 	*x = EventAck{}
-	mi := &file_conduit_v3_event_proto_msgTypes[23]
+	mi := &file_conduit_v3_event_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2592,7 +2439,7 @@ func (x *EventAck) String() string {
 func (*EventAck) ProtoMessage() {}
 
 func (x *EventAck) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[23]
+	mi := &file_conduit_v3_event_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2605,7 +2452,7 @@ func (x *EventAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAck.ProtoReflect.Descriptor instead.
 func (*EventAck) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{23}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *EventAck) GetSessionId() string {
@@ -2648,7 +2495,7 @@ type HostResume struct {
 
 func (x *HostResume) Reset() {
 	*x = HostResume{}
-	mi := &file_conduit_v3_event_proto_msgTypes[24]
+	mi := &file_conduit_v3_event_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2660,7 +2507,7 @@ func (x *HostResume) String() string {
 func (*HostResume) ProtoMessage() {}
 
 func (x *HostResume) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[24]
+	mi := &file_conduit_v3_event_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2673,7 +2520,7 @@ func (x *HostResume) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostResume.ProtoReflect.Descriptor instead.
 func (*HostResume) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{24}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *HostResume) GetHostEpoch() string {
@@ -2704,7 +2551,6 @@ type DirectorySnapshot struct {
 	Rev                 uint64                 `protobuf:"varint,2,opt,name=rev,proto3" json:"rev,omitempty"`
 	Sessions            []*SessionRow          `protobuf:"bytes,3,rep,name=sessions,proto3" json:"sessions,omitempty"`
 	Workspaces          []*WorkspaceRow        `protobuf:"bytes,4,rep,name=workspaces,proto3" json:"workspaces,omitempty"`
-	Accounts            []*AccountRow          `protobuf:"bytes,5,rep,name=accounts,proto3" json:"accounts,omitempty"`
 	Agents              []*AgentRow            `protobuf:"bytes,6,rep,name=agents,proto3" json:"agents,omitempty"`
 	Summary             *HostSummary           `protobuf:"bytes,7,opt,name=summary,proto3" json:"summary,omitempty"`
 	UnreadNotifications []*HostNotification    `protobuf:"bytes,8,rep,name=unread_notifications,json=unreadNotifications,proto3" json:"unread_notifications,omitempty"`
@@ -2720,7 +2566,7 @@ type DirectorySnapshot struct {
 
 func (x *DirectorySnapshot) Reset() {
 	*x = DirectorySnapshot{}
-	mi := &file_conduit_v3_event_proto_msgTypes[25]
+	mi := &file_conduit_v3_event_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2732,7 +2578,7 @@ func (x *DirectorySnapshot) String() string {
 func (*DirectorySnapshot) ProtoMessage() {}
 
 func (x *DirectorySnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[25]
+	mi := &file_conduit_v3_event_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2745,7 +2591,7 @@ func (x *DirectorySnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DirectorySnapshot.ProtoReflect.Descriptor instead.
 func (*DirectorySnapshot) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{25}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DirectorySnapshot) GetHostEpoch() string {
@@ -2772,13 +2618,6 @@ func (x *DirectorySnapshot) GetSessions() []*SessionRow {
 func (x *DirectorySnapshot) GetWorkspaces() []*WorkspaceRow {
 	if x != nil {
 		return x.Workspaces
-	}
-	return nil
-}
-
-func (x *DirectorySnapshot) GetAccounts() []*AccountRow {
-	if x != nil {
-		return x.Accounts
 	}
 	return nil
 }
@@ -2839,7 +2678,7 @@ type DirectoryPatch struct {
 
 func (x *DirectoryPatch) Reset() {
 	*x = DirectoryPatch{}
-	mi := &file_conduit_v3_event_proto_msgTypes[26]
+	mi := &file_conduit_v3_event_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2851,7 +2690,7 @@ func (x *DirectoryPatch) String() string {
 func (*DirectoryPatch) ProtoMessage() {}
 
 func (x *DirectoryPatch) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[26]
+	mi := &file_conduit_v3_event_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2864,7 +2703,7 @@ func (x *DirectoryPatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DirectoryPatch.ProtoReflect.Descriptor instead.
 func (*DirectoryPatch) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{26}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *DirectoryPatch) GetUpsertedSessions() []*SessionRow {
@@ -2895,60 +2734,7 @@ func (x *DirectoryPatch) GetRemovedWorkspaceIds() []string {
 	return nil
 }
 
-// AccountsPatch carries incremental updates to provider account profiles and quota snapshots.
-type AccountsPatch struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	UpsertedAccounts  []*AccountRow          `protobuf:"bytes,1,rep,name=upserted_accounts,json=upsertedAccounts,proto3" json:"upserted_accounts,omitempty"`
-	RemovedAccountIds []string               `protobuf:"bytes,2,rep,name=removed_account_ids,json=removedAccountIds,proto3" json:"removed_account_ids,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *AccountsPatch) Reset() {
-	*x = AccountsPatch{}
-	mi := &file_conduit_v3_event_proto_msgTypes[27]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AccountsPatch) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AccountsPatch) ProtoMessage() {}
-
-func (x *AccountsPatch) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[27]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AccountsPatch.ProtoReflect.Descriptor instead.
-func (*AccountsPatch) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{27}
-}
-
-func (x *AccountsPatch) GetUpsertedAccounts() []*AccountRow {
-	if x != nil {
-		return x.UpsertedAccounts
-	}
-	return nil
-}
-
-func (x *AccountsPatch) GetRemovedAccountIds() []string {
-	if x != nil {
-		return x.RemovedAccountIds
-	}
-	return nil
-}
-
-// AgentsPatch carries runtime availability, default account, and capability updates for drivers.
+// AgentsPatch carries runtime availability, and capability updates for drivers.
 type AgentsPatch struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	UpsertedAgents []*AgentRow            `protobuf:"bytes,1,rep,name=upserted_agents,json=upsertedAgents,proto3" json:"upserted_agents,omitempty"`
@@ -2958,7 +2744,7 @@ type AgentsPatch struct {
 
 func (x *AgentsPatch) Reset() {
 	*x = AgentsPatch{}
-	mi := &file_conduit_v3_event_proto_msgTypes[28]
+	mi := &file_conduit_v3_event_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2970,7 +2756,7 @@ func (x *AgentsPatch) String() string {
 func (*AgentsPatch) ProtoMessage() {}
 
 func (x *AgentsPatch) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[28]
+	mi := &file_conduit_v3_event_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2983,7 +2769,7 @@ func (x *AgentsPatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentsPatch.ProtoReflect.Descriptor instead.
 func (*AgentsPatch) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{28}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *AgentsPatch) GetUpsertedAgents() []*AgentRow {
@@ -3002,7 +2788,6 @@ type HostSummary struct {
 	QueueTotal           int32                  `protobuf:"varint,4,opt,name=queue_total,json=queueTotal,proto3" json:"queue_total,omitempty"`
 	TopRows              []*SessionRow          `protobuf:"bytes,5,rep,name=top_rows,json=topRows,proto3" json:"top_rows,omitempty"`
 	QuotaSummaryLine     string                 `protobuf:"bytes,6,opt,name=quota_summary_line,json=quotaSummaryLine,proto3" json:"quota_summary_line,omitempty"`
-	Accounts             []*AccountBrief        `protobuf:"bytes,7,rep,name=accounts,proto3" json:"accounts,omitempty"`
 	UpdatedAtMs          int64                  `protobuf:"varint,8,opt,name=updated_at_ms,json=updatedAtMs,proto3" json:"updated_at_ms,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
@@ -3010,7 +2795,7 @@ type HostSummary struct {
 
 func (x *HostSummary) Reset() {
 	*x = HostSummary{}
-	mi := &file_conduit_v3_event_proto_msgTypes[29]
+	mi := &file_conduit_v3_event_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3022,7 +2807,7 @@ func (x *HostSummary) String() string {
 func (*HostSummary) ProtoMessage() {}
 
 func (x *HostSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[29]
+	mi := &file_conduit_v3_event_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3035,7 +2820,7 @@ func (x *HostSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostSummary.ProtoReflect.Descriptor instead.
 func (*HostSummary) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{29}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *HostSummary) GetRunningCount() int32 {
@@ -3080,13 +2865,6 @@ func (x *HostSummary) GetQuotaSummaryLine() string {
 	return ""
 }
 
-func (x *HostSummary) GetAccounts() []*AccountBrief {
-	if x != nil {
-		return x.Accounts
-	}
-	return nil
-}
-
 func (x *HostSummary) GetUpdatedAtMs() int64 {
 	if x != nil {
 		return x.UpdatedAtMs
@@ -3097,24 +2875,23 @@ func (x *HostSummary) GetUpdatedAtMs() int64 {
 // HostNotification is broadcast to all connected devices; each client locally decides OS banner
 // suppression when its own foreground screen is viewing session_id, and syncs reads via AckNotification.
 type HostNotification struct {
-	state                   protoimpl.MessageState   `protogen:"open.v1"`
-	NotifId                 string                   `protobuf:"bytes,1,opt,name=notif_id,json=notifId,proto3" json:"notif_id,omitempty"`
-	Kind                    NotificationKind         `protobuf:"varint,2,opt,name=kind,proto3,enum=conduit.v3.NotificationKind" json:"kind,omitempty"`
-	SessionId               string                   `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Title                   string                   `protobuf:"bytes,4,opt,name=title,proto3" json:"title,omitempty"`
-	Body                    string                   `protobuf:"bytes,5,opt,name=body,proto3" json:"body,omitempty"`
-	CollapseKey             string                   `protobuf:"bytes,6,opt,name=collapse_key,json=collapseKey,proto3" json:"collapse_key,omitempty"`
-	HighPriority            bool                     `protobuf:"varint,7,opt,name=high_priority,json=highPriority,proto3" json:"high_priority,omitempty"`
-	SwitchAccountSuggestion *AccountSwitchSuggestion `protobuf:"bytes,8,opt,name=switch_account_suggestion,json=switchAccountSuggestion,proto3" json:"switch_account_suggestion,omitempty"`
-	CreatedAtMs             int64                    `protobuf:"varint,9,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`
-	Acked                   bool                     `protobuf:"varint,10,opt,name=acked,proto3" json:"acked,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NotifId       string                 `protobuf:"bytes,1,opt,name=notif_id,json=notifId,proto3" json:"notif_id,omitempty"`
+	Kind          NotificationKind       `protobuf:"varint,2,opt,name=kind,proto3,enum=conduit.v3.NotificationKind" json:"kind,omitempty"`
+	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Title         string                 `protobuf:"bytes,4,opt,name=title,proto3" json:"title,omitempty"`
+	Body          string                 `protobuf:"bytes,5,opt,name=body,proto3" json:"body,omitempty"`
+	CollapseKey   string                 `protobuf:"bytes,6,opt,name=collapse_key,json=collapseKey,proto3" json:"collapse_key,omitempty"`
+	HighPriority  bool                   `protobuf:"varint,7,opt,name=high_priority,json=highPriority,proto3" json:"high_priority,omitempty"`
+	CreatedAtMs   int64                  `protobuf:"varint,9,opt,name=created_at_ms,json=createdAtMs,proto3" json:"created_at_ms,omitempty"`
+	Acked         bool                   `protobuf:"varint,10,opt,name=acked,proto3" json:"acked,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HostNotification) Reset() {
 	*x = HostNotification{}
-	mi := &file_conduit_v3_event_proto_msgTypes[30]
+	mi := &file_conduit_v3_event_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3126,7 +2903,7 @@ func (x *HostNotification) String() string {
 func (*HostNotification) ProtoMessage() {}
 
 func (x *HostNotification) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[30]
+	mi := &file_conduit_v3_event_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3139,7 +2916,7 @@ func (x *HostNotification) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostNotification.ProtoReflect.Descriptor instead.
 func (*HostNotification) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{30}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *HostNotification) GetNotifId() string {
@@ -3191,13 +2968,6 @@ func (x *HostNotification) GetHighPriority() bool {
 	return false
 }
 
-func (x *HostNotification) GetSwitchAccountSuggestion() *AccountSwitchSuggestion {
-	if x != nil {
-		return x.SwitchAccountSuggestion
-	}
-	return nil
-}
-
 func (x *HostNotification) GetCreatedAtMs() int64 {
 	if x != nil {
 		return x.CreatedAtMs
@@ -3226,7 +2996,7 @@ type NotificationAckedEvent struct {
 
 func (x *NotificationAckedEvent) Reset() {
 	*x = NotificationAckedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[31]
+	mi := &file_conduit_v3_event_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3238,7 +3008,7 @@ func (x *NotificationAckedEvent) String() string {
 func (*NotificationAckedEvent) ProtoMessage() {}
 
 func (x *NotificationAckedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[31]
+	mi := &file_conduit_v3_event_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3251,7 +3021,7 @@ func (x *NotificationAckedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NotificationAckedEvent.ProtoReflect.Descriptor instead.
 func (*NotificationAckedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{31}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *NotificationAckedEvent) GetNotifId() string {
@@ -3289,51 +3059,6 @@ func (x *NotificationAckedEvent) GetAckedAtMs() int64 {
 	return 0
 }
 
-// AccountLoginUpdatedEvent streams asynchronous state transitions for an interactive account login flow.
-type AccountLoginUpdatedEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Challenge     *AccountLoginChallenge `protobuf:"bytes,1,opt,name=challenge,proto3" json:"challenge,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *AccountLoginUpdatedEvent) Reset() {
-	*x = AccountLoginUpdatedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[32]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *AccountLoginUpdatedEvent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*AccountLoginUpdatedEvent) ProtoMessage() {}
-
-func (x *AccountLoginUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[32]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use AccountLoginUpdatedEvent.ProtoReflect.Descriptor instead.
-func (*AccountLoginUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{32}
-}
-
-func (x *AccountLoginUpdatedEvent) GetChallenge() *AccountLoginChallenge {
-	if x != nil {
-		return x.Challenge
-	}
-	return nil
-}
-
 // SubagentGraphUpdatedEvent pushes updated multi-agent collaboration topology snapshots.
 type SubagentGraphUpdatedEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3344,7 +3069,7 @@ type SubagentGraphUpdatedEvent struct {
 
 func (x *SubagentGraphUpdatedEvent) Reset() {
 	*x = SubagentGraphUpdatedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[33]
+	mi := &file_conduit_v3_event_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3356,7 +3081,7 @@ func (x *SubagentGraphUpdatedEvent) String() string {
 func (*SubagentGraphUpdatedEvent) ProtoMessage() {}
 
 func (x *SubagentGraphUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[33]
+	mi := &file_conduit_v3_event_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3369,7 +3094,7 @@ func (x *SubagentGraphUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubagentGraphUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*SubagentGraphUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{33}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SubagentGraphUpdatedEvent) GetGraph() *SubagentGraph {
@@ -3389,7 +3114,7 @@ type AutomationUpdatedEvent struct {
 
 func (x *AutomationUpdatedEvent) Reset() {
 	*x = AutomationUpdatedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[34]
+	mi := &file_conduit_v3_event_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3401,7 +3126,7 @@ func (x *AutomationUpdatedEvent) String() string {
 func (*AutomationUpdatedEvent) ProtoMessage() {}
 
 func (x *AutomationUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[34]
+	mi := &file_conduit_v3_event_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3414,7 +3139,7 @@ func (x *AutomationUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutomationUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*AutomationUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{34}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *AutomationUpdatedEvent) GetJob() *AutomationJob {
@@ -3436,7 +3161,7 @@ type ApprovalUpdatedEvent struct {
 
 func (x *ApprovalUpdatedEvent) Reset() {
 	*x = ApprovalUpdatedEvent{}
-	mi := &file_conduit_v3_event_proto_msgTypes[35]
+	mi := &file_conduit_v3_event_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3448,7 +3173,7 @@ func (x *ApprovalUpdatedEvent) String() string {
 func (*ApprovalUpdatedEvent) ProtoMessage() {}
 
 func (x *ApprovalUpdatedEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[35]
+	mi := &file_conduit_v3_event_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3461,7 +3186,7 @@ func (x *ApprovalUpdatedEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalUpdatedEvent.ProtoReflect.Descriptor instead.
 func (*ApprovalUpdatedEvent) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{35}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ApprovalUpdatedEvent) GetApproval() *Approval {
@@ -3498,7 +3223,7 @@ type ResyncRequired struct {
 
 func (x *ResyncRequired) Reset() {
 	*x = ResyncRequired{}
-	mi := &file_conduit_v3_event_proto_msgTypes[36]
+	mi := &file_conduit_v3_event_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3510,7 +3235,7 @@ func (x *ResyncRequired) String() string {
 func (*ResyncRequired) ProtoMessage() {}
 
 func (x *ResyncRequired) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[36]
+	mi := &file_conduit_v3_event_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3523,7 +3248,7 @@ func (x *ResyncRequired) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResyncRequired.ProtoReflect.Descriptor instead.
 func (*ResyncRequired) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{36}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ResyncRequired) GetHostEpoch() string {
@@ -3557,12 +3282,10 @@ type HostDelta struct {
 	//
 	//	*HostDelta_DirectorySnapshot
 	//	*HostDelta_Directory
-	//	*HostDelta_Accounts
 	//	*HostDelta_Agents
 	//	*HostDelta_Summary
 	//	*HostDelta_Notification
 	//	*HostDelta_NotificationAcked
-	//	*HostDelta_AccountLoginUpdated
 	//	*HostDelta_SubagentGraph
 	//	*HostDelta_Automation
 	//	*HostDelta_Approval
@@ -3574,7 +3297,7 @@ type HostDelta struct {
 
 func (x *HostDelta) Reset() {
 	*x = HostDelta{}
-	mi := &file_conduit_v3_event_proto_msgTypes[37]
+	mi := &file_conduit_v3_event_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3586,7 +3309,7 @@ func (x *HostDelta) String() string {
 func (*HostDelta) ProtoMessage() {}
 
 func (x *HostDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_event_proto_msgTypes[37]
+	mi := &file_conduit_v3_event_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3599,7 +3322,7 @@ func (x *HostDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostDelta.ProtoReflect.Descriptor instead.
 func (*HostDelta) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_event_proto_rawDescGZIP(), []int{37}
+	return file_conduit_v3_event_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *HostDelta) GetHostEpoch() string {
@@ -3648,15 +3371,6 @@ func (x *HostDelta) GetDirectory() *DirectoryPatch {
 	return nil
 }
 
-func (x *HostDelta) GetAccounts() *AccountsPatch {
-	if x != nil {
-		if x, ok := x.Body.(*HostDelta_Accounts); ok {
-			return x.Accounts
-		}
-	}
-	return nil
-}
-
 func (x *HostDelta) GetAgents() *AgentsPatch {
 	if x != nil {
 		if x, ok := x.Body.(*HostDelta_Agents); ok {
@@ -3688,15 +3402,6 @@ func (x *HostDelta) GetNotificationAcked() *NotificationAckedEvent {
 	if x != nil {
 		if x, ok := x.Body.(*HostDelta_NotificationAcked); ok {
 			return x.NotificationAcked
-		}
-	}
-	return nil
-}
-
-func (x *HostDelta) GetAccountLoginUpdated() *AccountLoginUpdatedEvent {
-	if x != nil {
-		if x, ok := x.Body.(*HostDelta_AccountLoginUpdated); ok {
-			return x.AccountLoginUpdated
 		}
 	}
 	return nil
@@ -3750,10 +3455,6 @@ type HostDelta_Directory struct {
 	Directory *DirectoryPatch `protobuf:"bytes,11,opt,name=directory,proto3,oneof"`
 }
 
-type HostDelta_Accounts struct {
-	Accounts *AccountsPatch `protobuf:"bytes,12,opt,name=accounts,proto3,oneof"`
-}
-
 type HostDelta_Agents struct {
 	Agents *AgentsPatch `protobuf:"bytes,13,opt,name=agents,proto3,oneof"`
 }
@@ -3768,10 +3469,6 @@ type HostDelta_Notification struct {
 
 type HostDelta_NotificationAcked struct {
 	NotificationAcked *NotificationAckedEvent `protobuf:"bytes,16,opt,name=notification_acked,json=notificationAcked,proto3,oneof"`
-}
-
-type HostDelta_AccountLoginUpdated struct {
-	AccountLoginUpdated *AccountLoginUpdatedEvent `protobuf:"bytes,17,opt,name=account_login_updated,json=accountLoginUpdated,proto3,oneof"`
 }
 
 type HostDelta_SubagentGraph struct {
@@ -3794,8 +3491,6 @@ func (*HostDelta_DirectorySnapshot) isHostDelta_Body() {}
 
 func (*HostDelta_Directory) isHostDelta_Body() {}
 
-func (*HostDelta_Accounts) isHostDelta_Body() {}
-
 func (*HostDelta_Agents) isHostDelta_Body() {}
 
 func (*HostDelta_Summary) isHostDelta_Body() {}
@@ -3803,8 +3498,6 @@ func (*HostDelta_Summary) isHostDelta_Body() {}
 func (*HostDelta_Notification) isHostDelta_Body() {}
 
 func (*HostDelta_NotificationAcked) isHostDelta_Body() {}
-
-func (*HostDelta_AccountLoginUpdated) isHostDelta_Body() {}
 
 func (*HostDelta_SubagentGraph) isHostDelta_Body() {}
 
@@ -3819,7 +3512,7 @@ var File_conduit_v3_event_proto protoreflect.FileDescriptor
 const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"\x16conduit/v3/event.proto\x12\n" +
-	"conduit.v3\x1a\x18conduit/v3/account.proto\x1a\x19conduit/v3/approval.proto\x1a\x18conduit/v3/control.proto\x1a\x18conduit/v3/session.proto\"\xd7\x01\n" +
+	"conduit.v3\x1a\x19conduit/v3/approval.proto\x1a\x18conduit/v3/control.proto\x1a\x18conduit/v3/session.proto\"\xd7\x01\n" +
 	"\rAttachmentRef\x12\x17\n" +
 	"\ablob_id\x18\x01 \x01(\tR\x06blobId\x12\x1a\n" +
 	"\bfilename\x18\x02 \x01(\tR\bfilename\x12\x1b\n" +
@@ -3829,7 +3522,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"sha256_hex\x18\x05 \x01(\tR\tsha256Hex\x12\x1b\n" +
 	"\tfile_path\x18\x06 \x01(\tR\bfilePath\x12\x19\n" +
-	"\bis_image\x18\a \x01(\bR\aisImage\"\xc1\x04\n" +
+	"\bis_image\x18\a \x01(\bR\aisImage\"\xae\x04\n" +
 	"\tQueueItem\x12\x17\n" +
 	"\aitem_id\x18\x01 \x01(\tR\x06itemId\x12\x1d\n" +
 	"\n" +
@@ -3839,15 +3532,14 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\vattachments\x18\x05 \x03(\v2\x19.conduit.v3.AttachmentRefR\vattachments\x12<\n" +
 	"\vconfig_mode\x18\x06 \x01(\x0e2\x1b.conduit.v3.QueueConfigModeR\n" +
 	"configMode\x12B\n" +
-	"\x0fconfig_snapshot\x18\a \x01(\v2\x19.conduit.v3.SessionConfigR\x0econfigSnapshot\x12*\n" +
-	"\x11pinned_account_id\x18\b \x01(\tR\x0fpinnedAccountId\x120\n" +
+	"\x0fconfig_snapshot\x18\a \x01(\v2\x19.conduit.v3.SessionConfigR\x0econfigSnapshot\x120\n" +
 	"\x05state\x18\t \x01(\x0e2\x1a.conduit.v3.QueueItemStateR\x05state\x12\x17\n" +
 	"\aturn_id\x18\n" +
 	" \x01(\tR\x06turnId\x12*\n" +
 	"\x11created_by_device\x18\v \x01(\tR\x0fcreatedByDevice\x12\"\n" +
 	"\rcreated_at_ms\x18\f \x01(\x03R\vcreatedAtMs\x12\"\n" +
 	"\rupdated_at_ms\x18\r \x01(\x03R\vupdatedAtMs\x12\"\n" +
-	"\rflush_on_idle\x18\x0e \x01(\bR\vflushOnIdle\"\xaf\x01\n" +
+	"\rflush_on_idle\x18\x0e \x01(\bR\vflushOnIdleJ\x04\b\b\x10\tR\x11pinned_account_id\"\xaf\x01\n" +
 	"\n" +
 	"QueueState\x12\x1d\n" +
 	"\n" +
@@ -3871,18 +3563,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"last_error\x18\x04 \x01(\tR\tlastError\x12\x1f\n" +
 	"\vis_retrying\x18\x05 \x01(\bR\n" +
-	"isRetrying\"\xbf\x02\n" +
-	"\x13AccountSwitchedInfo\x12&\n" +
-	"\x0ffrom_account_id\x18\x01 \x01(\tR\rfromAccountId\x12\x1d\n" +
-	"\n" +
-	"from_label\x18\x02 \x01(\tR\tfromLabel\x12\"\n" +
-	"\rto_account_id\x18\x03 \x01(\tR\vtoAccountId\x12\x19\n" +
-	"\bto_label\x18\x04 \x01(\tR\atoLabel\x121\n" +
-	"\x04mode\x18\x05 \x01(\x0e2\x1d.conduit.v3.AccountSwitchModeR\x04mode\x12%\n" +
-	"\x0eport_attempted\x18\x06 \x01(\bR\rportAttempted\x12\x1f\n" +
-	"\vport_result\x18\a \x01(\tR\n" +
-	"portResult\x12'\n" +
-	"\x0fhandoff_summary\x18\b \x01(\tR\x0ehandoffSummary\"\x9b\x02\n" +
+	"isRetrying\"\x9b\x02\n" +
 	"\fToolCallData\x12 \n" +
 	"\ftool_call_id\x18\x01 \x01(\tR\n" +
 	"toolCallId\x12\x1b\n" +
@@ -3934,7 +3615,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\trole_name\x18\x03 \x01(\tR\broleName\x12!\n" +
 	"\ftask_summary\x18\x04 \x01(\tR\vtaskSummary\x129\n" +
 	"\vchild_phase\x18\x05 \x01(\x0e2\x18.conduit.v3.SessionPhaseR\n" +
-	"childPhase\"\x80\x06\n" +
+	"childPhase\"\xcc\x05\n" +
 	"\x04Item\x12\x17\n" +
 	"\aitem_id\x18\x01 \x01(\tR\x06itemId\x12\x17\n" +
 	"\aturn_id\x18\x02 \x01(\tR\x06turnId\x12\x17\n" +
@@ -3953,13 +3634,11 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\blast_seq\x18\x0e \x01(\x04R\alastSeq\x12;\n" +
 	"\vattachments\x18\x0f \x03(\v2\x19.conduit.v3.AttachmentRefR\vattachments\x128\n" +
 	"\n" +
-	"retry_info\x18\x10 \x01(\v2\x19.conduit.v3.StepRetryInfoR\tretryInfo\x12J\n" +
-	"\x10account_switched\x18\x11 \x01(\v2\x1f.conduit.v3.AccountSwitchedInfoR\x0faccountSwitched\"q\n" +
+	"retry_info\x18\x10 \x01(\v2\x19.conduit.v3.StepRetryInfoR\tretryInfoJ\x04\b\x11\x10\x12R\x10account_switched\"d\n" +
 	"\x10TurnStartedEvent\x12\x17\n" +
-	"\aturn_id\x18\x01 \x01(\tR\x06turnId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x02 \x01(\tR\taccountId\x12%\n" +
-	"\x0eprompt_preview\x18\x03 \x01(\tR\rpromptPreview\"\xbd\x01\n" +
+	"\aturn_id\x18\x01 \x01(\tR\x06turnId\x12%\n" +
+	"\x0eprompt_preview\x18\x03 \x01(\tR\rpromptPreviewJ\x04\b\x02\x10\x03R\n" +
+	"account_id\"\xbd\x01\n" +
 	"\x12TurnCompletedEvent\x12\x17\n" +
 	"\aturn_id\x18\x01 \x01(\tR\x06turnId\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x1f\n" +
@@ -3982,21 +3661,18 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x16ApprovalRequestedEvent\x120\n" +
 	"\bapproval\x18\x01 \x01(\v2\x14.conduit.v3.ApprovalR\bapproval\"I\n" +
 	"\x15ApprovalResolvedEvent\x120\n" +
-	"\bapproval\x18\x01 \x01(\v2\x14.conduit.v3.ApprovalR\bapproval\"\xb4\x05\n" +
+	"\bapproval\x18\x01 \x01(\v2\x14.conduit.v3.ApprovalR\bapproval\"\xc8\x04\n" +
 	"\x12SessionDetailPatch\x121\n" +
 	"\x06detail\x18\x01 \x01(\v2\x19.conduit.v3.SessionDetailR\x06detail\x12,\n" +
 	"\x05queue\x18\x02 \x01(\v2\x16.conduit.v3.QueueStateR\x05queue\x12.\n" +
 	"\x05draft\x18\x03 \x01(\v2\x18.conduit.v3.SessionDraftR\x05draft\x121\n" +
-	"\x06config\x18\x04 \x01(\v2\x19.conduit.v3.SessionConfigR\x06config\x12V\n" +
-	"\x16pending_account_switch\x18\x05 \x01(\v2 .conduit.v3.PendingAccountSwitchR\x14pendingAccountSwitch\x12C\n" +
-	"\x1epending_account_switch_cleared\x18\x06 \x01(\bR\x1bpendingAccountSwitchCleared\x12'\n" +
+	"\x06config\x18\x04 \x01(\v2\x19.conduit.v3.SessionConfigR\x06config\x12'\n" +
 	"\x04runs\x18\a \x03(\v2\x13.conduit.v3.RunInfoR\x04runs\x12!\n" +
 	"\freplace_runs\x18\b \x01(\bR\vreplaceRuns\x12<\n" +
-	"\fcapabilities\x18\t \x01(\v2\x18.conduit.v3.CapabilitiesR\fcapabilities\x12*\n" +
-	"\x11active_account_id\x18\n" +
-	" \x01(\tR\x0factiveAccountId\x12E\n" +
+	"\fcapabilities\x18\t \x01(\v2\x18.conduit.v3.CapabilitiesR\fcapabilities\x12E\n" +
 	"\rcontext_usage\x18\v \x01(\v2 .conduit.v3.ContextUsageSnapshotR\fcontextUsage\x12@\n" +
-	"\x0esubagent_graph\x18\f \x01(\v2\x19.conduit.v3.SubagentGraphR\rsubagentGraph\"\x9d\x01\n" +
+	"\x0esubagent_graph\x18\f \x01(\v2\x19.conduit.v3.SubagentGraphR\rsubagentGraphJ\x04\b\x05\x10\x06J\x04\b\x06\x10\aJ\x04\b\n" +
+	"\x10\vR\x16pending_account_switchR\x1epending_account_switch_clearedR\x11active_account_id\"\x9d\x01\n" +
 	"\x0eExtensionEvent\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x1d\n" +
 	"\n" +
@@ -4049,7 +3725,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x1b\n" +
 	"\tafter_rev\x18\x02 \x01(\x04R\bafterRev\x12)\n" +
-	"\x10include_archived\x18\x03 \x01(\bR\x0fincludeArchived\"\xa6\x04\n" +
+	"\x10include_archived\x18\x03 \x01(\bR\x0fincludeArchived\"\x82\x04\n" +
 	"\x11DirectorySnapshot\x12\x1d\n" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x10\n" +
@@ -4057,25 +3733,21 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\bsessions\x18\x03 \x03(\v2\x16.conduit.v3.SessionRowR\bsessions\x128\n" +
 	"\n" +
 	"workspaces\x18\x04 \x03(\v2\x18.conduit.v3.WorkspaceRowR\n" +
-	"workspaces\x122\n" +
-	"\baccounts\x18\x05 \x03(\v2\x16.conduit.v3.AccountRowR\baccounts\x12,\n" +
+	"workspaces\x12,\n" +
 	"\x06agents\x18\x06 \x03(\v2\x14.conduit.v3.AgentRowR\x06agents\x121\n" +
 	"\asummary\x18\a \x01(\v2\x17.conduit.v3.HostSummaryR\asummary\x12O\n" +
 	"\x14unread_notifications\x18\b \x03(\v2\x1c.conduit.v3.HostNotificationR\x13unreadNotifications\x12;\n" +
 	"\vautomations\x18\t \x03(\v2\x19.conduit.v3.AutomationJobR\vautomations\x12&\n" +
 	"\x0fgenerated_at_ms\x18\n" +
 	" \x01(\x03R\rgeneratedAtMs\x12'\n" +
-	"\rwidget_secret\x18\v \x01(\fB\x02\x18\x01R\fwidgetSecret\"\x84\x02\n" +
+	"\rwidget_secret\x18\v \x01(\fB\x02\x18\x01R\fwidgetSecretJ\x04\b\x05\x10\x06R\baccounts\"\x84\x02\n" +
 	"\x0eDirectoryPatch\x12C\n" +
 	"\x11upserted_sessions\x18\x01 \x03(\v2\x16.conduit.v3.SessionRowR\x10upsertedSessions\x12.\n" +
 	"\x13removed_session_ids\x18\x02 \x03(\tR\x11removedSessionIds\x12I\n" +
 	"\x13upserted_workspaces\x18\x03 \x03(\v2\x18.conduit.v3.WorkspaceRowR\x12upsertedWorkspaces\x122\n" +
-	"\x15removed_workspace_ids\x18\x04 \x03(\tR\x13removedWorkspaceIds\"\x84\x01\n" +
-	"\rAccountsPatch\x12C\n" +
-	"\x11upserted_accounts\x18\x01 \x03(\v2\x16.conduit.v3.AccountRowR\x10upsertedAccounts\x12.\n" +
-	"\x13removed_account_ids\x18\x02 \x03(\tR\x11removedAccountIds\"L\n" +
+	"\x15removed_workspace_ids\x18\x04 \x03(\tR\x13removedWorkspaceIds\"L\n" +
 	"\vAgentsPatch\x12=\n" +
-	"\x0fupserted_agents\x18\x01 \x03(\v2\x14.conduit.v3.AgentRowR\x0eupsertedAgents\"\xe5\x02\n" +
+	"\x0fupserted_agents\x18\x01 \x03(\v2\x14.conduit.v3.AgentRowR\x0eupsertedAgents\"\xbf\x02\n" +
 	"\vHostSummary\x12#\n" +
 	"\rrunning_count\x18\x01 \x01(\x05R\frunningCount\x124\n" +
 	"\x16waiting_approval_count\x18\x02 \x01(\x05R\x14waitingApprovalCount\x12\x1f\n" +
@@ -4084,9 +3756,8 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\vqueue_total\x18\x04 \x01(\x05R\n" +
 	"queueTotal\x121\n" +
 	"\btop_rows\x18\x05 \x03(\v2\x16.conduit.v3.SessionRowR\atopRows\x12,\n" +
-	"\x12quota_summary_line\x18\x06 \x01(\tR\x10quotaSummaryLine\x124\n" +
-	"\baccounts\x18\a \x03(\v2\x18.conduit.v3.AccountBriefR\baccounts\x12\"\n" +
-	"\rupdated_at_ms\x18\b \x01(\x03R\vupdatedAtMs\"\x8b\x03\n" +
+	"\x12quota_summary_line\x18\x06 \x01(\tR\x10quotaSummaryLine\x12\"\n" +
+	"\rupdated_at_ms\x18\b \x01(\x03R\vupdatedAtMsJ\x04\b\a\x10\bR\baccounts\"\xcb\x02\n" +
 	"\x10HostNotification\x12\x19\n" +
 	"\bnotif_id\x18\x01 \x01(\tR\anotifId\x120\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1c.conduit.v3.NotificationKindR\x04kind\x12\x1d\n" +
@@ -4095,20 +3766,17 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x05title\x18\x04 \x01(\tR\x05title\x12\x12\n" +
 	"\x04body\x18\x05 \x01(\tR\x04body\x12!\n" +
 	"\fcollapse_key\x18\x06 \x01(\tR\vcollapseKey\x12#\n" +
-	"\rhigh_priority\x18\a \x01(\bR\fhighPriority\x12_\n" +
-	"\x19switch_account_suggestion\x18\b \x01(\v2#.conduit.v3.AccountSwitchSuggestionR\x17switchAccountSuggestion\x12\"\n" +
+	"\rhigh_priority\x18\a \x01(\bR\fhighPriority\x12\"\n" +
 	"\rcreated_at_ms\x18\t \x01(\x03R\vcreatedAtMs\x12\x14\n" +
 	"\x05acked\x18\n" +
-	" \x01(\bR\x05acked\"\xd2\x01\n" +
+	" \x01(\bR\x05ackedJ\x04\b\b\x10\tR\x19switch_account_suggestion\"\xd2\x01\n" +
 	"\x16NotificationAckedEvent\x12\x19\n" +
 	"\bnotif_id\x18\x01 \x01(\tR\anotifId\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x121\n" +
 	"\x15acked_all_for_session\x18\x03 \x01(\bR\x12ackedAllForSession\x12+\n" +
 	"\x12acked_by_device_id\x18\x04 \x01(\tR\x0fackedByDeviceId\x12\x1e\n" +
-	"\vacked_at_ms\x18\x05 \x01(\x03R\tackedAtMs\"[\n" +
-	"\x18AccountLoginUpdatedEvent\x12?\n" +
-	"\tchallenge\x18\x01 \x01(\v2!.conduit.v3.AccountLoginChallengeR\tchallenge\"L\n" +
+	"\vacked_at_ms\x18\x05 \x01(\x03R\tackedAtMs\"L\n" +
 	"\x19SubagentGraphUpdatedEvent\x12/\n" +
 	"\x05graph\x18\x01 \x01(\v2\x19.conduit.v3.SubagentGraphR\x05graph\"E\n" +
 	"\x16AutomationUpdatedEvent\x12+\n" +
@@ -4122,7 +3790,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x1f\n" +
 	"\vcurrent_rev\x18\x02 \x01(\x04R\n" +
 	"currentRev\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\x87\a\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\x9f\x06\n" +
 	"\tHostDelta\x12\x1d\n" +
 	"\n" +
 	"host_epoch\x18\x01 \x01(\tR\thostEpoch\x12\x10\n" +
@@ -4130,20 +3798,18 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x05ts_ms\x18\x03 \x01(\x03R\x04tsMs\x12N\n" +
 	"\x12directory_snapshot\x18\n" +
 	" \x01(\v2\x1d.conduit.v3.DirectorySnapshotH\x00R\x11directorySnapshot\x12:\n" +
-	"\tdirectory\x18\v \x01(\v2\x1a.conduit.v3.DirectoryPatchH\x00R\tdirectory\x127\n" +
-	"\baccounts\x18\f \x01(\v2\x19.conduit.v3.AccountsPatchH\x00R\baccounts\x121\n" +
+	"\tdirectory\x18\v \x01(\v2\x1a.conduit.v3.DirectoryPatchH\x00R\tdirectory\x121\n" +
 	"\x06agents\x18\r \x01(\v2\x17.conduit.v3.AgentsPatchH\x00R\x06agents\x123\n" +
 	"\asummary\x18\x0e \x01(\v2\x17.conduit.v3.HostSummaryH\x00R\asummary\x12B\n" +
 	"\fnotification\x18\x0f \x01(\v2\x1c.conduit.v3.HostNotificationH\x00R\fnotification\x12S\n" +
-	"\x12notification_acked\x18\x10 \x01(\v2\".conduit.v3.NotificationAckedEventH\x00R\x11notificationAcked\x12Z\n" +
-	"\x15account_login_updated\x18\x11 \x01(\v2$.conduit.v3.AccountLoginUpdatedEventH\x00R\x13accountLoginUpdated\x12N\n" +
+	"\x12notification_acked\x18\x10 \x01(\v2\".conduit.v3.NotificationAckedEventH\x00R\x11notificationAcked\x12N\n" +
 	"\x0esubagent_graph\x18\x12 \x01(\v2%.conduit.v3.SubagentGraphUpdatedEventH\x00R\rsubagentGraph\x12D\n" +
 	"\n" +
 	"automation\x18\x13 \x01(\v2\".conduit.v3.AutomationUpdatedEventH\x00R\n" +
 	"automation\x12>\n" +
 	"\bapproval\x18\x14 \x01(\v2 .conduit.v3.ApprovalUpdatedEventH\x00R\bapproval\x124\n" +
 	"\x06resync\x18\x15 \x01(\v2\x1a.conduit.v3.ResyncRequiredH\x00R\x06resyncB\x06\n" +
-	"\x04body*q\n" +
+	"\x04bodyJ\x04\b\f\x10\rJ\x04\b\x11\x10\x12R\baccountsR\x15account_login_updated*q\n" +
 	"\x0fQueueConfigMode\x12!\n" +
 	"\x1dQUEUE_CONFIG_MODE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19QUEUE_CONFIG_MODE_INHERIT\x10\x01\x12\x1c\n" +
@@ -4152,7 +3818,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x1cQUEUE_ITEM_STATE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17QUEUE_ITEM_STATE_QUEUED\x10\x01\x12 \n" +
 	"\x1cQUEUE_ITEM_STATE_DISPATCHING\x10\x02\x12\"\n" +
-	"\x1eQUEUE_ITEM_STATE_NEEDS_CONFIRM\x10\x03*\xd1\x02\n" +
+	"\x1eQUEUE_ITEM_STATE_NEEDS_CONFIRM\x10\x03*\xd3\x02\n" +
 	"\bItemKind\x12\x19\n" +
 	"\x15ITEM_KIND_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16ITEM_KIND_USER_MESSAGE\x10\x01\x12\x16\n" +
@@ -4163,10 +3829,10 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x19ITEM_KIND_TERMINAL_OUTPUT\x10\x06\x12\x16\n" +
 	"\x12ITEM_KIND_ARTIFACT\x10\a\x12\x1c\n" +
 	"\x18ITEM_KIND_SUBAGENT_SPAWN\x10\b\x12\x1b\n" +
-	"\x17ITEM_KIND_SYSTEM_NOTICE\x10\t\x12\x1e\n" +
-	"\x1aITEM_KIND_ACCOUNT_SWITCHED\x10\n" +
-	"\x12\x1a\n" +
-	"\x16ITEM_KIND_RETRY_NOTICE\x10\v*\x94\x01\n" +
+	"\x17ITEM_KIND_SYSTEM_NOTICE\x10\t\x12\x1a\n" +
+	"\x16ITEM_KIND_RETRY_NOTICE\x10\v\"\x04\b\n" +
+	"\x10\n" +
+	"*\x1aITEM_KIND_ACCOUNT_SWITCHED*\x94\x01\n" +
 	"\n" +
 	"ItemStatus\x12\x1b\n" +
 	"\x17ITEM_STATUS_UNSPECIFIED\x10\x00\x12\x1b\n" +
@@ -4179,7 +3845,7 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"\x17FILE_CHANGE_TYPE_CREATE\x10\x01\x12\x1b\n" +
 	"\x17FILE_CHANGE_TYPE_MODIFY\x10\x02\x12\x1b\n" +
 	"\x17FILE_CHANGE_TYPE_DELETE\x10\x03\x12\x1b\n" +
-	"\x17FILE_CHANGE_TYPE_RENAME\x10\x04*\xde\x02\n" +
+	"\x17FILE_CHANGE_TYPE_RENAME\x10\x04*\x87\x03\n" +
 	"\x10NotificationKind\x12!\n" +
 	"\x1dNOTIFICATION_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bNOTIFICATION_KIND_TURN_DONE\x10\x01\x12$\n" +
@@ -4188,8 +3854,8 @@ const file_conduit_v3_event_proto_rawDesc = "" +
 	"!NOTIFICATION_KIND_QUOTA_EXHAUSTED\x10\x04\x12\"\n" +
 	"\x1eNOTIFICATION_KIND_QUEUE_PAUSED\x10\x05\x12#\n" +
 	"\x1fNOTIFICATION_KIND_NEEDS_CONFIRM\x10\x06\x12+\n" +
-	"'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED\x10\a\x12!\n" +
-	"\x1dNOTIFICATION_KIND_NEEDS_INPUT\x10\bBPZNgithub.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3b\x06proto3"
+	"'NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED\x10\a\x12!\n" +
+	"\x1dNOTIFICATION_KIND_NEEDS_INPUT\x10\b*'NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIREDBPZNgithub.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3b\x06proto3"
 
 var (
 	file_conduit_v3_event_proto_rawDescOnce sync.Once
@@ -4204,7 +3870,7 @@ func file_conduit_v3_event_proto_rawDescGZIP() []byte {
 }
 
 var file_conduit_v3_event_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_conduit_v3_event_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_conduit_v3_event_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
 var file_conduit_v3_event_proto_goTypes = []any{
 	(QueueConfigMode)(0),              // 0: conduit.v3.QueueConfigMode
 	(QueueItemState)(0),               // 1: conduit.v3.QueueItemState
@@ -4217,143 +3883,124 @@ var file_conduit_v3_event_proto_goTypes = []any{
 	(*QueueState)(nil),                // 8: conduit.v3.QueueState
 	(*SessionDraft)(nil),              // 9: conduit.v3.SessionDraft
 	(*StepRetryInfo)(nil),             // 10: conduit.v3.StepRetryInfo
-	(*AccountSwitchedInfo)(nil),       // 11: conduit.v3.AccountSwitchedInfo
-	(*ToolCallData)(nil),              // 12: conduit.v3.ToolCallData
-	(*FileDiffData)(nil),              // 13: conduit.v3.FileDiffData
-	(*TerminalOutputData)(nil),        // 14: conduit.v3.TerminalOutputData
-	(*ArtifactData)(nil),              // 15: conduit.v3.ArtifactData
-	(*SubagentSpawnData)(nil),         // 16: conduit.v3.SubagentSpawnData
-	(*Item)(nil),                      // 17: conduit.v3.Item
-	(*TurnStartedEvent)(nil),          // 18: conduit.v3.TurnStartedEvent
-	(*TurnCompletedEvent)(nil),        // 19: conduit.v3.TurnCompletedEvent
-	(*ItemUpsertEvent)(nil),           // 20: conduit.v3.ItemUpsertEvent
-	(*ItemDeltaEvent)(nil),            // 21: conduit.v3.ItemDeltaEvent
-	(*ApprovalRequestedEvent)(nil),    // 22: conduit.v3.ApprovalRequestedEvent
-	(*ApprovalResolvedEvent)(nil),     // 23: conduit.v3.ApprovalResolvedEvent
-	(*SessionDetailPatch)(nil),        // 24: conduit.v3.SessionDetailPatch
-	(*ExtensionEvent)(nil),            // 25: conduit.v3.ExtensionEvent
-	(*SessionEvent)(nil),              // 26: conduit.v3.SessionEvent
-	(*SessionSnapshot)(nil),           // 27: conduit.v3.SessionSnapshot
-	(*ReplayComplete)(nil),            // 28: conduit.v3.ReplayComplete
-	(*EventAck)(nil),                  // 29: conduit.v3.EventAck
-	(*HostResume)(nil),                // 30: conduit.v3.HostResume
-	(*DirectorySnapshot)(nil),         // 31: conduit.v3.DirectorySnapshot
-	(*DirectoryPatch)(nil),            // 32: conduit.v3.DirectoryPatch
-	(*AccountsPatch)(nil),             // 33: conduit.v3.AccountsPatch
-	(*AgentsPatch)(nil),               // 34: conduit.v3.AgentsPatch
-	(*HostSummary)(nil),               // 35: conduit.v3.HostSummary
-	(*HostNotification)(nil),          // 36: conduit.v3.HostNotification
-	(*NotificationAckedEvent)(nil),    // 37: conduit.v3.NotificationAckedEvent
-	(*AccountLoginUpdatedEvent)(nil),  // 38: conduit.v3.AccountLoginUpdatedEvent
-	(*SubagentGraphUpdatedEvent)(nil), // 39: conduit.v3.SubagentGraphUpdatedEvent
-	(*AutomationUpdatedEvent)(nil),    // 40: conduit.v3.AutomationUpdatedEvent
-	(*ApprovalUpdatedEvent)(nil),      // 41: conduit.v3.ApprovalUpdatedEvent
-	(*ResyncRequired)(nil),            // 42: conduit.v3.ResyncRequired
-	(*HostDelta)(nil),                 // 43: conduit.v3.HostDelta
-	(*SessionConfig)(nil),             // 44: conduit.v3.SessionConfig
-	(AccountSwitchMode)(0),            // 45: conduit.v3.AccountSwitchMode
-	(SessionPhase)(0),                 // 46: conduit.v3.SessionPhase
-	(*UsageMetrics)(nil),              // 47: conduit.v3.UsageMetrics
-	(*Approval)(nil),                  // 48: conduit.v3.Approval
-	(*SessionDetail)(nil),             // 49: conduit.v3.SessionDetail
-	(*PendingAccountSwitch)(nil),      // 50: conduit.v3.PendingAccountSwitch
-	(*RunInfo)(nil),                   // 51: conduit.v3.RunInfo
-	(*Capabilities)(nil),              // 52: conduit.v3.Capabilities
-	(*ContextUsageSnapshot)(nil),      // 53: conduit.v3.ContextUsageSnapshot
-	(*SubagentGraph)(nil),             // 54: conduit.v3.SubagentGraph
-	(*SessionRow)(nil),                // 55: conduit.v3.SessionRow
-	(*WorkspaceRow)(nil),              // 56: conduit.v3.WorkspaceRow
-	(*AccountRow)(nil),                // 57: conduit.v3.AccountRow
-	(*AgentRow)(nil),                  // 58: conduit.v3.AgentRow
-	(*AutomationJob)(nil),             // 59: conduit.v3.AutomationJob
-	(*AccountBrief)(nil),              // 60: conduit.v3.AccountBrief
-	(*AccountSwitchSuggestion)(nil),   // 61: conduit.v3.AccountSwitchSuggestion
-	(*AccountLoginChallenge)(nil),     // 62: conduit.v3.AccountLoginChallenge
+	(*ToolCallData)(nil),              // 11: conduit.v3.ToolCallData
+	(*FileDiffData)(nil),              // 12: conduit.v3.FileDiffData
+	(*TerminalOutputData)(nil),        // 13: conduit.v3.TerminalOutputData
+	(*ArtifactData)(nil),              // 14: conduit.v3.ArtifactData
+	(*SubagentSpawnData)(nil),         // 15: conduit.v3.SubagentSpawnData
+	(*Item)(nil),                      // 16: conduit.v3.Item
+	(*TurnStartedEvent)(nil),          // 17: conduit.v3.TurnStartedEvent
+	(*TurnCompletedEvent)(nil),        // 18: conduit.v3.TurnCompletedEvent
+	(*ItemUpsertEvent)(nil),           // 19: conduit.v3.ItemUpsertEvent
+	(*ItemDeltaEvent)(nil),            // 20: conduit.v3.ItemDeltaEvent
+	(*ApprovalRequestedEvent)(nil),    // 21: conduit.v3.ApprovalRequestedEvent
+	(*ApprovalResolvedEvent)(nil),     // 22: conduit.v3.ApprovalResolvedEvent
+	(*SessionDetailPatch)(nil),        // 23: conduit.v3.SessionDetailPatch
+	(*ExtensionEvent)(nil),            // 24: conduit.v3.ExtensionEvent
+	(*SessionEvent)(nil),              // 25: conduit.v3.SessionEvent
+	(*SessionSnapshot)(nil),           // 26: conduit.v3.SessionSnapshot
+	(*ReplayComplete)(nil),            // 27: conduit.v3.ReplayComplete
+	(*EventAck)(nil),                  // 28: conduit.v3.EventAck
+	(*HostResume)(nil),                // 29: conduit.v3.HostResume
+	(*DirectorySnapshot)(nil),         // 30: conduit.v3.DirectorySnapshot
+	(*DirectoryPatch)(nil),            // 31: conduit.v3.DirectoryPatch
+	(*AgentsPatch)(nil),               // 32: conduit.v3.AgentsPatch
+	(*HostSummary)(nil),               // 33: conduit.v3.HostSummary
+	(*HostNotification)(nil),          // 34: conduit.v3.HostNotification
+	(*NotificationAckedEvent)(nil),    // 35: conduit.v3.NotificationAckedEvent
+	(*SubagentGraphUpdatedEvent)(nil), // 36: conduit.v3.SubagentGraphUpdatedEvent
+	(*AutomationUpdatedEvent)(nil),    // 37: conduit.v3.AutomationUpdatedEvent
+	(*ApprovalUpdatedEvent)(nil),      // 38: conduit.v3.ApprovalUpdatedEvent
+	(*ResyncRequired)(nil),            // 39: conduit.v3.ResyncRequired
+	(*HostDelta)(nil),                 // 40: conduit.v3.HostDelta
+	(*SessionConfig)(nil),             // 41: conduit.v3.SessionConfig
+	(SessionPhase)(0),                 // 42: conduit.v3.SessionPhase
+	(*UsageMetrics)(nil),              // 43: conduit.v3.UsageMetrics
+	(*Approval)(nil),                  // 44: conduit.v3.Approval
+	(*SessionDetail)(nil),             // 45: conduit.v3.SessionDetail
+	(*RunInfo)(nil),                   // 46: conduit.v3.RunInfo
+	(*Capabilities)(nil),              // 47: conduit.v3.Capabilities
+	(*ContextUsageSnapshot)(nil),      // 48: conduit.v3.ContextUsageSnapshot
+	(*SubagentGraph)(nil),             // 49: conduit.v3.SubagentGraph
+	(*SessionRow)(nil),                // 50: conduit.v3.SessionRow
+	(*WorkspaceRow)(nil),              // 51: conduit.v3.WorkspaceRow
+	(*AgentRow)(nil),                  // 52: conduit.v3.AgentRow
+	(*AutomationJob)(nil),             // 53: conduit.v3.AutomationJob
 }
 var file_conduit_v3_event_proto_depIdxs = []int32{
 	6,  // 0: conduit.v3.QueueItem.attachments:type_name -> conduit.v3.AttachmentRef
 	0,  // 1: conduit.v3.QueueItem.config_mode:type_name -> conduit.v3.QueueConfigMode
-	44, // 2: conduit.v3.QueueItem.config_snapshot:type_name -> conduit.v3.SessionConfig
+	41, // 2: conduit.v3.QueueItem.config_snapshot:type_name -> conduit.v3.SessionConfig
 	1,  // 3: conduit.v3.QueueItem.state:type_name -> conduit.v3.QueueItemState
 	7,  // 4: conduit.v3.QueueState.items:type_name -> conduit.v3.QueueItem
 	6,  // 5: conduit.v3.SessionDraft.attachments:type_name -> conduit.v3.AttachmentRef
-	45, // 6: conduit.v3.AccountSwitchedInfo.mode:type_name -> conduit.v3.AccountSwitchMode
-	4,  // 7: conduit.v3.FileDiffData.change_type:type_name -> conduit.v3.FileChangeType
-	46, // 8: conduit.v3.SubagentSpawnData.child_phase:type_name -> conduit.v3.SessionPhase
-	2,  // 9: conduit.v3.Item.kind:type_name -> conduit.v3.ItemKind
-	3,  // 10: conduit.v3.Item.status:type_name -> conduit.v3.ItemStatus
-	12, // 11: conduit.v3.Item.tool_call:type_name -> conduit.v3.ToolCallData
-	13, // 12: conduit.v3.Item.file_diff:type_name -> conduit.v3.FileDiffData
-	14, // 13: conduit.v3.Item.terminal:type_name -> conduit.v3.TerminalOutputData
-	15, // 14: conduit.v3.Item.artifact:type_name -> conduit.v3.ArtifactData
-	16, // 15: conduit.v3.Item.subagent:type_name -> conduit.v3.SubagentSpawnData
-	6,  // 16: conduit.v3.Item.attachments:type_name -> conduit.v3.AttachmentRef
-	10, // 17: conduit.v3.Item.retry_info:type_name -> conduit.v3.StepRetryInfo
-	11, // 18: conduit.v3.Item.account_switched:type_name -> conduit.v3.AccountSwitchedInfo
-	47, // 19: conduit.v3.TurnCompletedEvent.usage:type_name -> conduit.v3.UsageMetrics
-	17, // 20: conduit.v3.ItemUpsertEvent.item:type_name -> conduit.v3.Item
-	2,  // 21: conduit.v3.ItemDeltaEvent.kind:type_name -> conduit.v3.ItemKind
-	48, // 22: conduit.v3.ApprovalRequestedEvent.approval:type_name -> conduit.v3.Approval
-	48, // 23: conduit.v3.ApprovalResolvedEvent.approval:type_name -> conduit.v3.Approval
-	49, // 24: conduit.v3.SessionDetailPatch.detail:type_name -> conduit.v3.SessionDetail
-	8,  // 25: conduit.v3.SessionDetailPatch.queue:type_name -> conduit.v3.QueueState
-	9,  // 26: conduit.v3.SessionDetailPatch.draft:type_name -> conduit.v3.SessionDraft
-	44, // 27: conduit.v3.SessionDetailPatch.config:type_name -> conduit.v3.SessionConfig
-	50, // 28: conduit.v3.SessionDetailPatch.pending_account_switch:type_name -> conduit.v3.PendingAccountSwitch
-	51, // 29: conduit.v3.SessionDetailPatch.runs:type_name -> conduit.v3.RunInfo
-	52, // 30: conduit.v3.SessionDetailPatch.capabilities:type_name -> conduit.v3.Capabilities
-	53, // 31: conduit.v3.SessionDetailPatch.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
-	54, // 32: conduit.v3.SessionDetailPatch.subagent_graph:type_name -> conduit.v3.SubagentGraph
-	18, // 33: conduit.v3.SessionEvent.turn_started:type_name -> conduit.v3.TurnStartedEvent
-	19, // 34: conduit.v3.SessionEvent.turn_completed:type_name -> conduit.v3.TurnCompletedEvent
-	20, // 35: conduit.v3.SessionEvent.item_upsert:type_name -> conduit.v3.ItemUpsertEvent
-	21, // 36: conduit.v3.SessionEvent.item_delta:type_name -> conduit.v3.ItemDeltaEvent
-	22, // 37: conduit.v3.SessionEvent.approval_requested:type_name -> conduit.v3.ApprovalRequestedEvent
-	23, // 38: conduit.v3.SessionEvent.approval_resolved:type_name -> conduit.v3.ApprovalResolvedEvent
-	24, // 39: conduit.v3.SessionEvent.detail_patch:type_name -> conduit.v3.SessionDetailPatch
-	25, // 40: conduit.v3.SessionEvent.vendor_extension:type_name -> conduit.v3.ExtensionEvent
-	49, // 41: conduit.v3.SessionSnapshot.detail:type_name -> conduit.v3.SessionDetail
-	17, // 42: conduit.v3.SessionSnapshot.items:type_name -> conduit.v3.Item
-	48, // 43: conduit.v3.SessionSnapshot.pending_approvals:type_name -> conduit.v3.Approval
-	8,  // 44: conduit.v3.SessionSnapshot.queue:type_name -> conduit.v3.QueueState
-	9,  // 45: conduit.v3.SessionSnapshot.draft:type_name -> conduit.v3.SessionDraft
-	54, // 46: conduit.v3.SessionSnapshot.subagent_graph:type_name -> conduit.v3.SubagentGraph
-	55, // 47: conduit.v3.DirectorySnapshot.sessions:type_name -> conduit.v3.SessionRow
-	56, // 48: conduit.v3.DirectorySnapshot.workspaces:type_name -> conduit.v3.WorkspaceRow
-	57, // 49: conduit.v3.DirectorySnapshot.accounts:type_name -> conduit.v3.AccountRow
-	58, // 50: conduit.v3.DirectorySnapshot.agents:type_name -> conduit.v3.AgentRow
-	35, // 51: conduit.v3.DirectorySnapshot.summary:type_name -> conduit.v3.HostSummary
-	36, // 52: conduit.v3.DirectorySnapshot.unread_notifications:type_name -> conduit.v3.HostNotification
-	59, // 53: conduit.v3.DirectorySnapshot.automations:type_name -> conduit.v3.AutomationJob
-	55, // 54: conduit.v3.DirectoryPatch.upserted_sessions:type_name -> conduit.v3.SessionRow
-	56, // 55: conduit.v3.DirectoryPatch.upserted_workspaces:type_name -> conduit.v3.WorkspaceRow
-	57, // 56: conduit.v3.AccountsPatch.upserted_accounts:type_name -> conduit.v3.AccountRow
-	58, // 57: conduit.v3.AgentsPatch.upserted_agents:type_name -> conduit.v3.AgentRow
-	55, // 58: conduit.v3.HostSummary.top_rows:type_name -> conduit.v3.SessionRow
-	60, // 59: conduit.v3.HostSummary.accounts:type_name -> conduit.v3.AccountBrief
-	5,  // 60: conduit.v3.HostNotification.kind:type_name -> conduit.v3.NotificationKind
-	61, // 61: conduit.v3.HostNotification.switch_account_suggestion:type_name -> conduit.v3.AccountSwitchSuggestion
-	62, // 62: conduit.v3.AccountLoginUpdatedEvent.challenge:type_name -> conduit.v3.AccountLoginChallenge
-	54, // 63: conduit.v3.SubagentGraphUpdatedEvent.graph:type_name -> conduit.v3.SubagentGraph
-	59, // 64: conduit.v3.AutomationUpdatedEvent.job:type_name -> conduit.v3.AutomationJob
-	48, // 65: conduit.v3.ApprovalUpdatedEvent.approval:type_name -> conduit.v3.Approval
-	31, // 66: conduit.v3.HostDelta.directory_snapshot:type_name -> conduit.v3.DirectorySnapshot
-	32, // 67: conduit.v3.HostDelta.directory:type_name -> conduit.v3.DirectoryPatch
-	33, // 68: conduit.v3.HostDelta.accounts:type_name -> conduit.v3.AccountsPatch
-	34, // 69: conduit.v3.HostDelta.agents:type_name -> conduit.v3.AgentsPatch
-	35, // 70: conduit.v3.HostDelta.summary:type_name -> conduit.v3.HostSummary
-	36, // 71: conduit.v3.HostDelta.notification:type_name -> conduit.v3.HostNotification
-	37, // 72: conduit.v3.HostDelta.notification_acked:type_name -> conduit.v3.NotificationAckedEvent
-	38, // 73: conduit.v3.HostDelta.account_login_updated:type_name -> conduit.v3.AccountLoginUpdatedEvent
-	39, // 74: conduit.v3.HostDelta.subagent_graph:type_name -> conduit.v3.SubagentGraphUpdatedEvent
-	40, // 75: conduit.v3.HostDelta.automation:type_name -> conduit.v3.AutomationUpdatedEvent
-	41, // 76: conduit.v3.HostDelta.approval:type_name -> conduit.v3.ApprovalUpdatedEvent
-	42, // 77: conduit.v3.HostDelta.resync:type_name -> conduit.v3.ResyncRequired
-	78, // [78:78] is the sub-list for method output_type
-	78, // [78:78] is the sub-list for method input_type
-	78, // [78:78] is the sub-list for extension type_name
-	78, // [78:78] is the sub-list for extension extendee
-	0,  // [0:78] is the sub-list for field type_name
+	4,  // 6: conduit.v3.FileDiffData.change_type:type_name -> conduit.v3.FileChangeType
+	42, // 7: conduit.v3.SubagentSpawnData.child_phase:type_name -> conduit.v3.SessionPhase
+	2,  // 8: conduit.v3.Item.kind:type_name -> conduit.v3.ItemKind
+	3,  // 9: conduit.v3.Item.status:type_name -> conduit.v3.ItemStatus
+	11, // 10: conduit.v3.Item.tool_call:type_name -> conduit.v3.ToolCallData
+	12, // 11: conduit.v3.Item.file_diff:type_name -> conduit.v3.FileDiffData
+	13, // 12: conduit.v3.Item.terminal:type_name -> conduit.v3.TerminalOutputData
+	14, // 13: conduit.v3.Item.artifact:type_name -> conduit.v3.ArtifactData
+	15, // 14: conduit.v3.Item.subagent:type_name -> conduit.v3.SubagentSpawnData
+	6,  // 15: conduit.v3.Item.attachments:type_name -> conduit.v3.AttachmentRef
+	10, // 16: conduit.v3.Item.retry_info:type_name -> conduit.v3.StepRetryInfo
+	43, // 17: conduit.v3.TurnCompletedEvent.usage:type_name -> conduit.v3.UsageMetrics
+	16, // 18: conduit.v3.ItemUpsertEvent.item:type_name -> conduit.v3.Item
+	2,  // 19: conduit.v3.ItemDeltaEvent.kind:type_name -> conduit.v3.ItemKind
+	44, // 20: conduit.v3.ApprovalRequestedEvent.approval:type_name -> conduit.v3.Approval
+	44, // 21: conduit.v3.ApprovalResolvedEvent.approval:type_name -> conduit.v3.Approval
+	45, // 22: conduit.v3.SessionDetailPatch.detail:type_name -> conduit.v3.SessionDetail
+	8,  // 23: conduit.v3.SessionDetailPatch.queue:type_name -> conduit.v3.QueueState
+	9,  // 24: conduit.v3.SessionDetailPatch.draft:type_name -> conduit.v3.SessionDraft
+	41, // 25: conduit.v3.SessionDetailPatch.config:type_name -> conduit.v3.SessionConfig
+	46, // 26: conduit.v3.SessionDetailPatch.runs:type_name -> conduit.v3.RunInfo
+	47, // 27: conduit.v3.SessionDetailPatch.capabilities:type_name -> conduit.v3.Capabilities
+	48, // 28: conduit.v3.SessionDetailPatch.context_usage:type_name -> conduit.v3.ContextUsageSnapshot
+	49, // 29: conduit.v3.SessionDetailPatch.subagent_graph:type_name -> conduit.v3.SubagentGraph
+	17, // 30: conduit.v3.SessionEvent.turn_started:type_name -> conduit.v3.TurnStartedEvent
+	18, // 31: conduit.v3.SessionEvent.turn_completed:type_name -> conduit.v3.TurnCompletedEvent
+	19, // 32: conduit.v3.SessionEvent.item_upsert:type_name -> conduit.v3.ItemUpsertEvent
+	20, // 33: conduit.v3.SessionEvent.item_delta:type_name -> conduit.v3.ItemDeltaEvent
+	21, // 34: conduit.v3.SessionEvent.approval_requested:type_name -> conduit.v3.ApprovalRequestedEvent
+	22, // 35: conduit.v3.SessionEvent.approval_resolved:type_name -> conduit.v3.ApprovalResolvedEvent
+	23, // 36: conduit.v3.SessionEvent.detail_patch:type_name -> conduit.v3.SessionDetailPatch
+	24, // 37: conduit.v3.SessionEvent.vendor_extension:type_name -> conduit.v3.ExtensionEvent
+	45, // 38: conduit.v3.SessionSnapshot.detail:type_name -> conduit.v3.SessionDetail
+	16, // 39: conduit.v3.SessionSnapshot.items:type_name -> conduit.v3.Item
+	44, // 40: conduit.v3.SessionSnapshot.pending_approvals:type_name -> conduit.v3.Approval
+	8,  // 41: conduit.v3.SessionSnapshot.queue:type_name -> conduit.v3.QueueState
+	9,  // 42: conduit.v3.SessionSnapshot.draft:type_name -> conduit.v3.SessionDraft
+	49, // 43: conduit.v3.SessionSnapshot.subagent_graph:type_name -> conduit.v3.SubagentGraph
+	50, // 44: conduit.v3.DirectorySnapshot.sessions:type_name -> conduit.v3.SessionRow
+	51, // 45: conduit.v3.DirectorySnapshot.workspaces:type_name -> conduit.v3.WorkspaceRow
+	52, // 46: conduit.v3.DirectorySnapshot.agents:type_name -> conduit.v3.AgentRow
+	33, // 47: conduit.v3.DirectorySnapshot.summary:type_name -> conduit.v3.HostSummary
+	34, // 48: conduit.v3.DirectorySnapshot.unread_notifications:type_name -> conduit.v3.HostNotification
+	53, // 49: conduit.v3.DirectorySnapshot.automations:type_name -> conduit.v3.AutomationJob
+	50, // 50: conduit.v3.DirectoryPatch.upserted_sessions:type_name -> conduit.v3.SessionRow
+	51, // 51: conduit.v3.DirectoryPatch.upserted_workspaces:type_name -> conduit.v3.WorkspaceRow
+	52, // 52: conduit.v3.AgentsPatch.upserted_agents:type_name -> conduit.v3.AgentRow
+	50, // 53: conduit.v3.HostSummary.top_rows:type_name -> conduit.v3.SessionRow
+	5,  // 54: conduit.v3.HostNotification.kind:type_name -> conduit.v3.NotificationKind
+	49, // 55: conduit.v3.SubagentGraphUpdatedEvent.graph:type_name -> conduit.v3.SubagentGraph
+	53, // 56: conduit.v3.AutomationUpdatedEvent.job:type_name -> conduit.v3.AutomationJob
+	44, // 57: conduit.v3.ApprovalUpdatedEvent.approval:type_name -> conduit.v3.Approval
+	30, // 58: conduit.v3.HostDelta.directory_snapshot:type_name -> conduit.v3.DirectorySnapshot
+	31, // 59: conduit.v3.HostDelta.directory:type_name -> conduit.v3.DirectoryPatch
+	32, // 60: conduit.v3.HostDelta.agents:type_name -> conduit.v3.AgentsPatch
+	33, // 61: conduit.v3.HostDelta.summary:type_name -> conduit.v3.HostSummary
+	34, // 62: conduit.v3.HostDelta.notification:type_name -> conduit.v3.HostNotification
+	35, // 63: conduit.v3.HostDelta.notification_acked:type_name -> conduit.v3.NotificationAckedEvent
+	36, // 64: conduit.v3.HostDelta.subagent_graph:type_name -> conduit.v3.SubagentGraphUpdatedEvent
+	37, // 65: conduit.v3.HostDelta.automation:type_name -> conduit.v3.AutomationUpdatedEvent
+	38, // 66: conduit.v3.HostDelta.approval:type_name -> conduit.v3.ApprovalUpdatedEvent
+	39, // 67: conduit.v3.HostDelta.resync:type_name -> conduit.v3.ResyncRequired
+	68, // [68:68] is the sub-list for method output_type
+	68, // [68:68] is the sub-list for method input_type
+	68, // [68:68] is the sub-list for extension type_name
+	68, // [68:68] is the sub-list for extension extendee
+	0,  // [0:68] is the sub-list for field type_name
 }
 
 func init() { file_conduit_v3_event_proto_init() }
@@ -4361,12 +4008,11 @@ func file_conduit_v3_event_proto_init() {
 	if File_conduit_v3_event_proto != nil {
 		return
 	}
-	file_conduit_v3_account_proto_init()
 	file_conduit_v3_approval_proto_init()
 	file_conduit_v3_control_proto_init()
 	file_conduit_v3_session_proto_init()
-	file_conduit_v3_event_proto_msgTypes[8].OneofWrappers = []any{}
-	file_conduit_v3_event_proto_msgTypes[20].OneofWrappers = []any{
+	file_conduit_v3_event_proto_msgTypes[7].OneofWrappers = []any{}
+	file_conduit_v3_event_proto_msgTypes[19].OneofWrappers = []any{
 		(*SessionEvent_TurnStarted)(nil),
 		(*SessionEvent_TurnCompleted)(nil),
 		(*SessionEvent_ItemUpsert)(nil),
@@ -4376,15 +4022,13 @@ func file_conduit_v3_event_proto_init() {
 		(*SessionEvent_DetailPatch)(nil),
 		(*SessionEvent_VendorExtension)(nil),
 	}
-	file_conduit_v3_event_proto_msgTypes[37].OneofWrappers = []any{
+	file_conduit_v3_event_proto_msgTypes[34].OneofWrappers = []any{
 		(*HostDelta_DirectorySnapshot)(nil),
 		(*HostDelta_Directory)(nil),
-		(*HostDelta_Accounts)(nil),
 		(*HostDelta_Agents)(nil),
 		(*HostDelta_Summary)(nil),
 		(*HostDelta_Notification)(nil),
 		(*HostDelta_NotificationAcked)(nil),
-		(*HostDelta_AccountLoginUpdated)(nil),
 		(*HostDelta_SubagentGraph)(nil),
 		(*HostDelta_Automation)(nil),
 		(*HostDelta_Approval)(nil),
@@ -4396,7 +4040,7 @@ func file_conduit_v3_event_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_conduit_v3_event_proto_rawDesc), len(file_conduit_v3_event_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   38,
+			NumMessages:   35,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

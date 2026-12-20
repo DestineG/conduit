@@ -4,7 +4,6 @@ package conduit.v3;
 
 option go_package = "github.com/conduit-dev/conduit/gateway/internal/gen/proto/conduit/v3;conduitv3";
 
-import "conduit/v3/account.proto";
 import "conduit/v3/approval.proto";
 import "conduit/v3/control.proto";
 import "conduit/v3/session.proto";
@@ -40,6 +39,8 @@ enum QueueItemState {
 
 // QueueItem represents one persisted message waiting in a session's gateway message queue.
 message QueueItem {
+  reserved 8;
+  reserved "pinned_account_id";
   string item_id = 1;
   string session_id = 2;
   int64 position = 3;
@@ -47,7 +48,6 @@ message QueueItem {
   repeated AttachmentRef attachments = 5;
   QueueConfigMode config_mode = 6;
   SessionConfig config_snapshot = 7;
-  string pinned_account_id = 8;
   QueueItemState state = 9;
   string turn_id = 10;
   string created_by_device = 11;
@@ -87,21 +87,10 @@ message StepRetryInfo {
   bool is_retrying = 5;
 }
 
-// AccountSwitchedInfo renders a clear timeline divider whenever a session switches accounts
-// while keeping the user-facing conduit session_id continuous.
-message AccountSwitchedInfo {
-  string from_account_id = 1;
-  string from_label = 2;
-  string to_account_id = 3;
-  string to_label = 4;
-  AccountSwitchMode mode = 5;
-  bool port_attempted = 6;
-  string port_result = 7;
-  string handoff_summary = 8;
-}
-
 // ItemKind classifies logical content blocks inside a session timeline.
 enum ItemKind {
+  reserved 10;
+  reserved "ITEM_KIND_ACCOUNT_SWITCHED";
   ITEM_KIND_UNSPECIFIED = 0;
   ITEM_KIND_USER_MESSAGE = 1;
   ITEM_KIND_MARKDOWN = 2;
@@ -112,7 +101,6 @@ enum ItemKind {
   ITEM_KIND_ARTIFACT = 7;
   ITEM_KIND_SUBAGENT_SPAWN = 8;
   ITEM_KIND_SYSTEM_NOTICE = 9;
-  ITEM_KIND_ACCOUNT_SWITCHED = 10;
   ITEM_KIND_RETRY_NOTICE = 11;
 }
 
@@ -192,6 +180,8 @@ message SubagentSpawnData {
 
 // Item is a logical timeline block used both during live updates and in compacted snapshots.
 message Item {
+  reserved 17;
+  reserved "account_switched";
   string item_id = 1;
   string turn_id = 2;
   string step_id = 3;
@@ -208,13 +198,13 @@ message Item {
   uint64 last_seq = 14;
   repeated AttachmentRef attachments = 15;
   StepRetryInfo retry_info = 16;
-  AccountSwitchedInfo account_switched = 17;
 }
 
 // TurnStartedEvent marks the start of a new user/agent execution turn.
 message TurnStartedEvent {
+  reserved 2;
+  reserved "account_id";
   string turn_id = 1;
-  string account_id = 2;
   string prompt_preview = 3;
 }
 
@@ -255,16 +245,15 @@ message ApprovalResolvedEvent {
 // SessionDetailPatch carries partial authoritative updates to per-session state for attached clients.
 // Omitted message fields leave existing client mirror fields untouched.
 message SessionDetailPatch {
+  reserved 5, 6, 10;
+  reserved "pending_account_switch", "pending_account_switch_cleared", "active_account_id";
   SessionDetail detail = 1;
   QueueState queue = 2;
   SessionDraft draft = 3;
   SessionConfig config = 4;
-  PendingAccountSwitch pending_account_switch = 5;
-  bool pending_account_switch_cleared = 6;
   repeated RunInfo runs = 7;
   bool replace_runs = 8;
   Capabilities capabilities = 9;
-  string active_account_id = 10;
   ContextUsageSnapshot context_usage = 11;
   SubagentGraph subagent_graph = 12;
 }
@@ -334,11 +323,12 @@ message HostResume {
 
 // DirectorySnapshot delivers the complete initial host mirror on first connect or after ResyncRequired.
 message DirectorySnapshot {
+  reserved 5;
+  reserved "accounts";
   string host_epoch = 1;
   uint64 rev = 2;
   repeated SessionRow sessions = 3;
   repeated WorkspaceRow workspaces = 4;
-  repeated AccountRow accounts = 5;
   repeated AgentRow agents = 6;
   HostSummary summary = 7;
   repeated HostNotification unread_notifications = 8;
@@ -356,31 +346,27 @@ message DirectoryPatch {
   repeated string removed_workspace_ids = 4;
 }
 
-// AccountsPatch carries incremental updates to provider account profiles and quota snapshots.
-message AccountsPatch {
-  repeated AccountRow upserted_accounts = 1;
-  repeated string removed_account_ids = 2;
-}
-
-// AgentsPatch carries runtime availability, default account, and capability updates for drivers.
+// AgentsPatch carries runtime availability, and capability updates for drivers.
 message AgentsPatch {
   repeated AgentRow upserted_agents = 1;
 }
 
 // HostSummary is a compact (<=1KB, 1s-throttled) pre-computed digest for Android home widgets and PC trays.
 message HostSummary {
+  reserved 7;
+  reserved "accounts";
   int32 running_count = 1;
   int32 waiting_approval_count = 2;
   int32 error_count = 3;
   int32 queue_total = 4;
   repeated SessionRow top_rows = 5;
   string quota_summary_line = 6;
-  repeated AccountBrief accounts = 7;
   int64 updated_at_ms = 8;
 }
 
 // NotificationKind classifies gateway-emitted user notifications generated from derived phase transitions.
 enum NotificationKind {
+  reserved "NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED";
   NOTIFICATION_KIND_UNSPECIFIED = 0;
   NOTIFICATION_KIND_TURN_DONE = 1;
   NOTIFICATION_KIND_NEEDS_APPROVAL = 2;
@@ -388,13 +374,15 @@ enum NotificationKind {
   NOTIFICATION_KIND_QUOTA_EXHAUSTED = 4;
   NOTIFICATION_KIND_QUEUE_PAUSED = 5;
   NOTIFICATION_KIND_NEEDS_CONFIRM = 6;
-  NOTIFICATION_KIND_ACCOUNT_AUTH_REQUIRED = 7;
+  NOTIFICATION_KIND_DESKTOP_AUTH_REQUIRED = 7;
   NOTIFICATION_KIND_NEEDS_INPUT = 8;
 }
 
 // HostNotification is broadcast to all connected devices; each client locally decides OS banner
 // suppression when its own foreground screen is viewing session_id, and syncs reads via AckNotification.
 message HostNotification {
+  reserved 8;
+  reserved "switch_account_suggestion";
   string notif_id = 1;
   NotificationKind kind = 2;
   string session_id = 3;
@@ -402,7 +390,6 @@ message HostNotification {
   string body = 5;
   string collapse_key = 6;
   bool high_priority = 7;
-  AccountSwitchSuggestion switch_account_suggestion = 8;
   int64 created_at_ms = 9;
   bool acked = 10;
 }
@@ -414,11 +401,6 @@ message NotificationAckedEvent {
   bool acked_all_for_session = 3;
   string acked_by_device_id = 4;
   int64 acked_at_ms = 5;
-}
-
-// AccountLoginUpdatedEvent streams asynchronous state transitions for an interactive account login flow.
-message AccountLoginUpdatedEvent {
-  AccountLoginChallenge challenge = 1;
 }
 
 // SubagentGraphUpdatedEvent pushes updated multi-agent collaboration topology snapshots.
@@ -448,18 +430,18 @@ message ResyncRequired {
 
 // HostDelta is one ordered frame on the durable host-wide projection log keyed by (host_epoch, rev).
 message HostDelta {
+  reserved 12, 17;
+  reserved "accounts", "account_login_updated";
   string host_epoch = 1;
   uint64 rev = 2;
   int64 ts_ms = 3;
   oneof body {
     DirectorySnapshot directory_snapshot = 10;
     DirectoryPatch directory = 11;
-    AccountsPatch accounts = 12;
     AgentsPatch agents = 13;
     HostSummary summary = 14;
     HostNotification notification = 15;
     NotificationAckedEvent notification_acked = 16;
-    AccountLoginUpdatedEvent account_login_updated = 17;
     SubagentGraphUpdatedEvent subagent_graph = 18;
     AutomationUpdatedEvent automation = 19;
     ApprovalUpdatedEvent approval = 20;

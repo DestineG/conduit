@@ -16,12 +16,12 @@ import 'package:fixnum/fixnum.dart' as $fixnum;
 import 'package:protobuf/protobuf.dart' as $pb;
 
 import '../wire/v1/wire.pb.dart' as $5;
-import 'account.pb.dart' as $4;
 import 'approval.pb.dart' as $3;
 import 'command.pbenum.dart';
 import 'control.pb.dart' as $0;
 import 'event.pb.dart' as $1;
 import 'session.pb.dart' as $2;
+import 'sources.pb.dart' as $4;
 
 export 'package:protobuf/protobuf.dart' show GeneratedMessageGenericExtensions;
 
@@ -33,7 +33,6 @@ class NewSessionTarget extends $pb.GeneratedMessage {
     $core.String? agentId,
     $core.String? workspaceId,
     $core.String? workspaceRoot,
-    $core.String? accountId,
     $core.String? title,
     $0.SessionConfig? initialConfig,
   }) {
@@ -41,7 +40,6 @@ class NewSessionTarget extends $pb.GeneratedMessage {
     if (agentId != null) result.agentId = agentId;
     if (workspaceId != null) result.workspaceId = workspaceId;
     if (workspaceRoot != null) result.workspaceRoot = workspaceRoot;
-    if (accountId != null) result.accountId = accountId;
     if (title != null) result.title = title;
     if (initialConfig != null) result.initialConfig = initialConfig;
     return result;
@@ -63,7 +61,6 @@ class NewSessionTarget extends $pb.GeneratedMessage {
     ..aOS(1, _omitFieldNames ? '' : 'agentId')
     ..aOS(2, _omitFieldNames ? '' : 'workspaceId')
     ..aOS(3, _omitFieldNames ? '' : 'workspaceRoot')
-    ..aOS(4, _omitFieldNames ? '' : 'accountId')
     ..aOS(5, _omitFieldNames ? '' : 'title')
     ..aOM<$0.SessionConfig>(6, _omitFieldNames ? '' : 'initialConfig',
         subBuilder: $0.SessionConfig.$_createMessage)
@@ -118,34 +115,25 @@ class NewSessionTarget extends $pb.GeneratedMessage {
   @$pb.TagNumber(3)
   void clearWorkspaceRoot() => $_clearField(3);
 
-  @$pb.TagNumber(4)
-  $core.String get accountId => $_getSZ(3);
-  @$pb.TagNumber(4)
-  set accountId($core.String value) => $_setString(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasAccountId() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearAccountId() => $_clearField(4);
-
   @$pb.TagNumber(5)
-  $core.String get title => $_getSZ(4);
+  $core.String get title => $_getSZ(3);
   @$pb.TagNumber(5)
-  set title($core.String value) => $_setString(4, value);
+  set title($core.String value) => $_setString(3, value);
   @$pb.TagNumber(5)
-  $core.bool hasTitle() => $_has(4);
+  $core.bool hasTitle() => $_has(3);
   @$pb.TagNumber(5)
   void clearTitle() => $_clearField(5);
 
   @$pb.TagNumber(6)
-  $0.SessionConfig get initialConfig => $_getN(5);
+  $0.SessionConfig get initialConfig => $_getN(4);
   @$pb.TagNumber(6)
   set initialConfig($0.SessionConfig value) => $_setField(6, value);
   @$pb.TagNumber(6)
-  $core.bool hasInitialConfig() => $_has(5);
+  $core.bool hasInitialConfig() => $_has(4);
   @$pb.TagNumber(6)
   void clearInitialConfig() => $_clearField(6);
   @$pb.TagNumber(6)
-  $0.SessionConfig ensureInitialConfig() => $_ensure(5);
+  $0.SessionConfig ensureInitialConfig() => $_ensure(4);
 }
 
 enum SubmitInputRequest_Target { sessionId, newSession, notSet }
@@ -637,7 +625,6 @@ class EditQueueItemRequest extends $pb.GeneratedMessage {
     $core.Iterable<$core.String>? attachmentBlobIds,
     $1.QueueConfigMode? configMode,
     $0.SessionConfig? configSnapshot,
-    $core.String? pinnedAccountId,
   }) {
     final result = EditQueueItemRequest._();
     if (sessionId != null) result.sessionId = sessionId;
@@ -649,7 +636,6 @@ class EditQueueItemRequest extends $pb.GeneratedMessage {
       result.attachmentBlobIds.addAll(attachmentBlobIds);
     if (configMode != null) result.configMode = configMode;
     if (configSnapshot != null) result.configSnapshot = configSnapshot;
-    if (pinnedAccountId != null) result.pinnedAccountId = pinnedAccountId;
     return result;
   }
 
@@ -677,7 +663,6 @@ class EditQueueItemRequest extends $pb.GeneratedMessage {
         enumValues: $1.QueueConfigMode.values)
     ..aOM<$0.SessionConfig>(7, _omitFieldNames ? '' : 'configSnapshot',
         subBuilder: $0.SessionConfig.$_createMessage)
-    ..aOS(8, _omitFieldNames ? '' : 'pinnedAccountId')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -761,15 +746,6 @@ class EditQueueItemRequest extends $pb.GeneratedMessage {
   void clearConfigSnapshot() => $_clearField(7);
   @$pb.TagNumber(7)
   $0.SessionConfig ensureConfigSnapshot() => $_ensure(6);
-
-  @$pb.TagNumber(8)
-  $core.String get pinnedAccountId => $_getSZ(7);
-  @$pb.TagNumber(8)
-  set pinnedAccountId($core.String value) => $_setString(7, value);
-  @$pb.TagNumber(8)
-  $core.bool hasPinnedAccountId() => $_has(7);
-  @$pb.TagNumber(8)
-  void clearPinnedAccountId() => $_clearField(8);
 }
 
 /// EditQueueItemResponse returns the updated authoritative QueueState.
@@ -3472,12 +3448,11 @@ class SetSessionConfigResponse extends $pb.GeneratedMessage {
 }
 
 /// GetControlCatalogRequest fetches available models, slash commands, settings, context usage,
-/// and quota windows for either an active session or a pre-creation (agent, account, workspace) target.
+/// and quota windows for either an active session or a pre-creation (agent, workspace) target.
 class GetControlCatalogRequest extends $pb.GeneratedMessage {
   factory GetControlCatalogRequest({
     $core.String? agentId,
     $core.String? sessionId,
-    $core.String? accountId,
     $core.String? workspaceId,
     $core.String? workspaceRoot,
     $core.String? knownRevision,
@@ -3486,7 +3461,6 @@ class GetControlCatalogRequest extends $pb.GeneratedMessage {
     final result = GetControlCatalogRequest._();
     if (agentId != null) result.agentId = agentId;
     if (sessionId != null) result.sessionId = sessionId;
-    if (accountId != null) result.accountId = accountId;
     if (workspaceId != null) result.workspaceId = workspaceId;
     if (workspaceRoot != null) result.workspaceRoot = workspaceRoot;
     if (knownRevision != null) result.knownRevision = knownRevision;
@@ -3509,7 +3483,6 @@ class GetControlCatalogRequest extends $pb.GeneratedMessage {
       createEmptyInstance: GetControlCatalogRequest.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'agentId')
     ..aOS(2, _omitFieldNames ? '' : 'sessionId')
-    ..aOS(3, _omitFieldNames ? '' : 'accountId')
     ..aOS(4, _omitFieldNames ? '' : 'workspaceId')
     ..aOS(5, _omitFieldNames ? '' : 'workspaceRoot')
     ..aOS(6, _omitFieldNames ? '' : 'knownRevision')
@@ -3559,48 +3532,39 @@ class GetControlCatalogRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   void clearSessionId() => $_clearField(2);
 
-  @$pb.TagNumber(3)
-  $core.String get accountId => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set accountId($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAccountId() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAccountId() => $_clearField(3);
-
   @$pb.TagNumber(4)
-  $core.String get workspaceId => $_getSZ(3);
+  $core.String get workspaceId => $_getSZ(2);
   @$pb.TagNumber(4)
-  set workspaceId($core.String value) => $_setString(3, value);
+  set workspaceId($core.String value) => $_setString(2, value);
   @$pb.TagNumber(4)
-  $core.bool hasWorkspaceId() => $_has(3);
+  $core.bool hasWorkspaceId() => $_has(2);
   @$pb.TagNumber(4)
   void clearWorkspaceId() => $_clearField(4);
 
   @$pb.TagNumber(5)
-  $core.String get workspaceRoot => $_getSZ(4);
+  $core.String get workspaceRoot => $_getSZ(3);
   @$pb.TagNumber(5)
-  set workspaceRoot($core.String value) => $_setString(4, value);
+  set workspaceRoot($core.String value) => $_setString(3, value);
   @$pb.TagNumber(5)
-  $core.bool hasWorkspaceRoot() => $_has(4);
+  $core.bool hasWorkspaceRoot() => $_has(3);
   @$pb.TagNumber(5)
   void clearWorkspaceRoot() => $_clearField(5);
 
   @$pb.TagNumber(6)
-  $core.String get knownRevision => $_getSZ(5);
+  $core.String get knownRevision => $_getSZ(4);
   @$pb.TagNumber(6)
-  set knownRevision($core.String value) => $_setString(5, value);
+  set knownRevision($core.String value) => $_setString(4, value);
   @$pb.TagNumber(6)
-  $core.bool hasKnownRevision() => $_has(5);
+  $core.bool hasKnownRevision() => $_has(4);
   @$pb.TagNumber(6)
   void clearKnownRevision() => $_clearField(6);
 
   @$pb.TagNumber(7)
-  $core.bool get forceRefresh => $_getBF(6);
+  $core.bool get forceRefresh => $_getBF(5);
   @$pb.TagNumber(7)
-  set forceRefresh($core.bool value) => $_setBool(6, value);
+  set forceRefresh($core.bool value) => $_setBool(5, value);
   @$pb.TagNumber(7)
-  $core.bool hasForceRefresh() => $_has(6);
+  $core.bool hasForceRefresh() => $_has(5);
   @$pb.TagNumber(7)
   void clearForceRefresh() => $_clearField(7);
 }
@@ -4305,72 +4269,57 @@ class DeleteSessionResponse extends $pb.GeneratedMessage {
   void clearAppliedRev() => $_clearField(4);
 }
 
-/// AddAccountRequest creates a new isolated provider account profile (OAUTH_HOME or API_KEY).
-class AddAccountRequest extends $pb.GeneratedMessage {
-  factory AddAccountRequest({
+class ListDataSourcesRequest extends $pb.GeneratedMessage {
+  factory ListDataSourcesRequest({
     $core.String? agentId,
-    $core.String? label,
-    $4.AccountKind? kind,
-    $core.String? apiKey,
-    $core.String? baseUrl,
-    $core.bool? setAsDefault,
-    $core.String? badgeColor,
+    $core.bool? rediscover,
   }) {
-    final result = AddAccountRequest._();
+    final result = ListDataSourcesRequest._();
     if (agentId != null) result.agentId = agentId;
-    if (label != null) result.label = label;
-    if (kind != null) result.kind = kind;
-    if (apiKey != null) result.apiKey = apiKey;
-    if (baseUrl != null) result.baseUrl = baseUrl;
-    if (setAsDefault != null) result.setAsDefault = setAsDefault;
-    if (badgeColor != null) result.badgeColor = badgeColor;
+    if (rediscover != null) result.rediscover = rediscover;
     return result;
   }
 
-  AddAccountRequest._();
+  ListDataSourcesRequest._();
 
-  factory AddAccountRequest.fromBuffer($core.List<$core.int> data,
+  factory ListDataSourcesRequest.fromBuffer($core.List<$core.int> data,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AddAccountRequest()..mergeFromBuffer(data, registry);
-  factory AddAccountRequest.fromJson($core.String json,
+      ListDataSourcesRequest()..mergeFromBuffer(data, registry);
+  factory ListDataSourcesRequest.fromJson($core.String json,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AddAccountRequest()..mergeFromJson(json, registry);
+      ListDataSourcesRequest()..mergeFromJson(json, registry);
 
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'AddAccountRequest',
+      _omitMessageNames ? '' : 'ListDataSourcesRequest',
       package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: AddAccountRequest.$_createMessage)
+      createEmptyInstance: ListDataSourcesRequest.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'agentId')
-    ..aOS(2, _omitFieldNames ? '' : 'label')
-    ..aE<$4.AccountKind>(3, _omitFieldNames ? '' : 'kind',
-        enumValues: $4.AccountKind.values)
-    ..aOS(4, _omitFieldNames ? '' : 'apiKey')
-    ..aOS(5, _omitFieldNames ? '' : 'baseUrl')
-    ..aOB(6, _omitFieldNames ? '' : 'setAsDefault')
-    ..aOS(7, _omitFieldNames ? '' : 'badgeColor')
+    ..aOB(2, _omitFieldNames ? '' : 'rediscover')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AddAccountRequest clone() => deepCopy();
+  ListDataSourcesRequest clone() => deepCopy();
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AddAccountRequest copyWith(void Function(AddAccountRequest) updates) =>
-      super.copyWith((message) => updates(message as AddAccountRequest))
-          as AddAccountRequest;
+  ListDataSourcesRequest copyWith(
+          void Function(ListDataSourcesRequest) updates) =>
+      super.copyWith((message) => updates(message as ListDataSourcesRequest))
+          as ListDataSourcesRequest;
 
   @$core.override
   $pb.BuilderInfo get info_ => _i;
 
   @$core.pragma('dart2js:noInline')
-  @$core.Deprecated('Use AddAccountRequest() / AddAccountRequest.new instead')
-  static AddAccountRequest create() => AddAccountRequest._();
-  static $pb.GeneratedMessage $_createMessage() => AddAccountRequest._();
+  @$core.Deprecated(
+      'Use ListDataSourcesRequest() / ListDataSourcesRequest.new instead')
+  static ListDataSourcesRequest create() => ListDataSourcesRequest._();
+  static $pb.GeneratedMessage $_createMessage() => ListDataSourcesRequest._();
   @$core.override
-  AddAccountRequest createEmptyInstance() => AddAccountRequest._();
+  ListDataSourcesRequest createEmptyInstance() => ListDataSourcesRequest._();
   @$core.pragma('dart2js:noInline')
-  static AddAccountRequest getDefault() =>
-      _defaultInstance ??= $pb.GeneratedMessage.$_defaultFor<AddAccountRequest>(
-          AddAccountRequest.$_createMessage);
-  static AddAccountRequest? _defaultInstance;
+  static ListDataSourcesRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ListDataSourcesRequest>(
+          ListDataSourcesRequest.$_createMessage);
+  static ListDataSourcesRequest? _defaultInstance;
 
   @$pb.TagNumber(1)
   $core.String get agentId => $_getSZ(0);
@@ -4382,836 +4331,141 @@ class AddAccountRequest extends $pb.GeneratedMessage {
   void clearAgentId() => $_clearField(1);
 
   @$pb.TagNumber(2)
-  $core.String get label => $_getSZ(1);
+  $core.bool get rediscover => $_getBF(1);
   @$pb.TagNumber(2)
-  set label($core.String value) => $_setString(1, value);
+  set rediscover($core.bool value) => $_setBool(1, value);
   @$pb.TagNumber(2)
-  $core.bool hasLabel() => $_has(1);
+  $core.bool hasRediscover() => $_has(1);
   @$pb.TagNumber(2)
-  void clearLabel() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $4.AccountKind get kind => $_getN(2);
-  @$pb.TagNumber(3)
-  set kind($4.AccountKind value) => $_setField(3, value);
-  @$pb.TagNumber(3)
-  $core.bool hasKind() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearKind() => $_clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.String get apiKey => $_getSZ(3);
-  @$pb.TagNumber(4)
-  set apiKey($core.String value) => $_setString(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasApiKey() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearApiKey() => $_clearField(4);
-
-  @$pb.TagNumber(5)
-  $core.String get baseUrl => $_getSZ(4);
-  @$pb.TagNumber(5)
-  set baseUrl($core.String value) => $_setString(4, value);
-  @$pb.TagNumber(5)
-  $core.bool hasBaseUrl() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearBaseUrl() => $_clearField(5);
-
-  @$pb.TagNumber(6)
-  $core.bool get setAsDefault => $_getBF(5);
-  @$pb.TagNumber(6)
-  set setAsDefault($core.bool value) => $_setBool(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasSetAsDefault() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearSetAsDefault() => $_clearField(6);
-
-  @$pb.TagNumber(7)
-  $core.String get badgeColor => $_getSZ(6);
-  @$pb.TagNumber(7)
-  set badgeColor($core.String value) => $_setString(6, value);
-  @$pb.TagNumber(7)
-  $core.bool hasBadgeColor() => $_has(6);
-  @$pb.TagNumber(7)
-  void clearBadgeColor() => $_clearField(7);
+  void clearRediscover() => $_clearField(2);
 }
 
-/// AddAccountResponse returns the newly created AccountRow projection.
-class AddAccountResponse extends $pb.GeneratedMessage {
-  factory AddAccountResponse({
-    $4.AccountRow? account,
-    $fixnum.Int64? appliedRev,
+class ListDataSourcesResponse extends $pb.GeneratedMessage {
+  factory ListDataSourcesResponse({
+    $4.AgentSources? state,
   }) {
-    final result = AddAccountResponse._();
-    if (account != null) result.account = account;
-    if (appliedRev != null) result.appliedRev = appliedRev;
+    final result = ListDataSourcesResponse._();
+    if (state != null) result.state = state;
     return result;
   }
 
-  AddAccountResponse._();
+  ListDataSourcesResponse._();
 
-  factory AddAccountResponse.fromBuffer($core.List<$core.int> data,
+  factory ListDataSourcesResponse.fromBuffer($core.List<$core.int> data,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AddAccountResponse()..mergeFromBuffer(data, registry);
-  factory AddAccountResponse.fromJson($core.String json,
+      ListDataSourcesResponse()..mergeFromBuffer(data, registry);
+  factory ListDataSourcesResponse.fromJson($core.String json,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      AddAccountResponse()..mergeFromJson(json, registry);
+      ListDataSourcesResponse()..mergeFromJson(json, registry);
 
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'AddAccountResponse',
+      _omitMessageNames ? '' : 'ListDataSourcesResponse',
       package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: AddAccountResponse.$_createMessage)
-    ..aOM<$4.AccountRow>(1, _omitFieldNames ? '' : 'account',
-        subBuilder: $4.AccountRow.$_createMessage)
-    ..a<$fixnum.Int64>(
-        2, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
-        defaultOrMaker: $fixnum.Int64.ZERO)
+      createEmptyInstance: ListDataSourcesResponse.$_createMessage)
+    ..aOM<$4.AgentSources>(1, _omitFieldNames ? '' : 'state',
+        subBuilder: $4.AgentSources.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AddAccountResponse clone() => deepCopy();
+  ListDataSourcesResponse clone() => deepCopy();
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  AddAccountResponse copyWith(void Function(AddAccountResponse) updates) =>
-      super.copyWith((message) => updates(message as AddAccountResponse))
-          as AddAccountResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated('Use AddAccountResponse() / AddAccountResponse.new instead')
-  static AddAccountResponse create() => AddAccountResponse._();
-  static $pb.GeneratedMessage $_createMessage() => AddAccountResponse._();
-  @$core.override
-  AddAccountResponse createEmptyInstance() => AddAccountResponse._();
-  @$core.pragma('dart2js:noInline')
-  static AddAccountResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<AddAccountResponse>(
-          AddAccountResponse.$_createMessage);
-  static AddAccountResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $4.AccountRow get account => $_getN(0);
-  @$pb.TagNumber(1)
-  set account($4.AccountRow value) => $_setField(1, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccount() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccount() => $_clearField(1);
-  @$pb.TagNumber(1)
-  $4.AccountRow ensureAccount() => $_ensure(0);
-
-  @$pb.TagNumber(2)
-  $fixnum.Int64 get appliedRev => $_getI64(1);
-  @$pb.TagNumber(2)
-  set appliedRev($fixnum.Int64 value) => $_setInt64(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasAppliedRev() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearAppliedRev() => $_clearField(2);
-}
-
-/// UpdateAccountRequest updates an existing account profile's metadata, API key, base URL, or enabled state.
-class UpdateAccountRequest extends $pb.GeneratedMessage {
-  factory UpdateAccountRequest({
-    $core.String? accountId,
-    $core.String? label,
-    $core.String? apiKey,
-    $core.String? baseUrl,
-    $core.bool? disabled,
-    $core.String? badgeColor,
-  }) {
-    final result = UpdateAccountRequest._();
-    if (accountId != null) result.accountId = accountId;
-    if (label != null) result.label = label;
-    if (apiKey != null) result.apiKey = apiKey;
-    if (baseUrl != null) result.baseUrl = baseUrl;
-    if (disabled != null) result.disabled = disabled;
-    if (badgeColor != null) result.badgeColor = badgeColor;
-    return result;
-  }
-
-  UpdateAccountRequest._();
-
-  factory UpdateAccountRequest.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      UpdateAccountRequest()..mergeFromBuffer(data, registry);
-  factory UpdateAccountRequest.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      UpdateAccountRequest()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'UpdateAccountRequest',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: UpdateAccountRequest.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..aOS(2, _omitFieldNames ? '' : 'label')
-    ..aOS(3, _omitFieldNames ? '' : 'apiKey')
-    ..aOS(4, _omitFieldNames ? '' : 'baseUrl')
-    ..aOB(5, _omitFieldNames ? '' : 'disabled')
-    ..aOS(6, _omitFieldNames ? '' : 'badgeColor')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  UpdateAccountRequest clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  UpdateAccountRequest copyWith(void Function(UpdateAccountRequest) updates) =>
-      super.copyWith((message) => updates(message as UpdateAccountRequest))
-          as UpdateAccountRequest;
+  ListDataSourcesResponse copyWith(
+          void Function(ListDataSourcesResponse) updates) =>
+      super.copyWith((message) => updates(message as ListDataSourcesResponse))
+          as ListDataSourcesResponse;
 
   @$core.override
   $pb.BuilderInfo get info_ => _i;
 
   @$core.pragma('dart2js:noInline')
   @$core.Deprecated(
-      'Use UpdateAccountRequest() / UpdateAccountRequest.new instead')
-  static UpdateAccountRequest create() => UpdateAccountRequest._();
-  static $pb.GeneratedMessage $_createMessage() => UpdateAccountRequest._();
+      'Use ListDataSourcesResponse() / ListDataSourcesResponse.new instead')
+  static ListDataSourcesResponse create() => ListDataSourcesResponse._();
+  static $pb.GeneratedMessage $_createMessage() => ListDataSourcesResponse._();
   @$core.override
-  UpdateAccountRequest createEmptyInstance() => UpdateAccountRequest._();
+  ListDataSourcesResponse createEmptyInstance() => ListDataSourcesResponse._();
   @$core.pragma('dart2js:noInline')
-  static UpdateAccountRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<UpdateAccountRequest>(
-          UpdateAccountRequest.$_createMessage);
-  static UpdateAccountRequest? _defaultInstance;
+  static ListDataSourcesResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<ListDataSourcesResponse>(
+          ListDataSourcesResponse.$_createMessage);
+  static ListDataSourcesResponse? _defaultInstance;
 
   @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
+  $4.AgentSources get state => $_getN(0);
   @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
+  set state($4.AgentSources value) => $_setField(1, value);
   @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
+  $core.bool hasState() => $_has(0);
   @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get label => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set label($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasLabel() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearLabel() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.String get apiKey => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set apiKey($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasApiKey() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearApiKey() => $_clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.String get baseUrl => $_getSZ(3);
-  @$pb.TagNumber(4)
-  set baseUrl($core.String value) => $_setString(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasBaseUrl() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearBaseUrl() => $_clearField(4);
-
-  @$pb.TagNumber(5)
-  $core.bool get disabled => $_getBF(4);
-  @$pb.TagNumber(5)
-  set disabled($core.bool value) => $_setBool(4, value);
-  @$pb.TagNumber(5)
-  $core.bool hasDisabled() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearDisabled() => $_clearField(5);
-
-  @$pb.TagNumber(6)
-  $core.String get badgeColor => $_getSZ(5);
-  @$pb.TagNumber(6)
-  set badgeColor($core.String value) => $_setString(5, value);
-  @$pb.TagNumber(6)
-  $core.bool hasBadgeColor() => $_has(5);
-  @$pb.TagNumber(6)
-  void clearBadgeColor() => $_clearField(6);
+  void clearState() => $_clearField(1);
+  @$pb.TagNumber(1)
+  $4.AgentSources ensureState() => $_ensure(0);
 }
 
-/// UpdateAccountResponse returns the updated AccountRow projection.
-class UpdateAccountResponse extends $pb.GeneratedMessage {
-  factory UpdateAccountResponse({
-    $4.AccountRow? account,
-    $fixnum.Int64? appliedRev,
-  }) {
-    final result = UpdateAccountResponse._();
-    if (account != null) result.account = account;
-    if (appliedRev != null) result.appliedRev = appliedRev;
-    return result;
-  }
-
-  UpdateAccountResponse._();
-
-  factory UpdateAccountResponse.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      UpdateAccountResponse()..mergeFromBuffer(data, registry);
-  factory UpdateAccountResponse.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      UpdateAccountResponse()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'UpdateAccountResponse',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: UpdateAccountResponse.$_createMessage)
-    ..aOM<$4.AccountRow>(1, _omitFieldNames ? '' : 'account',
-        subBuilder: $4.AccountRow.$_createMessage)
-    ..a<$fixnum.Int64>(
-        2, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
-        defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  UpdateAccountResponse clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  UpdateAccountResponse copyWith(
-          void Function(UpdateAccountResponse) updates) =>
-      super.copyWith((message) => updates(message as UpdateAccountResponse))
-          as UpdateAccountResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use UpdateAccountResponse() / UpdateAccountResponse.new instead')
-  static UpdateAccountResponse create() => UpdateAccountResponse._();
-  static $pb.GeneratedMessage $_createMessage() => UpdateAccountResponse._();
-  @$core.override
-  UpdateAccountResponse createEmptyInstance() => UpdateAccountResponse._();
-  @$core.pragma('dart2js:noInline')
-  static UpdateAccountResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<UpdateAccountResponse>(
-          UpdateAccountResponse.$_createMessage);
-  static UpdateAccountResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $4.AccountRow get account => $_getN(0);
-  @$pb.TagNumber(1)
-  set account($4.AccountRow value) => $_setField(1, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccount() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccount() => $_clearField(1);
-  @$pb.TagNumber(1)
-  $4.AccountRow ensureAccount() => $_ensure(0);
-
-  @$pb.TagNumber(2)
-  $fixnum.Int64 get appliedRev => $_getI64(1);
-  @$pb.TagNumber(2)
-  set appliedRev($fixnum.Int64 value) => $_setInt64(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasAppliedRev() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearAppliedRev() => $_clearField(2);
-}
-
-/// RemoveAccountRequest removes a non-host-managed account profile (optionally purging isolated home dir).
-class RemoveAccountRequest extends $pb.GeneratedMessage {
-  factory RemoveAccountRequest({
-    $core.String? accountId,
-    $core.bool? purgeHomeDir,
-  }) {
-    final result = RemoveAccountRequest._();
-    if (accountId != null) result.accountId = accountId;
-    if (purgeHomeDir != null) result.purgeHomeDir = purgeHomeDir;
-    return result;
-  }
-
-  RemoveAccountRequest._();
-
-  factory RemoveAccountRequest.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RemoveAccountRequest()..mergeFromBuffer(data, registry);
-  factory RemoveAccountRequest.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RemoveAccountRequest()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'RemoveAccountRequest',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: RemoveAccountRequest.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..aOB(2, _omitFieldNames ? '' : 'purgeHomeDir')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RemoveAccountRequest clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RemoveAccountRequest copyWith(void Function(RemoveAccountRequest) updates) =>
-      super.copyWith((message) => updates(message as RemoveAccountRequest))
-          as RemoveAccountRequest;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use RemoveAccountRequest() / RemoveAccountRequest.new instead')
-  static RemoveAccountRequest create() => RemoveAccountRequest._();
-  static $pb.GeneratedMessage $_createMessage() => RemoveAccountRequest._();
-  @$core.override
-  RemoveAccountRequest createEmptyInstance() => RemoveAccountRequest._();
-  @$core.pragma('dart2js:noInline')
-  static RemoveAccountRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<RemoveAccountRequest>(
-          RemoveAccountRequest.$_createMessage);
-  static RemoveAccountRequest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.bool get purgeHomeDir => $_getBF(1);
-  @$pb.TagNumber(2)
-  set purgeHomeDir($core.bool value) => $_setBool(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasPurgeHomeDir() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearPurgeHomeDir() => $_clearField(2);
-}
-
-/// RemoveAccountResponse confirms account removal.
-class RemoveAccountResponse extends $pb.GeneratedMessage {
-  factory RemoveAccountResponse({
-    $core.String? accountId,
-    $core.bool? removed,
-    $fixnum.Int64? appliedRev,
-  }) {
-    final result = RemoveAccountResponse._();
-    if (accountId != null) result.accountId = accountId;
-    if (removed != null) result.removed = removed;
-    if (appliedRev != null) result.appliedRev = appliedRev;
-    return result;
-  }
-
-  RemoveAccountResponse._();
-
-  factory RemoveAccountResponse.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RemoveAccountResponse()..mergeFromBuffer(data, registry);
-  factory RemoveAccountResponse.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RemoveAccountResponse()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'RemoveAccountResponse',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: RemoveAccountResponse.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..aOB(2, _omitFieldNames ? '' : 'removed')
-    ..a<$fixnum.Int64>(
-        3, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
-        defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RemoveAccountResponse clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RemoveAccountResponse copyWith(
-          void Function(RemoveAccountResponse) updates) =>
-      super.copyWith((message) => updates(message as RemoveAccountResponse))
-          as RemoveAccountResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use RemoveAccountResponse() / RemoveAccountResponse.new instead')
-  static RemoveAccountResponse create() => RemoveAccountResponse._();
-  static $pb.GeneratedMessage $_createMessage() => RemoveAccountResponse._();
-  @$core.override
-  RemoveAccountResponse createEmptyInstance() => RemoveAccountResponse._();
-  @$core.pragma('dart2js:noInline')
-  static RemoveAccountResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<RemoveAccountResponse>(
-          RemoveAccountResponse.$_createMessage);
-  static RemoveAccountResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.bool get removed => $_getBF(1);
-  @$pb.TagNumber(2)
-  set removed($core.bool value) => $_setBool(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasRemoved() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearRemoved() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $fixnum.Int64 get appliedRev => $_getI64(2);
-  @$pb.TagNumber(3)
-  set appliedRev($fixnum.Int64 value) => $_setInt64(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAppliedRev() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAppliedRev() => $_clearField(3);
-}
-
-/// StartAccountLoginRequest initiates an interactive login flow (e.g. chatgptDeviceCode or API key).
-class StartAccountLoginRequest extends $pb.GeneratedMessage {
-  factory StartAccountLoginRequest({
-    $core.String? accountId,
-    $4.AccountLoginMethod? method,
-    $core.String? apiKey,
-  }) {
-    final result = StartAccountLoginRequest._();
-    if (accountId != null) result.accountId = accountId;
-    if (method != null) result.method = method;
-    if (apiKey != null) result.apiKey = apiKey;
-    return result;
-  }
-
-  StartAccountLoginRequest._();
-
-  factory StartAccountLoginRequest.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      StartAccountLoginRequest()..mergeFromBuffer(data, registry);
-  factory StartAccountLoginRequest.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      StartAccountLoginRequest()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'StartAccountLoginRequest',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: StartAccountLoginRequest.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..aE<$4.AccountLoginMethod>(2, _omitFieldNames ? '' : 'method',
-        enumValues: $4.AccountLoginMethod.values)
-    ..aOS(3, _omitFieldNames ? '' : 'apiKey')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  StartAccountLoginRequest clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  StartAccountLoginRequest copyWith(
-          void Function(StartAccountLoginRequest) updates) =>
-      super.copyWith((message) => updates(message as StartAccountLoginRequest))
-          as StartAccountLoginRequest;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use StartAccountLoginRequest() / StartAccountLoginRequest.new instead')
-  static StartAccountLoginRequest create() => StartAccountLoginRequest._();
-  static $pb.GeneratedMessage $_createMessage() => StartAccountLoginRequest._();
-  @$core.override
-  StartAccountLoginRequest createEmptyInstance() =>
-      StartAccountLoginRequest._();
-  @$core.pragma('dart2js:noInline')
-  static StartAccountLoginRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<StartAccountLoginRequest>(
-          StartAccountLoginRequest.$_createMessage);
-  static StartAccountLoginRequest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $4.AccountLoginMethod get method => $_getN(1);
-  @$pb.TagNumber(2)
-  set method($4.AccountLoginMethod value) => $_setField(2, value);
-  @$pb.TagNumber(2)
-  $core.bool hasMethod() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearMethod() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $core.String get apiKey => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set apiKey($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasApiKey() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearApiKey() => $_clearField(3);
-}
-
-/// StartAccountLoginResponse returns the initial login challenge (e.g. user_code + verification_url).
-class StartAccountLoginResponse extends $pb.GeneratedMessage {
-  factory StartAccountLoginResponse({
-    $4.AccountLoginChallenge? challenge,
-  }) {
-    final result = StartAccountLoginResponse._();
-    if (challenge != null) result.challenge = challenge;
-    return result;
-  }
-
-  StartAccountLoginResponse._();
-
-  factory StartAccountLoginResponse.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      StartAccountLoginResponse()..mergeFromBuffer(data, registry);
-  factory StartAccountLoginResponse.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      StartAccountLoginResponse()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'StartAccountLoginResponse',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: StartAccountLoginResponse.$_createMessage)
-    ..aOM<$4.AccountLoginChallenge>(1, _omitFieldNames ? '' : 'challenge',
-        subBuilder: $4.AccountLoginChallenge.$_createMessage)
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  StartAccountLoginResponse clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  StartAccountLoginResponse copyWith(
-          void Function(StartAccountLoginResponse) updates) =>
-      super.copyWith((message) => updates(message as StartAccountLoginResponse))
-          as StartAccountLoginResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use StartAccountLoginResponse() / StartAccountLoginResponse.new instead')
-  static StartAccountLoginResponse create() => StartAccountLoginResponse._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      StartAccountLoginResponse._();
-  @$core.override
-  StartAccountLoginResponse createEmptyInstance() =>
-      StartAccountLoginResponse._();
-  @$core.pragma('dart2js:noInline')
-  static StartAccountLoginResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<StartAccountLoginResponse>(
-          StartAccountLoginResponse.$_createMessage);
-  static StartAccountLoginResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $4.AccountLoginChallenge get challenge => $_getN(0);
-  @$pb.TagNumber(1)
-  set challenge($4.AccountLoginChallenge value) => $_setField(1, value);
-  @$pb.TagNumber(1)
-  $core.bool hasChallenge() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearChallenge() => $_clearField(1);
-  @$pb.TagNumber(1)
-  $4.AccountLoginChallenge ensureChallenge() => $_ensure(0);
-}
-
-/// CancelAccountLoginRequest cancels an in-flight interactive login flow.
-class CancelAccountLoginRequest extends $pb.GeneratedMessage {
-  factory CancelAccountLoginRequest({
-    $core.String? accountId,
-    $core.String? loginId,
-  }) {
-    final result = CancelAccountLoginRequest._();
-    if (accountId != null) result.accountId = accountId;
-    if (loginId != null) result.loginId = loginId;
-    return result;
-  }
-
-  CancelAccountLoginRequest._();
-
-  factory CancelAccountLoginRequest.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      CancelAccountLoginRequest()..mergeFromBuffer(data, registry);
-  factory CancelAccountLoginRequest.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      CancelAccountLoginRequest()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'CancelAccountLoginRequest',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: CancelAccountLoginRequest.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..aOS(2, _omitFieldNames ? '' : 'loginId')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  CancelAccountLoginRequest clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  CancelAccountLoginRequest copyWith(
-          void Function(CancelAccountLoginRequest) updates) =>
-      super.copyWith((message) => updates(message as CancelAccountLoginRequest))
-          as CancelAccountLoginRequest;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use CancelAccountLoginRequest() / CancelAccountLoginRequest.new instead')
-  static CancelAccountLoginRequest create() => CancelAccountLoginRequest._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      CancelAccountLoginRequest._();
-  @$core.override
-  CancelAccountLoginRequest createEmptyInstance() =>
-      CancelAccountLoginRequest._();
-  @$core.pragma('dart2js:noInline')
-  static CancelAccountLoginRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<CancelAccountLoginRequest>(
-          CancelAccountLoginRequest.$_createMessage);
-  static CancelAccountLoginRequest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get loginId => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set loginId($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasLoginId() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearLoginId() => $_clearField(2);
-}
-
-/// CancelAccountLoginResponse confirms login cancellation.
-class CancelAccountLoginResponse extends $pb.GeneratedMessage {
-  factory CancelAccountLoginResponse({
-    $core.bool? cancelled,
-  }) {
-    final result = CancelAccountLoginResponse._();
-    if (cancelled != null) result.cancelled = cancelled;
-    return result;
-  }
-
-  CancelAccountLoginResponse._();
-
-  factory CancelAccountLoginResponse.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      CancelAccountLoginResponse()..mergeFromBuffer(data, registry);
-  factory CancelAccountLoginResponse.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      CancelAccountLoginResponse()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'CancelAccountLoginResponse',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: CancelAccountLoginResponse.$_createMessage)
-    ..aOB(1, _omitFieldNames ? '' : 'cancelled')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  CancelAccountLoginResponse clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  CancelAccountLoginResponse copyWith(
-          void Function(CancelAccountLoginResponse) updates) =>
-      super.copyWith(
-              (message) => updates(message as CancelAccountLoginResponse))
-          as CancelAccountLoginResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use CancelAccountLoginResponse() / CancelAccountLoginResponse.new instead')
-  static CancelAccountLoginResponse create() => CancelAccountLoginResponse._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      CancelAccountLoginResponse._();
-  @$core.override
-  CancelAccountLoginResponse createEmptyInstance() =>
-      CancelAccountLoginResponse._();
-  @$core.pragma('dart2js:noInline')
-  static CancelAccountLoginResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<CancelAccountLoginResponse>(
-          CancelAccountLoginResponse.$_createMessage);
-  static CancelAccountLoginResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.bool get cancelled => $_getBF(0);
-  @$pb.TagNumber(1)
-  set cancelled($core.bool value) => $_setBool(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasCancelled() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearCancelled() => $_clearField(1);
-}
-
-/// SetAgentDefaultAccountRequest updates which account profile is used for newly created sessions
-/// and optionally toggles automatic quota failover for an agent.
-class SetAgentDefaultAccountRequest extends $pb.GeneratedMessage {
-  factory SetAgentDefaultAccountRequest({
+class SetDataSourcesRequest extends $pb.GeneratedMessage {
+  factory SetDataSourcesRequest({
     $core.String? agentId,
-    $core.String? accountId,
-    $core.bool? autoFailover,
+    $fixnum.Int64? expectedConfigRev,
+    $core.Iterable<$4.SourceSelection>? selections,
+    $core.Iterable<$4.CustomSource>? add,
+    $core.Iterable<$core.String>? forgetCustomIds,
   }) {
-    final result = SetAgentDefaultAccountRequest._();
+    final result = SetDataSourcesRequest._();
     if (agentId != null) result.agentId = agentId;
-    if (accountId != null) result.accountId = accountId;
-    if (autoFailover != null) result.autoFailover = autoFailover;
+    if (expectedConfigRev != null) result.expectedConfigRev = expectedConfigRev;
+    if (selections != null) result.selections.addAll(selections);
+    if (add != null) result.add.addAll(add);
+    if (forgetCustomIds != null) result.forgetCustomIds.addAll(forgetCustomIds);
     return result;
   }
 
-  SetAgentDefaultAccountRequest._();
+  SetDataSourcesRequest._();
 
-  factory SetAgentDefaultAccountRequest.fromBuffer($core.List<$core.int> data,
+  factory SetDataSourcesRequest.fromBuffer($core.List<$core.int> data,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SetAgentDefaultAccountRequest()..mergeFromBuffer(data, registry);
-  factory SetAgentDefaultAccountRequest.fromJson($core.String json,
+      SetDataSourcesRequest()..mergeFromBuffer(data, registry);
+  factory SetDataSourcesRequest.fromJson($core.String json,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SetAgentDefaultAccountRequest()..mergeFromJson(json, registry);
+      SetDataSourcesRequest()..mergeFromJson(json, registry);
 
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'SetAgentDefaultAccountRequest',
+      _omitMessageNames ? '' : 'SetDataSourcesRequest',
       package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: SetAgentDefaultAccountRequest.$_createMessage)
+      createEmptyInstance: SetDataSourcesRequest.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'agentId')
-    ..aOS(2, _omitFieldNames ? '' : 'accountId')
-    ..aOB(3, _omitFieldNames ? '' : 'autoFailover')
+    ..a<$fixnum.Int64>(
+        2, _omitFieldNames ? '' : 'expectedConfigRev', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..pPM<$4.SourceSelection>(3, _omitFieldNames ? '' : 'selections',
+        subBuilder: $4.SourceSelection.$_createMessage)
+    ..pPM<$4.CustomSource>(4, _omitFieldNames ? '' : 'add',
+        subBuilder: $4.CustomSource.$_createMessage)
+    ..pPS(5, _omitFieldNames ? '' : 'forgetCustomIds')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SetAgentDefaultAccountRequest clone() => deepCopy();
+  SetDataSourcesRequest clone() => deepCopy();
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SetAgentDefaultAccountRequest copyWith(
-          void Function(SetAgentDefaultAccountRequest) updates) =>
-      super.copyWith(
-              (message) => updates(message as SetAgentDefaultAccountRequest))
-          as SetAgentDefaultAccountRequest;
+  SetDataSourcesRequest copyWith(
+          void Function(SetDataSourcesRequest) updates) =>
+      super.copyWith((message) => updates(message as SetDataSourcesRequest))
+          as SetDataSourcesRequest;
 
   @$core.override
   $pb.BuilderInfo get info_ => _i;
 
   @$core.pragma('dart2js:noInline')
   @$core.Deprecated(
-      'Use SetAgentDefaultAccountRequest() / SetAgentDefaultAccountRequest.new instead')
-  static SetAgentDefaultAccountRequest create() =>
-      SetAgentDefaultAccountRequest._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      SetAgentDefaultAccountRequest._();
+      'Use SetDataSourcesRequest() / SetDataSourcesRequest.new instead')
+  static SetDataSourcesRequest create() => SetDataSourcesRequest._();
+  static $pb.GeneratedMessage $_createMessage() => SetDataSourcesRequest._();
   @$core.override
-  SetAgentDefaultAccountRequest createEmptyInstance() =>
-      SetAgentDefaultAccountRequest._();
+  SetDataSourcesRequest createEmptyInstance() => SetDataSourcesRequest._();
   @$core.pragma('dart2js:noInline')
-  static SetAgentDefaultAccountRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<SetAgentDefaultAccountRequest>(
-          SetAgentDefaultAccountRequest.$_createMessage);
-  static SetAgentDefaultAccountRequest? _defaultInstance;
+  static SetDataSourcesRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<SetDataSourcesRequest>(
+          SetDataSourcesRequest.$_createMessage);
+  static SetDataSourcesRequest? _defaultInstance;
 
   @$pb.TagNumber(1)
   $core.String get agentId => $_getSZ(0);
@@ -5223,49 +4477,209 @@ class SetAgentDefaultAccountRequest extends $pb.GeneratedMessage {
   void clearAgentId() => $_clearField(1);
 
   @$pb.TagNumber(2)
-  $core.String get accountId => $_getSZ(1);
+  $fixnum.Int64 get expectedConfigRev => $_getI64(1);
   @$pb.TagNumber(2)
-  set accountId($core.String value) => $_setString(1, value);
+  set expectedConfigRev($fixnum.Int64 value) => $_setInt64(1, value);
   @$pb.TagNumber(2)
-  $core.bool hasAccountId() => $_has(1);
+  $core.bool hasExpectedConfigRev() => $_has(1);
   @$pb.TagNumber(2)
-  void clearAccountId() => $_clearField(2);
+  void clearExpectedConfigRev() => $_clearField(2);
 
   @$pb.TagNumber(3)
-  $core.bool get autoFailover => $_getBF(2);
-  @$pb.TagNumber(3)
-  set autoFailover($core.bool value) => $_setBool(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAutoFailover() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAutoFailover() => $_clearField(3);
+  $pb.PbList<$4.SourceSelection> get selections => $_getList(2);
+
+  @$pb.TagNumber(4)
+  $pb.PbList<$4.CustomSource> get add => $_getList(3);
+
+  @$pb.TagNumber(5)
+  $pb.PbList<$core.String> get forgetCustomIds => $_getList(4);
 }
 
-/// SetAgentDefaultAccountResponse returns the updated AgentRow projection.
-class SetAgentDefaultAccountResponse extends $pb.GeneratedMessage {
-  factory SetAgentDefaultAccountResponse({
+class SetDataSourcesResponse extends $pb.GeneratedMessage {
+  factory SetDataSourcesResponse({
+    $4.AgentSources? state,
+    $fixnum.Int64? appliedRev,
+    $fixnum.Int64? retractedUsageRows,
+    $fixnum.Int64? scannedUsageRows,
+  }) {
+    final result = SetDataSourcesResponse._();
+    if (state != null) result.state = state;
+    if (appliedRev != null) result.appliedRev = appliedRev;
+    if (retractedUsageRows != null)
+      result.retractedUsageRows = retractedUsageRows;
+    if (scannedUsageRows != null) result.scannedUsageRows = scannedUsageRows;
+    return result;
+  }
+
+  SetDataSourcesResponse._();
+
+  factory SetDataSourcesResponse.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SetDataSourcesResponse()..mergeFromBuffer(data, registry);
+  factory SetDataSourcesResponse.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      SetDataSourcesResponse()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'SetDataSourcesResponse',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: SetDataSourcesResponse.$_createMessage)
+    ..aOM<$4.AgentSources>(1, _omitFieldNames ? '' : 'state',
+        subBuilder: $4.AgentSources.$_createMessage)
+    ..a<$fixnum.Int64>(
+        2, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
+        defaultOrMaker: $fixnum.Int64.ZERO)
+    ..aInt64(3, _omitFieldNames ? '' : 'retractedUsageRows')
+    ..aInt64(4, _omitFieldNames ? '' : 'scannedUsageRows')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SetDataSourcesResponse clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  SetDataSourcesResponse copyWith(
+          void Function(SetDataSourcesResponse) updates) =>
+      super.copyWith((message) => updates(message as SetDataSourcesResponse))
+          as SetDataSourcesResponse;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use SetDataSourcesResponse() / SetDataSourcesResponse.new instead')
+  static SetDataSourcesResponse create() => SetDataSourcesResponse._();
+  static $pb.GeneratedMessage $_createMessage() => SetDataSourcesResponse._();
+  @$core.override
+  SetDataSourcesResponse createEmptyInstance() => SetDataSourcesResponse._();
+  @$core.pragma('dart2js:noInline')
+  static SetDataSourcesResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<SetDataSourcesResponse>(
+          SetDataSourcesResponse.$_createMessage);
+  static SetDataSourcesResponse? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $4.AgentSources get state => $_getN(0);
+  @$pb.TagNumber(1)
+  set state($4.AgentSources value) => $_setField(1, value);
+  @$pb.TagNumber(1)
+  $core.bool hasState() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearState() => $_clearField(1);
+  @$pb.TagNumber(1)
+  $4.AgentSources ensureState() => $_ensure(0);
+
+  @$pb.TagNumber(2)
+  $fixnum.Int64 get appliedRev => $_getI64(1);
+  @$pb.TagNumber(2)
+  set appliedRev($fixnum.Int64 value) => $_setInt64(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasAppliedRev() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearAppliedRev() => $_clearField(2);
+
+  @$pb.TagNumber(3)
+  $fixnum.Int64 get retractedUsageRows => $_getI64(2);
+  @$pb.TagNumber(3)
+  set retractedUsageRows($fixnum.Int64 value) => $_setInt64(2, value);
+  @$pb.TagNumber(3)
+  $core.bool hasRetractedUsageRows() => $_has(2);
+  @$pb.TagNumber(3)
+  void clearRetractedUsageRows() => $_clearField(3);
+
+  @$pb.TagNumber(4)
+  $fixnum.Int64 get scannedUsageRows => $_getI64(3);
+  @$pb.TagNumber(4)
+  set scannedUsageRows($fixnum.Int64 value) => $_setInt64(3, value);
+  @$pb.TagNumber(4)
+  $core.bool hasScannedUsageRows() => $_has(3);
+  @$pb.TagNumber(4)
+  void clearScannedUsageRows() => $_clearField(4);
+}
+
+class RefreshAgentQuotaRequest extends $pb.GeneratedMessage {
+  factory RefreshAgentQuotaRequest({
+    $core.String? agentId,
+  }) {
+    final result = RefreshAgentQuotaRequest._();
+    if (agentId != null) result.agentId = agentId;
+    return result;
+  }
+
+  RefreshAgentQuotaRequest._();
+
+  factory RefreshAgentQuotaRequest.fromBuffer($core.List<$core.int> data,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefreshAgentQuotaRequest()..mergeFromBuffer(data, registry);
+  factory RefreshAgentQuotaRequest.fromJson($core.String json,
+          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
+      RefreshAgentQuotaRequest()..mergeFromJson(json, registry);
+
+  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
+      _omitMessageNames ? '' : 'RefreshAgentQuotaRequest',
+      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
+      createEmptyInstance: RefreshAgentQuotaRequest.$_createMessage)
+    ..aOS(1, _omitFieldNames ? '' : 'agentId')
+    ..hasRequiredFields = false;
+
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefreshAgentQuotaRequest clone() => deepCopy();
+  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
+  RefreshAgentQuotaRequest copyWith(
+          void Function(RefreshAgentQuotaRequest) updates) =>
+      super.copyWith((message) => updates(message as RefreshAgentQuotaRequest))
+          as RefreshAgentQuotaRequest;
+
+  @$core.override
+  $pb.BuilderInfo get info_ => _i;
+
+  @$core.pragma('dart2js:noInline')
+  @$core.Deprecated(
+      'Use RefreshAgentQuotaRequest() / RefreshAgentQuotaRequest.new instead')
+  static RefreshAgentQuotaRequest create() => RefreshAgentQuotaRequest._();
+  static $pb.GeneratedMessage $_createMessage() => RefreshAgentQuotaRequest._();
+  @$core.override
+  RefreshAgentQuotaRequest createEmptyInstance() =>
+      RefreshAgentQuotaRequest._();
+  @$core.pragma('dart2js:noInline')
+  static RefreshAgentQuotaRequest getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<RefreshAgentQuotaRequest>(
+          RefreshAgentQuotaRequest.$_createMessage);
+  static RefreshAgentQuotaRequest? _defaultInstance;
+
+  @$pb.TagNumber(1)
+  $core.String get agentId => $_getSZ(0);
+  @$pb.TagNumber(1)
+  set agentId($core.String value) => $_setString(0, value);
+  @$pb.TagNumber(1)
+  $core.bool hasAgentId() => $_has(0);
+  @$pb.TagNumber(1)
+  void clearAgentId() => $_clearField(1);
+}
+
+class RefreshAgentQuotaResponse extends $pb.GeneratedMessage {
+  factory RefreshAgentQuotaResponse({
     $2.AgentRow? agent,
     $fixnum.Int64? appliedRev,
   }) {
-    final result = SetAgentDefaultAccountResponse._();
+    final result = RefreshAgentQuotaResponse._();
     if (agent != null) result.agent = agent;
     if (appliedRev != null) result.appliedRev = appliedRev;
     return result;
   }
 
-  SetAgentDefaultAccountResponse._();
+  RefreshAgentQuotaResponse._();
 
-  factory SetAgentDefaultAccountResponse.fromBuffer($core.List<$core.int> data,
+  factory RefreshAgentQuotaResponse.fromBuffer($core.List<$core.int> data,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SetAgentDefaultAccountResponse()..mergeFromBuffer(data, registry);
-  factory SetAgentDefaultAccountResponse.fromJson($core.String json,
+      RefreshAgentQuotaResponse()..mergeFromBuffer(data, registry);
+  factory RefreshAgentQuotaResponse.fromJson($core.String json,
           [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SetAgentDefaultAccountResponse()..mergeFromJson(json, registry);
+      RefreshAgentQuotaResponse()..mergeFromJson(json, registry);
 
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'SetAgentDefaultAccountResponse',
+      _omitMessageNames ? '' : 'RefreshAgentQuotaResponse',
       package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: SetAgentDefaultAccountResponse.$_createMessage)
+      createEmptyInstance: RefreshAgentQuotaResponse.$_createMessage)
     ..aOM<$2.AgentRow>(1, _omitFieldNames ? '' : 'agent',
         subBuilder: $2.AgentRow.$_createMessage)
     ..a<$fixnum.Int64>(
@@ -5274,32 +4688,30 @@ class SetAgentDefaultAccountResponse extends $pb.GeneratedMessage {
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SetAgentDefaultAccountResponse clone() => deepCopy();
+  RefreshAgentQuotaResponse clone() => deepCopy();
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SetAgentDefaultAccountResponse copyWith(
-          void Function(SetAgentDefaultAccountResponse) updates) =>
-      super.copyWith(
-              (message) => updates(message as SetAgentDefaultAccountResponse))
-          as SetAgentDefaultAccountResponse;
+  RefreshAgentQuotaResponse copyWith(
+          void Function(RefreshAgentQuotaResponse) updates) =>
+      super.copyWith((message) => updates(message as RefreshAgentQuotaResponse))
+          as RefreshAgentQuotaResponse;
 
   @$core.override
   $pb.BuilderInfo get info_ => _i;
 
   @$core.pragma('dart2js:noInline')
   @$core.Deprecated(
-      'Use SetAgentDefaultAccountResponse() / SetAgentDefaultAccountResponse.new instead')
-  static SetAgentDefaultAccountResponse create() =>
-      SetAgentDefaultAccountResponse._();
+      'Use RefreshAgentQuotaResponse() / RefreshAgentQuotaResponse.new instead')
+  static RefreshAgentQuotaResponse create() => RefreshAgentQuotaResponse._();
   static $pb.GeneratedMessage $_createMessage() =>
-      SetAgentDefaultAccountResponse._();
+      RefreshAgentQuotaResponse._();
   @$core.override
-  SetAgentDefaultAccountResponse createEmptyInstance() =>
-      SetAgentDefaultAccountResponse._();
+  RefreshAgentQuotaResponse createEmptyInstance() =>
+      RefreshAgentQuotaResponse._();
   @$core.pragma('dart2js:noInline')
-  static SetAgentDefaultAccountResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<SetAgentDefaultAccountResponse>(
-          SetAgentDefaultAccountResponse.$_createMessage);
-  static SetAgentDefaultAccountResponse? _defaultInstance;
+  static RefreshAgentQuotaResponse getDefault() => _defaultInstance ??=
+      $pb.GeneratedMessage.$_defaultFor<RefreshAgentQuotaResponse>(
+          RefreshAgentQuotaResponse.$_createMessage);
+  static RefreshAgentQuotaResponse? _defaultInstance;
 
   @$pb.TagNumber(1)
   $2.AgentRow get agent => $_getN(0);
@@ -5322,394 +4734,17 @@ class SetAgentDefaultAccountResponse extends $pb.GeneratedMessage {
   void clearAppliedRev() => $_clearField(2);
 }
 
-/// SwitchSessionAccountRequest binds a session to a different account profile of the same agent.
-/// Applies immediately when IDLE, or at the next Turn boundary (AFTER_CURRENT) / after cancel (INTERRUPT).
-class SwitchSessionAccountRequest extends $pb.GeneratedMessage {
-  factory SwitchSessionAccountRequest({
-    $core.String? sessionId,
-    $core.String? targetAccountId,
-    $2.SwitchAccountMode? mode,
-    $core.bool? autoResumeQueue,
-    $core.bool? autoContinueAfterInterrupt,
-  }) {
-    final result = SwitchSessionAccountRequest._();
-    if (sessionId != null) result.sessionId = sessionId;
-    if (targetAccountId != null) result.targetAccountId = targetAccountId;
-    if (mode != null) result.mode = mode;
-    if (autoResumeQueue != null) result.autoResumeQueue = autoResumeQueue;
-    if (autoContinueAfterInterrupt != null)
-      result.autoContinueAfterInterrupt = autoContinueAfterInterrupt;
-    return result;
-  }
-
-  SwitchSessionAccountRequest._();
-
-  factory SwitchSessionAccountRequest.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SwitchSessionAccountRequest()..mergeFromBuffer(data, registry);
-  factory SwitchSessionAccountRequest.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SwitchSessionAccountRequest()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'SwitchSessionAccountRequest',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: SwitchSessionAccountRequest.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'sessionId')
-    ..aOS(2, _omitFieldNames ? '' : 'targetAccountId')
-    ..aE<$2.SwitchAccountMode>(3, _omitFieldNames ? '' : 'mode',
-        enumValues: $2.SwitchAccountMode.values)
-    ..aOB(4, _omitFieldNames ? '' : 'autoResumeQueue')
-    ..aOB(5, _omitFieldNames ? '' : 'autoContinueAfterInterrupt')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SwitchSessionAccountRequest clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SwitchSessionAccountRequest copyWith(
-          void Function(SwitchSessionAccountRequest) updates) =>
-      super.copyWith(
-              (message) => updates(message as SwitchSessionAccountRequest))
-          as SwitchSessionAccountRequest;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use SwitchSessionAccountRequest() / SwitchSessionAccountRequest.new instead')
-  static SwitchSessionAccountRequest create() =>
-      SwitchSessionAccountRequest._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      SwitchSessionAccountRequest._();
-  @$core.override
-  SwitchSessionAccountRequest createEmptyInstance() =>
-      SwitchSessionAccountRequest._();
-  @$core.pragma('dart2js:noInline')
-  static SwitchSessionAccountRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<SwitchSessionAccountRequest>(
-          SwitchSessionAccountRequest.$_createMessage);
-  static SwitchSessionAccountRequest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get sessionId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set sessionId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasSessionId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearSessionId() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.String get targetAccountId => $_getSZ(1);
-  @$pb.TagNumber(2)
-  set targetAccountId($core.String value) => $_setString(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasTargetAccountId() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearTargetAccountId() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $2.SwitchAccountMode get mode => $_getN(2);
-  @$pb.TagNumber(3)
-  set mode($2.SwitchAccountMode value) => $_setField(3, value);
-  @$pb.TagNumber(3)
-  $core.bool hasMode() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearMode() => $_clearField(3);
-
-  @$pb.TagNumber(4)
-  $core.bool get autoResumeQueue => $_getBF(3);
-  @$pb.TagNumber(4)
-  set autoResumeQueue($core.bool value) => $_setBool(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasAutoResumeQueue() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearAutoResumeQueue() => $_clearField(4);
-
-  @$pb.TagNumber(5)
-  $core.bool get autoContinueAfterInterrupt => $_getBF(4);
-  @$pb.TagNumber(5)
-  set autoContinueAfterInterrupt($core.bool value) => $_setBool(4, value);
-  @$pb.TagNumber(5)
-  $core.bool hasAutoContinueAfterInterrupt() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearAutoContinueAfterInterrupt() => $_clearField(5);
-}
-
-/// SwitchSessionAccountResponse reports the resolved continuation level and timing.
-class SwitchSessionAccountResponse extends $pb.GeneratedMessage {
-  factory SwitchSessionAccountResponse({
-    $4.AccountSwitchMode? resolvedMode,
-    $core.bool? effectiveNextTurn,
-    $2.SessionDetail? detail,
-    $core.String? notice,
-    $fixnum.Int64? appliedRev,
-  }) {
-    final result = SwitchSessionAccountResponse._();
-    if (resolvedMode != null) result.resolvedMode = resolvedMode;
-    if (effectiveNextTurn != null) result.effectiveNextTurn = effectiveNextTurn;
-    if (detail != null) result.detail = detail;
-    if (notice != null) result.notice = notice;
-    if (appliedRev != null) result.appliedRev = appliedRev;
-    return result;
-  }
-
-  SwitchSessionAccountResponse._();
-
-  factory SwitchSessionAccountResponse.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SwitchSessionAccountResponse()..mergeFromBuffer(data, registry);
-  factory SwitchSessionAccountResponse.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      SwitchSessionAccountResponse()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'SwitchSessionAccountResponse',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: SwitchSessionAccountResponse.$_createMessage)
-    ..aE<$4.AccountSwitchMode>(1, _omitFieldNames ? '' : 'resolvedMode',
-        enumValues: $4.AccountSwitchMode.values)
-    ..aOB(2, _omitFieldNames ? '' : 'effectiveNextTurn')
-    ..aOM<$2.SessionDetail>(3, _omitFieldNames ? '' : 'detail',
-        subBuilder: $2.SessionDetail.$_createMessage)
-    ..aOS(4, _omitFieldNames ? '' : 'notice')
-    ..a<$fixnum.Int64>(
-        5, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
-        defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SwitchSessionAccountResponse clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  SwitchSessionAccountResponse copyWith(
-          void Function(SwitchSessionAccountResponse) updates) =>
-      super.copyWith(
-              (message) => updates(message as SwitchSessionAccountResponse))
-          as SwitchSessionAccountResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use SwitchSessionAccountResponse() / SwitchSessionAccountResponse.new instead')
-  static SwitchSessionAccountResponse create() =>
-      SwitchSessionAccountResponse._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      SwitchSessionAccountResponse._();
-  @$core.override
-  SwitchSessionAccountResponse createEmptyInstance() =>
-      SwitchSessionAccountResponse._();
-  @$core.pragma('dart2js:noInline')
-  static SwitchSessionAccountResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<SwitchSessionAccountResponse>(
-          SwitchSessionAccountResponse.$_createMessage);
-  static SwitchSessionAccountResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $4.AccountSwitchMode get resolvedMode => $_getN(0);
-  @$pb.TagNumber(1)
-  set resolvedMode($4.AccountSwitchMode value) => $_setField(1, value);
-  @$pb.TagNumber(1)
-  $core.bool hasResolvedMode() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearResolvedMode() => $_clearField(1);
-
-  @$pb.TagNumber(2)
-  $core.bool get effectiveNextTurn => $_getBF(1);
-  @$pb.TagNumber(2)
-  set effectiveNextTurn($core.bool value) => $_setBool(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasEffectiveNextTurn() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearEffectiveNextTurn() => $_clearField(2);
-
-  @$pb.TagNumber(3)
-  $2.SessionDetail get detail => $_getN(2);
-  @$pb.TagNumber(3)
-  set detail($2.SessionDetail value) => $_setField(3, value);
-  @$pb.TagNumber(3)
-  $core.bool hasDetail() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearDetail() => $_clearField(3);
-  @$pb.TagNumber(3)
-  $2.SessionDetail ensureDetail() => $_ensure(2);
-
-  @$pb.TagNumber(4)
-  $core.String get notice => $_getSZ(3);
-  @$pb.TagNumber(4)
-  set notice($core.String value) => $_setString(3, value);
-  @$pb.TagNumber(4)
-  $core.bool hasNotice() => $_has(3);
-  @$pb.TagNumber(4)
-  void clearNotice() => $_clearField(4);
-
-  @$pb.TagNumber(5)
-  $fixnum.Int64 get appliedRev => $_getI64(4);
-  @$pb.TagNumber(5)
-  set appliedRev($fixnum.Int64 value) => $_setInt64(4, value);
-  @$pb.TagNumber(5)
-  $core.bool hasAppliedRev() => $_has(4);
-  @$pb.TagNumber(5)
-  void clearAppliedRev() => $_clearField(5);
-}
-
-/// RefreshAccountQuotaRequest triggers an explicit on-demand quota/health refresh for one account.
-class RefreshAccountQuotaRequest extends $pb.GeneratedMessage {
-  factory RefreshAccountQuotaRequest({
-    $core.String? accountId,
-  }) {
-    final result = RefreshAccountQuotaRequest._();
-    if (accountId != null) result.accountId = accountId;
-    return result;
-  }
-
-  RefreshAccountQuotaRequest._();
-
-  factory RefreshAccountQuotaRequest.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RefreshAccountQuotaRequest()..mergeFromBuffer(data, registry);
-  factory RefreshAccountQuotaRequest.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RefreshAccountQuotaRequest()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'RefreshAccountQuotaRequest',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: RefreshAccountQuotaRequest.$_createMessage)
-    ..aOS(1, _omitFieldNames ? '' : 'accountId')
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RefreshAccountQuotaRequest clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RefreshAccountQuotaRequest copyWith(
-          void Function(RefreshAccountQuotaRequest) updates) =>
-      super.copyWith(
-              (message) => updates(message as RefreshAccountQuotaRequest))
-          as RefreshAccountQuotaRequest;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use RefreshAccountQuotaRequest() / RefreshAccountQuotaRequest.new instead')
-  static RefreshAccountQuotaRequest create() => RefreshAccountQuotaRequest._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      RefreshAccountQuotaRequest._();
-  @$core.override
-  RefreshAccountQuotaRequest createEmptyInstance() =>
-      RefreshAccountQuotaRequest._();
-  @$core.pragma('dart2js:noInline')
-  static RefreshAccountQuotaRequest getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<RefreshAccountQuotaRequest>(
-          RefreshAccountQuotaRequest.$_createMessage);
-  static RefreshAccountQuotaRequest? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $core.String get accountId => $_getSZ(0);
-  @$pb.TagNumber(1)
-  set accountId($core.String value) => $_setString(0, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccountId() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccountId() => $_clearField(1);
-}
-
-/// RefreshAccountQuotaResponse returns the refreshed AccountRow projection.
-class RefreshAccountQuotaResponse extends $pb.GeneratedMessage {
-  factory RefreshAccountQuotaResponse({
-    $4.AccountRow? account,
-    $fixnum.Int64? appliedRev,
-  }) {
-    final result = RefreshAccountQuotaResponse._();
-    if (account != null) result.account = account;
-    if (appliedRev != null) result.appliedRev = appliedRev;
-    return result;
-  }
-
-  RefreshAccountQuotaResponse._();
-
-  factory RefreshAccountQuotaResponse.fromBuffer($core.List<$core.int> data,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RefreshAccountQuotaResponse()..mergeFromBuffer(data, registry);
-  factory RefreshAccountQuotaResponse.fromJson($core.String json,
-          [$pb.ExtensionRegistry registry = $pb.ExtensionRegistry.EMPTY]) =>
-      RefreshAccountQuotaResponse()..mergeFromJson(json, registry);
-
-  static final $pb.BuilderInfo _i = $pb.BuilderInfo(
-      _omitMessageNames ? '' : 'RefreshAccountQuotaResponse',
-      package: const $pb.PackageName(_omitMessageNames ? '' : 'conduit.v3'),
-      createEmptyInstance: RefreshAccountQuotaResponse.$_createMessage)
-    ..aOM<$4.AccountRow>(1, _omitFieldNames ? '' : 'account',
-        subBuilder: $4.AccountRow.$_createMessage)
-    ..a<$fixnum.Int64>(
-        2, _omitFieldNames ? '' : 'appliedRev', $pb.PbFieldType.OU6,
-        defaultOrMaker: $fixnum.Int64.ZERO)
-    ..hasRequiredFields = false;
-
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RefreshAccountQuotaResponse clone() => deepCopy();
-  @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
-  RefreshAccountQuotaResponse copyWith(
-          void Function(RefreshAccountQuotaResponse) updates) =>
-      super.copyWith(
-              (message) => updates(message as RefreshAccountQuotaResponse))
-          as RefreshAccountQuotaResponse;
-
-  @$core.override
-  $pb.BuilderInfo get info_ => _i;
-
-  @$core.pragma('dart2js:noInline')
-  @$core.Deprecated(
-      'Use RefreshAccountQuotaResponse() / RefreshAccountQuotaResponse.new instead')
-  static RefreshAccountQuotaResponse create() =>
-      RefreshAccountQuotaResponse._();
-  static $pb.GeneratedMessage $_createMessage() =>
-      RefreshAccountQuotaResponse._();
-  @$core.override
-  RefreshAccountQuotaResponse createEmptyInstance() =>
-      RefreshAccountQuotaResponse._();
-  @$core.pragma('dart2js:noInline')
-  static RefreshAccountQuotaResponse getDefault() => _defaultInstance ??=
-      $pb.GeneratedMessage.$_defaultFor<RefreshAccountQuotaResponse>(
-          RefreshAccountQuotaResponse.$_createMessage);
-  static RefreshAccountQuotaResponse? _defaultInstance;
-
-  @$pb.TagNumber(1)
-  $4.AccountRow get account => $_getN(0);
-  @$pb.TagNumber(1)
-  set account($4.AccountRow value) => $_setField(1, value);
-  @$pb.TagNumber(1)
-  $core.bool hasAccount() => $_has(0);
-  @$pb.TagNumber(1)
-  void clearAccount() => $_clearField(1);
-  @$pb.TagNumber(1)
-  $4.AccountRow ensureAccount() => $_ensure(0);
-
-  @$pb.TagNumber(2)
-  $fixnum.Int64 get appliedRev => $_getI64(1);
-  @$pb.TagNumber(2)
-  set appliedRev($fixnum.Int64 value) => $_setInt64(1, value);
-  @$pb.TagNumber(2)
-  $core.bool hasAppliedRev() => $_has(1);
-  @$pb.TagNumber(2)
-  void clearAppliedRev() => $_clearField(2);
-}
-
-/// GetUsageStatsRequest queries gateway usage_ledger/usage_daily analytics across agents and accounts.
+/// GetUsageStatsRequest queries gateway usage ledger analytics across agents and sources.
 class GetUsageStatsRequest extends $pb.GeneratedMessage {
   factory GetUsageStatsRequest({
     $core.String? range,
     $core.String? agentIdFilter,
-    $core.String? accountIdFilter,
+    $core.String? sourceIdFilter,
   }) {
     final result = GetUsageStatsRequest._();
     if (range != null) result.range = range;
     if (agentIdFilter != null) result.agentIdFilter = agentIdFilter;
-    if (accountIdFilter != null) result.accountIdFilter = accountIdFilter;
+    if (sourceIdFilter != null) result.sourceIdFilter = sourceIdFilter;
     return result;
   }
 
@@ -5728,7 +4763,7 @@ class GetUsageStatsRequest extends $pb.GeneratedMessage {
       createEmptyInstance: GetUsageStatsRequest.$_createMessage)
     ..aOS(1, _omitFieldNames ? '' : 'range')
     ..aOS(2, _omitFieldNames ? '' : 'agentIdFilter')
-    ..aOS(3, _omitFieldNames ? '' : 'accountIdFilter')
+    ..aOS(4, _omitFieldNames ? '' : 'sourceIdFilter')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -5772,14 +4807,14 @@ class GetUsageStatsRequest extends $pb.GeneratedMessage {
   @$pb.TagNumber(2)
   void clearAgentIdFilter() => $_clearField(2);
 
-  @$pb.TagNumber(3)
-  $core.String get accountIdFilter => $_getSZ(2);
-  @$pb.TagNumber(3)
-  set accountIdFilter($core.String value) => $_setString(2, value);
-  @$pb.TagNumber(3)
-  $core.bool hasAccountIdFilter() => $_has(2);
-  @$pb.TagNumber(3)
-  void clearAccountIdFilter() => $_clearField(3);
+  @$pb.TagNumber(4)
+  $core.String get sourceIdFilter => $_getSZ(2);
+  @$pb.TagNumber(4)
+  set sourceIdFilter($core.String value) => $_setString(2, value);
+  @$pb.TagNumber(4)
+  $core.bool hasSourceIdFilter() => $_has(2);
+  @$pb.TagNumber(4)
+  void clearSourceIdFilter() => $_clearField(4);
 }
 
 /// GetUsageStatsResponse returns the aggregated UsageStatsReport.
@@ -7582,14 +6617,6 @@ enum Command_Body {
   executeSlashCommand,
   annotateSession,
   deleteSession,
-  addAccount,
-  updateAccount,
-  removeAccount,
-  startAccountLogin,
-  cancelAccountLogin,
-  setAgentDefaultAccount,
-  switchSessionAccount,
-  refreshAccountQuota,
   getUsageStats,
   listAutomations,
   triggerAutomation,
@@ -7601,6 +6628,9 @@ enum Command_Body {
   uploadBlobChunk,
   invokeExtension,
   respondInput,
+  listDataSources,
+  setDataSources,
+  refreshAgentQuota,
   notSet
 }
 
@@ -7632,14 +6662,6 @@ class Command extends $pb.GeneratedMessage {
     ExecuteSlashCommandRequest? executeSlashCommand,
     AnnotateSessionRequest? annotateSession,
     DeleteSessionRequest? deleteSession,
-    AddAccountRequest? addAccount,
-    UpdateAccountRequest? updateAccount,
-    RemoveAccountRequest? removeAccount,
-    StartAccountLoginRequest? startAccountLogin,
-    CancelAccountLoginRequest? cancelAccountLogin,
-    SetAgentDefaultAccountRequest? setAgentDefaultAccount,
-    SwitchSessionAccountRequest? switchSessionAccount,
-    RefreshAccountQuotaRequest? refreshAccountQuota,
     GetUsageStatsRequest? getUsageStats,
     ListAutomationsRequest? listAutomations,
     TriggerAutomationRequest? triggerAutomation,
@@ -7651,6 +6673,9 @@ class Command extends $pb.GeneratedMessage {
     UploadBlobChunkRequest? uploadBlobChunk,
     InvokeExtensionRequest? invokeExtension,
     RespondInputRequest? respondInput,
+    ListDataSourcesRequest? listDataSources,
+    SetDataSourcesRequest? setDataSources,
+    RefreshAgentQuotaRequest? refreshAgentQuota,
   }) {
     final result = Command._();
     if (cmdId != null) result.cmdId = cmdId;
@@ -7682,18 +6707,6 @@ class Command extends $pb.GeneratedMessage {
       result.executeSlashCommand = executeSlashCommand;
     if (annotateSession != null) result.annotateSession = annotateSession;
     if (deleteSession != null) result.deleteSession = deleteSession;
-    if (addAccount != null) result.addAccount = addAccount;
-    if (updateAccount != null) result.updateAccount = updateAccount;
-    if (removeAccount != null) result.removeAccount = removeAccount;
-    if (startAccountLogin != null) result.startAccountLogin = startAccountLogin;
-    if (cancelAccountLogin != null)
-      result.cancelAccountLogin = cancelAccountLogin;
-    if (setAgentDefaultAccount != null)
-      result.setAgentDefaultAccount = setAgentDefaultAccount;
-    if (switchSessionAccount != null)
-      result.switchSessionAccount = switchSessionAccount;
-    if (refreshAccountQuota != null)
-      result.refreshAccountQuota = refreshAccountQuota;
     if (getUsageStats != null) result.getUsageStats = getUsageStats;
     if (listAutomations != null) result.listAutomations = listAutomations;
     if (triggerAutomation != null) result.triggerAutomation = triggerAutomation;
@@ -7705,6 +6718,9 @@ class Command extends $pb.GeneratedMessage {
     if (uploadBlobChunk != null) result.uploadBlobChunk = uploadBlobChunk;
     if (invokeExtension != null) result.invokeExtension = invokeExtension;
     if (respondInput != null) result.respondInput = respondInput;
+    if (listDataSources != null) result.listDataSources = listDataSources;
+    if (setDataSources != null) result.setDataSources = setDataSources;
+    if (refreshAgentQuota != null) result.refreshAgentQuota = refreshAgentQuota;
     return result;
   }
 
@@ -7741,14 +6757,6 @@ class Command extends $pb.GeneratedMessage {
     30: Command_Body.executeSlashCommand,
     31: Command_Body.annotateSession,
     32: Command_Body.deleteSession,
-    33: Command_Body.addAccount,
-    34: Command_Body.updateAccount,
-    35: Command_Body.removeAccount,
-    36: Command_Body.startAccountLogin,
-    37: Command_Body.cancelAccountLogin,
-    38: Command_Body.setAgentDefaultAccount,
-    39: Command_Body.switchSessionAccount,
-    40: Command_Body.refreshAccountQuota,
     41: Command_Body.getUsageStats,
     42: Command_Body.listAutomations,
     43: Command_Body.triggerAutomation,
@@ -7760,6 +6768,9 @@ class Command extends $pb.GeneratedMessage {
     49: Command_Body.uploadBlobChunk,
     50: Command_Body.invokeExtension,
     51: Command_Body.respondInput,
+    52: Command_Body.listDataSources,
+    53: Command_Body.setDataSources,
+    54: Command_Body.refreshAgentQuota,
     0: Command_Body.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
@@ -7790,14 +6801,6 @@ class Command extends $pb.GeneratedMessage {
       30,
       31,
       32,
-      33,
-      34,
-      35,
-      36,
-      37,
-      38,
-      39,
-      40,
       41,
       42,
       43,
@@ -7808,7 +6811,10 @@ class Command extends $pb.GeneratedMessage {
       48,
       49,
       50,
-      51
+      51,
+      52,
+      53,
+      54
     ])
     ..aOS(1, _omitFieldNames ? '' : 'cmdId')
     ..aInt64(2, _omitFieldNames ? '' : 'sentAtMs')
@@ -7865,27 +6871,6 @@ class Command extends $pb.GeneratedMessage {
         subBuilder: AnnotateSessionRequest.$_createMessage)
     ..aOM<DeleteSessionRequest>(32, _omitFieldNames ? '' : 'deleteSession',
         subBuilder: DeleteSessionRequest.$_createMessage)
-    ..aOM<AddAccountRequest>(33, _omitFieldNames ? '' : 'addAccount',
-        subBuilder: AddAccountRequest.$_createMessage)
-    ..aOM<UpdateAccountRequest>(34, _omitFieldNames ? '' : 'updateAccount',
-        subBuilder: UpdateAccountRequest.$_createMessage)
-    ..aOM<RemoveAccountRequest>(35, _omitFieldNames ? '' : 'removeAccount',
-        subBuilder: RemoveAccountRequest.$_createMessage)
-    ..aOM<StartAccountLoginRequest>(
-        36, _omitFieldNames ? '' : 'startAccountLogin',
-        subBuilder: StartAccountLoginRequest.$_createMessage)
-    ..aOM<CancelAccountLoginRequest>(
-        37, _omitFieldNames ? '' : 'cancelAccountLogin',
-        subBuilder: CancelAccountLoginRequest.$_createMessage)
-    ..aOM<SetAgentDefaultAccountRequest>(
-        38, _omitFieldNames ? '' : 'setAgentDefaultAccount',
-        subBuilder: SetAgentDefaultAccountRequest.$_createMessage)
-    ..aOM<SwitchSessionAccountRequest>(
-        39, _omitFieldNames ? '' : 'switchSessionAccount',
-        subBuilder: SwitchSessionAccountRequest.$_createMessage)
-    ..aOM<RefreshAccountQuotaRequest>(
-        40, _omitFieldNames ? '' : 'refreshAccountQuota',
-        subBuilder: RefreshAccountQuotaRequest.$_createMessage)
     ..aOM<GetUsageStatsRequest>(41, _omitFieldNames ? '' : 'getUsageStats',
         subBuilder: GetUsageStatsRequest.$_createMessage)
     ..aOM<ListAutomationsRequest>(42, _omitFieldNames ? '' : 'listAutomations',
@@ -7912,6 +6897,13 @@ class Command extends $pb.GeneratedMessage {
         subBuilder: InvokeExtensionRequest.$_createMessage)
     ..aOM<RespondInputRequest>(51, _omitFieldNames ? '' : 'respondInput',
         subBuilder: RespondInputRequest.$_createMessage)
+    ..aOM<ListDataSourcesRequest>(52, _omitFieldNames ? '' : 'listDataSources',
+        subBuilder: ListDataSourcesRequest.$_createMessage)
+    ..aOM<SetDataSourcesRequest>(53, _omitFieldNames ? '' : 'setDataSources',
+        subBuilder: SetDataSourcesRequest.$_createMessage)
+    ..aOM<RefreshAgentQuotaRequest>(
+        54, _omitFieldNames ? '' : 'refreshAgentQuota',
+        subBuilder: RefreshAgentQuotaRequest.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -7957,14 +6949,6 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(30)
   @$pb.TagNumber(31)
   @$pb.TagNumber(32)
-  @$pb.TagNumber(33)
-  @$pb.TagNumber(34)
-  @$pb.TagNumber(35)
-  @$pb.TagNumber(36)
-  @$pb.TagNumber(37)
-  @$pb.TagNumber(38)
-  @$pb.TagNumber(39)
-  @$pb.TagNumber(40)
   @$pb.TagNumber(41)
   @$pb.TagNumber(42)
   @$pb.TagNumber(43)
@@ -7976,6 +6960,9 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
   @$pb.TagNumber(51)
+  @$pb.TagNumber(52)
+  @$pb.TagNumber(53)
+  @$pb.TagNumber(54)
   Command_Body whichBody() => _Command_BodyByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(10)
   @$pb.TagNumber(11)
@@ -8000,14 +6987,6 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(30)
   @$pb.TagNumber(31)
   @$pb.TagNumber(32)
-  @$pb.TagNumber(33)
-  @$pb.TagNumber(34)
-  @$pb.TagNumber(35)
-  @$pb.TagNumber(36)
-  @$pb.TagNumber(37)
-  @$pb.TagNumber(38)
-  @$pb.TagNumber(39)
-  @$pb.TagNumber(40)
   @$pb.TagNumber(41)
   @$pb.TagNumber(42)
   @$pb.TagNumber(43)
@@ -8019,6 +6998,9 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
   @$pb.TagNumber(51)
+  @$pb.TagNumber(52)
+  @$pb.TagNumber(53)
+  @$pb.TagNumber(54)
   void clearBody() => $_clearField($_whichOneof(0));
 
   @$pb.TagNumber(1)
@@ -8301,224 +7283,164 @@ class Command extends $pb.GeneratedMessage {
   @$pb.TagNumber(32)
   DeleteSessionRequest ensureDeleteSession() => $_ensure(24);
 
-  /// Account Pool & Switching Intents
-  @$pb.TagNumber(33)
-  AddAccountRequest get addAccount => $_getN(25);
-  @$pb.TagNumber(33)
-  set addAccount(AddAccountRequest value) => $_setField(33, value);
-  @$pb.TagNumber(33)
-  $core.bool hasAddAccount() => $_has(25);
-  @$pb.TagNumber(33)
-  void clearAddAccount() => $_clearField(33);
-  @$pb.TagNumber(33)
-  AddAccountRequest ensureAddAccount() => $_ensure(25);
-
-  @$pb.TagNumber(34)
-  UpdateAccountRequest get updateAccount => $_getN(26);
-  @$pb.TagNumber(34)
-  set updateAccount(UpdateAccountRequest value) => $_setField(34, value);
-  @$pb.TagNumber(34)
-  $core.bool hasUpdateAccount() => $_has(26);
-  @$pb.TagNumber(34)
-  void clearUpdateAccount() => $_clearField(34);
-  @$pb.TagNumber(34)
-  UpdateAccountRequest ensureUpdateAccount() => $_ensure(26);
-
-  @$pb.TagNumber(35)
-  RemoveAccountRequest get removeAccount => $_getN(27);
-  @$pb.TagNumber(35)
-  set removeAccount(RemoveAccountRequest value) => $_setField(35, value);
-  @$pb.TagNumber(35)
-  $core.bool hasRemoveAccount() => $_has(27);
-  @$pb.TagNumber(35)
-  void clearRemoveAccount() => $_clearField(35);
-  @$pb.TagNumber(35)
-  RemoveAccountRequest ensureRemoveAccount() => $_ensure(27);
-
-  @$pb.TagNumber(36)
-  StartAccountLoginRequest get startAccountLogin => $_getN(28);
-  @$pb.TagNumber(36)
-  set startAccountLogin(StartAccountLoginRequest value) =>
-      $_setField(36, value);
-  @$pb.TagNumber(36)
-  $core.bool hasStartAccountLogin() => $_has(28);
-  @$pb.TagNumber(36)
-  void clearStartAccountLogin() => $_clearField(36);
-  @$pb.TagNumber(36)
-  StartAccountLoginRequest ensureStartAccountLogin() => $_ensure(28);
-
-  @$pb.TagNumber(37)
-  CancelAccountLoginRequest get cancelAccountLogin => $_getN(29);
-  @$pb.TagNumber(37)
-  set cancelAccountLogin(CancelAccountLoginRequest value) =>
-      $_setField(37, value);
-  @$pb.TagNumber(37)
-  $core.bool hasCancelAccountLogin() => $_has(29);
-  @$pb.TagNumber(37)
-  void clearCancelAccountLogin() => $_clearField(37);
-  @$pb.TagNumber(37)
-  CancelAccountLoginRequest ensureCancelAccountLogin() => $_ensure(29);
-
-  @$pb.TagNumber(38)
-  SetAgentDefaultAccountRequest get setAgentDefaultAccount => $_getN(30);
-  @$pb.TagNumber(38)
-  set setAgentDefaultAccount(SetAgentDefaultAccountRequest value) =>
-      $_setField(38, value);
-  @$pb.TagNumber(38)
-  $core.bool hasSetAgentDefaultAccount() => $_has(30);
-  @$pb.TagNumber(38)
-  void clearSetAgentDefaultAccount() => $_clearField(38);
-  @$pb.TagNumber(38)
-  SetAgentDefaultAccountRequest ensureSetAgentDefaultAccount() => $_ensure(30);
-
-  @$pb.TagNumber(39)
-  SwitchSessionAccountRequest get switchSessionAccount => $_getN(31);
-  @$pb.TagNumber(39)
-  set switchSessionAccount(SwitchSessionAccountRequest value) =>
-      $_setField(39, value);
-  @$pb.TagNumber(39)
-  $core.bool hasSwitchSessionAccount() => $_has(31);
-  @$pb.TagNumber(39)
-  void clearSwitchSessionAccount() => $_clearField(39);
-  @$pb.TagNumber(39)
-  SwitchSessionAccountRequest ensureSwitchSessionAccount() => $_ensure(31);
-
-  @$pb.TagNumber(40)
-  RefreshAccountQuotaRequest get refreshAccountQuota => $_getN(32);
-  @$pb.TagNumber(40)
-  set refreshAccountQuota(RefreshAccountQuotaRequest value) =>
-      $_setField(40, value);
-  @$pb.TagNumber(40)
-  $core.bool hasRefreshAccountQuota() => $_has(32);
-  @$pb.TagNumber(40)
-  void clearRefreshAccountQuota() => $_clearField(40);
-  @$pb.TagNumber(40)
-  RefreshAccountQuotaRequest ensureRefreshAccountQuota() => $_ensure(32);
-
   /// Analytics, Automations, Collaboration & VFS Intents
   @$pb.TagNumber(41)
-  GetUsageStatsRequest get getUsageStats => $_getN(33);
+  GetUsageStatsRequest get getUsageStats => $_getN(25);
   @$pb.TagNumber(41)
   set getUsageStats(GetUsageStatsRequest value) => $_setField(41, value);
   @$pb.TagNumber(41)
-  $core.bool hasGetUsageStats() => $_has(33);
+  $core.bool hasGetUsageStats() => $_has(25);
   @$pb.TagNumber(41)
   void clearGetUsageStats() => $_clearField(41);
   @$pb.TagNumber(41)
-  GetUsageStatsRequest ensureGetUsageStats() => $_ensure(33);
+  GetUsageStatsRequest ensureGetUsageStats() => $_ensure(25);
 
   @$pb.TagNumber(42)
-  ListAutomationsRequest get listAutomations => $_getN(34);
+  ListAutomationsRequest get listAutomations => $_getN(26);
   @$pb.TagNumber(42)
   set listAutomations(ListAutomationsRequest value) => $_setField(42, value);
   @$pb.TagNumber(42)
-  $core.bool hasListAutomations() => $_has(34);
+  $core.bool hasListAutomations() => $_has(26);
   @$pb.TagNumber(42)
   void clearListAutomations() => $_clearField(42);
   @$pb.TagNumber(42)
-  ListAutomationsRequest ensureListAutomations() => $_ensure(34);
+  ListAutomationsRequest ensureListAutomations() => $_ensure(26);
 
   @$pb.TagNumber(43)
-  TriggerAutomationRequest get triggerAutomation => $_getN(35);
+  TriggerAutomationRequest get triggerAutomation => $_getN(27);
   @$pb.TagNumber(43)
   set triggerAutomation(TriggerAutomationRequest value) =>
       $_setField(43, value);
   @$pb.TagNumber(43)
-  $core.bool hasTriggerAutomation() => $_has(35);
+  $core.bool hasTriggerAutomation() => $_has(27);
   @$pb.TagNumber(43)
   void clearTriggerAutomation() => $_clearField(43);
   @$pb.TagNumber(43)
-  TriggerAutomationRequest ensureTriggerAutomation() => $_ensure(35);
+  TriggerAutomationRequest ensureTriggerAutomation() => $_ensure(27);
 
   @$pb.TagNumber(44)
-  GetSubagentGraphRequest get getSubagentGraph => $_getN(36);
+  GetSubagentGraphRequest get getSubagentGraph => $_getN(28);
   @$pb.TagNumber(44)
   set getSubagentGraph(GetSubagentGraphRequest value) => $_setField(44, value);
   @$pb.TagNumber(44)
-  $core.bool hasGetSubagentGraph() => $_has(36);
+  $core.bool hasGetSubagentGraph() => $_has(28);
   @$pb.TagNumber(44)
   void clearGetSubagentGraph() => $_clearField(44);
   @$pb.TagNumber(44)
-  GetSubagentGraphRequest ensureGetSubagentGraph() => $_ensure(36);
+  GetSubagentGraphRequest ensureGetSubagentGraph() => $_ensure(28);
 
   @$pb.TagNumber(45)
-  PrepareFileAccessRequest get prepareFileAccess => $_getN(37);
+  PrepareFileAccessRequest get prepareFileAccess => $_getN(29);
   @$pb.TagNumber(45)
   set prepareFileAccess(PrepareFileAccessRequest value) =>
       $_setField(45, value);
   @$pb.TagNumber(45)
-  $core.bool hasPrepareFileAccess() => $_has(37);
+  $core.bool hasPrepareFileAccess() => $_has(29);
   @$pb.TagNumber(45)
   void clearPrepareFileAccess() => $_clearField(45);
   @$pb.TagNumber(45)
-  PrepareFileAccessRequest ensurePrepareFileAccess() => $_ensure(37);
+  PrepareFileAccessRequest ensurePrepareFileAccess() => $_ensure(29);
 
   @$pb.TagNumber(46)
-  ReadFileChunkRequest get readFileChunk => $_getN(38);
+  ReadFileChunkRequest get readFileChunk => $_getN(30);
   @$pb.TagNumber(46)
   set readFileChunk(ReadFileChunkRequest value) => $_setField(46, value);
   @$pb.TagNumber(46)
-  $core.bool hasReadFileChunk() => $_has(38);
+  $core.bool hasReadFileChunk() => $_has(30);
   @$pb.TagNumber(46)
   void clearReadFileChunk() => $_clearField(46);
   @$pb.TagNumber(46)
-  ReadFileChunkRequest ensureReadFileChunk() => $_ensure(38);
+  ReadFileChunkRequest ensureReadFileChunk() => $_ensure(30);
 
   @$pb.TagNumber(47)
-  GetImageThumbnailRequest get getImageThumbnail => $_getN(39);
+  GetImageThumbnailRequest get getImageThumbnail => $_getN(31);
   @$pb.TagNumber(47)
   set getImageThumbnail(GetImageThumbnailRequest value) =>
       $_setField(47, value);
   @$pb.TagNumber(47)
-  $core.bool hasGetImageThumbnail() => $_has(39);
+  $core.bool hasGetImageThumbnail() => $_has(31);
   @$pb.TagNumber(47)
   void clearGetImageThumbnail() => $_clearField(47);
   @$pb.TagNumber(47)
-  GetImageThumbnailRequest ensureGetImageThumbnail() => $_ensure(39);
+  GetImageThumbnailRequest ensureGetImageThumbnail() => $_ensure(31);
 
   @$pb.TagNumber(48)
-  FetchBlobRequest get fetchBlob => $_getN(40);
+  FetchBlobRequest get fetchBlob => $_getN(32);
   @$pb.TagNumber(48)
   set fetchBlob(FetchBlobRequest value) => $_setField(48, value);
   @$pb.TagNumber(48)
-  $core.bool hasFetchBlob() => $_has(40);
+  $core.bool hasFetchBlob() => $_has(32);
   @$pb.TagNumber(48)
   void clearFetchBlob() => $_clearField(48);
   @$pb.TagNumber(48)
-  FetchBlobRequest ensureFetchBlob() => $_ensure(40);
+  FetchBlobRequest ensureFetchBlob() => $_ensure(32);
 
   @$pb.TagNumber(49)
-  UploadBlobChunkRequest get uploadBlobChunk => $_getN(41);
+  UploadBlobChunkRequest get uploadBlobChunk => $_getN(33);
   @$pb.TagNumber(49)
   set uploadBlobChunk(UploadBlobChunkRequest value) => $_setField(49, value);
   @$pb.TagNumber(49)
-  $core.bool hasUploadBlobChunk() => $_has(41);
+  $core.bool hasUploadBlobChunk() => $_has(33);
   @$pb.TagNumber(49)
   void clearUploadBlobChunk() => $_clearField(49);
   @$pb.TagNumber(49)
-  UploadBlobChunkRequest ensureUploadBlobChunk() => $_ensure(41);
+  UploadBlobChunkRequest ensureUploadBlobChunk() => $_ensure(33);
 
   @$pb.TagNumber(50)
-  InvokeExtensionRequest get invokeExtension => $_getN(42);
+  InvokeExtensionRequest get invokeExtension => $_getN(34);
   @$pb.TagNumber(50)
   set invokeExtension(InvokeExtensionRequest value) => $_setField(50, value);
   @$pb.TagNumber(50)
-  $core.bool hasInvokeExtension() => $_has(42);
+  $core.bool hasInvokeExtension() => $_has(34);
   @$pb.TagNumber(50)
   void clearInvokeExtension() => $_clearField(50);
   @$pb.TagNumber(50)
-  InvokeExtensionRequest ensureInvokeExtension() => $_ensure(42);
+  InvokeExtensionRequest ensureInvokeExtension() => $_ensure(34);
 
   @$pb.TagNumber(51)
-  RespondInputRequest get respondInput => $_getN(43);
+  RespondInputRequest get respondInput => $_getN(35);
   @$pb.TagNumber(51)
   set respondInput(RespondInputRequest value) => $_setField(51, value);
   @$pb.TagNumber(51)
-  $core.bool hasRespondInput() => $_has(43);
+  $core.bool hasRespondInput() => $_has(35);
   @$pb.TagNumber(51)
   void clearRespondInput() => $_clearField(51);
   @$pb.TagNumber(51)
-  RespondInputRequest ensureRespondInput() => $_ensure(43);
+  RespondInputRequest ensureRespondInput() => $_ensure(35);
+
+  @$pb.TagNumber(52)
+  ListDataSourcesRequest get listDataSources => $_getN(36);
+  @$pb.TagNumber(52)
+  set listDataSources(ListDataSourcesRequest value) => $_setField(52, value);
+  @$pb.TagNumber(52)
+  $core.bool hasListDataSources() => $_has(36);
+  @$pb.TagNumber(52)
+  void clearListDataSources() => $_clearField(52);
+  @$pb.TagNumber(52)
+  ListDataSourcesRequest ensureListDataSources() => $_ensure(36);
+
+  @$pb.TagNumber(53)
+  SetDataSourcesRequest get setDataSources => $_getN(37);
+  @$pb.TagNumber(53)
+  set setDataSources(SetDataSourcesRequest value) => $_setField(53, value);
+  @$pb.TagNumber(53)
+  $core.bool hasSetDataSources() => $_has(37);
+  @$pb.TagNumber(53)
+  void clearSetDataSources() => $_clearField(53);
+  @$pb.TagNumber(53)
+  SetDataSourcesRequest ensureSetDataSources() => $_ensure(37);
+
+  @$pb.TagNumber(54)
+  RefreshAgentQuotaRequest get refreshAgentQuota => $_getN(38);
+  @$pb.TagNumber(54)
+  set refreshAgentQuota(RefreshAgentQuotaRequest value) =>
+      $_setField(54, value);
+  @$pb.TagNumber(54)
+  $core.bool hasRefreshAgentQuota() => $_has(38);
+  @$pb.TagNumber(54)
+  void clearRefreshAgentQuota() => $_clearField(54);
+  @$pb.TagNumber(54)
+  RefreshAgentQuotaRequest ensureRefreshAgentQuota() => $_ensure(38);
 }
 
 enum CommandResult_Body {
@@ -8545,14 +7467,6 @@ enum CommandResult_Body {
   executeSlashCommand,
   annotateSession,
   deleteSession,
-  addAccount,
-  updateAccount,
-  removeAccount,
-  startAccountLogin,
-  cancelAccountLogin,
-  setAgentDefaultAccount,
-  switchSessionAccount,
-  refreshAccountQuota,
   getUsageStats,
   listAutomations,
   triggerAutomation,
@@ -8564,6 +7478,9 @@ enum CommandResult_Body {
   uploadBlobChunk,
   invokeExtension,
   respondInput,
+  listDataSources,
+  setDataSources,
+  refreshAgentQuota,
   notSet
 }
 
@@ -8597,14 +7514,6 @@ class CommandResult extends $pb.GeneratedMessage {
     ExecuteSlashCommandResponse? executeSlashCommand,
     AnnotateSessionResponse? annotateSession,
     DeleteSessionResponse? deleteSession,
-    AddAccountResponse? addAccount,
-    UpdateAccountResponse? updateAccount,
-    RemoveAccountResponse? removeAccount,
-    StartAccountLoginResponse? startAccountLogin,
-    CancelAccountLoginResponse? cancelAccountLogin,
-    SetAgentDefaultAccountResponse? setAgentDefaultAccount,
-    SwitchSessionAccountResponse? switchSessionAccount,
-    RefreshAccountQuotaResponse? refreshAccountQuota,
     GetUsageStatsResponse? getUsageStats,
     ListAutomationsResponse? listAutomations,
     TriggerAutomationResponse? triggerAutomation,
@@ -8616,6 +7525,9 @@ class CommandResult extends $pb.GeneratedMessage {
     UploadBlobChunkResponse? uploadBlobChunk,
     InvokeExtensionResponse? invokeExtension,
     RespondInputResponse? respondInput,
+    ListDataSourcesResponse? listDataSources,
+    SetDataSourcesResponse? setDataSources,
+    RefreshAgentQuotaResponse? refreshAgentQuota,
   }) {
     final result = CommandResult._();
     if (cmdId != null) result.cmdId = cmdId;
@@ -8649,18 +7561,6 @@ class CommandResult extends $pb.GeneratedMessage {
       result.executeSlashCommand = executeSlashCommand;
     if (annotateSession != null) result.annotateSession = annotateSession;
     if (deleteSession != null) result.deleteSession = deleteSession;
-    if (addAccount != null) result.addAccount = addAccount;
-    if (updateAccount != null) result.updateAccount = updateAccount;
-    if (removeAccount != null) result.removeAccount = removeAccount;
-    if (startAccountLogin != null) result.startAccountLogin = startAccountLogin;
-    if (cancelAccountLogin != null)
-      result.cancelAccountLogin = cancelAccountLogin;
-    if (setAgentDefaultAccount != null)
-      result.setAgentDefaultAccount = setAgentDefaultAccount;
-    if (switchSessionAccount != null)
-      result.switchSessionAccount = switchSessionAccount;
-    if (refreshAccountQuota != null)
-      result.refreshAccountQuota = refreshAccountQuota;
     if (getUsageStats != null) result.getUsageStats = getUsageStats;
     if (listAutomations != null) result.listAutomations = listAutomations;
     if (triggerAutomation != null) result.triggerAutomation = triggerAutomation;
@@ -8672,6 +7572,9 @@ class CommandResult extends $pb.GeneratedMessage {
     if (uploadBlobChunk != null) result.uploadBlobChunk = uploadBlobChunk;
     if (invokeExtension != null) result.invokeExtension = invokeExtension;
     if (respondInput != null) result.respondInput = respondInput;
+    if (listDataSources != null) result.listDataSources = listDataSources;
+    if (setDataSources != null) result.setDataSources = setDataSources;
+    if (refreshAgentQuota != null) result.refreshAgentQuota = refreshAgentQuota;
     return result;
   }
 
@@ -8709,14 +7612,6 @@ class CommandResult extends $pb.GeneratedMessage {
     30: CommandResult_Body.executeSlashCommand,
     31: CommandResult_Body.annotateSession,
     32: CommandResult_Body.deleteSession,
-    33: CommandResult_Body.addAccount,
-    34: CommandResult_Body.updateAccount,
-    35: CommandResult_Body.removeAccount,
-    36: CommandResult_Body.startAccountLogin,
-    37: CommandResult_Body.cancelAccountLogin,
-    38: CommandResult_Body.setAgentDefaultAccount,
-    39: CommandResult_Body.switchSessionAccount,
-    40: CommandResult_Body.refreshAccountQuota,
     41: CommandResult_Body.getUsageStats,
     42: CommandResult_Body.listAutomations,
     43: CommandResult_Body.triggerAutomation,
@@ -8728,6 +7623,9 @@ class CommandResult extends $pb.GeneratedMessage {
     49: CommandResult_Body.uploadBlobChunk,
     50: CommandResult_Body.invokeExtension,
     51: CommandResult_Body.respondInput,
+    52: CommandResult_Body.listDataSources,
+    53: CommandResult_Body.setDataSources,
+    54: CommandResult_Body.refreshAgentQuota,
     0: CommandResult_Body.notSet
   };
   static final $pb.BuilderInfo _i = $pb.BuilderInfo(
@@ -8758,14 +7656,6 @@ class CommandResult extends $pb.GeneratedMessage {
       30,
       31,
       32,
-      33,
-      34,
-      35,
-      36,
-      37,
-      38,
-      39,
-      40,
       41,
       42,
       43,
@@ -8776,7 +7666,10 @@ class CommandResult extends $pb.GeneratedMessage {
       48,
       49,
       50,
-      51
+      51,
+      52,
+      53,
+      54
     ])
     ..aOS(1, _omitFieldNames ? '' : 'cmdId')
     ..aOB(2, _omitFieldNames ? '' : 'ok')
@@ -8838,27 +7731,6 @@ class CommandResult extends $pb.GeneratedMessage {
         subBuilder: AnnotateSessionResponse.$_createMessage)
     ..aOM<DeleteSessionResponse>(32, _omitFieldNames ? '' : 'deleteSession',
         subBuilder: DeleteSessionResponse.$_createMessage)
-    ..aOM<AddAccountResponse>(33, _omitFieldNames ? '' : 'addAccount',
-        subBuilder: AddAccountResponse.$_createMessage)
-    ..aOM<UpdateAccountResponse>(34, _omitFieldNames ? '' : 'updateAccount',
-        subBuilder: UpdateAccountResponse.$_createMessage)
-    ..aOM<RemoveAccountResponse>(35, _omitFieldNames ? '' : 'removeAccount',
-        subBuilder: RemoveAccountResponse.$_createMessage)
-    ..aOM<StartAccountLoginResponse>(
-        36, _omitFieldNames ? '' : 'startAccountLogin',
-        subBuilder: StartAccountLoginResponse.$_createMessage)
-    ..aOM<CancelAccountLoginResponse>(
-        37, _omitFieldNames ? '' : 'cancelAccountLogin',
-        subBuilder: CancelAccountLoginResponse.$_createMessage)
-    ..aOM<SetAgentDefaultAccountResponse>(
-        38, _omitFieldNames ? '' : 'setAgentDefaultAccount',
-        subBuilder: SetAgentDefaultAccountResponse.$_createMessage)
-    ..aOM<SwitchSessionAccountResponse>(
-        39, _omitFieldNames ? '' : 'switchSessionAccount',
-        subBuilder: SwitchSessionAccountResponse.$_createMessage)
-    ..aOM<RefreshAccountQuotaResponse>(
-        40, _omitFieldNames ? '' : 'refreshAccountQuota',
-        subBuilder: RefreshAccountQuotaResponse.$_createMessage)
     ..aOM<GetUsageStatsResponse>(41, _omitFieldNames ? '' : 'getUsageStats',
         subBuilder: GetUsageStatsResponse.$_createMessage)
     ..aOM<ListAutomationsResponse>(42, _omitFieldNames ? '' : 'listAutomations',
@@ -8885,6 +7757,13 @@ class CommandResult extends $pb.GeneratedMessage {
         subBuilder: InvokeExtensionResponse.$_createMessage)
     ..aOM<RespondInputResponse>(51, _omitFieldNames ? '' : 'respondInput',
         subBuilder: RespondInputResponse.$_createMessage)
+    ..aOM<ListDataSourcesResponse>(52, _omitFieldNames ? '' : 'listDataSources',
+        subBuilder: ListDataSourcesResponse.$_createMessage)
+    ..aOM<SetDataSourcesResponse>(53, _omitFieldNames ? '' : 'setDataSources',
+        subBuilder: SetDataSourcesResponse.$_createMessage)
+    ..aOM<RefreshAgentQuotaResponse>(
+        54, _omitFieldNames ? '' : 'refreshAgentQuota',
+        subBuilder: RefreshAgentQuotaResponse.$_createMessage)
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -8932,14 +7811,6 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(30)
   @$pb.TagNumber(31)
   @$pb.TagNumber(32)
-  @$pb.TagNumber(33)
-  @$pb.TagNumber(34)
-  @$pb.TagNumber(35)
-  @$pb.TagNumber(36)
-  @$pb.TagNumber(37)
-  @$pb.TagNumber(38)
-  @$pb.TagNumber(39)
-  @$pb.TagNumber(40)
   @$pb.TagNumber(41)
   @$pb.TagNumber(42)
   @$pb.TagNumber(43)
@@ -8951,6 +7822,9 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
   @$pb.TagNumber(51)
+  @$pb.TagNumber(52)
+  @$pb.TagNumber(53)
+  @$pb.TagNumber(54)
   CommandResult_Body whichBody() => _CommandResult_BodyByTag[$_whichOneof(0)]!;
   @$pb.TagNumber(10)
   @$pb.TagNumber(11)
@@ -8975,14 +7849,6 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(30)
   @$pb.TagNumber(31)
   @$pb.TagNumber(32)
-  @$pb.TagNumber(33)
-  @$pb.TagNumber(34)
-  @$pb.TagNumber(35)
-  @$pb.TagNumber(36)
-  @$pb.TagNumber(37)
-  @$pb.TagNumber(38)
-  @$pb.TagNumber(39)
-  @$pb.TagNumber(40)
   @$pb.TagNumber(41)
   @$pb.TagNumber(42)
   @$pb.TagNumber(43)
@@ -8994,6 +7860,9 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(49)
   @$pb.TagNumber(50)
   @$pb.TagNumber(51)
+  @$pb.TagNumber(52)
+  @$pb.TagNumber(53)
+  @$pb.TagNumber(54)
   void clearBody() => $_clearField($_whichOneof(0));
 
   @$pb.TagNumber(1)
@@ -9294,222 +8163,163 @@ class CommandResult extends $pb.GeneratedMessage {
   @$pb.TagNumber(32)
   DeleteSessionResponse ensureDeleteSession() => $_ensure(26);
 
-  @$pb.TagNumber(33)
-  AddAccountResponse get addAccount => $_getN(27);
-  @$pb.TagNumber(33)
-  set addAccount(AddAccountResponse value) => $_setField(33, value);
-  @$pb.TagNumber(33)
-  $core.bool hasAddAccount() => $_has(27);
-  @$pb.TagNumber(33)
-  void clearAddAccount() => $_clearField(33);
-  @$pb.TagNumber(33)
-  AddAccountResponse ensureAddAccount() => $_ensure(27);
-
-  @$pb.TagNumber(34)
-  UpdateAccountResponse get updateAccount => $_getN(28);
-  @$pb.TagNumber(34)
-  set updateAccount(UpdateAccountResponse value) => $_setField(34, value);
-  @$pb.TagNumber(34)
-  $core.bool hasUpdateAccount() => $_has(28);
-  @$pb.TagNumber(34)
-  void clearUpdateAccount() => $_clearField(34);
-  @$pb.TagNumber(34)
-  UpdateAccountResponse ensureUpdateAccount() => $_ensure(28);
-
-  @$pb.TagNumber(35)
-  RemoveAccountResponse get removeAccount => $_getN(29);
-  @$pb.TagNumber(35)
-  set removeAccount(RemoveAccountResponse value) => $_setField(35, value);
-  @$pb.TagNumber(35)
-  $core.bool hasRemoveAccount() => $_has(29);
-  @$pb.TagNumber(35)
-  void clearRemoveAccount() => $_clearField(35);
-  @$pb.TagNumber(35)
-  RemoveAccountResponse ensureRemoveAccount() => $_ensure(29);
-
-  @$pb.TagNumber(36)
-  StartAccountLoginResponse get startAccountLogin => $_getN(30);
-  @$pb.TagNumber(36)
-  set startAccountLogin(StartAccountLoginResponse value) =>
-      $_setField(36, value);
-  @$pb.TagNumber(36)
-  $core.bool hasStartAccountLogin() => $_has(30);
-  @$pb.TagNumber(36)
-  void clearStartAccountLogin() => $_clearField(36);
-  @$pb.TagNumber(36)
-  StartAccountLoginResponse ensureStartAccountLogin() => $_ensure(30);
-
-  @$pb.TagNumber(37)
-  CancelAccountLoginResponse get cancelAccountLogin => $_getN(31);
-  @$pb.TagNumber(37)
-  set cancelAccountLogin(CancelAccountLoginResponse value) =>
-      $_setField(37, value);
-  @$pb.TagNumber(37)
-  $core.bool hasCancelAccountLogin() => $_has(31);
-  @$pb.TagNumber(37)
-  void clearCancelAccountLogin() => $_clearField(37);
-  @$pb.TagNumber(37)
-  CancelAccountLoginResponse ensureCancelAccountLogin() => $_ensure(31);
-
-  @$pb.TagNumber(38)
-  SetAgentDefaultAccountResponse get setAgentDefaultAccount => $_getN(32);
-  @$pb.TagNumber(38)
-  set setAgentDefaultAccount(SetAgentDefaultAccountResponse value) =>
-      $_setField(38, value);
-  @$pb.TagNumber(38)
-  $core.bool hasSetAgentDefaultAccount() => $_has(32);
-  @$pb.TagNumber(38)
-  void clearSetAgentDefaultAccount() => $_clearField(38);
-  @$pb.TagNumber(38)
-  SetAgentDefaultAccountResponse ensureSetAgentDefaultAccount() => $_ensure(32);
-
-  @$pb.TagNumber(39)
-  SwitchSessionAccountResponse get switchSessionAccount => $_getN(33);
-  @$pb.TagNumber(39)
-  set switchSessionAccount(SwitchSessionAccountResponse value) =>
-      $_setField(39, value);
-  @$pb.TagNumber(39)
-  $core.bool hasSwitchSessionAccount() => $_has(33);
-  @$pb.TagNumber(39)
-  void clearSwitchSessionAccount() => $_clearField(39);
-  @$pb.TagNumber(39)
-  SwitchSessionAccountResponse ensureSwitchSessionAccount() => $_ensure(33);
-
-  @$pb.TagNumber(40)
-  RefreshAccountQuotaResponse get refreshAccountQuota => $_getN(34);
-  @$pb.TagNumber(40)
-  set refreshAccountQuota(RefreshAccountQuotaResponse value) =>
-      $_setField(40, value);
-  @$pb.TagNumber(40)
-  $core.bool hasRefreshAccountQuota() => $_has(34);
-  @$pb.TagNumber(40)
-  void clearRefreshAccountQuota() => $_clearField(40);
-  @$pb.TagNumber(40)
-  RefreshAccountQuotaResponse ensureRefreshAccountQuota() => $_ensure(34);
-
   @$pb.TagNumber(41)
-  GetUsageStatsResponse get getUsageStats => $_getN(35);
+  GetUsageStatsResponse get getUsageStats => $_getN(27);
   @$pb.TagNumber(41)
   set getUsageStats(GetUsageStatsResponse value) => $_setField(41, value);
   @$pb.TagNumber(41)
-  $core.bool hasGetUsageStats() => $_has(35);
+  $core.bool hasGetUsageStats() => $_has(27);
   @$pb.TagNumber(41)
   void clearGetUsageStats() => $_clearField(41);
   @$pb.TagNumber(41)
-  GetUsageStatsResponse ensureGetUsageStats() => $_ensure(35);
+  GetUsageStatsResponse ensureGetUsageStats() => $_ensure(27);
 
   @$pb.TagNumber(42)
-  ListAutomationsResponse get listAutomations => $_getN(36);
+  ListAutomationsResponse get listAutomations => $_getN(28);
   @$pb.TagNumber(42)
   set listAutomations(ListAutomationsResponse value) => $_setField(42, value);
   @$pb.TagNumber(42)
-  $core.bool hasListAutomations() => $_has(36);
+  $core.bool hasListAutomations() => $_has(28);
   @$pb.TagNumber(42)
   void clearListAutomations() => $_clearField(42);
   @$pb.TagNumber(42)
-  ListAutomationsResponse ensureListAutomations() => $_ensure(36);
+  ListAutomationsResponse ensureListAutomations() => $_ensure(28);
 
   @$pb.TagNumber(43)
-  TriggerAutomationResponse get triggerAutomation => $_getN(37);
+  TriggerAutomationResponse get triggerAutomation => $_getN(29);
   @$pb.TagNumber(43)
   set triggerAutomation(TriggerAutomationResponse value) =>
       $_setField(43, value);
   @$pb.TagNumber(43)
-  $core.bool hasTriggerAutomation() => $_has(37);
+  $core.bool hasTriggerAutomation() => $_has(29);
   @$pb.TagNumber(43)
   void clearTriggerAutomation() => $_clearField(43);
   @$pb.TagNumber(43)
-  TriggerAutomationResponse ensureTriggerAutomation() => $_ensure(37);
+  TriggerAutomationResponse ensureTriggerAutomation() => $_ensure(29);
 
   @$pb.TagNumber(44)
-  GetSubagentGraphResponse get getSubagentGraph => $_getN(38);
+  GetSubagentGraphResponse get getSubagentGraph => $_getN(30);
   @$pb.TagNumber(44)
   set getSubagentGraph(GetSubagentGraphResponse value) => $_setField(44, value);
   @$pb.TagNumber(44)
-  $core.bool hasGetSubagentGraph() => $_has(38);
+  $core.bool hasGetSubagentGraph() => $_has(30);
   @$pb.TagNumber(44)
   void clearGetSubagentGraph() => $_clearField(44);
   @$pb.TagNumber(44)
-  GetSubagentGraphResponse ensureGetSubagentGraph() => $_ensure(38);
+  GetSubagentGraphResponse ensureGetSubagentGraph() => $_ensure(30);
 
   @$pb.TagNumber(45)
-  PrepareFileAccessResponse get prepareFileAccess => $_getN(39);
+  PrepareFileAccessResponse get prepareFileAccess => $_getN(31);
   @$pb.TagNumber(45)
   set prepareFileAccess(PrepareFileAccessResponse value) =>
       $_setField(45, value);
   @$pb.TagNumber(45)
-  $core.bool hasPrepareFileAccess() => $_has(39);
+  $core.bool hasPrepareFileAccess() => $_has(31);
   @$pb.TagNumber(45)
   void clearPrepareFileAccess() => $_clearField(45);
   @$pb.TagNumber(45)
-  PrepareFileAccessResponse ensurePrepareFileAccess() => $_ensure(39);
+  PrepareFileAccessResponse ensurePrepareFileAccess() => $_ensure(31);
 
   @$pb.TagNumber(46)
-  ReadFileChunkResponse get readFileChunk => $_getN(40);
+  ReadFileChunkResponse get readFileChunk => $_getN(32);
   @$pb.TagNumber(46)
   set readFileChunk(ReadFileChunkResponse value) => $_setField(46, value);
   @$pb.TagNumber(46)
-  $core.bool hasReadFileChunk() => $_has(40);
+  $core.bool hasReadFileChunk() => $_has(32);
   @$pb.TagNumber(46)
   void clearReadFileChunk() => $_clearField(46);
   @$pb.TagNumber(46)
-  ReadFileChunkResponse ensureReadFileChunk() => $_ensure(40);
+  ReadFileChunkResponse ensureReadFileChunk() => $_ensure(32);
 
   @$pb.TagNumber(47)
-  GetImageThumbnailResponse get getImageThumbnail => $_getN(41);
+  GetImageThumbnailResponse get getImageThumbnail => $_getN(33);
   @$pb.TagNumber(47)
   set getImageThumbnail(GetImageThumbnailResponse value) =>
       $_setField(47, value);
   @$pb.TagNumber(47)
-  $core.bool hasGetImageThumbnail() => $_has(41);
+  $core.bool hasGetImageThumbnail() => $_has(33);
   @$pb.TagNumber(47)
   void clearGetImageThumbnail() => $_clearField(47);
   @$pb.TagNumber(47)
-  GetImageThumbnailResponse ensureGetImageThumbnail() => $_ensure(41);
+  GetImageThumbnailResponse ensureGetImageThumbnail() => $_ensure(33);
 
   @$pb.TagNumber(48)
-  FetchBlobResponse get fetchBlob => $_getN(42);
+  FetchBlobResponse get fetchBlob => $_getN(34);
   @$pb.TagNumber(48)
   set fetchBlob(FetchBlobResponse value) => $_setField(48, value);
   @$pb.TagNumber(48)
-  $core.bool hasFetchBlob() => $_has(42);
+  $core.bool hasFetchBlob() => $_has(34);
   @$pb.TagNumber(48)
   void clearFetchBlob() => $_clearField(48);
   @$pb.TagNumber(48)
-  FetchBlobResponse ensureFetchBlob() => $_ensure(42);
+  FetchBlobResponse ensureFetchBlob() => $_ensure(34);
 
   @$pb.TagNumber(49)
-  UploadBlobChunkResponse get uploadBlobChunk => $_getN(43);
+  UploadBlobChunkResponse get uploadBlobChunk => $_getN(35);
   @$pb.TagNumber(49)
   set uploadBlobChunk(UploadBlobChunkResponse value) => $_setField(49, value);
   @$pb.TagNumber(49)
-  $core.bool hasUploadBlobChunk() => $_has(43);
+  $core.bool hasUploadBlobChunk() => $_has(35);
   @$pb.TagNumber(49)
   void clearUploadBlobChunk() => $_clearField(49);
   @$pb.TagNumber(49)
-  UploadBlobChunkResponse ensureUploadBlobChunk() => $_ensure(43);
+  UploadBlobChunkResponse ensureUploadBlobChunk() => $_ensure(35);
 
   @$pb.TagNumber(50)
-  InvokeExtensionResponse get invokeExtension => $_getN(44);
+  InvokeExtensionResponse get invokeExtension => $_getN(36);
   @$pb.TagNumber(50)
   set invokeExtension(InvokeExtensionResponse value) => $_setField(50, value);
   @$pb.TagNumber(50)
-  $core.bool hasInvokeExtension() => $_has(44);
+  $core.bool hasInvokeExtension() => $_has(36);
   @$pb.TagNumber(50)
   void clearInvokeExtension() => $_clearField(50);
   @$pb.TagNumber(50)
-  InvokeExtensionResponse ensureInvokeExtension() => $_ensure(44);
+  InvokeExtensionResponse ensureInvokeExtension() => $_ensure(36);
 
   @$pb.TagNumber(51)
-  RespondInputResponse get respondInput => $_getN(45);
+  RespondInputResponse get respondInput => $_getN(37);
   @$pb.TagNumber(51)
   set respondInput(RespondInputResponse value) => $_setField(51, value);
   @$pb.TagNumber(51)
-  $core.bool hasRespondInput() => $_has(45);
+  $core.bool hasRespondInput() => $_has(37);
   @$pb.TagNumber(51)
   void clearRespondInput() => $_clearField(51);
   @$pb.TagNumber(51)
-  RespondInputResponse ensureRespondInput() => $_ensure(45);
+  RespondInputResponse ensureRespondInput() => $_ensure(37);
+
+  @$pb.TagNumber(52)
+  ListDataSourcesResponse get listDataSources => $_getN(38);
+  @$pb.TagNumber(52)
+  set listDataSources(ListDataSourcesResponse value) => $_setField(52, value);
+  @$pb.TagNumber(52)
+  $core.bool hasListDataSources() => $_has(38);
+  @$pb.TagNumber(52)
+  void clearListDataSources() => $_clearField(52);
+  @$pb.TagNumber(52)
+  ListDataSourcesResponse ensureListDataSources() => $_ensure(38);
+
+  @$pb.TagNumber(53)
+  SetDataSourcesResponse get setDataSources => $_getN(39);
+  @$pb.TagNumber(53)
+  set setDataSources(SetDataSourcesResponse value) => $_setField(53, value);
+  @$pb.TagNumber(53)
+  $core.bool hasSetDataSources() => $_has(39);
+  @$pb.TagNumber(53)
+  void clearSetDataSources() => $_clearField(53);
+  @$pb.TagNumber(53)
+  SetDataSourcesResponse ensureSetDataSources() => $_ensure(39);
+
+  @$pb.TagNumber(54)
+  RefreshAgentQuotaResponse get refreshAgentQuota => $_getN(40);
+  @$pb.TagNumber(54)
+  set refreshAgentQuota(RefreshAgentQuotaResponse value) =>
+      $_setField(54, value);
+  @$pb.TagNumber(54)
+  $core.bool hasRefreshAgentQuota() => $_has(40);
+  @$pb.TagNumber(54)
+  void clearRefreshAgentQuota() => $_clearField(54);
+  @$pb.TagNumber(54)
+  RefreshAgentQuotaResponse ensureRefreshAgentQuota() => $_ensure(40);
 }
 
 /// RespondInputRequest delivers the user's answer to a pending interactive input request (WAITING_INPUT).

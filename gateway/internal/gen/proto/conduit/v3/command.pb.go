@@ -202,7 +202,6 @@ type NewSessionTarget struct {
 	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	WorkspaceId   string                 `protobuf:"bytes,2,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
 	WorkspaceRoot string                 `protobuf:"bytes,3,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
-	AccountId     string                 `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	Title         string                 `protobuf:"bytes,5,opt,name=title,proto3" json:"title,omitempty"`
 	InitialConfig *SessionConfig         `protobuf:"bytes,6,opt,name=initial_config,json=initialConfig,proto3" json:"initial_config,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -256,13 +255,6 @@ func (x *NewSessionTarget) GetWorkspaceId() string {
 func (x *NewSessionTarget) GetWorkspaceRoot() string {
 	if x != nil {
 		return x.WorkspaceRoot
-	}
-	return ""
-}
-
-func (x *NewSessionTarget) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
 	}
 	return ""
 }
@@ -650,7 +642,6 @@ type EditQueueItemRequest struct {
 	AttachmentBlobIds    []string               `protobuf:"bytes,5,rep,name=attachment_blob_ids,json=attachmentBlobIds,proto3" json:"attachment_blob_ids,omitempty"`
 	ConfigMode           QueueConfigMode        `protobuf:"varint,6,opt,name=config_mode,json=configMode,proto3,enum=conduit.v3.QueueConfigMode" json:"config_mode,omitempty"`
 	ConfigSnapshot       *SessionConfig         `protobuf:"bytes,7,opt,name=config_snapshot,json=configSnapshot,proto3" json:"config_snapshot,omitempty"`
-	PinnedAccountId      string                 `protobuf:"bytes,8,opt,name=pinned_account_id,json=pinnedAccountId,proto3" json:"pinned_account_id,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -732,13 +723,6 @@ func (x *EditQueueItemRequest) GetConfigSnapshot() *SessionConfig {
 		return x.ConfigSnapshot
 	}
 	return nil
-}
-
-func (x *EditQueueItemRequest) GetPinnedAccountId() string {
-	if x != nil {
-		return x.PinnedAccountId
-	}
-	return ""
 }
 
 // EditQueueItemResponse returns the updated authoritative QueueState.
@@ -2647,12 +2631,11 @@ func (x *SetSessionConfigResponse) GetAppliedRev() uint64 {
 }
 
 // GetControlCatalogRequest fetches available models, slash commands, settings, context usage,
-// and quota windows for either an active session or a pre-creation (agent, account, workspace) target.
+// and quota windows for either an active session or a pre-creation (agent, workspace) target.
 type GetControlCatalogRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	AccountId     string                 `protobuf:"bytes,3,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	WorkspaceId   string                 `protobuf:"bytes,4,opt,name=workspace_id,json=workspaceId,proto3" json:"workspace_id,omitempty"`
 	WorkspaceRoot string                 `protobuf:"bytes,5,opt,name=workspace_root,json=workspaceRoot,proto3" json:"workspace_root,omitempty"`
 	KnownRevision string                 `protobuf:"bytes,6,opt,name=known_revision,json=knownRevision,proto3" json:"known_revision,omitempty"`
@@ -2701,13 +2684,6 @@ func (x *GetControlCatalogRequest) GetAgentId() string {
 func (x *GetControlCatalogRequest) GetSessionId() string {
 	if x != nil {
 		return x.SessionId
-	}
-	return ""
-}
-
-func (x *GetControlCatalogRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
 	}
 	return ""
 }
@@ -3223,34 +3199,28 @@ func (x *DeleteSessionResponse) GetAppliedRev() uint64 {
 	return 0
 }
 
-// AddAccountRequest creates a new isolated provider account profile (OAUTH_HOME or API_KEY).
-type AddAccountRequest struct {
+type ListDataSourcesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	Kind          AccountKind            `protobuf:"varint,3,opt,name=kind,proto3,enum=conduit.v3.AccountKind" json:"kind,omitempty"`
-	ApiKey        string                 `protobuf:"bytes,4,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
-	BaseUrl       string                 `protobuf:"bytes,5,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
-	SetAsDefault  bool                   `protobuf:"varint,6,opt,name=set_as_default,json=setAsDefault,proto3" json:"set_as_default,omitempty"`
-	BadgeColor    string                 `protobuf:"bytes,7,opt,name=badge_color,json=badgeColor,proto3" json:"badge_color,omitempty"`
+	Rediscover    bool                   `protobuf:"varint,2,opt,name=rediscover,proto3" json:"rediscover,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AddAccountRequest) Reset() {
-	*x = AddAccountRequest{}
+func (x *ListDataSourcesRequest) Reset() {
+	*x = ListDataSourcesRequest{}
 	mi := &file_conduit_v3_command_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AddAccountRequest) String() string {
+func (x *ListDataSourcesRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AddAccountRequest) ProtoMessage() {}
+func (*ListDataSourcesRequest) ProtoMessage() {}
 
-func (x *AddAccountRequest) ProtoReflect() protoreflect.Message {
+func (x *ListDataSourcesRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_conduit_v3_command_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -3262,83 +3232,46 @@ func (x *AddAccountRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AddAccountRequest.ProtoReflect.Descriptor instead.
-func (*AddAccountRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use ListDataSourcesRequest.ProtoReflect.Descriptor instead.
+func (*ListDataSourcesRequest) Descriptor() ([]byte, []int) {
 	return file_conduit_v3_command_proto_rawDescGZIP(), []int{47}
 }
 
-func (x *AddAccountRequest) GetAgentId() string {
+func (x *ListDataSourcesRequest) GetAgentId() string {
 	if x != nil {
 		return x.AgentId
 	}
 	return ""
 }
 
-func (x *AddAccountRequest) GetLabel() string {
+func (x *ListDataSourcesRequest) GetRediscover() bool {
 	if x != nil {
-		return x.Label
-	}
-	return ""
-}
-
-func (x *AddAccountRequest) GetKind() AccountKind {
-	if x != nil {
-		return x.Kind
-	}
-	return AccountKind_ACCOUNT_KIND_UNSPECIFIED
-}
-
-func (x *AddAccountRequest) GetApiKey() string {
-	if x != nil {
-		return x.ApiKey
-	}
-	return ""
-}
-
-func (x *AddAccountRequest) GetBaseUrl() string {
-	if x != nil {
-		return x.BaseUrl
-	}
-	return ""
-}
-
-func (x *AddAccountRequest) GetSetAsDefault() bool {
-	if x != nil {
-		return x.SetAsDefault
+		return x.Rediscover
 	}
 	return false
 }
 
-func (x *AddAccountRequest) GetBadgeColor() string {
-	if x != nil {
-		return x.BadgeColor
-	}
-	return ""
-}
-
-// AddAccountResponse returns the newly created AccountRow projection.
-type AddAccountResponse struct {
+type ListDataSourcesResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Account       *AccountRow            `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
-	AppliedRev    uint64                 `protobuf:"varint,2,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
+	State         *AgentSources          `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AddAccountResponse) Reset() {
-	*x = AddAccountResponse{}
+func (x *ListDataSourcesResponse) Reset() {
+	*x = ListDataSourcesResponse{}
 	mi := &file_conduit_v3_command_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AddAccountResponse) String() string {
+func (x *ListDataSourcesResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AddAccountResponse) ProtoMessage() {}
+func (*ListDataSourcesResponse) ProtoMessage() {}
 
-func (x *AddAccountResponse) ProtoReflect() protoreflect.Message {
+func (x *ListDataSourcesResponse) ProtoReflect() protoreflect.Message {
 	mi := &file_conduit_v3_command_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -3350,52 +3283,43 @@ func (x *AddAccountResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AddAccountResponse.ProtoReflect.Descriptor instead.
-func (*AddAccountResponse) Descriptor() ([]byte, []int) {
+// Deprecated: Use ListDataSourcesResponse.ProtoReflect.Descriptor instead.
+func (*ListDataSourcesResponse) Descriptor() ([]byte, []int) {
 	return file_conduit_v3_command_proto_rawDescGZIP(), []int{48}
 }
 
-func (x *AddAccountResponse) GetAccount() *AccountRow {
+func (x *ListDataSourcesResponse) GetState() *AgentSources {
 	if x != nil {
-		return x.Account
+		return x.State
 	}
 	return nil
 }
 
-func (x *AddAccountResponse) GetAppliedRev() uint64 {
-	if x != nil {
-		return x.AppliedRev
-	}
-	return 0
+type SetDataSourcesRequest struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	AgentId           string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	ExpectedConfigRev uint64                 `protobuf:"varint,2,opt,name=expected_config_rev,json=expectedConfigRev,proto3" json:"expected_config_rev,omitempty"`
+	Selections        []*SourceSelection     `protobuf:"bytes,3,rep,name=selections,proto3" json:"selections,omitempty"`
+	Add               []*CustomSource        `protobuf:"bytes,4,rep,name=add,proto3" json:"add,omitempty"`
+	ForgetCustomIds   []string               `protobuf:"bytes,5,rep,name=forget_custom_ids,json=forgetCustomIds,proto3" json:"forget_custom_ids,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
-// UpdateAccountRequest updates an existing account profile's metadata, API key, base URL, or enabled state.
-type UpdateAccountRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	Label         *string                `protobuf:"bytes,2,opt,name=label,proto3,oneof" json:"label,omitempty"`
-	ApiKey        *string                `protobuf:"bytes,3,opt,name=api_key,json=apiKey,proto3,oneof" json:"api_key,omitempty"`
-	BaseUrl       *string                `protobuf:"bytes,4,opt,name=base_url,json=baseUrl,proto3,oneof" json:"base_url,omitempty"`
-	Disabled      *bool                  `protobuf:"varint,5,opt,name=disabled,proto3,oneof" json:"disabled,omitempty"`
-	BadgeColor    *string                `protobuf:"bytes,6,opt,name=badge_color,json=badgeColor,proto3,oneof" json:"badge_color,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UpdateAccountRequest) Reset() {
-	*x = UpdateAccountRequest{}
+func (x *SetDataSourcesRequest) Reset() {
+	*x = SetDataSourcesRequest{}
 	mi := &file_conduit_v3_command_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *UpdateAccountRequest) String() string {
+func (x *SetDataSourcesRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*UpdateAccountRequest) ProtoMessage() {}
+func (*SetDataSourcesRequest) ProtoMessage() {}
 
-func (x *UpdateAccountRequest) ProtoReflect() protoreflect.Message {
+func (x *SetDataSourcesRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_conduit_v3_command_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -3407,488 +3331,159 @@ func (x *UpdateAccountRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use UpdateAccountRequest.ProtoReflect.Descriptor instead.
-func (*UpdateAccountRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use SetDataSourcesRequest.ProtoReflect.Descriptor instead.
+func (*SetDataSourcesRequest) Descriptor() ([]byte, []int) {
 	return file_conduit_v3_command_proto_rawDescGZIP(), []int{49}
 }
 
-func (x *UpdateAccountRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *UpdateAccountRequest) GetLabel() string {
-	if x != nil && x.Label != nil {
-		return *x.Label
-	}
-	return ""
-}
-
-func (x *UpdateAccountRequest) GetApiKey() string {
-	if x != nil && x.ApiKey != nil {
-		return *x.ApiKey
-	}
-	return ""
-}
-
-func (x *UpdateAccountRequest) GetBaseUrl() string {
-	if x != nil && x.BaseUrl != nil {
-		return *x.BaseUrl
-	}
-	return ""
-}
-
-func (x *UpdateAccountRequest) GetDisabled() bool {
-	if x != nil && x.Disabled != nil {
-		return *x.Disabled
-	}
-	return false
-}
-
-func (x *UpdateAccountRequest) GetBadgeColor() string {
-	if x != nil && x.BadgeColor != nil {
-		return *x.BadgeColor
-	}
-	return ""
-}
-
-// UpdateAccountResponse returns the updated AccountRow projection.
-type UpdateAccountResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Account       *AccountRow            `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
-	AppliedRev    uint64                 `protobuf:"varint,2,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UpdateAccountResponse) Reset() {
-	*x = UpdateAccountResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[50]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UpdateAccountResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UpdateAccountResponse) ProtoMessage() {}
-
-func (x *UpdateAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[50]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UpdateAccountResponse.ProtoReflect.Descriptor instead.
-func (*UpdateAccountResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{50}
-}
-
-func (x *UpdateAccountResponse) GetAccount() *AccountRow {
-	if x != nil {
-		return x.Account
-	}
-	return nil
-}
-
-func (x *UpdateAccountResponse) GetAppliedRev() uint64 {
-	if x != nil {
-		return x.AppliedRev
-	}
-	return 0
-}
-
-// RemoveAccountRequest removes a non-host-managed account profile (optionally purging isolated home dir).
-type RemoveAccountRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	PurgeHomeDir  bool                   `protobuf:"varint,2,opt,name=purge_home_dir,json=purgeHomeDir,proto3" json:"purge_home_dir,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RemoveAccountRequest) Reset() {
-	*x = RemoveAccountRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[51]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RemoveAccountRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RemoveAccountRequest) ProtoMessage() {}
-
-func (x *RemoveAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[51]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RemoveAccountRequest.ProtoReflect.Descriptor instead.
-func (*RemoveAccountRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{51}
-}
-
-func (x *RemoveAccountRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *RemoveAccountRequest) GetPurgeHomeDir() bool {
-	if x != nil {
-		return x.PurgeHomeDir
-	}
-	return false
-}
-
-// RemoveAccountResponse confirms account removal.
-type RemoveAccountResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	Removed       bool                   `protobuf:"varint,2,opt,name=removed,proto3" json:"removed,omitempty"`
-	AppliedRev    uint64                 `protobuf:"varint,3,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RemoveAccountResponse) Reset() {
-	*x = RemoveAccountResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[52]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RemoveAccountResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RemoveAccountResponse) ProtoMessage() {}
-
-func (x *RemoveAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[52]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RemoveAccountResponse.ProtoReflect.Descriptor instead.
-func (*RemoveAccountResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{52}
-}
-
-func (x *RemoveAccountResponse) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *RemoveAccountResponse) GetRemoved() bool {
-	if x != nil {
-		return x.Removed
-	}
-	return false
-}
-
-func (x *RemoveAccountResponse) GetAppliedRev() uint64 {
-	if x != nil {
-		return x.AppliedRev
-	}
-	return 0
-}
-
-// StartAccountLoginRequest initiates an interactive login flow (e.g. chatgptDeviceCode or API key).
-type StartAccountLoginRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	Method        AccountLoginMethod     `protobuf:"varint,2,opt,name=method,proto3,enum=conduit.v3.AccountLoginMethod" json:"method,omitempty"`
-	ApiKey        string                 `protobuf:"bytes,3,opt,name=api_key,json=apiKey,proto3" json:"api_key,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StartAccountLoginRequest) Reset() {
-	*x = StartAccountLoginRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[53]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartAccountLoginRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartAccountLoginRequest) ProtoMessage() {}
-
-func (x *StartAccountLoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[53]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartAccountLoginRequest.ProtoReflect.Descriptor instead.
-func (*StartAccountLoginRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{53}
-}
-
-func (x *StartAccountLoginRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *StartAccountLoginRequest) GetMethod() AccountLoginMethod {
-	if x != nil {
-		return x.Method
-	}
-	return AccountLoginMethod_ACCOUNT_LOGIN_METHOD_UNSPECIFIED
-}
-
-func (x *StartAccountLoginRequest) GetApiKey() string {
-	if x != nil {
-		return x.ApiKey
-	}
-	return ""
-}
-
-// StartAccountLoginResponse returns the initial login challenge (e.g. user_code + verification_url).
-type StartAccountLoginResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Challenge     *AccountLoginChallenge `protobuf:"bytes,1,opt,name=challenge,proto3" json:"challenge,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StartAccountLoginResponse) Reset() {
-	*x = StartAccountLoginResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[54]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartAccountLoginResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartAccountLoginResponse) ProtoMessage() {}
-
-func (x *StartAccountLoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[54]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartAccountLoginResponse.ProtoReflect.Descriptor instead.
-func (*StartAccountLoginResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{54}
-}
-
-func (x *StartAccountLoginResponse) GetChallenge() *AccountLoginChallenge {
-	if x != nil {
-		return x.Challenge
-	}
-	return nil
-}
-
-// CancelAccountLoginRequest cancels an in-flight interactive login flow.
-type CancelAccountLoginRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	LoginId       string                 `protobuf:"bytes,2,opt,name=login_id,json=loginId,proto3" json:"login_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CancelAccountLoginRequest) Reset() {
-	*x = CancelAccountLoginRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[55]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CancelAccountLoginRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CancelAccountLoginRequest) ProtoMessage() {}
-
-func (x *CancelAccountLoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[55]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CancelAccountLoginRequest.ProtoReflect.Descriptor instead.
-func (*CancelAccountLoginRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{55}
-}
-
-func (x *CancelAccountLoginRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-func (x *CancelAccountLoginRequest) GetLoginId() string {
-	if x != nil {
-		return x.LoginId
-	}
-	return ""
-}
-
-// CancelAccountLoginResponse confirms login cancellation.
-type CancelAccountLoginResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Cancelled     bool                   `protobuf:"varint,1,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CancelAccountLoginResponse) Reset() {
-	*x = CancelAccountLoginResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[56]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CancelAccountLoginResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CancelAccountLoginResponse) ProtoMessage() {}
-
-func (x *CancelAccountLoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[56]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CancelAccountLoginResponse.ProtoReflect.Descriptor instead.
-func (*CancelAccountLoginResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{56}
-}
-
-func (x *CancelAccountLoginResponse) GetCancelled() bool {
-	if x != nil {
-		return x.Cancelled
-	}
-	return false
-}
-
-// SetAgentDefaultAccountRequest updates which account profile is used for newly created sessions
-// and optionally toggles automatic quota failover for an agent.
-type SetAgentDefaultAccountRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	AutoFailover  *bool                  `protobuf:"varint,3,opt,name=auto_failover,json=autoFailover,proto3,oneof" json:"auto_failover,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetAgentDefaultAccountRequest) Reset() {
-	*x = SetAgentDefaultAccountRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[57]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetAgentDefaultAccountRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetAgentDefaultAccountRequest) ProtoMessage() {}
-
-func (x *SetAgentDefaultAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[57]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetAgentDefaultAccountRequest.ProtoReflect.Descriptor instead.
-func (*SetAgentDefaultAccountRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{57}
-}
-
-func (x *SetAgentDefaultAccountRequest) GetAgentId() string {
+func (x *SetDataSourcesRequest) GetAgentId() string {
 	if x != nil {
 		return x.AgentId
 	}
 	return ""
 }
 
-func (x *SetAgentDefaultAccountRequest) GetAccountId() string {
+func (x *SetDataSourcesRequest) GetExpectedConfigRev() uint64 {
 	if x != nil {
-		return x.AccountId
+		return x.ExpectedConfigRev
+	}
+	return 0
+}
+
+func (x *SetDataSourcesRequest) GetSelections() []*SourceSelection {
+	if x != nil {
+		return x.Selections
+	}
+	return nil
+}
+
+func (x *SetDataSourcesRequest) GetAdd() []*CustomSource {
+	if x != nil {
+		return x.Add
+	}
+	return nil
+}
+
+func (x *SetDataSourcesRequest) GetForgetCustomIds() []string {
+	if x != nil {
+		return x.ForgetCustomIds
+	}
+	return nil
+}
+
+type SetDataSourcesResponse struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	State              *AgentSources          `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
+	AppliedRev         uint64                 `protobuf:"varint,2,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
+	RetractedUsageRows int64                  `protobuf:"varint,3,opt,name=retracted_usage_rows,json=retractedUsageRows,proto3" json:"retracted_usage_rows,omitempty"`
+	ScannedUsageRows   int64                  `protobuf:"varint,4,opt,name=scanned_usage_rows,json=scannedUsageRows,proto3" json:"scanned_usage_rows,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *SetDataSourcesResponse) Reset() {
+	*x = SetDataSourcesResponse{}
+	mi := &file_conduit_v3_command_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDataSourcesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDataSourcesResponse) ProtoMessage() {}
+
+func (x *SetDataSourcesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_command_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDataSourcesResponse.ProtoReflect.Descriptor instead.
+func (*SetDataSourcesResponse) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *SetDataSourcesResponse) GetState() *AgentSources {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+func (x *SetDataSourcesResponse) GetAppliedRev() uint64 {
+	if x != nil {
+		return x.AppliedRev
+	}
+	return 0
+}
+
+func (x *SetDataSourcesResponse) GetRetractedUsageRows() int64 {
+	if x != nil {
+		return x.RetractedUsageRows
+	}
+	return 0
+}
+
+func (x *SetDataSourcesResponse) GetScannedUsageRows() int64 {
+	if x != nil {
+		return x.ScannedUsageRows
+	}
+	return 0
+}
+
+type RefreshAgentQuotaRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshAgentQuotaRequest) Reset() {
+	*x = RefreshAgentQuotaRequest{}
+	mi := &file_conduit_v3_command_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshAgentQuotaRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshAgentQuotaRequest) ProtoMessage() {}
+
+func (x *RefreshAgentQuotaRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_command_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshAgentQuotaRequest.ProtoReflect.Descriptor instead.
+func (*RefreshAgentQuotaRequest) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *RefreshAgentQuotaRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
 	}
 	return ""
 }
 
-func (x *SetAgentDefaultAccountRequest) GetAutoFailover() bool {
-	if x != nil && x.AutoFailover != nil {
-		return *x.AutoFailover
-	}
-	return false
-}
-
-// SetAgentDefaultAccountResponse returns the updated AgentRow projection.
-type SetAgentDefaultAccountResponse struct {
+type RefreshAgentQuotaResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Agent         *AgentRow              `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
 	AppliedRev    uint64                 `protobuf:"varint,2,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
@@ -3896,21 +3491,21 @@ type SetAgentDefaultAccountResponse struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *SetAgentDefaultAccountResponse) Reset() {
-	*x = SetAgentDefaultAccountResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[58]
+func (x *RefreshAgentQuotaResponse) Reset() {
+	*x = RefreshAgentQuotaResponse{}
+	mi := &file_conduit_v3_command_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SetAgentDefaultAccountResponse) String() string {
+func (x *RefreshAgentQuotaResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SetAgentDefaultAccountResponse) ProtoMessage() {}
+func (*RefreshAgentQuotaResponse) ProtoMessage() {}
 
-func (x *SetAgentDefaultAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[58]
+func (x *RefreshAgentQuotaResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_conduit_v3_command_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3921,291 +3516,38 @@ func (x *SetAgentDefaultAccountResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SetAgentDefaultAccountResponse.ProtoReflect.Descriptor instead.
-func (*SetAgentDefaultAccountResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{58}
+// Deprecated: Use RefreshAgentQuotaResponse.ProtoReflect.Descriptor instead.
+func (*RefreshAgentQuotaResponse) Descriptor() ([]byte, []int) {
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{52}
 }
 
-func (x *SetAgentDefaultAccountResponse) GetAgent() *AgentRow {
+func (x *RefreshAgentQuotaResponse) GetAgent() *AgentRow {
 	if x != nil {
 		return x.Agent
 	}
 	return nil
 }
 
-func (x *SetAgentDefaultAccountResponse) GetAppliedRev() uint64 {
+func (x *RefreshAgentQuotaResponse) GetAppliedRev() uint64 {
 	if x != nil {
 		return x.AppliedRev
 	}
 	return 0
 }
 
-// SwitchSessionAccountRequest binds a session to a different account profile of the same agent.
-// Applies immediately when IDLE, or at the next Turn boundary (AFTER_CURRENT) / after cancel (INTERRUPT).
-type SwitchSessionAccountRequest struct {
-	state                      protoimpl.MessageState `protogen:"open.v1"`
-	SessionId                  string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	TargetAccountId            string                 `protobuf:"bytes,2,opt,name=target_account_id,json=targetAccountId,proto3" json:"target_account_id,omitempty"`
-	Mode                       SwitchAccountMode      `protobuf:"varint,3,opt,name=mode,proto3,enum=conduit.v3.SwitchAccountMode" json:"mode,omitempty"`
-	AutoResumeQueue            bool                   `protobuf:"varint,4,opt,name=auto_resume_queue,json=autoResumeQueue,proto3" json:"auto_resume_queue,omitempty"`
-	AutoContinueAfterInterrupt bool                   `protobuf:"varint,5,opt,name=auto_continue_after_interrupt,json=autoContinueAfterInterrupt,proto3" json:"auto_continue_after_interrupt,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
-}
-
-func (x *SwitchSessionAccountRequest) Reset() {
-	*x = SwitchSessionAccountRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[59]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SwitchSessionAccountRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SwitchSessionAccountRequest) ProtoMessage() {}
-
-func (x *SwitchSessionAccountRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[59]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SwitchSessionAccountRequest.ProtoReflect.Descriptor instead.
-func (*SwitchSessionAccountRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{59}
-}
-
-func (x *SwitchSessionAccountRequest) GetSessionId() string {
-	if x != nil {
-		return x.SessionId
-	}
-	return ""
-}
-
-func (x *SwitchSessionAccountRequest) GetTargetAccountId() string {
-	if x != nil {
-		return x.TargetAccountId
-	}
-	return ""
-}
-
-func (x *SwitchSessionAccountRequest) GetMode() SwitchAccountMode {
-	if x != nil {
-		return x.Mode
-	}
-	return SwitchAccountMode_SWITCH_ACCOUNT_MODE_UNSPECIFIED
-}
-
-func (x *SwitchSessionAccountRequest) GetAutoResumeQueue() bool {
-	if x != nil {
-		return x.AutoResumeQueue
-	}
-	return false
-}
-
-func (x *SwitchSessionAccountRequest) GetAutoContinueAfterInterrupt() bool {
-	if x != nil {
-		return x.AutoContinueAfterInterrupt
-	}
-	return false
-}
-
-// SwitchSessionAccountResponse reports the resolved continuation level and timing.
-type SwitchSessionAccountResponse struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	ResolvedMode      AccountSwitchMode      `protobuf:"varint,1,opt,name=resolved_mode,json=resolvedMode,proto3,enum=conduit.v3.AccountSwitchMode" json:"resolved_mode,omitempty"`
-	EffectiveNextTurn bool                   `protobuf:"varint,2,opt,name=effective_next_turn,json=effectiveNextTurn,proto3" json:"effective_next_turn,omitempty"`
-	Detail            *SessionDetail         `protobuf:"bytes,3,opt,name=detail,proto3" json:"detail,omitempty"`
-	Notice            string                 `protobuf:"bytes,4,opt,name=notice,proto3" json:"notice,omitempty"`
-	AppliedRev        uint64                 `protobuf:"varint,5,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *SwitchSessionAccountResponse) Reset() {
-	*x = SwitchSessionAccountResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[60]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SwitchSessionAccountResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SwitchSessionAccountResponse) ProtoMessage() {}
-
-func (x *SwitchSessionAccountResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[60]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SwitchSessionAccountResponse.ProtoReflect.Descriptor instead.
-func (*SwitchSessionAccountResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{60}
-}
-
-func (x *SwitchSessionAccountResponse) GetResolvedMode() AccountSwitchMode {
-	if x != nil {
-		return x.ResolvedMode
-	}
-	return AccountSwitchMode_ACCOUNT_SWITCH_MODE_UNSPECIFIED
-}
-
-func (x *SwitchSessionAccountResponse) GetEffectiveNextTurn() bool {
-	if x != nil {
-		return x.EffectiveNextTurn
-	}
-	return false
-}
-
-func (x *SwitchSessionAccountResponse) GetDetail() *SessionDetail {
-	if x != nil {
-		return x.Detail
-	}
-	return nil
-}
-
-func (x *SwitchSessionAccountResponse) GetNotice() string {
-	if x != nil {
-		return x.Notice
-	}
-	return ""
-}
-
-func (x *SwitchSessionAccountResponse) GetAppliedRev() uint64 {
-	if x != nil {
-		return x.AppliedRev
-	}
-	return 0
-}
-
-// RefreshAccountQuotaRequest triggers an explicit on-demand quota/health refresh for one account.
-type RefreshAccountQuotaRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AccountId     string                 `protobuf:"bytes,1,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RefreshAccountQuotaRequest) Reset() {
-	*x = RefreshAccountQuotaRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[61]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RefreshAccountQuotaRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RefreshAccountQuotaRequest) ProtoMessage() {}
-
-func (x *RefreshAccountQuotaRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[61]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RefreshAccountQuotaRequest.ProtoReflect.Descriptor instead.
-func (*RefreshAccountQuotaRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{61}
-}
-
-func (x *RefreshAccountQuotaRequest) GetAccountId() string {
-	if x != nil {
-		return x.AccountId
-	}
-	return ""
-}
-
-// RefreshAccountQuotaResponse returns the refreshed AccountRow projection.
-type RefreshAccountQuotaResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Account       *AccountRow            `protobuf:"bytes,1,opt,name=account,proto3" json:"account,omitempty"`
-	AppliedRev    uint64                 `protobuf:"varint,2,opt,name=applied_rev,json=appliedRev,proto3" json:"applied_rev,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RefreshAccountQuotaResponse) Reset() {
-	*x = RefreshAccountQuotaResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[62]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RefreshAccountQuotaResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RefreshAccountQuotaResponse) ProtoMessage() {}
-
-func (x *RefreshAccountQuotaResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[62]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RefreshAccountQuotaResponse.ProtoReflect.Descriptor instead.
-func (*RefreshAccountQuotaResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{62}
-}
-
-func (x *RefreshAccountQuotaResponse) GetAccount() *AccountRow {
-	if x != nil {
-		return x.Account
-	}
-	return nil
-}
-
-func (x *RefreshAccountQuotaResponse) GetAppliedRev() uint64 {
-	if x != nil {
-		return x.AppliedRev
-	}
-	return 0
-}
-
-// GetUsageStatsRequest queries gateway usage_ledger/usage_daily analytics across agents and accounts.
+// GetUsageStatsRequest queries gateway usage ledger analytics across agents and sources.
 type GetUsageStatsRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Range           string                 `protobuf:"bytes,1,opt,name=range,proto3" json:"range,omitempty"`
-	AgentIdFilter   string                 `protobuf:"bytes,2,opt,name=agent_id_filter,json=agentIdFilter,proto3" json:"agent_id_filter,omitempty"`
-	AccountIdFilter string                 `protobuf:"bytes,3,opt,name=account_id_filter,json=accountIdFilter,proto3" json:"account_id_filter,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Range          string                 `protobuf:"bytes,1,opt,name=range,proto3" json:"range,omitempty"`
+	AgentIdFilter  string                 `protobuf:"bytes,2,opt,name=agent_id_filter,json=agentIdFilter,proto3" json:"agent_id_filter,omitempty"`
+	SourceIdFilter string                 `protobuf:"bytes,4,opt,name=source_id_filter,json=sourceIdFilter,proto3" json:"source_id_filter,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GetUsageStatsRequest) Reset() {
 	*x = GetUsageStatsRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[63]
+	mi := &file_conduit_v3_command_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4217,7 +3559,7 @@ func (x *GetUsageStatsRequest) String() string {
 func (*GetUsageStatsRequest) ProtoMessage() {}
 
 func (x *GetUsageStatsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[63]
+	mi := &file_conduit_v3_command_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4230,7 +3572,7 @@ func (x *GetUsageStatsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUsageStatsRequest.ProtoReflect.Descriptor instead.
 func (*GetUsageStatsRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{63}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *GetUsageStatsRequest) GetRange() string {
@@ -4247,9 +3589,9 @@ func (x *GetUsageStatsRequest) GetAgentIdFilter() string {
 	return ""
 }
 
-func (x *GetUsageStatsRequest) GetAccountIdFilter() string {
+func (x *GetUsageStatsRequest) GetSourceIdFilter() string {
 	if x != nil {
-		return x.AccountIdFilter
+		return x.SourceIdFilter
 	}
 	return ""
 }
@@ -4264,7 +3606,7 @@ type GetUsageStatsResponse struct {
 
 func (x *GetUsageStatsResponse) Reset() {
 	*x = GetUsageStatsResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[64]
+	mi := &file_conduit_v3_command_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4276,7 +3618,7 @@ func (x *GetUsageStatsResponse) String() string {
 func (*GetUsageStatsResponse) ProtoMessage() {}
 
 func (x *GetUsageStatsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[64]
+	mi := &file_conduit_v3_command_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4289,7 +3631,7 @@ func (x *GetUsageStatsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUsageStatsResponse.ProtoReflect.Descriptor instead.
 func (*GetUsageStatsResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{64}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *GetUsageStatsResponse) GetReport() *UsageStatsReport {
@@ -4309,7 +3651,7 @@ type ListAutomationsRequest struct {
 
 func (x *ListAutomationsRequest) Reset() {
 	*x = ListAutomationsRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[65]
+	mi := &file_conduit_v3_command_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4321,7 +3663,7 @@ func (x *ListAutomationsRequest) String() string {
 func (*ListAutomationsRequest) ProtoMessage() {}
 
 func (x *ListAutomationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[65]
+	mi := &file_conduit_v3_command_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4334,7 +3676,7 @@ func (x *ListAutomationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationsRequest.ProtoReflect.Descriptor instead.
 func (*ListAutomationsRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{65}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ListAutomationsRequest) GetAgentIdFilter() string {
@@ -4354,7 +3696,7 @@ type ListAutomationsResponse struct {
 
 func (x *ListAutomationsResponse) Reset() {
 	*x = ListAutomationsResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[66]
+	mi := &file_conduit_v3_command_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4366,7 +3708,7 @@ func (x *ListAutomationsResponse) String() string {
 func (*ListAutomationsResponse) ProtoMessage() {}
 
 func (x *ListAutomationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[66]
+	mi := &file_conduit_v3_command_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4379,7 +3721,7 @@ func (x *ListAutomationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAutomationsResponse.ProtoReflect.Descriptor instead.
 func (*ListAutomationsResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{66}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ListAutomationsResponse) GetJobs() []*AutomationJob {
@@ -4400,7 +3742,7 @@ type TriggerAutomationRequest struct {
 
 func (x *TriggerAutomationRequest) Reset() {
 	*x = TriggerAutomationRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[67]
+	mi := &file_conduit_v3_command_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4412,7 +3754,7 @@ func (x *TriggerAutomationRequest) String() string {
 func (*TriggerAutomationRequest) ProtoMessage() {}
 
 func (x *TriggerAutomationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[67]
+	mi := &file_conduit_v3_command_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4425,7 +3767,7 @@ func (x *TriggerAutomationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TriggerAutomationRequest.ProtoReflect.Descriptor instead.
 func (*TriggerAutomationRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{67}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *TriggerAutomationRequest) GetAutomationId() string {
@@ -4453,7 +3795,7 @@ type TriggerAutomationResponse struct {
 
 func (x *TriggerAutomationResponse) Reset() {
 	*x = TriggerAutomationResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[68]
+	mi := &file_conduit_v3_command_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4465,7 +3807,7 @@ func (x *TriggerAutomationResponse) String() string {
 func (*TriggerAutomationResponse) ProtoMessage() {}
 
 func (x *TriggerAutomationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[68]
+	mi := &file_conduit_v3_command_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4478,7 +3820,7 @@ func (x *TriggerAutomationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TriggerAutomationResponse.ProtoReflect.Descriptor instead.
 func (*TriggerAutomationResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{68}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *TriggerAutomationResponse) GetAutomationId() string {
@@ -4506,7 +3848,7 @@ type GetSubagentGraphRequest struct {
 
 func (x *GetSubagentGraphRequest) Reset() {
 	*x = GetSubagentGraphRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[69]
+	mi := &file_conduit_v3_command_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4518,7 +3860,7 @@ func (x *GetSubagentGraphRequest) String() string {
 func (*GetSubagentGraphRequest) ProtoMessage() {}
 
 func (x *GetSubagentGraphRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[69]
+	mi := &file_conduit_v3_command_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4531,7 +3873,7 @@ func (x *GetSubagentGraphRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSubagentGraphRequest.ProtoReflect.Descriptor instead.
 func (*GetSubagentGraphRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{69}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *GetSubagentGraphRequest) GetSessionId() string {
@@ -4558,7 +3900,7 @@ type GetSubagentGraphResponse struct {
 
 func (x *GetSubagentGraphResponse) Reset() {
 	*x = GetSubagentGraphResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[70]
+	mi := &file_conduit_v3_command_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4570,7 +3912,7 @@ func (x *GetSubagentGraphResponse) String() string {
 func (*GetSubagentGraphResponse) ProtoMessage() {}
 
 func (x *GetSubagentGraphResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[70]
+	mi := &file_conduit_v3_command_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4583,7 +3925,7 @@ func (x *GetSubagentGraphResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSubagentGraphResponse.ProtoReflect.Descriptor instead.
 func (*GetSubagentGraphResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{70}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *GetSubagentGraphResponse) GetGraph() *SubagentGraph {
@@ -4605,7 +3947,7 @@ type PrepareFileAccessRequest struct {
 
 func (x *PrepareFileAccessRequest) Reset() {
 	*x = PrepareFileAccessRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[71]
+	mi := &file_conduit_v3_command_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4617,7 +3959,7 @@ func (x *PrepareFileAccessRequest) String() string {
 func (*PrepareFileAccessRequest) ProtoMessage() {}
 
 func (x *PrepareFileAccessRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[71]
+	mi := &file_conduit_v3_command_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4630,7 +3972,7 @@ func (x *PrepareFileAccessRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareFileAccessRequest.ProtoReflect.Descriptor instead.
 func (*PrepareFileAccessRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{71}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *PrepareFileAccessRequest) GetSessionId() string {
@@ -4665,7 +4007,7 @@ type PrepareFileAccessResponse struct {
 
 func (x *PrepareFileAccessResponse) Reset() {
 	*x = PrepareFileAccessResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[72]
+	mi := &file_conduit_v3_command_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4677,7 +4019,7 @@ func (x *PrepareFileAccessResponse) String() string {
 func (*PrepareFileAccessResponse) ProtoMessage() {}
 
 func (x *PrepareFileAccessResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[72]
+	mi := &file_conduit_v3_command_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4690,7 +4032,7 @@ func (x *PrepareFileAccessResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareFileAccessResponse.ProtoReflect.Descriptor instead.
 func (*PrepareFileAccessResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{72}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *PrepareFileAccessResponse) GetName() string {
@@ -4769,7 +4111,7 @@ type ReadFileChunkRequest struct {
 
 func (x *ReadFileChunkRequest) Reset() {
 	*x = ReadFileChunkRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[73]
+	mi := &file_conduit_v3_command_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4781,7 +4123,7 @@ func (x *ReadFileChunkRequest) String() string {
 func (*ReadFileChunkRequest) ProtoMessage() {}
 
 func (x *ReadFileChunkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[73]
+	mi := &file_conduit_v3_command_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4794,7 +4136,7 @@ func (x *ReadFileChunkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileChunkRequest.ProtoReflect.Descriptor instead.
 func (*ReadFileChunkRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{73}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ReadFileChunkRequest) GetSessionId() string {
@@ -4840,7 +4182,7 @@ type ReadFileChunkResponse struct {
 
 func (x *ReadFileChunkResponse) Reset() {
 	*x = ReadFileChunkResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[74]
+	mi := &file_conduit_v3_command_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4852,7 +4194,7 @@ func (x *ReadFileChunkResponse) String() string {
 func (*ReadFileChunkResponse) ProtoMessage() {}
 
 func (x *ReadFileChunkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[74]
+	mi := &file_conduit_v3_command_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4865,7 +4207,7 @@ func (x *ReadFileChunkResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadFileChunkResponse.ProtoReflect.Descriptor instead.
 func (*ReadFileChunkResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{74}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *ReadFileChunkResponse) GetResolvedPath() string {
@@ -4922,7 +4264,7 @@ type GetImageThumbnailRequest struct {
 
 func (x *GetImageThumbnailRequest) Reset() {
 	*x = GetImageThumbnailRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[75]
+	mi := &file_conduit_v3_command_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4934,7 +4276,7 @@ func (x *GetImageThumbnailRequest) String() string {
 func (*GetImageThumbnailRequest) ProtoMessage() {}
 
 func (x *GetImageThumbnailRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[75]
+	mi := &file_conduit_v3_command_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4947,7 +4289,7 @@ func (x *GetImageThumbnailRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetImageThumbnailRequest.ProtoReflect.Descriptor instead.
 func (*GetImageThumbnailRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{75}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *GetImageThumbnailRequest) GetSessionId() string {
@@ -4985,7 +4327,7 @@ type GetImageThumbnailResponse struct {
 
 func (x *GetImageThumbnailResponse) Reset() {
 	*x = GetImageThumbnailResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[76]
+	mi := &file_conduit_v3_command_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4997,7 +4339,7 @@ func (x *GetImageThumbnailResponse) String() string {
 func (*GetImageThumbnailResponse) ProtoMessage() {}
 
 func (x *GetImageThumbnailResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[76]
+	mi := &file_conduit_v3_command_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5010,7 +4352,7 @@ func (x *GetImageThumbnailResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetImageThumbnailResponse.ProtoReflect.Descriptor instead.
 func (*GetImageThumbnailResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{76}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *GetImageThumbnailResponse) GetMimeType() string {
@@ -5061,7 +4403,7 @@ type FetchBlobRequest struct {
 
 func (x *FetchBlobRequest) Reset() {
 	*x = FetchBlobRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[77]
+	mi := &file_conduit_v3_command_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5073,7 +4415,7 @@ func (x *FetchBlobRequest) String() string {
 func (*FetchBlobRequest) ProtoMessage() {}
 
 func (x *FetchBlobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[77]
+	mi := &file_conduit_v3_command_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5086,7 +4428,7 @@ func (x *FetchBlobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchBlobRequest.ProtoReflect.Descriptor instead.
 func (*FetchBlobRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{77}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *FetchBlobRequest) GetSessionId() string {
@@ -5132,7 +4474,7 @@ type FetchBlobResponse struct {
 
 func (x *FetchBlobResponse) Reset() {
 	*x = FetchBlobResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[78]
+	mi := &file_conduit_v3_command_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5144,7 +4486,7 @@ func (x *FetchBlobResponse) String() string {
 func (*FetchBlobResponse) ProtoMessage() {}
 
 func (x *FetchBlobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[78]
+	mi := &file_conduit_v3_command_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5157,7 +4499,7 @@ func (x *FetchBlobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FetchBlobResponse.ProtoReflect.Descriptor instead.
 func (*FetchBlobResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{78}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *FetchBlobResponse) GetBlobId() string {
@@ -5219,7 +4561,7 @@ type UploadBlobChunkRequest struct {
 
 func (x *UploadBlobChunkRequest) Reset() {
 	*x = UploadBlobChunkRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[79]
+	mi := &file_conduit_v3_command_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5231,7 +4573,7 @@ func (x *UploadBlobChunkRequest) String() string {
 func (*UploadBlobChunkRequest) ProtoMessage() {}
 
 func (x *UploadBlobChunkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[79]
+	mi := &file_conduit_v3_command_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5244,7 +4586,7 @@ func (x *UploadBlobChunkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadBlobChunkRequest.ProtoReflect.Descriptor instead.
 func (*UploadBlobChunkRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{79}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *UploadBlobChunkRequest) GetUploadId() string {
@@ -5320,7 +4662,7 @@ type UploadBlobChunkResponse struct {
 
 func (x *UploadBlobChunkResponse) Reset() {
 	*x = UploadBlobChunkResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[80]
+	mi := &file_conduit_v3_command_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5332,7 +4674,7 @@ func (x *UploadBlobChunkResponse) String() string {
 func (*UploadBlobChunkResponse) ProtoMessage() {}
 
 func (x *UploadBlobChunkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[80]
+	mi := &file_conduit_v3_command_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5345,7 +4687,7 @@ func (x *UploadBlobChunkResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadBlobChunkResponse.ProtoReflect.Descriptor instead.
 func (*UploadBlobChunkResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{80}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *UploadBlobChunkResponse) GetUploadId() string {
@@ -5417,7 +4759,7 @@ type InvokeExtensionRequest struct {
 
 func (x *InvokeExtensionRequest) Reset() {
 	*x = InvokeExtensionRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[81]
+	mi := &file_conduit_v3_command_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5429,7 +4771,7 @@ func (x *InvokeExtensionRequest) String() string {
 func (*InvokeExtensionRequest) ProtoMessage() {}
 
 func (x *InvokeExtensionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[81]
+	mi := &file_conduit_v3_command_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5442,7 +4784,7 @@ func (x *InvokeExtensionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeExtensionRequest.ProtoReflect.Descriptor instead.
 func (*InvokeExtensionRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{81}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *InvokeExtensionRequest) GetSessionId() string {
@@ -5483,7 +4825,7 @@ type InvokeExtensionResponse struct {
 
 func (x *InvokeExtensionResponse) Reset() {
 	*x = InvokeExtensionResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[82]
+	mi := &file_conduit_v3_command_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5495,7 +4837,7 @@ func (x *InvokeExtensionResponse) String() string {
 func (*InvokeExtensionResponse) ProtoMessage() {}
 
 func (x *InvokeExtensionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[82]
+	mi := &file_conduit_v3_command_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5508,7 +4850,7 @@ func (x *InvokeExtensionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeExtensionResponse.ProtoReflect.Descriptor instead.
 func (*InvokeExtensionResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{82}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *InvokeExtensionResponse) GetPayloadJson() string {
@@ -5548,14 +4890,6 @@ type Command struct {
 	//	*Command_ExecuteSlashCommand
 	//	*Command_AnnotateSession
 	//	*Command_DeleteSession
-	//	*Command_AddAccount
-	//	*Command_UpdateAccount
-	//	*Command_RemoveAccount
-	//	*Command_StartAccountLogin
-	//	*Command_CancelAccountLogin
-	//	*Command_SetAgentDefaultAccount
-	//	*Command_SwitchSessionAccount
-	//	*Command_RefreshAccountQuota
 	//	*Command_GetUsageStats
 	//	*Command_ListAutomations
 	//	*Command_TriggerAutomation
@@ -5567,6 +4901,9 @@ type Command struct {
 	//	*Command_UploadBlobChunk
 	//	*Command_InvokeExtension
 	//	*Command_RespondInput
+	//	*Command_ListDataSources
+	//	*Command_SetDataSources
+	//	*Command_RefreshAgentQuota
 	Body          isCommand_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5574,7 +4911,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_conduit_v3_command_proto_msgTypes[83]
+	mi := &file_conduit_v3_command_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5586,7 +4923,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[83]
+	mi := &file_conduit_v3_command_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5599,7 +4936,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{83}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *Command) GetCmdId() string {
@@ -5830,78 +5167,6 @@ func (x *Command) GetDeleteSession() *DeleteSessionRequest {
 	return nil
 }
 
-func (x *Command) GetAddAccount() *AddAccountRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_AddAccount); ok {
-			return x.AddAccount
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetUpdateAccount() *UpdateAccountRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_UpdateAccount); ok {
-			return x.UpdateAccount
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetRemoveAccount() *RemoveAccountRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_RemoveAccount); ok {
-			return x.RemoveAccount
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetStartAccountLogin() *StartAccountLoginRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_StartAccountLogin); ok {
-			return x.StartAccountLogin
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetCancelAccountLogin() *CancelAccountLoginRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_CancelAccountLogin); ok {
-			return x.CancelAccountLogin
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetSetAgentDefaultAccount() *SetAgentDefaultAccountRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_SetAgentDefaultAccount); ok {
-			return x.SetAgentDefaultAccount
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetSwitchSessionAccount() *SwitchSessionAccountRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_SwitchSessionAccount); ok {
-			return x.SwitchSessionAccount
-		}
-	}
-	return nil
-}
-
-func (x *Command) GetRefreshAccountQuota() *RefreshAccountQuotaRequest {
-	if x != nil {
-		if x, ok := x.Body.(*Command_RefreshAccountQuota); ok {
-			return x.RefreshAccountQuota
-		}
-	}
-	return nil
-}
-
 func (x *Command) GetGetUsageStats() *GetUsageStatsRequest {
 	if x != nil {
 		if x, ok := x.Body.(*Command_GetUsageStats); ok {
@@ -5996,6 +5261,33 @@ func (x *Command) GetRespondInput() *RespondInputRequest {
 	if x != nil {
 		if x, ok := x.Body.(*Command_RespondInput); ok {
 			return x.RespondInput
+		}
+	}
+	return nil
+}
+
+func (x *Command) GetListDataSources() *ListDataSourcesRequest {
+	if x != nil {
+		if x, ok := x.Body.(*Command_ListDataSources); ok {
+			return x.ListDataSources
+		}
+	}
+	return nil
+}
+
+func (x *Command) GetSetDataSources() *SetDataSourcesRequest {
+	if x != nil {
+		if x, ok := x.Body.(*Command_SetDataSources); ok {
+			return x.SetDataSources
+		}
+	}
+	return nil
+}
+
+func (x *Command) GetRefreshAgentQuota() *RefreshAgentQuotaRequest {
+	if x != nil {
+		if x, ok := x.Body.(*Command_RefreshAgentQuota); ok {
+			return x.RefreshAgentQuota
 		}
 	}
 	return nil
@@ -6099,39 +5391,6 @@ type Command_DeleteSession struct {
 	DeleteSession *DeleteSessionRequest `protobuf:"bytes,32,opt,name=delete_session,json=deleteSession,proto3,oneof"`
 }
 
-type Command_AddAccount struct {
-	// Account Pool & Switching Intents
-	AddAccount *AddAccountRequest `protobuf:"bytes,33,opt,name=add_account,json=addAccount,proto3,oneof"`
-}
-
-type Command_UpdateAccount struct {
-	UpdateAccount *UpdateAccountRequest `protobuf:"bytes,34,opt,name=update_account,json=updateAccount,proto3,oneof"`
-}
-
-type Command_RemoveAccount struct {
-	RemoveAccount *RemoveAccountRequest `protobuf:"bytes,35,opt,name=remove_account,json=removeAccount,proto3,oneof"`
-}
-
-type Command_StartAccountLogin struct {
-	StartAccountLogin *StartAccountLoginRequest `protobuf:"bytes,36,opt,name=start_account_login,json=startAccountLogin,proto3,oneof"`
-}
-
-type Command_CancelAccountLogin struct {
-	CancelAccountLogin *CancelAccountLoginRequest `protobuf:"bytes,37,opt,name=cancel_account_login,json=cancelAccountLogin,proto3,oneof"`
-}
-
-type Command_SetAgentDefaultAccount struct {
-	SetAgentDefaultAccount *SetAgentDefaultAccountRequest `protobuf:"bytes,38,opt,name=set_agent_default_account,json=setAgentDefaultAccount,proto3,oneof"`
-}
-
-type Command_SwitchSessionAccount struct {
-	SwitchSessionAccount *SwitchSessionAccountRequest `protobuf:"bytes,39,opt,name=switch_session_account,json=switchSessionAccount,proto3,oneof"`
-}
-
-type Command_RefreshAccountQuota struct {
-	RefreshAccountQuota *RefreshAccountQuotaRequest `protobuf:"bytes,40,opt,name=refresh_account_quota,json=refreshAccountQuota,proto3,oneof"`
-}
-
 type Command_GetUsageStats struct {
 	// Analytics, Automations, Collaboration & VFS Intents
 	GetUsageStats *GetUsageStatsRequest `protobuf:"bytes,41,opt,name=get_usage_stats,json=getUsageStats,proto3,oneof"`
@@ -6175,6 +5434,18 @@ type Command_InvokeExtension struct {
 
 type Command_RespondInput struct {
 	RespondInput *RespondInputRequest `protobuf:"bytes,51,opt,name=respond_input,json=respondInput,proto3,oneof"`
+}
+
+type Command_ListDataSources struct {
+	ListDataSources *ListDataSourcesRequest `protobuf:"bytes,52,opt,name=list_data_sources,json=listDataSources,proto3,oneof"`
+}
+
+type Command_SetDataSources struct {
+	SetDataSources *SetDataSourcesRequest `protobuf:"bytes,53,opt,name=set_data_sources,json=setDataSources,proto3,oneof"`
+}
+
+type Command_RefreshAgentQuota struct {
+	RefreshAgentQuota *RefreshAgentQuotaRequest `protobuf:"bytes,54,opt,name=refresh_agent_quota,json=refreshAgentQuota,proto3,oneof"`
 }
 
 func (*Command_SubmitInput) isCommand_Body() {}
@@ -6223,22 +5494,6 @@ func (*Command_AnnotateSession) isCommand_Body() {}
 
 func (*Command_DeleteSession) isCommand_Body() {}
 
-func (*Command_AddAccount) isCommand_Body() {}
-
-func (*Command_UpdateAccount) isCommand_Body() {}
-
-func (*Command_RemoveAccount) isCommand_Body() {}
-
-func (*Command_StartAccountLogin) isCommand_Body() {}
-
-func (*Command_CancelAccountLogin) isCommand_Body() {}
-
-func (*Command_SetAgentDefaultAccount) isCommand_Body() {}
-
-func (*Command_SwitchSessionAccount) isCommand_Body() {}
-
-func (*Command_RefreshAccountQuota) isCommand_Body() {}
-
 func (*Command_GetUsageStats) isCommand_Body() {}
 
 func (*Command_ListAutomations) isCommand_Body() {}
@@ -6260,6 +5515,12 @@ func (*Command_UploadBlobChunk) isCommand_Body() {}
 func (*Command_InvokeExtension) isCommand_Body() {}
 
 func (*Command_RespondInput) isCommand_Body() {}
+
+func (*Command_ListDataSources) isCommand_Body() {}
+
+func (*Command_SetDataSources) isCommand_Body() {}
+
+func (*Command_RefreshAgentQuota) isCommand_Body() {}
 
 // CommandResult is the gateway's correlated response to a Command.
 type CommandResult struct {
@@ -6293,14 +5554,6 @@ type CommandResult struct {
 	//	*CommandResult_ExecuteSlashCommand
 	//	*CommandResult_AnnotateSession
 	//	*CommandResult_DeleteSession
-	//	*CommandResult_AddAccount
-	//	*CommandResult_UpdateAccount
-	//	*CommandResult_RemoveAccount
-	//	*CommandResult_StartAccountLogin
-	//	*CommandResult_CancelAccountLogin
-	//	*CommandResult_SetAgentDefaultAccount
-	//	*CommandResult_SwitchSessionAccount
-	//	*CommandResult_RefreshAccountQuota
 	//	*CommandResult_GetUsageStats
 	//	*CommandResult_ListAutomations
 	//	*CommandResult_TriggerAutomation
@@ -6312,6 +5565,9 @@ type CommandResult struct {
 	//	*CommandResult_UploadBlobChunk
 	//	*CommandResult_InvokeExtension
 	//	*CommandResult_RespondInput
+	//	*CommandResult_ListDataSources
+	//	*CommandResult_SetDataSources
+	//	*CommandResult_RefreshAgentQuota
 	Body          isCommandResult_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6319,7 +5575,7 @@ type CommandResult struct {
 
 func (x *CommandResult) Reset() {
 	*x = CommandResult{}
-	mi := &file_conduit_v3_command_proto_msgTypes[84]
+	mi := &file_conduit_v3_command_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6331,7 +5587,7 @@ func (x *CommandResult) String() string {
 func (*CommandResult) ProtoMessage() {}
 
 func (x *CommandResult) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[84]
+	mi := &file_conduit_v3_command_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6344,7 +5600,7 @@ func (x *CommandResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandResult.ProtoReflect.Descriptor instead.
 func (*CommandResult) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{84}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *CommandResult) GetCmdId() string {
@@ -6589,78 +5845,6 @@ func (x *CommandResult) GetDeleteSession() *DeleteSessionResponse {
 	return nil
 }
 
-func (x *CommandResult) GetAddAccount() *AddAccountResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_AddAccount); ok {
-			return x.AddAccount
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetUpdateAccount() *UpdateAccountResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_UpdateAccount); ok {
-			return x.UpdateAccount
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetRemoveAccount() *RemoveAccountResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_RemoveAccount); ok {
-			return x.RemoveAccount
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetStartAccountLogin() *StartAccountLoginResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_StartAccountLogin); ok {
-			return x.StartAccountLogin
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetCancelAccountLogin() *CancelAccountLoginResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_CancelAccountLogin); ok {
-			return x.CancelAccountLogin
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetSetAgentDefaultAccount() *SetAgentDefaultAccountResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_SetAgentDefaultAccount); ok {
-			return x.SetAgentDefaultAccount
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetSwitchSessionAccount() *SwitchSessionAccountResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_SwitchSessionAccount); ok {
-			return x.SwitchSessionAccount
-		}
-	}
-	return nil
-}
-
-func (x *CommandResult) GetRefreshAccountQuota() *RefreshAccountQuotaResponse {
-	if x != nil {
-		if x, ok := x.Body.(*CommandResult_RefreshAccountQuota); ok {
-			return x.RefreshAccountQuota
-		}
-	}
-	return nil
-}
-
 func (x *CommandResult) GetGetUsageStats() *GetUsageStatsResponse {
 	if x != nil {
 		if x, ok := x.Body.(*CommandResult_GetUsageStats); ok {
@@ -6755,6 +5939,33 @@ func (x *CommandResult) GetRespondInput() *RespondInputResponse {
 	if x != nil {
 		if x, ok := x.Body.(*CommandResult_RespondInput); ok {
 			return x.RespondInput
+		}
+	}
+	return nil
+}
+
+func (x *CommandResult) GetListDataSources() *ListDataSourcesResponse {
+	if x != nil {
+		if x, ok := x.Body.(*CommandResult_ListDataSources); ok {
+			return x.ListDataSources
+		}
+	}
+	return nil
+}
+
+func (x *CommandResult) GetSetDataSources() *SetDataSourcesResponse {
+	if x != nil {
+		if x, ok := x.Body.(*CommandResult_SetDataSources); ok {
+			return x.SetDataSources
+		}
+	}
+	return nil
+}
+
+func (x *CommandResult) GetRefreshAgentQuota() *RefreshAgentQuotaResponse {
+	if x != nil {
+		if x, ok := x.Body.(*CommandResult_RefreshAgentQuota); ok {
+			return x.RefreshAgentQuota
 		}
 	}
 	return nil
@@ -6856,38 +6067,6 @@ type CommandResult_DeleteSession struct {
 	DeleteSession *DeleteSessionResponse `protobuf:"bytes,32,opt,name=delete_session,json=deleteSession,proto3,oneof"`
 }
 
-type CommandResult_AddAccount struct {
-	AddAccount *AddAccountResponse `protobuf:"bytes,33,opt,name=add_account,json=addAccount,proto3,oneof"`
-}
-
-type CommandResult_UpdateAccount struct {
-	UpdateAccount *UpdateAccountResponse `protobuf:"bytes,34,opt,name=update_account,json=updateAccount,proto3,oneof"`
-}
-
-type CommandResult_RemoveAccount struct {
-	RemoveAccount *RemoveAccountResponse `protobuf:"bytes,35,opt,name=remove_account,json=removeAccount,proto3,oneof"`
-}
-
-type CommandResult_StartAccountLogin struct {
-	StartAccountLogin *StartAccountLoginResponse `protobuf:"bytes,36,opt,name=start_account_login,json=startAccountLogin,proto3,oneof"`
-}
-
-type CommandResult_CancelAccountLogin struct {
-	CancelAccountLogin *CancelAccountLoginResponse `protobuf:"bytes,37,opt,name=cancel_account_login,json=cancelAccountLogin,proto3,oneof"`
-}
-
-type CommandResult_SetAgentDefaultAccount struct {
-	SetAgentDefaultAccount *SetAgentDefaultAccountResponse `protobuf:"bytes,38,opt,name=set_agent_default_account,json=setAgentDefaultAccount,proto3,oneof"`
-}
-
-type CommandResult_SwitchSessionAccount struct {
-	SwitchSessionAccount *SwitchSessionAccountResponse `protobuf:"bytes,39,opt,name=switch_session_account,json=switchSessionAccount,proto3,oneof"`
-}
-
-type CommandResult_RefreshAccountQuota struct {
-	RefreshAccountQuota *RefreshAccountQuotaResponse `protobuf:"bytes,40,opt,name=refresh_account_quota,json=refreshAccountQuota,proto3,oneof"`
-}
-
 type CommandResult_GetUsageStats struct {
 	GetUsageStats *GetUsageStatsResponse `protobuf:"bytes,41,opt,name=get_usage_stats,json=getUsageStats,proto3,oneof"`
 }
@@ -6930,6 +6109,18 @@ type CommandResult_InvokeExtension struct {
 
 type CommandResult_RespondInput struct {
 	RespondInput *RespondInputResponse `protobuf:"bytes,51,opt,name=respond_input,json=respondInput,proto3,oneof"`
+}
+
+type CommandResult_ListDataSources struct {
+	ListDataSources *ListDataSourcesResponse `protobuf:"bytes,52,opt,name=list_data_sources,json=listDataSources,proto3,oneof"`
+}
+
+type CommandResult_SetDataSources struct {
+	SetDataSources *SetDataSourcesResponse `protobuf:"bytes,53,opt,name=set_data_sources,json=setDataSources,proto3,oneof"`
+}
+
+type CommandResult_RefreshAgentQuota struct {
+	RefreshAgentQuota *RefreshAgentQuotaResponse `protobuf:"bytes,54,opt,name=refresh_agent_quota,json=refreshAgentQuota,proto3,oneof"`
 }
 
 func (*CommandResult_SubmitInput) isCommandResult_Body() {}
@@ -6978,22 +6169,6 @@ func (*CommandResult_AnnotateSession) isCommandResult_Body() {}
 
 func (*CommandResult_DeleteSession) isCommandResult_Body() {}
 
-func (*CommandResult_AddAccount) isCommandResult_Body() {}
-
-func (*CommandResult_UpdateAccount) isCommandResult_Body() {}
-
-func (*CommandResult_RemoveAccount) isCommandResult_Body() {}
-
-func (*CommandResult_StartAccountLogin) isCommandResult_Body() {}
-
-func (*CommandResult_CancelAccountLogin) isCommandResult_Body() {}
-
-func (*CommandResult_SetAgentDefaultAccount) isCommandResult_Body() {}
-
-func (*CommandResult_SwitchSessionAccount) isCommandResult_Body() {}
-
-func (*CommandResult_RefreshAccountQuota) isCommandResult_Body() {}
-
 func (*CommandResult_GetUsageStats) isCommandResult_Body() {}
 
 func (*CommandResult_ListAutomations) isCommandResult_Body() {}
@@ -7016,6 +6191,12 @@ func (*CommandResult_InvokeExtension) isCommandResult_Body() {}
 
 func (*CommandResult_RespondInput) isCommandResult_Body() {}
 
+func (*CommandResult_ListDataSources) isCommandResult_Body() {}
+
+func (*CommandResult_SetDataSources) isCommandResult_Body() {}
+
+func (*CommandResult_RefreshAgentQuota) isCommandResult_Body() {}
+
 // RespondInputRequest delivers the user's answer to a pending interactive input request (WAITING_INPUT).
 type RespondInputRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -7028,7 +6209,7 @@ type RespondInputRequest struct {
 
 func (x *RespondInputRequest) Reset() {
 	*x = RespondInputRequest{}
-	mi := &file_conduit_v3_command_proto_msgTypes[85]
+	mi := &file_conduit_v3_command_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7040,7 +6221,7 @@ func (x *RespondInputRequest) String() string {
 func (*RespondInputRequest) ProtoMessage() {}
 
 func (x *RespondInputRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[85]
+	mi := &file_conduit_v3_command_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7053,7 +6234,7 @@ func (x *RespondInputRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondInputRequest.ProtoReflect.Descriptor instead.
 func (*RespondInputRequest) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{85}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *RespondInputRequest) GetSessionId() string {
@@ -7090,7 +6271,7 @@ type RespondInputResponse struct {
 
 func (x *RespondInputResponse) Reset() {
 	*x = RespondInputResponse{}
-	mi := &file_conduit_v3_command_proto_msgTypes[86]
+	mi := &file_conduit_v3_command_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7102,7 +6283,7 @@ func (x *RespondInputResponse) String() string {
 func (*RespondInputResponse) ProtoMessage() {}
 
 func (x *RespondInputResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_conduit_v3_command_proto_msgTypes[86]
+	mi := &file_conduit_v3_command_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7115,7 +6296,7 @@ func (x *RespondInputResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondInputResponse.ProtoReflect.Descriptor instead.
 func (*RespondInputResponse) Descriptor() ([]byte, []int) {
-	return file_conduit_v3_command_proto_rawDescGZIP(), []int{86}
+	return file_conduit_v3_command_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *RespondInputResponse) GetSessionId() string {
@@ -7151,15 +6332,14 @@ var File_conduit_v3_command_proto protoreflect.FileDescriptor
 const file_conduit_v3_command_proto_rawDesc = "" +
 	"\n" +
 	"\x18conduit/v3/command.proto\x12\n" +
-	"conduit.v3\x1a\x18conduit/v3/account.proto\x1a\x19conduit/v3/approval.proto\x1a\x18conduit/v3/control.proto\x1a\x16conduit/v3/event.proto\x1a\x18conduit/v3/session.proto\x1a\x1aconduit/wire/v1/wire.proto\"\xee\x01\n" +
+	"conduit.v3\x1a\x18conduit/v3/sources.proto\x1a\x19conduit/v3/approval.proto\x1a\x18conduit/v3/control.proto\x1a\x16conduit/v3/event.proto\x1a\x18conduit/v3/session.proto\x1a\x1aconduit/wire/v1/wire.proto\"\xe1\x01\n" +
 	"\x10NewSessionTarget\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12!\n" +
 	"\fworkspace_id\x18\x02 \x01(\tR\vworkspaceId\x12%\n" +
-	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x04 \x01(\tR\taccountId\x12\x14\n" +
+	"\x0eworkspace_root\x18\x03 \x01(\tR\rworkspaceRoot\x12\x14\n" +
 	"\x05title\x18\x05 \x01(\tR\x05title\x12@\n" +
-	"\x0einitial_config\x18\x06 \x01(\v2\x19.conduit.v3.SessionConfigR\rinitialConfig\"\xa7\x02\n" +
+	"\x0einitial_config\x18\x06 \x01(\v2\x19.conduit.v3.SessionConfigR\rinitialConfigJ\x04\b\x04\x10\x05R\n" +
+	"account_id\"\xa7\x02\n" +
 	"\x12SubmitInputRequest\x12\x1f\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tH\x00R\tsessionId\x12?\n" +
@@ -7194,7 +6374,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x13attachment_blob_ids\x18\x04 \x03(\tR\x11attachmentBlobIds\"Z\n" +
 	"\x10PutDraftResponse\x12.\n" +
 	"\x05draft\x18\x01 \x01(\v2\x18.conduit.v3.SessionDraftR\x05draft\x12\x16\n" +
-	"\x06merged\x18\x02 \x01(\bR\x06merged\"\xf6\x02\n" +
+	"\x06merged\x18\x02 \x01(\bR\x06merged\"\xe3\x02\n" +
 	"\x14EditQueueItemRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
@@ -7204,8 +6384,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x13attachment_blob_ids\x18\x05 \x03(\tR\x11attachmentBlobIds\x12<\n" +
 	"\vconfig_mode\x18\x06 \x01(\x0e2\x1b.conduit.v3.QueueConfigModeR\n" +
 	"configMode\x12B\n" +
-	"\x0fconfig_snapshot\x18\a \x01(\v2\x19.conduit.v3.SessionConfigR\x0econfigSnapshot\x12*\n" +
-	"\x11pinned_account_id\x18\b \x01(\tR\x0fpinnedAccountId\"f\n" +
+	"\x0fconfig_snapshot\x18\a \x01(\v2\x19.conduit.v3.SessionConfigR\x0econfigSnapshotJ\x04\b\b\x10\tR\x11pinned_account_id\"f\n" +
 	"\x15EditQueueItemResponse\x12,\n" +
 	"\x05queue\x18\x01 \x01(\v2\x16.conduit.v3.QueueStateR\x05queue\x12\x1f\n" +
 	"\vapplied_rev\x18\x02 \x01(\x04R\n" +
@@ -7353,17 +6532,16 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x13effective_next_turn\x18\x02 \x01(\bR\x11effectiveNextTurn\x12\x16\n" +
 	"\x06notice\x18\x03 \x01(\tR\x06notice\x12\x1f\n" +
 	"\vapplied_rev\x18\x04 \x01(\x04R\n" +
-	"appliedRev\"\x89\x02\n" +
+	"appliedRev\"\xfc\x01\n" +
 	"\x18GetControlCatalogRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x03 \x01(\tR\taccountId\x12!\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12!\n" +
 	"\fworkspace_id\x18\x04 \x01(\tR\vworkspaceId\x12%\n" +
 	"\x0eworkspace_root\x18\x05 \x01(\tR\rworkspaceRoot\x12%\n" +
 	"\x0eknown_revision\x18\x06 \x01(\tR\rknownRevision\x12#\n" +
-	"\rforce_refresh\x18\a \x01(\bR\fforceRefresh\"Q\n" +
+	"\rforce_refresh\x18\a \x01(\bR\fforceRefreshJ\x04\b\x03\x10\x04R\n" +
+	"account_id\"Q\n" +
 	"\x19GetControlCatalogResponse\x124\n" +
 	"\acatalog\x18\x01 \x01(\v2\x1a.conduit.v3.ControlCatalogR\acatalog\"\xbd\x01\n" +
 	"\x1aExecuteSlashCommandRequest\x12\x1d\n" +
@@ -7412,97 +6590,38 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\adeleted\x18\x02 \x01(\bR\adeleted\x12%\n" +
 	"\x0eremote_deleted\x18\x03 \x01(\bR\rremoteDeleted\x12\x1f\n" +
 	"\vapplied_rev\x18\x04 \x01(\x04R\n" +
-	"appliedRev\"\xec\x01\n" +
-	"\x11AddAccountRequest\x12\x19\n" +
-	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x14\n" +
-	"\x05label\x18\x02 \x01(\tR\x05label\x12+\n" +
-	"\x04kind\x18\x03 \x01(\x0e2\x17.conduit.v3.AccountKindR\x04kind\x12\x17\n" +
-	"\aapi_key\x18\x04 \x01(\tR\x06apiKey\x12\x19\n" +
-	"\bbase_url\x18\x05 \x01(\tR\abaseUrl\x12$\n" +
-	"\x0eset_as_default\x18\x06 \x01(\bR\fsetAsDefault\x12\x1f\n" +
-	"\vbadge_color\x18\a \x01(\tR\n" +
-	"badgeColor\"g\n" +
-	"\x12AddAccountResponse\x120\n" +
-	"\aaccount\x18\x01 \x01(\v2\x16.conduit.v3.AccountRowR\aaccount\x12\x1f\n" +
+	"appliedRev\"S\n" +
+	"\x16ListDataSourcesRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1e\n" +
+	"\n" +
+	"rediscover\x18\x02 \x01(\bR\n" +
+	"rediscover\"I\n" +
+	"\x17ListDataSourcesResponse\x12.\n" +
+	"\x05state\x18\x01 \x01(\v2\x18.conduit.v3.AgentSourcesR\x05state\"\xf7\x01\n" +
+	"\x15SetDataSourcesRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12.\n" +
+	"\x13expected_config_rev\x18\x02 \x01(\x04R\x11expectedConfigRev\x12;\n" +
+	"\n" +
+	"selections\x18\x03 \x03(\v2\x1b.conduit.v3.SourceSelectionR\n" +
+	"selections\x12*\n" +
+	"\x03add\x18\x04 \x03(\v2\x18.conduit.v3.CustomSourceR\x03add\x12*\n" +
+	"\x11forget_custom_ids\x18\x05 \x03(\tR\x0fforgetCustomIds\"\xc9\x01\n" +
+	"\x16SetDataSourcesResponse\x12.\n" +
+	"\x05state\x18\x01 \x01(\v2\x18.conduit.v3.AgentSourcesR\x05state\x12\x1f\n" +
 	"\vapplied_rev\x18\x02 \x01(\x04R\n" +
-	"appliedRev\"\x95\x02\n" +
-	"\x14UpdateAccountRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x19\n" +
-	"\x05label\x18\x02 \x01(\tH\x00R\x05label\x88\x01\x01\x12\x1c\n" +
-	"\aapi_key\x18\x03 \x01(\tH\x01R\x06apiKey\x88\x01\x01\x12\x1e\n" +
-	"\bbase_url\x18\x04 \x01(\tH\x02R\abaseUrl\x88\x01\x01\x12\x1f\n" +
-	"\bdisabled\x18\x05 \x01(\bH\x03R\bdisabled\x88\x01\x01\x12$\n" +
-	"\vbadge_color\x18\x06 \x01(\tH\x04R\n" +
-	"badgeColor\x88\x01\x01B\b\n" +
-	"\x06_labelB\n" +
-	"\n" +
-	"\b_api_keyB\v\n" +
-	"\t_base_urlB\v\n" +
-	"\t_disabledB\x0e\n" +
-	"\f_badge_color\"j\n" +
-	"\x15UpdateAccountResponse\x120\n" +
-	"\aaccount\x18\x01 \x01(\v2\x16.conduit.v3.AccountRowR\aaccount\x12\x1f\n" +
-	"\vapplied_rev\x18\x02 \x01(\x04R\n" +
-	"appliedRev\"[\n" +
-	"\x14RemoveAccountRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12$\n" +
-	"\x0epurge_home_dir\x18\x02 \x01(\bR\fpurgeHomeDir\"q\n" +
-	"\x15RemoveAccountResponse\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x18\n" +
-	"\aremoved\x18\x02 \x01(\bR\aremoved\x12\x1f\n" +
-	"\vapplied_rev\x18\x03 \x01(\x04R\n" +
-	"appliedRev\"\x8a\x01\n" +
-	"\x18StartAccountLoginRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x126\n" +
-	"\x06method\x18\x02 \x01(\x0e2\x1e.conduit.v3.AccountLoginMethodR\x06method\x12\x17\n" +
-	"\aapi_key\x18\x03 \x01(\tR\x06apiKey\"\\\n" +
-	"\x19StartAccountLoginResponse\x12?\n" +
-	"\tchallenge\x18\x01 \x01(\v2!.conduit.v3.AccountLoginChallengeR\tchallenge\"U\n" +
-	"\x19CancelAccountLoginRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\x12\x19\n" +
-	"\blogin_id\x18\x02 \x01(\tR\aloginId\":\n" +
-	"\x1aCancelAccountLoginResponse\x12\x1c\n" +
-	"\tcancelled\x18\x01 \x01(\bR\tcancelled\"\x95\x01\n" +
-	"\x1dSetAgentDefaultAccountRequest\x12\x19\n" +
-	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x02 \x01(\tR\taccountId\x12(\n" +
-	"\rauto_failover\x18\x03 \x01(\bH\x00R\fautoFailover\x88\x01\x01B\x10\n" +
-	"\x0e_auto_failover\"m\n" +
-	"\x1eSetAgentDefaultAccountResponse\x12*\n" +
+	"appliedRev\x120\n" +
+	"\x14retracted_usage_rows\x18\x03 \x01(\x03R\x12retractedUsageRows\x12,\n" +
+	"\x12scanned_usage_rows\x18\x04 \x01(\x03R\x10scannedUsageRows\"5\n" +
+	"\x18RefreshAgentQuotaRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\"h\n" +
+	"\x19RefreshAgentQuotaResponse\x12*\n" +
 	"\x05agent\x18\x01 \x01(\v2\x14.conduit.v3.AgentRowR\x05agent\x12\x1f\n" +
 	"\vapplied_rev\x18\x02 \x01(\x04R\n" +
-	"appliedRev\"\x8a\x02\n" +
-	"\x1bSwitchSessionAccountRequest\x12\x1d\n" +
-	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\x12*\n" +
-	"\x11target_account_id\x18\x02 \x01(\tR\x0ftargetAccountId\x121\n" +
-	"\x04mode\x18\x03 \x01(\x0e2\x1d.conduit.v3.SwitchAccountModeR\x04mode\x12*\n" +
-	"\x11auto_resume_queue\x18\x04 \x01(\bR\x0fautoResumeQueue\x12A\n" +
-	"\x1dauto_continue_after_interrupt\x18\x05 \x01(\bR\x1aautoContinueAfterInterrupt\"\xfe\x01\n" +
-	"\x1cSwitchSessionAccountResponse\x12B\n" +
-	"\rresolved_mode\x18\x01 \x01(\x0e2\x1d.conduit.v3.AccountSwitchModeR\fresolvedMode\x12.\n" +
-	"\x13effective_next_turn\x18\x02 \x01(\bR\x11effectiveNextTurn\x121\n" +
-	"\x06detail\x18\x03 \x01(\v2\x19.conduit.v3.SessionDetailR\x06detail\x12\x16\n" +
-	"\x06notice\x18\x04 \x01(\tR\x06notice\x12\x1f\n" +
-	"\vapplied_rev\x18\x05 \x01(\x04R\n" +
-	"appliedRev\";\n" +
-	"\x1aRefreshAccountQuotaRequest\x12\x1d\n" +
-	"\n" +
-	"account_id\x18\x01 \x01(\tR\taccountId\"p\n" +
-	"\x1bRefreshAccountQuotaResponse\x120\n" +
-	"\aaccount\x18\x01 \x01(\v2\x16.conduit.v3.AccountRowR\aaccount\x12\x1f\n" +
-	"\vapplied_rev\x18\x02 \x01(\x04R\n" +
-	"appliedRev\"\x80\x01\n" +
+	"appliedRev\"\x97\x01\n" +
 	"\x14GetUsageStatsRequest\x12\x14\n" +
 	"\x05range\x18\x01 \x01(\tR\x05range\x12&\n" +
-	"\x0fagent_id_filter\x18\x02 \x01(\tR\ragentIdFilter\x12*\n" +
-	"\x11account_id_filter\x18\x03 \x01(\tR\x0faccountIdFilter\"M\n" +
+	"\x0fagent_id_filter\x18\x02 \x01(\tR\ragentIdFilter\x12(\n" +
+	"\x10source_id_filter\x18\x04 \x01(\tR\x0esourceIdFilterJ\x04\b\x03\x10\x04R\x11account_id_filter\"M\n" +
 	"\x15GetUsageStatsResponse\x124\n" +
 	"\x06report\x18\x01 \x01(\v2\x1c.conduit.v3.UsageStatsReportR\x06report\"@\n" +
 	"\x16ListAutomationsRequest\x12&\n" +
@@ -7610,7 +6729,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x06method\x18\x03 \x01(\tR\x06method\x12!\n" +
 	"\fpayload_json\x18\x04 \x01(\tR\vpayloadJson\"<\n" +
 	"\x17InvokeExtensionResponse\x12!\n" +
-	"\fpayload_json\x18\x01 \x01(\tR\vpayloadJson\"\xb3\x1b\n" +
+	"\fpayload_json\x18\x01 \x01(\tR\vpayloadJson\"\xcc\x19\n" +
 	"\aCommand\x12\x15\n" +
 	"\x06cmd_id\x18\x01 \x01(\tR\x05cmdId\x12\x1c\n" +
 	"\n" +
@@ -7639,16 +6758,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x13get_control_catalog\x18\x1d \x01(\v2$.conduit.v3.GetControlCatalogRequestH\x00R\x11getControlCatalog\x12\\\n" +
 	"\x15execute_slash_command\x18\x1e \x01(\v2&.conduit.v3.ExecuteSlashCommandRequestH\x00R\x13executeSlashCommand\x12O\n" +
 	"\x10annotate_session\x18\x1f \x01(\v2\".conduit.v3.AnnotateSessionRequestH\x00R\x0fannotateSession\x12I\n" +
-	"\x0edelete_session\x18  \x01(\v2 .conduit.v3.DeleteSessionRequestH\x00R\rdeleteSession\x12@\n" +
-	"\vadd_account\x18! \x01(\v2\x1d.conduit.v3.AddAccountRequestH\x00R\n" +
-	"addAccount\x12I\n" +
-	"\x0eupdate_account\x18\" \x01(\v2 .conduit.v3.UpdateAccountRequestH\x00R\rupdateAccount\x12I\n" +
-	"\x0eremove_account\x18# \x01(\v2 .conduit.v3.RemoveAccountRequestH\x00R\rremoveAccount\x12V\n" +
-	"\x13start_account_login\x18$ \x01(\v2$.conduit.v3.StartAccountLoginRequestH\x00R\x11startAccountLogin\x12Y\n" +
-	"\x14cancel_account_login\x18% \x01(\v2%.conduit.v3.CancelAccountLoginRequestH\x00R\x12cancelAccountLogin\x12f\n" +
-	"\x19set_agent_default_account\x18& \x01(\v2).conduit.v3.SetAgentDefaultAccountRequestH\x00R\x16setAgentDefaultAccount\x12_\n" +
-	"\x16switch_session_account\x18' \x01(\v2'.conduit.v3.SwitchSessionAccountRequestH\x00R\x14switchSessionAccount\x12\\\n" +
-	"\x15refresh_account_quota\x18( \x01(\v2&.conduit.v3.RefreshAccountQuotaRequestH\x00R\x13refreshAccountQuota\x12J\n" +
+	"\x0edelete_session\x18  \x01(\v2 .conduit.v3.DeleteSessionRequestH\x00R\rdeleteSession\x12J\n" +
 	"\x0fget_usage_stats\x18) \x01(\v2 .conduit.v3.GetUsageStatsRequestH\x00R\rgetUsageStats\x12O\n" +
 	"\x10list_automations\x18* \x01(\v2\".conduit.v3.ListAutomationsRequestH\x00R\x0flistAutomations\x12U\n" +
 	"\x12trigger_automation\x18+ \x01(\v2$.conduit.v3.TriggerAutomationRequestH\x00R\x11triggerAutomation\x12S\n" +
@@ -7660,8 +6770,11 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"fetch_blob\x180 \x01(\v2\x1c.conduit.v3.FetchBlobRequestH\x00R\tfetchBlob\x12P\n" +
 	"\x11upload_blob_chunk\x181 \x01(\v2\".conduit.v3.UploadBlobChunkRequestH\x00R\x0fuploadBlobChunk\x12O\n" +
 	"\x10invoke_extension\x182 \x01(\v2\".conduit.v3.InvokeExtensionRequestH\x00R\x0finvokeExtension\x12F\n" +
-	"\rrespond_input\x183 \x01(\v2\x1f.conduit.v3.RespondInputRequestH\x00R\frespondInputB\x06\n" +
-	"\x04body\"\xac\x1c\n" +
+	"\rrespond_input\x183 \x01(\v2\x1f.conduit.v3.RespondInputRequestH\x00R\frespondInput\x12P\n" +
+	"\x11list_data_sources\x184 \x01(\v2\".conduit.v3.ListDataSourcesRequestH\x00R\x0flistDataSources\x12M\n" +
+	"\x10set_data_sources\x185 \x01(\v2!.conduit.v3.SetDataSourcesRequestH\x00R\x0esetDataSources\x12V\n" +
+	"\x13refresh_agent_quota\x186 \x01(\v2$.conduit.v3.RefreshAgentQuotaRequestH\x00R\x11refreshAgentQuotaB\x06\n" +
+	"\x04bodyJ\x04\b!\x10\"J\x04\b\"\x10#J\x04\b#\x10$J\x04\b$\x10%J\x04\b%\x10&J\x04\b&\x10'J\x04\b'\x10(J\x04\b(\x10)R\vadd_accountR\x0eupdate_accountR\x0eremove_accountR\x13start_account_loginR\x14cancel_account_loginR\x19set_agent_default_accountR\x16switch_session_accountR\x15refresh_account_quota\"\xc0\x1a\n" +
 	"\rCommandResult\x12\x15\n" +
 	"\x06cmd_id\x18\x01 \x01(\tR\x05cmdId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x124\n" +
@@ -7692,16 +6805,7 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"\x13get_control_catalog\x18\x1d \x01(\v2%.conduit.v3.GetControlCatalogResponseH\x00R\x11getControlCatalog\x12]\n" +
 	"\x15execute_slash_command\x18\x1e \x01(\v2'.conduit.v3.ExecuteSlashCommandResponseH\x00R\x13executeSlashCommand\x12P\n" +
 	"\x10annotate_session\x18\x1f \x01(\v2#.conduit.v3.AnnotateSessionResponseH\x00R\x0fannotateSession\x12J\n" +
-	"\x0edelete_session\x18  \x01(\v2!.conduit.v3.DeleteSessionResponseH\x00R\rdeleteSession\x12A\n" +
-	"\vadd_account\x18! \x01(\v2\x1e.conduit.v3.AddAccountResponseH\x00R\n" +
-	"addAccount\x12J\n" +
-	"\x0eupdate_account\x18\" \x01(\v2!.conduit.v3.UpdateAccountResponseH\x00R\rupdateAccount\x12J\n" +
-	"\x0eremove_account\x18# \x01(\v2!.conduit.v3.RemoveAccountResponseH\x00R\rremoveAccount\x12W\n" +
-	"\x13start_account_login\x18$ \x01(\v2%.conduit.v3.StartAccountLoginResponseH\x00R\x11startAccountLogin\x12Z\n" +
-	"\x14cancel_account_login\x18% \x01(\v2&.conduit.v3.CancelAccountLoginResponseH\x00R\x12cancelAccountLogin\x12g\n" +
-	"\x19set_agent_default_account\x18& \x01(\v2*.conduit.v3.SetAgentDefaultAccountResponseH\x00R\x16setAgentDefaultAccount\x12`\n" +
-	"\x16switch_session_account\x18' \x01(\v2(.conduit.v3.SwitchSessionAccountResponseH\x00R\x14switchSessionAccount\x12]\n" +
-	"\x15refresh_account_quota\x18( \x01(\v2'.conduit.v3.RefreshAccountQuotaResponseH\x00R\x13refreshAccountQuota\x12K\n" +
+	"\x0edelete_session\x18  \x01(\v2!.conduit.v3.DeleteSessionResponseH\x00R\rdeleteSession\x12K\n" +
 	"\x0fget_usage_stats\x18) \x01(\v2!.conduit.v3.GetUsageStatsResponseH\x00R\rgetUsageStats\x12P\n" +
 	"\x10list_automations\x18* \x01(\v2#.conduit.v3.ListAutomationsResponseH\x00R\x0flistAutomations\x12V\n" +
 	"\x12trigger_automation\x18+ \x01(\v2%.conduit.v3.TriggerAutomationResponseH\x00R\x11triggerAutomation\x12T\n" +
@@ -7713,8 +6817,11 @@ const file_conduit_v3_command_proto_rawDesc = "" +
 	"fetch_blob\x180 \x01(\v2\x1d.conduit.v3.FetchBlobResponseH\x00R\tfetchBlob\x12Q\n" +
 	"\x11upload_blob_chunk\x181 \x01(\v2#.conduit.v3.UploadBlobChunkResponseH\x00R\x0fuploadBlobChunk\x12P\n" +
 	"\x10invoke_extension\x182 \x01(\v2#.conduit.v3.InvokeExtensionResponseH\x00R\x0finvokeExtension\x12G\n" +
-	"\rrespond_input\x183 \x01(\v2 .conduit.v3.RespondInputResponseH\x00R\frespondInputB\x06\n" +
-	"\x04body\"g\n" +
+	"\rrespond_input\x183 \x01(\v2 .conduit.v3.RespondInputResponseH\x00R\frespondInput\x12Q\n" +
+	"\x11list_data_sources\x184 \x01(\v2#.conduit.v3.ListDataSourcesResponseH\x00R\x0flistDataSources\x12N\n" +
+	"\x10set_data_sources\x185 \x01(\v2\".conduit.v3.SetDataSourcesResponseH\x00R\x0esetDataSources\x12W\n" +
+	"\x13refresh_agent_quota\x186 \x01(\v2%.conduit.v3.RefreshAgentQuotaResponseH\x00R\x11refreshAgentQuotaB\x06\n" +
+	"\x04bodyJ\x04\b!\x10\"J\x04\b\"\x10#J\x04\b#\x10$J\x04\b$\x10%J\x04\b%\x10&J\x04\b&\x10'J\x04\b'\x10(J\x04\b(\x10)R\vadd_accountR\x0eupdate_accountR\x0eremove_accountR\x13start_account_loginR\x14cancel_account_loginR\x19set_agent_default_accountR\x16switch_session_accountR\x15refresh_account_quota\"g\n" +
 	"\x13RespondInputRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1d\n" +
@@ -7761,7 +6868,7 @@ func file_conduit_v3_command_proto_rawDescGZIP() []byte {
 }
 
 var file_conduit_v3_command_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_conduit_v3_command_proto_msgTypes = make([]protoimpl.MessageInfo, 87)
+var file_conduit_v3_command_proto_msgTypes = make([]protoimpl.MessageInfo, 77)
 var file_conduit_v3_command_proto_goTypes = []any{
 	(SubmitInputMode)(0),                        // 0: conduit.v3.SubmitInputMode
 	(SubmitDisposition)(0),                      // 1: conduit.v3.SubmitDisposition
@@ -7813,211 +6920,183 @@ var file_conduit_v3_command_proto_goTypes = []any{
 	(*AnnotateSessionResponse)(nil),             // 47: conduit.v3.AnnotateSessionResponse
 	(*DeleteSessionRequest)(nil),                // 48: conduit.v3.DeleteSessionRequest
 	(*DeleteSessionResponse)(nil),               // 49: conduit.v3.DeleteSessionResponse
-	(*AddAccountRequest)(nil),                   // 50: conduit.v3.AddAccountRequest
-	(*AddAccountResponse)(nil),                  // 51: conduit.v3.AddAccountResponse
-	(*UpdateAccountRequest)(nil),                // 52: conduit.v3.UpdateAccountRequest
-	(*UpdateAccountResponse)(nil),               // 53: conduit.v3.UpdateAccountResponse
-	(*RemoveAccountRequest)(nil),                // 54: conduit.v3.RemoveAccountRequest
-	(*RemoveAccountResponse)(nil),               // 55: conduit.v3.RemoveAccountResponse
-	(*StartAccountLoginRequest)(nil),            // 56: conduit.v3.StartAccountLoginRequest
-	(*StartAccountLoginResponse)(nil),           // 57: conduit.v3.StartAccountLoginResponse
-	(*CancelAccountLoginRequest)(nil),           // 58: conduit.v3.CancelAccountLoginRequest
-	(*CancelAccountLoginResponse)(nil),          // 59: conduit.v3.CancelAccountLoginResponse
-	(*SetAgentDefaultAccountRequest)(nil),       // 60: conduit.v3.SetAgentDefaultAccountRequest
-	(*SetAgentDefaultAccountResponse)(nil),      // 61: conduit.v3.SetAgentDefaultAccountResponse
-	(*SwitchSessionAccountRequest)(nil),         // 62: conduit.v3.SwitchSessionAccountRequest
-	(*SwitchSessionAccountResponse)(nil),        // 63: conduit.v3.SwitchSessionAccountResponse
-	(*RefreshAccountQuotaRequest)(nil),          // 64: conduit.v3.RefreshAccountQuotaRequest
-	(*RefreshAccountQuotaResponse)(nil),         // 65: conduit.v3.RefreshAccountQuotaResponse
-	(*GetUsageStatsRequest)(nil),                // 66: conduit.v3.GetUsageStatsRequest
-	(*GetUsageStatsResponse)(nil),               // 67: conduit.v3.GetUsageStatsResponse
-	(*ListAutomationsRequest)(nil),              // 68: conduit.v3.ListAutomationsRequest
-	(*ListAutomationsResponse)(nil),             // 69: conduit.v3.ListAutomationsResponse
-	(*TriggerAutomationRequest)(nil),            // 70: conduit.v3.TriggerAutomationRequest
-	(*TriggerAutomationResponse)(nil),           // 71: conduit.v3.TriggerAutomationResponse
-	(*GetSubagentGraphRequest)(nil),             // 72: conduit.v3.GetSubagentGraphRequest
-	(*GetSubagentGraphResponse)(nil),            // 73: conduit.v3.GetSubagentGraphResponse
-	(*PrepareFileAccessRequest)(nil),            // 74: conduit.v3.PrepareFileAccessRequest
-	(*PrepareFileAccessResponse)(nil),           // 75: conduit.v3.PrepareFileAccessResponse
-	(*ReadFileChunkRequest)(nil),                // 76: conduit.v3.ReadFileChunkRequest
-	(*ReadFileChunkResponse)(nil),               // 77: conduit.v3.ReadFileChunkResponse
-	(*GetImageThumbnailRequest)(nil),            // 78: conduit.v3.GetImageThumbnailRequest
-	(*GetImageThumbnailResponse)(nil),           // 79: conduit.v3.GetImageThumbnailResponse
-	(*FetchBlobRequest)(nil),                    // 80: conduit.v3.FetchBlobRequest
-	(*FetchBlobResponse)(nil),                   // 81: conduit.v3.FetchBlobResponse
-	(*UploadBlobChunkRequest)(nil),              // 82: conduit.v3.UploadBlobChunkRequest
-	(*UploadBlobChunkResponse)(nil),             // 83: conduit.v3.UploadBlobChunkResponse
-	(*InvokeExtensionRequest)(nil),              // 84: conduit.v3.InvokeExtensionRequest
-	(*InvokeExtensionResponse)(nil),             // 85: conduit.v3.InvokeExtensionResponse
-	(*Command)(nil),                             // 86: conduit.v3.Command
-	(*CommandResult)(nil),                       // 87: conduit.v3.CommandResult
-	(*RespondInputRequest)(nil),                 // 88: conduit.v3.RespondInputRequest
-	(*RespondInputResponse)(nil),                // 89: conduit.v3.RespondInputResponse
-	(*SessionConfig)(nil),                       // 90: conduit.v3.SessionConfig
-	(*QueueState)(nil),                          // 91: conduit.v3.QueueState
-	(*SessionDraft)(nil),                        // 92: conduit.v3.SessionDraft
-	(QueueConfigMode)(0),                        // 93: conduit.v3.QueueConfigMode
-	(*DirectorySnapshot)(nil),                   // 94: conduit.v3.DirectorySnapshot
-	(*WorkspaceRow)(nil),                        // 95: conduit.v3.WorkspaceRow
-	(*SessionDetail)(nil),                       // 96: conduit.v3.SessionDetail
-	(*Item)(nil),                                // 97: conduit.v3.Item
-	(*ApprovalDecision)(nil),                    // 98: conduit.v3.ApprovalDecision
-	(*Approval)(nil),                            // 99: conduit.v3.Approval
-	(*ModelSelection)(nil),                      // 100: conduit.v3.ModelSelection
-	(*SettingValue)(nil),                        // 101: conduit.v3.SettingValue
-	(*ControlCatalog)(nil),                      // 102: conduit.v3.ControlCatalog
-	(*SessionRow)(nil),                          // 103: conduit.v3.SessionRow
-	(AccountKind)(0),                            // 104: conduit.v3.AccountKind
-	(*AccountRow)(nil),                          // 105: conduit.v3.AccountRow
-	(AccountLoginMethod)(0),                     // 106: conduit.v3.AccountLoginMethod
-	(*AccountLoginChallenge)(nil),               // 107: conduit.v3.AccountLoginChallenge
-	(*AgentRow)(nil),                            // 108: conduit.v3.AgentRow
-	(SwitchAccountMode)(0),                      // 109: conduit.v3.SwitchAccountMode
-	(AccountSwitchMode)(0),                      // 110: conduit.v3.AccountSwitchMode
-	(*UsageStatsReport)(nil),                    // 111: conduit.v3.UsageStatsReport
-	(*AutomationJob)(nil),                       // 112: conduit.v3.AutomationJob
-	(*SubagentGraph)(nil),                       // 113: conduit.v3.SubagentGraph
-	(*AttachmentRef)(nil),                       // 114: conduit.v3.AttachmentRef
-	(*v1.ProtocolError)(nil),                    // 115: conduit.wire.v1.ProtocolError
+	(*ListDataSourcesRequest)(nil),              // 50: conduit.v3.ListDataSourcesRequest
+	(*ListDataSourcesResponse)(nil),             // 51: conduit.v3.ListDataSourcesResponse
+	(*SetDataSourcesRequest)(nil),               // 52: conduit.v3.SetDataSourcesRequest
+	(*SetDataSourcesResponse)(nil),              // 53: conduit.v3.SetDataSourcesResponse
+	(*RefreshAgentQuotaRequest)(nil),            // 54: conduit.v3.RefreshAgentQuotaRequest
+	(*RefreshAgentQuotaResponse)(nil),           // 55: conduit.v3.RefreshAgentQuotaResponse
+	(*GetUsageStatsRequest)(nil),                // 56: conduit.v3.GetUsageStatsRequest
+	(*GetUsageStatsResponse)(nil),               // 57: conduit.v3.GetUsageStatsResponse
+	(*ListAutomationsRequest)(nil),              // 58: conduit.v3.ListAutomationsRequest
+	(*ListAutomationsResponse)(nil),             // 59: conduit.v3.ListAutomationsResponse
+	(*TriggerAutomationRequest)(nil),            // 60: conduit.v3.TriggerAutomationRequest
+	(*TriggerAutomationResponse)(nil),           // 61: conduit.v3.TriggerAutomationResponse
+	(*GetSubagentGraphRequest)(nil),             // 62: conduit.v3.GetSubagentGraphRequest
+	(*GetSubagentGraphResponse)(nil),            // 63: conduit.v3.GetSubagentGraphResponse
+	(*PrepareFileAccessRequest)(nil),            // 64: conduit.v3.PrepareFileAccessRequest
+	(*PrepareFileAccessResponse)(nil),           // 65: conduit.v3.PrepareFileAccessResponse
+	(*ReadFileChunkRequest)(nil),                // 66: conduit.v3.ReadFileChunkRequest
+	(*ReadFileChunkResponse)(nil),               // 67: conduit.v3.ReadFileChunkResponse
+	(*GetImageThumbnailRequest)(nil),            // 68: conduit.v3.GetImageThumbnailRequest
+	(*GetImageThumbnailResponse)(nil),           // 69: conduit.v3.GetImageThumbnailResponse
+	(*FetchBlobRequest)(nil),                    // 70: conduit.v3.FetchBlobRequest
+	(*FetchBlobResponse)(nil),                   // 71: conduit.v3.FetchBlobResponse
+	(*UploadBlobChunkRequest)(nil),              // 72: conduit.v3.UploadBlobChunkRequest
+	(*UploadBlobChunkResponse)(nil),             // 73: conduit.v3.UploadBlobChunkResponse
+	(*InvokeExtensionRequest)(nil),              // 74: conduit.v3.InvokeExtensionRequest
+	(*InvokeExtensionResponse)(nil),             // 75: conduit.v3.InvokeExtensionResponse
+	(*Command)(nil),                             // 76: conduit.v3.Command
+	(*CommandResult)(nil),                       // 77: conduit.v3.CommandResult
+	(*RespondInputRequest)(nil),                 // 78: conduit.v3.RespondInputRequest
+	(*RespondInputResponse)(nil),                // 79: conduit.v3.RespondInputResponse
+	(*SessionConfig)(nil),                       // 80: conduit.v3.SessionConfig
+	(*QueueState)(nil),                          // 81: conduit.v3.QueueState
+	(*SessionDraft)(nil),                        // 82: conduit.v3.SessionDraft
+	(QueueConfigMode)(0),                        // 83: conduit.v3.QueueConfigMode
+	(*DirectorySnapshot)(nil),                   // 84: conduit.v3.DirectorySnapshot
+	(*WorkspaceRow)(nil),                        // 85: conduit.v3.WorkspaceRow
+	(*SessionDetail)(nil),                       // 86: conduit.v3.SessionDetail
+	(*Item)(nil),                                // 87: conduit.v3.Item
+	(*ApprovalDecision)(nil),                    // 88: conduit.v3.ApprovalDecision
+	(*Approval)(nil),                            // 89: conduit.v3.Approval
+	(*ModelSelection)(nil),                      // 90: conduit.v3.ModelSelection
+	(*SettingValue)(nil),                        // 91: conduit.v3.SettingValue
+	(*ControlCatalog)(nil),                      // 92: conduit.v3.ControlCatalog
+	(*SessionRow)(nil),                          // 93: conduit.v3.SessionRow
+	(*AgentSources)(nil),                        // 94: conduit.v3.AgentSources
+	(*SourceSelection)(nil),                     // 95: conduit.v3.SourceSelection
+	(*CustomSource)(nil),                        // 96: conduit.v3.CustomSource
+	(*AgentRow)(nil),                            // 97: conduit.v3.AgentRow
+	(*UsageStatsReport)(nil),                    // 98: conduit.v3.UsageStatsReport
+	(*AutomationJob)(nil),                       // 99: conduit.v3.AutomationJob
+	(*SubagentGraph)(nil),                       // 100: conduit.v3.SubagentGraph
+	(*AttachmentRef)(nil),                       // 101: conduit.v3.AttachmentRef
+	(*v1.ProtocolError)(nil),                    // 102: conduit.wire.v1.ProtocolError
 }
 var file_conduit_v3_command_proto_depIdxs = []int32{
-	90,  // 0: conduit.v3.NewSessionTarget.initial_config:type_name -> conduit.v3.SessionConfig
+	80,  // 0: conduit.v3.NewSessionTarget.initial_config:type_name -> conduit.v3.SessionConfig
 	3,   // 1: conduit.v3.SubmitInputRequest.new_session:type_name -> conduit.v3.NewSessionTarget
 	0,   // 2: conduit.v3.SubmitInputRequest.mode:type_name -> conduit.v3.SubmitInputMode
 	1,   // 3: conduit.v3.SubmitInputResponse.disposition:type_name -> conduit.v3.SubmitDisposition
-	91,  // 4: conduit.v3.SubmitInputResponse.queue:type_name -> conduit.v3.QueueState
-	92,  // 5: conduit.v3.SubmitInputResponse.draft:type_name -> conduit.v3.SessionDraft
-	92,  // 6: conduit.v3.PutDraftResponse.draft:type_name -> conduit.v3.SessionDraft
-	93,  // 7: conduit.v3.EditQueueItemRequest.config_mode:type_name -> conduit.v3.QueueConfigMode
-	90,  // 8: conduit.v3.EditQueueItemRequest.config_snapshot:type_name -> conduit.v3.SessionConfig
-	91,  // 9: conduit.v3.EditQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	91,  // 10: conduit.v3.MoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	91,  // 11: conduit.v3.RemoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
-	91,  // 12: conduit.v3.PullQueueItemToDraftResponse.queue:type_name -> conduit.v3.QueueState
-	92,  // 13: conduit.v3.PullQueueItemToDraftResponse.draft:type_name -> conduit.v3.SessionDraft
+	81,  // 4: conduit.v3.SubmitInputResponse.queue:type_name -> conduit.v3.QueueState
+	82,  // 5: conduit.v3.SubmitInputResponse.draft:type_name -> conduit.v3.SessionDraft
+	82,  // 6: conduit.v3.PutDraftResponse.draft:type_name -> conduit.v3.SessionDraft
+	83,  // 7: conduit.v3.EditQueueItemRequest.config_mode:type_name -> conduit.v3.QueueConfigMode
+	80,  // 8: conduit.v3.EditQueueItemRequest.config_snapshot:type_name -> conduit.v3.SessionConfig
+	81,  // 9: conduit.v3.EditQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	81,  // 10: conduit.v3.MoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	81,  // 11: conduit.v3.RemoveQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	81,  // 12: conduit.v3.PullQueueItemToDraftResponse.queue:type_name -> conduit.v3.QueueState
+	82,  // 13: conduit.v3.PullQueueItemToDraftResponse.draft:type_name -> conduit.v3.SessionDraft
 	0,   // 14: conduit.v3.FlushQueueItemRequest.mode:type_name -> conduit.v3.SubmitInputMode
-	91,  // 15: conduit.v3.FlushQueueItemResponse.queue:type_name -> conduit.v3.QueueState
+	81,  // 15: conduit.v3.FlushQueueItemResponse.queue:type_name -> conduit.v3.QueueState
 	1,   // 16: conduit.v3.FlushQueueItemResponse.disposition:type_name -> conduit.v3.SubmitDisposition
-	91,  // 17: conduit.v3.SetQueuePausedResponse.queue:type_name -> conduit.v3.QueueState
+	81,  // 17: conduit.v3.SetQueuePausedResponse.queue:type_name -> conduit.v3.QueueState
 	2,   // 18: conduit.v3.ResolveDispatchConfirmationRequest.action:type_name -> conduit.v3.DispatchConfirmAction
-	91,  // 19: conduit.v3.ResolveDispatchConfirmationResponse.queue:type_name -> conduit.v3.QueueState
-	94,  // 20: conduit.v3.GetDirectorySnapshotResponse.snapshot:type_name -> conduit.v3.DirectorySnapshot
-	95,  // 21: conduit.v3.ListWorkspacesResponse.workspaces:type_name -> conduit.v3.WorkspaceRow
-	96,  // 22: conduit.v3.AttachSessionResponse.detail:type_name -> conduit.v3.SessionDetail
-	97,  // 23: conduit.v3.FetchHistoryPageResponse.items:type_name -> conduit.v3.Item
-	98,  // 24: conduit.v3.DecideApprovalRequest.decision:type_name -> conduit.v3.ApprovalDecision
-	99,  // 25: conduit.v3.DecideApprovalResponse.approval:type_name -> conduit.v3.Approval
-	100, // 26: conduit.v3.SetSessionConfigRequest.model:type_name -> conduit.v3.ModelSelection
-	101, // 27: conduit.v3.SetSessionConfigRequest.settings:type_name -> conduit.v3.SettingValue
-	90,  // 28: conduit.v3.SetSessionConfigResponse.config:type_name -> conduit.v3.SessionConfig
-	102, // 29: conduit.v3.GetControlCatalogResponse.catalog:type_name -> conduit.v3.ControlCatalog
-	103, // 30: conduit.v3.ExecuteSlashCommandResponse.updated_session:type_name -> conduit.v3.SessionRow
-	103, // 31: conduit.v3.ExecuteSlashCommandResponse.created_session:type_name -> conduit.v3.SessionRow
-	103, // 32: conduit.v3.AnnotateSessionResponse.session:type_name -> conduit.v3.SessionRow
-	104, // 33: conduit.v3.AddAccountRequest.kind:type_name -> conduit.v3.AccountKind
-	105, // 34: conduit.v3.AddAccountResponse.account:type_name -> conduit.v3.AccountRow
-	105, // 35: conduit.v3.UpdateAccountResponse.account:type_name -> conduit.v3.AccountRow
-	106, // 36: conduit.v3.StartAccountLoginRequest.method:type_name -> conduit.v3.AccountLoginMethod
-	107, // 37: conduit.v3.StartAccountLoginResponse.challenge:type_name -> conduit.v3.AccountLoginChallenge
-	108, // 38: conduit.v3.SetAgentDefaultAccountResponse.agent:type_name -> conduit.v3.AgentRow
-	109, // 39: conduit.v3.SwitchSessionAccountRequest.mode:type_name -> conduit.v3.SwitchAccountMode
-	110, // 40: conduit.v3.SwitchSessionAccountResponse.resolved_mode:type_name -> conduit.v3.AccountSwitchMode
-	96,  // 41: conduit.v3.SwitchSessionAccountResponse.detail:type_name -> conduit.v3.SessionDetail
-	105, // 42: conduit.v3.RefreshAccountQuotaResponse.account:type_name -> conduit.v3.AccountRow
-	111, // 43: conduit.v3.GetUsageStatsResponse.report:type_name -> conduit.v3.UsageStatsReport
-	112, // 44: conduit.v3.ListAutomationsResponse.jobs:type_name -> conduit.v3.AutomationJob
-	113, // 45: conduit.v3.GetSubagentGraphResponse.graph:type_name -> conduit.v3.SubagentGraph
-	114, // 46: conduit.v3.UploadBlobChunkResponse.attachment:type_name -> conduit.v3.AttachmentRef
-	4,   // 47: conduit.v3.Command.submit_input:type_name -> conduit.v3.SubmitInputRequest
-	6,   // 48: conduit.v3.Command.put_draft:type_name -> conduit.v3.PutDraftRequest
-	8,   // 49: conduit.v3.Command.edit_queue_item:type_name -> conduit.v3.EditQueueItemRequest
-	10,  // 50: conduit.v3.Command.move_queue_item:type_name -> conduit.v3.MoveQueueItemRequest
-	12,  // 51: conduit.v3.Command.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemRequest
-	14,  // 52: conduit.v3.Command.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftRequest
-	16,  // 53: conduit.v3.Command.flush_queue_item:type_name -> conduit.v3.FlushQueueItemRequest
-	18,  // 54: conduit.v3.Command.set_queue_paused:type_name -> conduit.v3.SetQueuePausedRequest
-	20,  // 55: conduit.v3.Command.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationRequest
-	22,  // 56: conduit.v3.Command.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotRequest
-	24,  // 57: conduit.v3.Command.list_workspaces:type_name -> conduit.v3.ListWorkspacesRequest
-	26,  // 58: conduit.v3.Command.attach_session:type_name -> conduit.v3.AttachSessionRequest
-	28,  // 59: conduit.v3.Command.detach_session:type_name -> conduit.v3.DetachSessionRequest
-	30,  // 60: conduit.v3.Command.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageRequest
-	32,  // 61: conduit.v3.Command.cancel_turn:type_name -> conduit.v3.CancelTurnRequest
-	34,  // 62: conduit.v3.Command.decide_approval:type_name -> conduit.v3.DecideApprovalRequest
-	36,  // 63: conduit.v3.Command.ack_attention:type_name -> conduit.v3.AckAttentionRequest
-	38,  // 64: conduit.v3.Command.ack_notification:type_name -> conduit.v3.AckNotificationRequest
-	40,  // 65: conduit.v3.Command.set_session_config:type_name -> conduit.v3.SetSessionConfigRequest
-	42,  // 66: conduit.v3.Command.get_control_catalog:type_name -> conduit.v3.GetControlCatalogRequest
-	44,  // 67: conduit.v3.Command.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandRequest
-	46,  // 68: conduit.v3.Command.annotate_session:type_name -> conduit.v3.AnnotateSessionRequest
-	48,  // 69: conduit.v3.Command.delete_session:type_name -> conduit.v3.DeleteSessionRequest
-	50,  // 70: conduit.v3.Command.add_account:type_name -> conduit.v3.AddAccountRequest
-	52,  // 71: conduit.v3.Command.update_account:type_name -> conduit.v3.UpdateAccountRequest
-	54,  // 72: conduit.v3.Command.remove_account:type_name -> conduit.v3.RemoveAccountRequest
-	56,  // 73: conduit.v3.Command.start_account_login:type_name -> conduit.v3.StartAccountLoginRequest
-	58,  // 74: conduit.v3.Command.cancel_account_login:type_name -> conduit.v3.CancelAccountLoginRequest
-	60,  // 75: conduit.v3.Command.set_agent_default_account:type_name -> conduit.v3.SetAgentDefaultAccountRequest
-	62,  // 76: conduit.v3.Command.switch_session_account:type_name -> conduit.v3.SwitchSessionAccountRequest
-	64,  // 77: conduit.v3.Command.refresh_account_quota:type_name -> conduit.v3.RefreshAccountQuotaRequest
-	66,  // 78: conduit.v3.Command.get_usage_stats:type_name -> conduit.v3.GetUsageStatsRequest
-	68,  // 79: conduit.v3.Command.list_automations:type_name -> conduit.v3.ListAutomationsRequest
-	70,  // 80: conduit.v3.Command.trigger_automation:type_name -> conduit.v3.TriggerAutomationRequest
-	72,  // 81: conduit.v3.Command.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphRequest
-	74,  // 82: conduit.v3.Command.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessRequest
-	76,  // 83: conduit.v3.Command.read_file_chunk:type_name -> conduit.v3.ReadFileChunkRequest
-	78,  // 84: conduit.v3.Command.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailRequest
-	80,  // 85: conduit.v3.Command.fetch_blob:type_name -> conduit.v3.FetchBlobRequest
-	82,  // 86: conduit.v3.Command.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkRequest
-	84,  // 87: conduit.v3.Command.invoke_extension:type_name -> conduit.v3.InvokeExtensionRequest
-	88,  // 88: conduit.v3.Command.respond_input:type_name -> conduit.v3.RespondInputRequest
-	115, // 89: conduit.v3.CommandResult.error:type_name -> conduit.wire.v1.ProtocolError
-	5,   // 90: conduit.v3.CommandResult.submit_input:type_name -> conduit.v3.SubmitInputResponse
-	7,   // 91: conduit.v3.CommandResult.put_draft:type_name -> conduit.v3.PutDraftResponse
-	9,   // 92: conduit.v3.CommandResult.edit_queue_item:type_name -> conduit.v3.EditQueueItemResponse
-	11,  // 93: conduit.v3.CommandResult.move_queue_item:type_name -> conduit.v3.MoveQueueItemResponse
-	13,  // 94: conduit.v3.CommandResult.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemResponse
-	15,  // 95: conduit.v3.CommandResult.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftResponse
-	17,  // 96: conduit.v3.CommandResult.flush_queue_item:type_name -> conduit.v3.FlushQueueItemResponse
-	19,  // 97: conduit.v3.CommandResult.set_queue_paused:type_name -> conduit.v3.SetQueuePausedResponse
-	21,  // 98: conduit.v3.CommandResult.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationResponse
-	23,  // 99: conduit.v3.CommandResult.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotResponse
-	25,  // 100: conduit.v3.CommandResult.list_workspaces:type_name -> conduit.v3.ListWorkspacesResponse
-	27,  // 101: conduit.v3.CommandResult.attach_session:type_name -> conduit.v3.AttachSessionResponse
-	29,  // 102: conduit.v3.CommandResult.detach_session:type_name -> conduit.v3.DetachSessionResponse
-	31,  // 103: conduit.v3.CommandResult.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageResponse
-	33,  // 104: conduit.v3.CommandResult.cancel_turn:type_name -> conduit.v3.CancelTurnResponse
-	35,  // 105: conduit.v3.CommandResult.decide_approval:type_name -> conduit.v3.DecideApprovalResponse
-	37,  // 106: conduit.v3.CommandResult.ack_attention:type_name -> conduit.v3.AckAttentionResponse
-	39,  // 107: conduit.v3.CommandResult.ack_notification:type_name -> conduit.v3.AckNotificationResponse
-	41,  // 108: conduit.v3.CommandResult.set_session_config:type_name -> conduit.v3.SetSessionConfigResponse
-	43,  // 109: conduit.v3.CommandResult.get_control_catalog:type_name -> conduit.v3.GetControlCatalogResponse
-	45,  // 110: conduit.v3.CommandResult.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandResponse
-	47,  // 111: conduit.v3.CommandResult.annotate_session:type_name -> conduit.v3.AnnotateSessionResponse
-	49,  // 112: conduit.v3.CommandResult.delete_session:type_name -> conduit.v3.DeleteSessionResponse
-	51,  // 113: conduit.v3.CommandResult.add_account:type_name -> conduit.v3.AddAccountResponse
-	53,  // 114: conduit.v3.CommandResult.update_account:type_name -> conduit.v3.UpdateAccountResponse
-	55,  // 115: conduit.v3.CommandResult.remove_account:type_name -> conduit.v3.RemoveAccountResponse
-	57,  // 116: conduit.v3.CommandResult.start_account_login:type_name -> conduit.v3.StartAccountLoginResponse
-	59,  // 117: conduit.v3.CommandResult.cancel_account_login:type_name -> conduit.v3.CancelAccountLoginResponse
-	61,  // 118: conduit.v3.CommandResult.set_agent_default_account:type_name -> conduit.v3.SetAgentDefaultAccountResponse
-	63,  // 119: conduit.v3.CommandResult.switch_session_account:type_name -> conduit.v3.SwitchSessionAccountResponse
-	65,  // 120: conduit.v3.CommandResult.refresh_account_quota:type_name -> conduit.v3.RefreshAccountQuotaResponse
-	67,  // 121: conduit.v3.CommandResult.get_usage_stats:type_name -> conduit.v3.GetUsageStatsResponse
-	69,  // 122: conduit.v3.CommandResult.list_automations:type_name -> conduit.v3.ListAutomationsResponse
-	71,  // 123: conduit.v3.CommandResult.trigger_automation:type_name -> conduit.v3.TriggerAutomationResponse
-	73,  // 124: conduit.v3.CommandResult.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphResponse
-	75,  // 125: conduit.v3.CommandResult.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessResponse
-	77,  // 126: conduit.v3.CommandResult.read_file_chunk:type_name -> conduit.v3.ReadFileChunkResponse
-	79,  // 127: conduit.v3.CommandResult.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailResponse
-	81,  // 128: conduit.v3.CommandResult.fetch_blob:type_name -> conduit.v3.FetchBlobResponse
-	83,  // 129: conduit.v3.CommandResult.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkResponse
-	85,  // 130: conduit.v3.CommandResult.invoke_extension:type_name -> conduit.v3.InvokeExtensionResponse
-	89,  // 131: conduit.v3.CommandResult.respond_input:type_name -> conduit.v3.RespondInputResponse
-	132, // [132:132] is the sub-list for method output_type
-	132, // [132:132] is the sub-list for method input_type
-	132, // [132:132] is the sub-list for extension type_name
-	132, // [132:132] is the sub-list for extension extendee
-	0,   // [0:132] is the sub-list for field type_name
+	81,  // 19: conduit.v3.ResolveDispatchConfirmationResponse.queue:type_name -> conduit.v3.QueueState
+	84,  // 20: conduit.v3.GetDirectorySnapshotResponse.snapshot:type_name -> conduit.v3.DirectorySnapshot
+	85,  // 21: conduit.v3.ListWorkspacesResponse.workspaces:type_name -> conduit.v3.WorkspaceRow
+	86,  // 22: conduit.v3.AttachSessionResponse.detail:type_name -> conduit.v3.SessionDetail
+	87,  // 23: conduit.v3.FetchHistoryPageResponse.items:type_name -> conduit.v3.Item
+	88,  // 24: conduit.v3.DecideApprovalRequest.decision:type_name -> conduit.v3.ApprovalDecision
+	89,  // 25: conduit.v3.DecideApprovalResponse.approval:type_name -> conduit.v3.Approval
+	90,  // 26: conduit.v3.SetSessionConfigRequest.model:type_name -> conduit.v3.ModelSelection
+	91,  // 27: conduit.v3.SetSessionConfigRequest.settings:type_name -> conduit.v3.SettingValue
+	80,  // 28: conduit.v3.SetSessionConfigResponse.config:type_name -> conduit.v3.SessionConfig
+	92,  // 29: conduit.v3.GetControlCatalogResponse.catalog:type_name -> conduit.v3.ControlCatalog
+	93,  // 30: conduit.v3.ExecuteSlashCommandResponse.updated_session:type_name -> conduit.v3.SessionRow
+	93,  // 31: conduit.v3.ExecuteSlashCommandResponse.created_session:type_name -> conduit.v3.SessionRow
+	93,  // 32: conduit.v3.AnnotateSessionResponse.session:type_name -> conduit.v3.SessionRow
+	94,  // 33: conduit.v3.ListDataSourcesResponse.state:type_name -> conduit.v3.AgentSources
+	95,  // 34: conduit.v3.SetDataSourcesRequest.selections:type_name -> conduit.v3.SourceSelection
+	96,  // 35: conduit.v3.SetDataSourcesRequest.add:type_name -> conduit.v3.CustomSource
+	94,  // 36: conduit.v3.SetDataSourcesResponse.state:type_name -> conduit.v3.AgentSources
+	97,  // 37: conduit.v3.RefreshAgentQuotaResponse.agent:type_name -> conduit.v3.AgentRow
+	98,  // 38: conduit.v3.GetUsageStatsResponse.report:type_name -> conduit.v3.UsageStatsReport
+	99,  // 39: conduit.v3.ListAutomationsResponse.jobs:type_name -> conduit.v3.AutomationJob
+	100, // 40: conduit.v3.GetSubagentGraphResponse.graph:type_name -> conduit.v3.SubagentGraph
+	101, // 41: conduit.v3.UploadBlobChunkResponse.attachment:type_name -> conduit.v3.AttachmentRef
+	4,   // 42: conduit.v3.Command.submit_input:type_name -> conduit.v3.SubmitInputRequest
+	6,   // 43: conduit.v3.Command.put_draft:type_name -> conduit.v3.PutDraftRequest
+	8,   // 44: conduit.v3.Command.edit_queue_item:type_name -> conduit.v3.EditQueueItemRequest
+	10,  // 45: conduit.v3.Command.move_queue_item:type_name -> conduit.v3.MoveQueueItemRequest
+	12,  // 46: conduit.v3.Command.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemRequest
+	14,  // 47: conduit.v3.Command.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftRequest
+	16,  // 48: conduit.v3.Command.flush_queue_item:type_name -> conduit.v3.FlushQueueItemRequest
+	18,  // 49: conduit.v3.Command.set_queue_paused:type_name -> conduit.v3.SetQueuePausedRequest
+	20,  // 50: conduit.v3.Command.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationRequest
+	22,  // 51: conduit.v3.Command.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotRequest
+	24,  // 52: conduit.v3.Command.list_workspaces:type_name -> conduit.v3.ListWorkspacesRequest
+	26,  // 53: conduit.v3.Command.attach_session:type_name -> conduit.v3.AttachSessionRequest
+	28,  // 54: conduit.v3.Command.detach_session:type_name -> conduit.v3.DetachSessionRequest
+	30,  // 55: conduit.v3.Command.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageRequest
+	32,  // 56: conduit.v3.Command.cancel_turn:type_name -> conduit.v3.CancelTurnRequest
+	34,  // 57: conduit.v3.Command.decide_approval:type_name -> conduit.v3.DecideApprovalRequest
+	36,  // 58: conduit.v3.Command.ack_attention:type_name -> conduit.v3.AckAttentionRequest
+	38,  // 59: conduit.v3.Command.ack_notification:type_name -> conduit.v3.AckNotificationRequest
+	40,  // 60: conduit.v3.Command.set_session_config:type_name -> conduit.v3.SetSessionConfigRequest
+	42,  // 61: conduit.v3.Command.get_control_catalog:type_name -> conduit.v3.GetControlCatalogRequest
+	44,  // 62: conduit.v3.Command.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandRequest
+	46,  // 63: conduit.v3.Command.annotate_session:type_name -> conduit.v3.AnnotateSessionRequest
+	48,  // 64: conduit.v3.Command.delete_session:type_name -> conduit.v3.DeleteSessionRequest
+	56,  // 65: conduit.v3.Command.get_usage_stats:type_name -> conduit.v3.GetUsageStatsRequest
+	58,  // 66: conduit.v3.Command.list_automations:type_name -> conduit.v3.ListAutomationsRequest
+	60,  // 67: conduit.v3.Command.trigger_automation:type_name -> conduit.v3.TriggerAutomationRequest
+	62,  // 68: conduit.v3.Command.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphRequest
+	64,  // 69: conduit.v3.Command.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessRequest
+	66,  // 70: conduit.v3.Command.read_file_chunk:type_name -> conduit.v3.ReadFileChunkRequest
+	68,  // 71: conduit.v3.Command.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailRequest
+	70,  // 72: conduit.v3.Command.fetch_blob:type_name -> conduit.v3.FetchBlobRequest
+	72,  // 73: conduit.v3.Command.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkRequest
+	74,  // 74: conduit.v3.Command.invoke_extension:type_name -> conduit.v3.InvokeExtensionRequest
+	78,  // 75: conduit.v3.Command.respond_input:type_name -> conduit.v3.RespondInputRequest
+	50,  // 76: conduit.v3.Command.list_data_sources:type_name -> conduit.v3.ListDataSourcesRequest
+	52,  // 77: conduit.v3.Command.set_data_sources:type_name -> conduit.v3.SetDataSourcesRequest
+	54,  // 78: conduit.v3.Command.refresh_agent_quota:type_name -> conduit.v3.RefreshAgentQuotaRequest
+	102, // 79: conduit.v3.CommandResult.error:type_name -> conduit.wire.v1.ProtocolError
+	5,   // 80: conduit.v3.CommandResult.submit_input:type_name -> conduit.v3.SubmitInputResponse
+	7,   // 81: conduit.v3.CommandResult.put_draft:type_name -> conduit.v3.PutDraftResponse
+	9,   // 82: conduit.v3.CommandResult.edit_queue_item:type_name -> conduit.v3.EditQueueItemResponse
+	11,  // 83: conduit.v3.CommandResult.move_queue_item:type_name -> conduit.v3.MoveQueueItemResponse
+	13,  // 84: conduit.v3.CommandResult.remove_queue_item:type_name -> conduit.v3.RemoveQueueItemResponse
+	15,  // 85: conduit.v3.CommandResult.pull_queue_item_to_draft:type_name -> conduit.v3.PullQueueItemToDraftResponse
+	17,  // 86: conduit.v3.CommandResult.flush_queue_item:type_name -> conduit.v3.FlushQueueItemResponse
+	19,  // 87: conduit.v3.CommandResult.set_queue_paused:type_name -> conduit.v3.SetQueuePausedResponse
+	21,  // 88: conduit.v3.CommandResult.resolve_dispatch_confirmation:type_name -> conduit.v3.ResolveDispatchConfirmationResponse
+	23,  // 89: conduit.v3.CommandResult.get_directory_snapshot:type_name -> conduit.v3.GetDirectorySnapshotResponse
+	25,  // 90: conduit.v3.CommandResult.list_workspaces:type_name -> conduit.v3.ListWorkspacesResponse
+	27,  // 91: conduit.v3.CommandResult.attach_session:type_name -> conduit.v3.AttachSessionResponse
+	29,  // 92: conduit.v3.CommandResult.detach_session:type_name -> conduit.v3.DetachSessionResponse
+	31,  // 93: conduit.v3.CommandResult.fetch_history_page:type_name -> conduit.v3.FetchHistoryPageResponse
+	33,  // 94: conduit.v3.CommandResult.cancel_turn:type_name -> conduit.v3.CancelTurnResponse
+	35,  // 95: conduit.v3.CommandResult.decide_approval:type_name -> conduit.v3.DecideApprovalResponse
+	37,  // 96: conduit.v3.CommandResult.ack_attention:type_name -> conduit.v3.AckAttentionResponse
+	39,  // 97: conduit.v3.CommandResult.ack_notification:type_name -> conduit.v3.AckNotificationResponse
+	41,  // 98: conduit.v3.CommandResult.set_session_config:type_name -> conduit.v3.SetSessionConfigResponse
+	43,  // 99: conduit.v3.CommandResult.get_control_catalog:type_name -> conduit.v3.GetControlCatalogResponse
+	45,  // 100: conduit.v3.CommandResult.execute_slash_command:type_name -> conduit.v3.ExecuteSlashCommandResponse
+	47,  // 101: conduit.v3.CommandResult.annotate_session:type_name -> conduit.v3.AnnotateSessionResponse
+	49,  // 102: conduit.v3.CommandResult.delete_session:type_name -> conduit.v3.DeleteSessionResponse
+	57,  // 103: conduit.v3.CommandResult.get_usage_stats:type_name -> conduit.v3.GetUsageStatsResponse
+	59,  // 104: conduit.v3.CommandResult.list_automations:type_name -> conduit.v3.ListAutomationsResponse
+	61,  // 105: conduit.v3.CommandResult.trigger_automation:type_name -> conduit.v3.TriggerAutomationResponse
+	63,  // 106: conduit.v3.CommandResult.get_subagent_graph:type_name -> conduit.v3.GetSubagentGraphResponse
+	65,  // 107: conduit.v3.CommandResult.prepare_file_access:type_name -> conduit.v3.PrepareFileAccessResponse
+	67,  // 108: conduit.v3.CommandResult.read_file_chunk:type_name -> conduit.v3.ReadFileChunkResponse
+	69,  // 109: conduit.v3.CommandResult.get_image_thumbnail:type_name -> conduit.v3.GetImageThumbnailResponse
+	71,  // 110: conduit.v3.CommandResult.fetch_blob:type_name -> conduit.v3.FetchBlobResponse
+	73,  // 111: conduit.v3.CommandResult.upload_blob_chunk:type_name -> conduit.v3.UploadBlobChunkResponse
+	75,  // 112: conduit.v3.CommandResult.invoke_extension:type_name -> conduit.v3.InvokeExtensionResponse
+	79,  // 113: conduit.v3.CommandResult.respond_input:type_name -> conduit.v3.RespondInputResponse
+	51,  // 114: conduit.v3.CommandResult.list_data_sources:type_name -> conduit.v3.ListDataSourcesResponse
+	53,  // 115: conduit.v3.CommandResult.set_data_sources:type_name -> conduit.v3.SetDataSourcesResponse
+	55,  // 116: conduit.v3.CommandResult.refresh_agent_quota:type_name -> conduit.v3.RefreshAgentQuotaResponse
+	117, // [117:117] is the sub-list for method output_type
+	117, // [117:117] is the sub-list for method input_type
+	117, // [117:117] is the sub-list for extension type_name
+	117, // [117:117] is the sub-list for extension extendee
+	0,   // [0:117] is the sub-list for field type_name
 }
 
 func init() { file_conduit_v3_command_proto_init() }
@@ -8025,7 +7104,7 @@ func file_conduit_v3_command_proto_init() {
 	if File_conduit_v3_command_proto != nil {
 		return
 	}
-	file_conduit_v3_account_proto_init()
+	file_conduit_v3_sources_proto_init()
 	file_conduit_v3_approval_proto_init()
 	file_conduit_v3_control_proto_init()
 	file_conduit_v3_event_proto_init()
@@ -8035,9 +7114,7 @@ func file_conduit_v3_command_proto_init() {
 		(*SubmitInputRequest_NewSession)(nil),
 	}
 	file_conduit_v3_command_proto_msgTypes[43].OneofWrappers = []any{}
-	file_conduit_v3_command_proto_msgTypes[49].OneofWrappers = []any{}
-	file_conduit_v3_command_proto_msgTypes[57].OneofWrappers = []any{}
-	file_conduit_v3_command_proto_msgTypes[83].OneofWrappers = []any{
+	file_conduit_v3_command_proto_msgTypes[73].OneofWrappers = []any{
 		(*Command_SubmitInput)(nil),
 		(*Command_PutDraft)(nil),
 		(*Command_EditQueueItem)(nil),
@@ -8061,14 +7138,6 @@ func file_conduit_v3_command_proto_init() {
 		(*Command_ExecuteSlashCommand)(nil),
 		(*Command_AnnotateSession)(nil),
 		(*Command_DeleteSession)(nil),
-		(*Command_AddAccount)(nil),
-		(*Command_UpdateAccount)(nil),
-		(*Command_RemoveAccount)(nil),
-		(*Command_StartAccountLogin)(nil),
-		(*Command_CancelAccountLogin)(nil),
-		(*Command_SetAgentDefaultAccount)(nil),
-		(*Command_SwitchSessionAccount)(nil),
-		(*Command_RefreshAccountQuota)(nil),
 		(*Command_GetUsageStats)(nil),
 		(*Command_ListAutomations)(nil),
 		(*Command_TriggerAutomation)(nil),
@@ -8080,8 +7149,11 @@ func file_conduit_v3_command_proto_init() {
 		(*Command_UploadBlobChunk)(nil),
 		(*Command_InvokeExtension)(nil),
 		(*Command_RespondInput)(nil),
+		(*Command_ListDataSources)(nil),
+		(*Command_SetDataSources)(nil),
+		(*Command_RefreshAgentQuota)(nil),
 	}
-	file_conduit_v3_command_proto_msgTypes[84].OneofWrappers = []any{
+	file_conduit_v3_command_proto_msgTypes[74].OneofWrappers = []any{
 		(*CommandResult_SubmitInput)(nil),
 		(*CommandResult_PutDraft)(nil),
 		(*CommandResult_EditQueueItem)(nil),
@@ -8105,14 +7177,6 @@ func file_conduit_v3_command_proto_init() {
 		(*CommandResult_ExecuteSlashCommand)(nil),
 		(*CommandResult_AnnotateSession)(nil),
 		(*CommandResult_DeleteSession)(nil),
-		(*CommandResult_AddAccount)(nil),
-		(*CommandResult_UpdateAccount)(nil),
-		(*CommandResult_RemoveAccount)(nil),
-		(*CommandResult_StartAccountLogin)(nil),
-		(*CommandResult_CancelAccountLogin)(nil),
-		(*CommandResult_SetAgentDefaultAccount)(nil),
-		(*CommandResult_SwitchSessionAccount)(nil),
-		(*CommandResult_RefreshAccountQuota)(nil),
 		(*CommandResult_GetUsageStats)(nil),
 		(*CommandResult_ListAutomations)(nil),
 		(*CommandResult_TriggerAutomation)(nil),
@@ -8124,6 +7188,9 @@ func file_conduit_v3_command_proto_init() {
 		(*CommandResult_UploadBlobChunk)(nil),
 		(*CommandResult_InvokeExtension)(nil),
 		(*CommandResult_RespondInput)(nil),
+		(*CommandResult_ListDataSources)(nil),
+		(*CommandResult_SetDataSources)(nil),
+		(*CommandResult_RefreshAgentQuota)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -8131,7 +7198,7 @@ func file_conduit_v3_command_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_conduit_v3_command_proto_rawDesc), len(file_conduit_v3_command_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   87,
+			NumMessages:   77,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

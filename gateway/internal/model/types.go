@@ -19,7 +19,7 @@ const (
 	ErrorCodeTimeout             ErrorCode = 10
 	ErrorCodeUpgradeRequired     ErrorCode = 11
 	ErrorCodeQuotaExhausted      ErrorCode = 12
-	ErrorCodeAccountAuthRequired ErrorCode = 13
+	ErrorCodeDesktopAuthRequired ErrorCode = 13
 )
 
 // DomainError is a structured error returned across gateway packages and mapped to ProtocolError in api.
@@ -196,77 +196,6 @@ const (
 	RunSourceSnapshot RunSource = "SNAPSHOT"
 )
 
-type AccountKind int32
-
-const (
-	AccountKindUnspecified AccountKind = 0
-	AccountKindOAuthHome   AccountKind = 1
-	AccountKindAPIKey      AccountKind = 2
-	AccountKindHostManaged AccountKind = 3
-)
-
-type AccountState int32
-
-const (
-	AccountStateUnspecified    AccountState = 0
-	AccountStateReady          AccountState = 1
-	AccountStateLoggingIn      AccountState = 2
-	AccountStateLoggedOut      AccountState = 3
-	AccountStateExpired        AccountState = 4
-	AccountStateQuotaExhausted AccountState = 5
-	AccountStateError          AccountState = 6
-	AccountStateDisabled       AccountState = 7
-)
-
-func (a Account) EligibleSwitchTarget() bool {
-	if a.Disabled || a.Kind == AccountKindHostManaged {
-		return false
-	}
-	switch a.State {
-	case AccountStateDisabled, AccountStateLoggedOut, AccountStateExpired, AccountStateError, AccountStateLoggingIn, AccountStateQuotaExhausted:
-		return false
-	}
-	return true
-}
-
-type AccountSwitchMode int32
-
-const (
-	AccountSwitchModeUnspecified AccountSwitchMode = 0
-	AccountSwitchModeHot         AccountSwitchMode = 1
-	AccountSwitchModePort        AccountSwitchMode = 2
-	AccountSwitchModeRebind      AccountSwitchMode = 3
-	AccountSwitchModeHostManaged AccountSwitchMode = 4
-)
-
-type SwitchAccountMode int32
-
-const (
-	SwitchAccountModeUnspecified  SwitchAccountMode = 0
-	SwitchAccountModeAfterCurrent SwitchAccountMode = 1
-	SwitchAccountModeInterrupt    SwitchAccountMode = 2
-)
-
-type AccountLoginMethod int32
-
-const (
-	AccountLoginMethodUnspecified       AccountLoginMethod = 0
-	AccountLoginMethodChatGPTDeviceCode AccountLoginMethod = 1
-	AccountLoginMethodAPIKey            AccountLoginMethod = 2
-	AccountLoginMethodBrowserOAuth      AccountLoginMethod = 3
-)
-
-type AccountLoginStatus int32
-
-const (
-	AccountLoginStatusUnspecified AccountLoginStatus = 0
-	AccountLoginStatusPending     AccountLoginStatus = 1
-	AccountLoginStatusCompleted   AccountLoginStatus = 2
-	AccountLoginStatusFailed      AccountLoginStatus = 3
-	AccountLoginStatusCancelled   AccountLoginStatus = 4
-	AccountLoginStatusExpired     AccountLoginStatus = 5
-)
-
 type SubmitInputMode int32
 
 const (
@@ -351,32 +280,31 @@ const (
 type ApprovalState int32
 
 const (
-	ApprovalStateUnspecified      ApprovalState = 0
-	ApprovalStatePending          ApprovalState = 1
-	ApprovalStateApproved         ApprovalState = 2
-	ApprovalStateRejected         ApprovalState = 3
-	ApprovalStateModified         ApprovalState = 4
-	ApprovalStateTimedOut         ApprovalState = 5
-	ApprovalStateCancelled        ApprovalState = 6
+	ApprovalStateUnspecified       ApprovalState = 0
+	ApprovalStatePending           ApprovalState = 1
+	ApprovalStateApproved          ApprovalState = 2
+	ApprovalStateRejected          ApprovalState = 3
+	ApprovalStateModified          ApprovalState = 4
+	ApprovalStateTimedOut          ApprovalState = 5
+	ApprovalStateCancelled         ApprovalState = 6
 	ApprovalStateDeferredToDesktop ApprovalState = 7
-	ApprovalStateExpired          ApprovalState = 8
+	ApprovalStateExpired           ApprovalState = 8
 )
 
 type ItemKind int32
 
 const (
-	ItemKindUnspecified     ItemKind = 0
-	ItemKindUserMessage     ItemKind = 1
-	ItemKindMarkdown        ItemKind = 2
-	ItemKindThinking        ItemKind = 3
-	ItemKindToolCall        ItemKind = 4
-	ItemKindFileDiff        ItemKind = 5
-	ItemKindTerminalOutput  ItemKind = 6
-	ItemKindArtifact        ItemKind = 7
-	ItemKindSubagentSpawn   ItemKind = 8
-	ItemKindSystemNotice    ItemKind = 9
-	ItemKindAccountSwitched ItemKind = 10
-	ItemKindRetryNotice     ItemKind = 11
+	ItemKindUnspecified    ItemKind = 0
+	ItemKindUserMessage    ItemKind = 1
+	ItemKindMarkdown       ItemKind = 2
+	ItemKindThinking       ItemKind = 3
+	ItemKindToolCall       ItemKind = 4
+	ItemKindFileDiff       ItemKind = 5
+	ItemKindTerminalOutput ItemKind = 6
+	ItemKindArtifact       ItemKind = 7
+	ItemKindSubagentSpawn  ItemKind = 8
+	ItemKindSystemNotice   ItemKind = 9
+	ItemKindRetryNotice    ItemKind = 11
 )
 
 type ItemStatus int32
@@ -457,7 +385,7 @@ const (
 	NotificationKindQuotaExhausted      NotificationKind = 4
 	NotificationKindQueuePaused         NotificationKind = 5
 	NotificationKindNeedsConfirm        NotificationKind = 6
-	NotificationKindAccountAuthRequired NotificationKind = 7
+	NotificationKindDesktopAuthRequired NotificationKind = 7
 )
 
 type AutomationKind int32

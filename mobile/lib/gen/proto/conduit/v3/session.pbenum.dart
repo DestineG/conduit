@@ -15,7 +15,7 @@ import 'dart:core' as $core;
 import 'package:protobuf/protobuf.dart' as $pb;
 
 /// SessionPhase is a pure kernel-derived lifecycle state:
-///   f(foreground_slot, children_busy, pending_approvals, pending_input_count, account_block).
+///   f(foreground_slot, children_busy, pending_approvals, pending_input_count, runtime_block).
 /// Priority: BLOCKED > WAITING_APPROVAL > WAITING_INPUT > UNKNOWN > CANCELLING > STARTING > RUNNING > IDLE.
 /// Drivers MUST NEVER write SessionPhase directly. ERROR is an orthogonal AttentionFlag, not a phase.
 class SessionPhase extends $pb.ProtobufEnum {
@@ -425,33 +425,6 @@ class RunState extends $pb.ProtobufEnum {
       value < 0 || value >= _byValue.length ? null : _byValue[value];
 
   const RunState._(super.value, super.name);
-}
-
-/// SwitchAccountMode controls whether an in-session account switch waits for the
-/// current turn boundary or interrupts the active turn immediately.
-class SwitchAccountMode extends $pb.ProtobufEnum {
-  static const SwitchAccountMode SWITCH_ACCOUNT_MODE_UNSPECIFIED =
-      SwitchAccountMode._(
-          0, _omitEnumNames ? '' : 'SWITCH_ACCOUNT_MODE_UNSPECIFIED');
-  static const SwitchAccountMode SWITCH_ACCOUNT_MODE_AFTER_CURRENT =
-      SwitchAccountMode._(
-          1, _omitEnumNames ? '' : 'SWITCH_ACCOUNT_MODE_AFTER_CURRENT');
-  static const SwitchAccountMode SWITCH_ACCOUNT_MODE_INTERRUPT =
-      SwitchAccountMode._(
-          2, _omitEnumNames ? '' : 'SWITCH_ACCOUNT_MODE_INTERRUPT');
-
-  static const $core.List<SwitchAccountMode> values = <SwitchAccountMode>[
-    SWITCH_ACCOUNT_MODE_UNSPECIFIED,
-    SWITCH_ACCOUNT_MODE_AFTER_CURRENT,
-    SWITCH_ACCOUNT_MODE_INTERRUPT,
-  ];
-
-  static final $core.List<SwitchAccountMode?> _byValue =
-      $pb.ProtobufEnum.$_initByValueList(values, 2);
-  static SwitchAccountMode? valueOf($core.int value) =>
-      value < 0 || value >= _byValue.length ? null : _byValue[value];
-
-  const SwitchAccountMode._(super.value, super.name);
 }
 
 class InputCapability extends $pb.ProtobufEnum {

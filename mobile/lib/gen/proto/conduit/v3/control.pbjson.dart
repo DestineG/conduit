@@ -538,8 +538,11 @@ const ModelUsageBreakdown$json = {
     {'1': 'output_tokens', '3': 7, '4': 1, '5': 3, '10': 'outputTokens'},
     {'1': 'cache_hit_rate', '3': 8, '4': 1, '5': 1, '10': 'cacheHitRate'},
     {'1': 'agent_id', '3': 9, '4': 1, '5': 9, '10': 'agentId'},
-    {'1': 'account_id', '3': 10, '4': 1, '5': 9, '10': 'accountId'},
   ],
+  '9': [
+    {'1': 10, '2': 11},
+  ],
+  '10': ['account_id'],
 };
 
 /// Descriptor for `ModelUsageBreakdown`. Decode as a `google.protobuf.DescriptorProto`.
@@ -549,8 +552,7 @@ final $typed_data.Uint8List modelUsageBreakdownDescriptor = $convert.base64Decod
     'Y2FsbHMYBCABKANSBWNhbGxzEiEKDGlucHV0X3Rva2VucxgFIAEoA1ILaW5wdXRUb2tlbnMSKg'
     'oRY2FjaGVfcmVhZF90b2tlbnMYBiABKANSD2NhY2hlUmVhZFRva2VucxIjCg1vdXRwdXRfdG9r'
     'ZW5zGAcgASgDUgxvdXRwdXRUb2tlbnMSJAoOY2FjaGVfaGl0X3JhdGUYCCABKAFSDGNhY2hlSG'
-    'l0UmF0ZRIZCghhZ2VudF9pZBgJIAEoCVIHYWdlbnRJZBIdCgphY2NvdW50X2lkGAogASgJUglh'
-    'Y2NvdW50SWQ=');
+    'l0UmF0ZRIZCghhZ2VudF9pZBgJIAEoCVIHYWdlbnRJZEoECAoQC1IKYWNjb3VudF9pZA==');
 
 @$core.Deprecated('Use usageBucketDescriptor instead')
 const UsageBucket$json = {
@@ -580,47 +582,26 @@ const SessionUsageSummary$json = {
   '2': [
     {'1': 'session_id', '3': 1, '4': 1, '5': 9, '10': 'sessionId'},
     {'1': 'agent_id', '3': 2, '4': 1, '5': 9, '10': 'agentId'},
-    {'1': 'account_id', '3': 3, '4': 1, '5': 9, '10': 'accountId'},
     {'1': 'title', '3': 4, '4': 1, '5': 9, '10': 'title'},
     {'1': 'model_label', '3': 5, '4': 1, '5': 9, '10': 'modelLabel'},
     {'1': 'total_tokens', '3': 6, '4': 1, '5': 3, '10': 'totalTokens'},
     {'1': 'calls', '3': 7, '4': 1, '5': 3, '10': 'calls'},
     {'1': 'updated_at_ms', '3': 8, '4': 1, '5': 3, '10': 'updatedAtMs'},
+    {'1': 'source_id', '3': 9, '4': 1, '5': 9, '10': 'sourceId'},
   ],
+  '9': [
+    {'1': 3, '2': 4},
+  ],
+  '10': ['account_id'],
 };
 
 /// Descriptor for `SessionUsageSummary`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List sessionUsageSummaryDescriptor = $convert.base64Decode(
     'ChNTZXNzaW9uVXNhZ2VTdW1tYXJ5Eh0KCnNlc3Npb25faWQYASABKAlSCXNlc3Npb25JZBIZCg'
-    'hhZ2VudF9pZBgCIAEoCVIHYWdlbnRJZBIdCgphY2NvdW50X2lkGAMgASgJUglhY2NvdW50SWQS'
-    'FAoFdGl0bGUYBCABKAlSBXRpdGxlEh8KC21vZGVsX2xhYmVsGAUgASgJUgptb2RlbExhYmVsEi'
-    'EKDHRvdGFsX3Rva2VucxgGIAEoA1ILdG90YWxUb2tlbnMSFAoFY2FsbHMYByABKANSBWNhbGxz'
-    'EiIKDXVwZGF0ZWRfYXRfbXMYCCABKANSC3VwZGF0ZWRBdE1z');
-
-@$core.Deprecated('Use accountUsageSummaryDescriptor instead')
-const AccountUsageSummary$json = {
-  '1': 'AccountUsageSummary',
-  '2': [
-    {'1': 'account_id', '3': 1, '4': 1, '5': 9, '10': 'accountId'},
-    {'1': 'agent_id', '3': 2, '4': 1, '5': 9, '10': 'agentId'},
-    {'1': 'label', '3': 3, '4': 1, '5': 9, '10': 'label'},
-    {'1': 'total_tokens', '3': 4, '4': 1, '5': 3, '10': 'totalTokens'},
-    {'1': 'input_tokens', '3': 5, '4': 1, '5': 3, '10': 'inputTokens'},
-    {'1': 'cache_read_tokens', '3': 6, '4': 1, '5': 3, '10': 'cacheReadTokens'},
-    {'1': 'output_tokens', '3': 7, '4': 1, '5': 3, '10': 'outputTokens'},
-    {'1': 'calls', '3': 8, '4': 1, '5': 3, '10': 'calls'},
-    {'1': 'cache_hit_rate', '3': 9, '4': 1, '5': 1, '10': 'cacheHitRate'},
-  ],
-};
-
-/// Descriptor for `AccountUsageSummary`. Decode as a `google.protobuf.DescriptorProto`.
-final $typed_data.Uint8List accountUsageSummaryDescriptor = $convert.base64Decode(
-    'ChNBY2NvdW50VXNhZ2VTdW1tYXJ5Eh0KCmFjY291bnRfaWQYASABKAlSCWFjY291bnRJZBIZCg'
-    'hhZ2VudF9pZBgCIAEoCVIHYWdlbnRJZBIUCgVsYWJlbBgDIAEoCVIFbGFiZWwSIQoMdG90YWxf'
-    'dG9rZW5zGAQgASgDUgt0b3RhbFRva2VucxIhCgxpbnB1dF90b2tlbnMYBSABKANSC2lucHV0VG'
-    '9rZW5zEioKEWNhY2hlX3JlYWRfdG9rZW5zGAYgASgDUg9jYWNoZVJlYWRUb2tlbnMSIwoNb3V0'
-    'cHV0X3Rva2VucxgHIAEoA1IMb3V0cHV0VG9rZW5zEhQKBWNhbGxzGAggASgDUgVjYWxscxIkCg'
-    '5jYWNoZV9oaXRfcmF0ZRgJIAEoAVIMY2FjaGVIaXRSYXRl');
+    'hhZ2VudF9pZBgCIAEoCVIHYWdlbnRJZBIUCgV0aXRsZRgEIAEoCVIFdGl0bGUSHwoLbW9kZWxf'
+    'bGFiZWwYBSABKAlSCm1vZGVsTGFiZWwSIQoMdG90YWxfdG9rZW5zGAYgASgDUgt0b3RhbFRva2'
+    'VucxIUCgVjYWxscxgHIAEoA1IFY2FsbHMSIgoNdXBkYXRlZF9hdF9tcxgIIAEoA1ILdXBkYXRl'
+    'ZEF0TXMSGwoJc291cmNlX2lkGAkgASgJUghzb3VyY2VJZEoECAMQBFIKYWNjb3VudF9pZA==');
 
 @$core.Deprecated('Use usageStatsReportDescriptor instead')
 const UsageStatsReport$json = {
@@ -628,7 +609,6 @@ const UsageStatsReport$json = {
   '2': [
     {'1': 'range', '3': 1, '4': 1, '5': 9, '10': 'range'},
     {'1': 'agent_id_filter', '3': 2, '4': 1, '5': 9, '10': 'agentIdFilter'},
-    {'1': 'account_id_filter', '3': 3, '4': 1, '5': 9, '10': 'accountIdFilter'},
     {'1': 'total_tokens', '3': 4, '4': 1, '5': 3, '10': 'totalTokens'},
     {'1': 'input_tokens', '3': 5, '4': 1, '5': 3, '10': 'inputTokens'},
     {'1': 'cache_read_tokens', '3': 6, '4': 1, '5': 3, '10': 'cacheReadTokens'},
@@ -636,14 +616,6 @@ const UsageStatsReport$json = {
     {'1': 'calls', '3': 8, '4': 1, '5': 3, '10': 'calls'},
     {'1': 'cache_hit_rate', '3': 9, '4': 1, '5': 1, '10': 'cacheHitRate'},
     {'1': 'available_agents', '3': 10, '4': 3, '5': 9, '10': 'availableAgents'},
-    {
-      '1': 'available_accounts',
-      '3': 11,
-      '4': 3,
-      '5': 11,
-      '6': '.conduit.v3.AccountUsageSummary',
-      '10': 'availableAccounts'
-    },
     {
       '1': 'buckets',
       '3': 12,
@@ -669,24 +641,43 @@ const UsageStatsReport$json = {
       '10': 'topSessions'
     },
     {'1': 'generated_at_ms', '3': 15, '4': 1, '5': 3, '10': 'generatedAtMs'},
+    {'1': 'revision', '3': 16, '4': 1, '5': 4, '10': 'revision'},
+    {'1': 'indexing', '3': 17, '4': 1, '5': 8, '10': 'indexing'},
+    {'1': 'incomplete', '3': 18, '4': 1, '5': 8, '10': 'incomplete'},
+    {
+      '1': 'by_source',
+      '3': 19,
+      '4': 3,
+      '5': 11,
+      '6': '.conduit.v3.SourceUsageSummary',
+      '10': 'bySource'
+    },
+    {'1': 'source_id_filter', '3': 20, '4': 1, '5': 9, '10': 'sourceIdFilter'},
   ],
+  '9': [
+    {'1': 3, '2': 4},
+    {'1': 11, '2': 12},
+  ],
+  '10': ['account_id_filter', 'available_accounts'],
 };
 
 /// Descriptor for `UsageStatsReport`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List usageStatsReportDescriptor = $convert.base64Decode(
     'ChBVc2FnZVN0YXRzUmVwb3J0EhQKBXJhbmdlGAEgASgJUgVyYW5nZRImCg9hZ2VudF9pZF9maW'
-    'x0ZXIYAiABKAlSDWFnZW50SWRGaWx0ZXISKgoRYWNjb3VudF9pZF9maWx0ZXIYAyABKAlSD2Fj'
-    'Y291bnRJZEZpbHRlchIhCgx0b3RhbF90b2tlbnMYBCABKANSC3RvdGFsVG9rZW5zEiEKDGlucH'
-    'V0X3Rva2VucxgFIAEoA1ILaW5wdXRUb2tlbnMSKgoRY2FjaGVfcmVhZF90b2tlbnMYBiABKANS'
-    'D2NhY2hlUmVhZFRva2VucxIjCg1vdXRwdXRfdG9rZW5zGAcgASgDUgxvdXRwdXRUb2tlbnMSFA'
-    'oFY2FsbHMYCCABKANSBWNhbGxzEiQKDmNhY2hlX2hpdF9yYXRlGAkgASgBUgxjYWNoZUhpdFJh'
-    'dGUSKQoQYXZhaWxhYmxlX2FnZW50cxgKIAMoCVIPYXZhaWxhYmxlQWdlbnRzEk4KEmF2YWlsYW'
-    'JsZV9hY2NvdW50cxgLIAMoCzIfLmNvbmR1aXQudjMuQWNjb3VudFVzYWdlU3VtbWFyeVIRYXZh'
-    'aWxhYmxlQWNjb3VudHMSMQoHYnVja2V0cxgMIAMoCzIXLmNvbmR1aXQudjMuVXNhZ2VCdWNrZX'
-    'RSB2J1Y2tldHMSOgoIYnlfbW9kZWwYDSADKAsyHy5jb25kdWl0LnYzLk1vZGVsVXNhZ2VCcmVh'
-    'a2Rvd25SB2J5TW9kZWwSQgoMdG9wX3Nlc3Npb25zGA4gAygLMh8uY29uZHVpdC52My5TZXNzaW'
-    '9uVXNhZ2VTdW1tYXJ5Ugt0b3BTZXNzaW9ucxImCg9nZW5lcmF0ZWRfYXRfbXMYDyABKANSDWdl'
-    'bmVyYXRlZEF0TXM=');
+    'x0ZXIYAiABKAlSDWFnZW50SWRGaWx0ZXISIQoMdG90YWxfdG9rZW5zGAQgASgDUgt0b3RhbFRv'
+    'a2VucxIhCgxpbnB1dF90b2tlbnMYBSABKANSC2lucHV0VG9rZW5zEioKEWNhY2hlX3JlYWRfdG'
+    '9rZW5zGAYgASgDUg9jYWNoZVJlYWRUb2tlbnMSIwoNb3V0cHV0X3Rva2VucxgHIAEoA1IMb3V0'
+    'cHV0VG9rZW5zEhQKBWNhbGxzGAggASgDUgVjYWxscxIkCg5jYWNoZV9oaXRfcmF0ZRgJIAEoAV'
+    'IMY2FjaGVIaXRSYXRlEikKEGF2YWlsYWJsZV9hZ2VudHMYCiADKAlSD2F2YWlsYWJsZUFnZW50'
+    'cxIxCgdidWNrZXRzGAwgAygLMhcuY29uZHVpdC52My5Vc2FnZUJ1Y2tldFIHYnVja2V0cxI6Cg'
+    'hieV9tb2RlbBgNIAMoCzIfLmNvbmR1aXQudjMuTW9kZWxVc2FnZUJyZWFrZG93blIHYnlNb2Rl'
+    'bBJCCgx0b3Bfc2Vzc2lvbnMYDiADKAsyHy5jb25kdWl0LnYzLlNlc3Npb25Vc2FnZVN1bW1hcn'
+    'lSC3RvcFNlc3Npb25zEiYKD2dlbmVyYXRlZF9hdF9tcxgPIAEoA1INZ2VuZXJhdGVkQXRNcxIa'
+    'CghyZXZpc2lvbhgQIAEoBFIIcmV2aXNpb24SGgoIaW5kZXhpbmcYESABKAhSCGluZGV4aW5nEh'
+    '4KCmluY29tcGxldGUYEiABKAhSCmluY29tcGxldGUSOwoJYnlfc291cmNlGBMgAygLMh4uY29u'
+    'ZHVpdC52My5Tb3VyY2VVc2FnZVN1bW1hcnlSCGJ5U291cmNlEigKEHNvdXJjZV9pZF9maWx0ZX'
+    'IYFCABKAlSDnNvdXJjZUlkRmlsdGVySgQIAxAESgQICxAMUhFhY2NvdW50X2lkX2ZpbHRlclIS'
+    'YXZhaWxhYmxlX2FjY291bnRz');
 
 @$core.Deprecated('Use quotaWindowDescriptor instead')
 const QuotaWindow$json = {
@@ -876,7 +867,6 @@ const ControlCatalog$json = {
   '2': [
     {'1': 'agent_id', '3': 1, '4': 1, '5': 9, '10': 'agentId'},
     {'1': 'session_id', '3': 2, '4': 1, '5': 9, '10': 'sessionId'},
-    {'1': 'account_id', '3': 3, '4': 1, '5': 9, '10': 'accountId'},
     {'1': 'revision', '3': 4, '4': 1, '5': 9, '10': 'revision'},
     {'1': 'not_modified', '3': 5, '4': 1, '5': 8, '10': 'notModified'},
     {
@@ -943,19 +933,46 @@ const ControlCatalog$json = {
       '10': 'quotaWindows'
     },
   ],
+  '9': [
+    {'1': 3, '2': 4},
+  ],
+  '10': ['account_id'],
 };
 
 /// Descriptor for `ControlCatalog`. Decode as a `google.protobuf.DescriptorProto`.
 final $typed_data.Uint8List controlCatalogDescriptor = $convert.base64Decode(
     'Cg5Db250cm9sQ2F0YWxvZxIZCghhZ2VudF9pZBgBIAEoCVIHYWdlbnRJZBIdCgpzZXNzaW9uX2'
-    'lkGAIgASgJUglzZXNzaW9uSWQSHQoKYWNjb3VudF9pZBgDIAEoCVIJYWNjb3VudElkEhoKCHJl'
-    'dmlzaW9uGAQgASgJUghyZXZpc2lvbhIhCgxub3RfbW9kaWZpZWQYBSABKAhSC25vdE1vZGlmaW'
-    'VkEjkKC21vZGVsX3Njb3BlGAYgASgOMhguY29uZHVpdC52My5Db250cm9sU2NvcGVSCm1vZGVs'
-    'U2NvcGUSMwoWbW9kZWxfcmVhZF9vbmx5X3JlYXNvbhgHIAEoCVITbW9kZWxSZWFkT25seVJlYX'
-    'NvbhIzCgZtb2RlbHMYCCADKAsyGy5jb25kdWl0LnYzLk1vZGVsRGVzY3JpcHRvclIGbW9kZWxz'
-    'EkgKE3NsYXNoX2NvbW1hbmRfc2NvcGUYCSABKA4yGC5jb25kdWl0LnYzLkNvbnRyb2xTY29wZV'
-    'IRc2xhc2hDb21tYW5kU2NvcGUSPwoOc2xhc2hfY29tbWFuZHMYCiADKAsyGC5jb25kdWl0LnYz'
-    'LlNsYXNoQ29tbWFuZFINc2xhc2hDb21tYW5kcxI5CghzZXR0aW5ncxgLIAMoCzIdLmNvbmR1aX'
-    'QudjMuU2V0dGluZ0Rlc2NyaXB0b3JSCHNldHRpbmdzEkUKDWNvbnRleHRfdXNhZ2UYDCABKAsy'
-    'IC5jb25kdWl0LnYzLkNvbnRleHRVc2FnZVNuYXBzaG90Ugxjb250ZXh0VXNhZ2USPAoNcXVvdG'
-    'Ffd2luZG93cxgNIAMoCzIXLmNvbmR1aXQudjMuUXVvdGFXaW5kb3dSDHF1b3RhV2luZG93cw==');
+    'lkGAIgASgJUglzZXNzaW9uSWQSGgoIcmV2aXNpb24YBCABKAlSCHJldmlzaW9uEiEKDG5vdF9t'
+    'b2RpZmllZBgFIAEoCFILbm90TW9kaWZpZWQSOQoLbW9kZWxfc2NvcGUYBiABKA4yGC5jb25kdW'
+    'l0LnYzLkNvbnRyb2xTY29wZVIKbW9kZWxTY29wZRIzChZtb2RlbF9yZWFkX29ubHlfcmVhc29u'
+    'GAcgASgJUhNtb2RlbFJlYWRPbmx5UmVhc29uEjMKBm1vZGVscxgIIAMoCzIbLmNvbmR1aXQudj'
+    'MuTW9kZWxEZXNjcmlwdG9yUgZtb2RlbHMSSAoTc2xhc2hfY29tbWFuZF9zY29wZRgJIAEoDjIY'
+    'LmNvbmR1aXQudjMuQ29udHJvbFNjb3BlUhFzbGFzaENvbW1hbmRTY29wZRI/Cg5zbGFzaF9jb2'
+    '1tYW5kcxgKIAMoCzIYLmNvbmR1aXQudjMuU2xhc2hDb21tYW5kUg1zbGFzaENvbW1hbmRzEjkK'
+    'CHNldHRpbmdzGAsgAygLMh0uY29uZHVpdC52My5TZXR0aW5nRGVzY3JpcHRvclIIc2V0dGluZ3'
+    'MSRQoNY29udGV4dF91c2FnZRgMIAEoCzIgLmNvbmR1aXQudjMuQ29udGV4dFVzYWdlU25hcHNo'
+    'b3RSDGNvbnRleHRVc2FnZRI8Cg1xdW90YV93aW5kb3dzGA0gAygLMhcuY29uZHVpdC52My5RdW'
+    '90YVdpbmRvd1IMcXVvdGFXaW5kb3dzSgQIAxAEUgphY2NvdW50X2lk');
+
+@$core.Deprecated('Use sourceUsageSummaryDescriptor instead')
+const SourceUsageSummary$json = {
+  '1': 'SourceUsageSummary',
+  '2': [
+    {'1': 'source_id', '3': 1, '4': 1, '5': 9, '10': 'sourceId'},
+    {'1': 'agent_id', '3': 2, '4': 1, '5': 9, '10': 'agentId'},
+    {'1': 'label', '3': 3, '4': 1, '5': 9, '10': 'label'},
+    {'1': 'total_tokens', '3': 4, '4': 1, '5': 3, '10': 'totalTokens'},
+    {'1': 'input_tokens', '3': 5, '4': 1, '5': 3, '10': 'inputTokens'},
+    {'1': 'cache_read_tokens', '3': 6, '4': 1, '5': 3, '10': 'cacheReadTokens'},
+    {'1': 'output_tokens', '3': 7, '4': 1, '5': 3, '10': 'outputTokens'},
+    {'1': 'calls', '3': 8, '4': 1, '5': 3, '10': 'calls'},
+  ],
+};
+
+/// Descriptor for `SourceUsageSummary`. Decode as a `google.protobuf.DescriptorProto`.
+final $typed_data.Uint8List sourceUsageSummaryDescriptor = $convert.base64Decode(
+    'ChJTb3VyY2VVc2FnZVN1bW1hcnkSGwoJc291cmNlX2lkGAEgASgJUghzb3VyY2VJZBIZCghhZ2'
+    'VudF9pZBgCIAEoCVIHYWdlbnRJZBIUCgVsYWJlbBgDIAEoCVIFbGFiZWwSIQoMdG90YWxfdG9r'
+    'ZW5zGAQgASgDUgt0b3RhbFRva2VucxIhCgxpbnB1dF90b2tlbnMYBSABKANSC2lucHV0VG9rZW'
+    '5zEioKEWNhY2hlX3JlYWRfdG9rZW5zGAYgASgDUg9jYWNoZVJlYWRUb2tlbnMSIwoNb3V0cHV0'
+    'X3Rva2VucxgHIAEoA1IMb3V0cHV0VG9rZW5zEhQKBWNhbGxzGAggASgDUgVjYWxscw==');

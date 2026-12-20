@@ -1,0 +1,182 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/conduit-dev/conduit/gateway/internal/model"
+)
+
+// UsageBatch is a compare-and-swap from Previous (nil for a new file)
+// to Cursor. Rows belong to ScanGeneration. Publish a rebuilt file by
+// advancing ActiveGeneration to ScanGeneration in its final batch.
+type UsageBatch struct {
+	Previous     *model.UsageScanCursor
+	Cursor       model.UsageScanCursor
+	Observations []model.UsageObservation
+}
+
+const cursorColumns = `source_id,file_key,purpose,rel_path,file_identity,size_bytes,mtime_ns,prefix_hash,
+boundary_hash,committed_offset,line_no,native_id,parser_version,parser_state_json,active_generation,
+scan_generation,source_gen,last_scan_ms`
+
+func readCursor(q queryer, source, file, purpose string) (*model.UsageScanCursor, error) {
+	var c model.UsageScanCursor
+	err := q.QueryRow("SELECT "+cursorColumns+" FROM usage_scan_cursors WHERE source_id=? AND file_key=? AND purpose=?", source, file, purpose).Scan(
+		&c.SourceID, &c.FileKey, &c.Purpose, &c.RelPath, &c.FileIdentity, &c.SizeBytes, &c.MtimeNs, &c.PrefixHash,
+		&c.BoundaryHash, &c.CommittedOffset, &c.LineNo, &c.NativeID, &c.ParserVersion, &c.ParserStateJSON, &c.ActiveGeneration, &c.ScanGeneration, &c.SourceGen, &c.LastScanMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (s *Store) GetUsageScanCursor(source, file, purpose string) (*model.UsageScanCursor, error) {
+	return readCursor(s.readDB, source, file, purpose)
+}
+
+func saveCursor(tx *sql.Tx, c model.UsageScanCursor) error {
+	_, err := tx.Exec("INSERT OR REPLACE INTO usage_scan_cursors("+cursorColumns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		c.SourceID, c.FileKey, c.Purpose, c.RelPath, c.FileIdentity, c.SizeBytes, c.MtimeNs, c.PrefixHash, c.BoundaryHash,
+		c.CommittedOffset, c.LineNo, c.NativeID, c.ParserVersion, c.ParserStateJSON, c.ActiveGeneration, c.ScanGeneration, c.SourceGen, c.LastScanMs)
+	return err
+}
+
+func verifyCursor(tx *sql.Tx, b UsageBatch) error {
+	c := b.Cursor
+	if c.FileKey == "" || c.FileIdentity == "" || c.CommittedOffset < 0 || c.ScanGeneration == 0 || c.ActiveGeneration > c.ScanGeneration ||
+		!json.Valid([]byte(c.ParserStateJSON)) {
+		return ErrConflict
+	}
+	prev, err := readCursor(tx, c.SourceID, c.FileKey, c.Purpose)
+	if errors.Is(err, ErrNotFound) {
+		if b.Previous != nil || c.ActiveGeneration != 0 && c.ActiveGeneration != c.ScanGeneration {
+			return ErrConflict
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if b.Previous == nil {
+		return ErrConflict
+	}
+	expected := *b.Previous
+	if expected.ParserStateJSON == "" {
+		expected.ParserStateJSON = "{}"
+	}
+	if expected != *prev || c.ScanGeneration < prev.ScanGeneration ||
+		c.ActiveGeneration != prev.ActiveGeneration && c.ActiveGeneration != c.ScanGeneration {
+		return ErrConflict
+	}
+	if c.ScanGeneration == prev.ScanGeneration && (c.FileIdentity != prev.FileIdentity ||
+		c.CommittedOffset < prev.CommittedOffset || c.ParserVersion != prev.ParserVersion) {
+		return ErrConflict
+	}
+	return nil
+}
+
+const activeFile = ` JOIN usage_scan_cursors c ON c.source_id=l.source_id AND c.file_key=l.file_key
+AND c.purpose='usage' AND c.active_generation=l.generation `
+
+// CommitUsageBatch returns the number of new observations stored. A late
+// provisional sample is a successful no-op when disk already owns its stream.
+func (s *Store) CommitUsageBatch(b UsageBatch) (int64, error) {
+	var count int64
+	if b.Cursor.ParserStateJSON == "" {
+		b.Cursor.ParserStateJSON = "{}"
+	}
+	c := b.Cursor
+	err := s.write(func(tx *sql.Tx) error {
+		var agent string
+		var sg, ug uint64
+		var sessions, usage bool
+		err := tx.QueryRow("SELECT agent_id,session_gen,usage_gen,sessions_enabled,usage_enabled FROM data_sources WHERE source_id=?", c.SourceID).Scan(&agent, &sg, &ug, &sessions, &usage)
+		if err != nil {
+			return err
+		}
+		if c.Purpose == "limits" {
+			// S-only readers fence against session_gen. Usage readers use usage_gen.
+			gen := sg
+			if usage {
+				gen = ug
+			}
+			if len(b.Observations) > 0 || !sessions && !usage || c.SourceGen != gen {
+				return ErrConflict
+			}
+			if err := verifyCursor(tx, b); err != nil {
+				return err
+			}
+			return saveCursor(tx, c)
+		}
+		if c.Purpose != "usage" || !usage || c.SourceGen != ug {
+			return ErrConflict
+		}
+		rpc := strings.HasPrefix(c.FileKey, "@rpc/")
+		if rpc {
+			if c.NativeID == "" || c.ScanGeneration != c.ActiveGeneration {
+				return ErrConflict
+			}
+			var disk bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM usage_ledger l`+activeFile+`
+WHERE l.agent_id=? AND l.native_id=? AND l.file_key NOT GLOB '@rpc/*')`, agent, c.NativeID).Scan(&disk); err != nil {
+				return err
+			}
+			if disk {
+				return nil
+			}
+		}
+		if err := verifyCursor(tx, b); err != nil {
+			return err
+		}
+		if err := saveCursor(tx, c); err != nil {
+			return err
+		}
+		for _, e := range b.Observations {
+			if e.AgentID != agent || e.SourceID != c.SourceID || e.EventID == "" || e.CopyKey == "" || e.NativeID == "" ||
+				rpc && c.NativeID != e.NativeID || min(e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls) < 0 {
+				return ErrConflict
+			}
+			res, err := tx.Exec(`INSERT INTO usage_ledger(source_id,file_key,generation,event_id,copy_key,agent_id,native_id,
+parent_native_id,session_id,turn_id,ts_ms,model_id,model_label,model_group,input_tokens,cache_read_tokens,
+output_tokens,reasoning_tokens,calls) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+				c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, e.CopyKey, agent, e.NativeID, e.ParentNativeID, e.SessionID, e.TurnID,
+				e.TsMs, e.ModelID, e.ModelLabel, e.ModelGroup, e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			count += n
+		}
+		swapped := b.Previous != nil && b.Previous.ActiveGeneration != c.ActiveGeneration
+		if b.Previous != nil && (swapped || b.Previous.ScanGeneration != c.ScanGeneration) {
+			if _, err := tx.Exec("DELETE FROM usage_ledger WHERE source_id=? AND file_key=? AND generation NOT IN (?,?)", c.SourceID, c.FileKey, c.ActiveGeneration, c.ScanGeneration); err != nil {
+				return err
+			}
+		}
+		if c.ScanGeneration != c.ActiveGeneration || count == 0 && !swapped {
+			return nil
+		}
+		if !rpc {
+			// Include streams from earlier staged batches when publishing the file.
+			if _, err := tx.Exec(`DELETE FROM usage_ledger WHERE agent_id=? AND file_key GLOB '@rpc/*'
+ AND native_id IN (SELECT native_id FROM usage_ledger WHERE source_id=? AND file_key=? AND generation=?)`,
+				agent, c.SourceID, c.FileKey, c.ActiveGeneration); err != nil {
+				return err
+			}
+		}
+		return bumpUsage(tx, agent)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
