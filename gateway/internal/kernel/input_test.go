@@ -9,6 +9,35 @@ import (
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
+func TestRespondInputLateSuccessPreservesNextPrompt(t *testing.T) {
+	caps := model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityNativeRPC, TurnLifecycleEvents: true}
+	k, rt, _, _ := newInvariantKernel(t, caps)
+	f := auditFact("s", rt.accID)
+	f.Capabilities = &caps
+	k.IngestFact(f)
+	meta := model.FactMeta{SID: "s"}
+	prompt := func(turn, request string) {
+		k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: turn, NativeTurnID: turn})
+		in := model.PendingInput{RequestID: request, TurnID: turn, Generation: 1, Source: model.InputSourceLiveRPC, ReplyMode: model.InputReplyModeText}
+		k.IngestFact(model.FactInputRequested{FactMeta: meta, RequestID: request, TurnID: turn, Input: in})
+	}
+	prompt("t", "rpc:1:first:i")
+	rt.onRespond = func() error {
+		k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "t", NativeTurnID: "t", Outcome: "completed"})
+		prompt("next", "rpc:1:second:i")
+		return nil
+	}
+	if _, _, err := k.RespondInput(t.Context(), "s", "rpc:1:first:i", "old"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := k.getActor("s")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.state.PendingInputs) != 1 || a.state.PendingInputs["rpc:1:second:i"].TurnID != "next" {
+		t.Fatal(a.state.PendingInputs)
+	}
+}
+
 func TestInputSnapshotReconciliation(t *testing.T) {
 	s := NewSessionState(model.SessionRecord{SessionID: "demo", Kind: model.SessionKindSubagent, Capabilities: model.Capabilities{SendMessage: true, InteractiveInput: model.InputCapabilityObserveOnly}})
 	snapshot := func(ids ...string) ReduceResult {

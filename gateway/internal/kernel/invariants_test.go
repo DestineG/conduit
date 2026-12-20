@@ -63,7 +63,7 @@ type invFakeRuntime struct {
 	failSteer        atomic.Bool
 	failSteerTimeout atomic.Bool
 	failSteerQuota   atomic.Bool
-	failRespond      atomic.Bool
+	onRespond        func() error
 	onCancelHook     func()
 	historyPages     []driver.HistoryPageResult
 	scannedRefPaths  []string
@@ -180,8 +180,8 @@ func (r *invFakeRuntime) StartLogin(context.Context, driver.LoginStartReq) (driv
 }
 func (r *invFakeRuntime) RespondInput(ctx context.Context, nativeID, requestID, answer string) error {
 	r.respondCalls.Add(1)
-	if r.failRespond.Load() {
-		return model.NewError(model.ErrorCodeInternal, "respond failed")
+	if r.onRespond != nil {
+		return r.onRespond()
 	}
 	return nil
 }
@@ -630,11 +630,11 @@ func TestV313AuditP1Regressions(t *testing.T) {
 	updatePhase(act.state, clk.NowMs(), &r0)
 	act.mu.Unlock()
 
-	rt.failRespond.Store(true)
+	rt.onRespond = func() error { return model.NewError(model.ErrorCodeInternal, "respond failed") }
 	if _, err := k.SubmitInput(ctx, SubmitInputParams{SessionID: "inv:p1", Text: "My answer", ClearDraft: true, Mode: model.SubmitInputModeAuto}); err == nil {
 		t.Fatalf("P1-GW-3 VIOLATION: expected error when driver RespondInput fails")
 	}
-	rt.failRespond.Store(false)
+	rt.onRespond = nil
 	act.mu.Lock()
 	if len(act.state.PendingInputs) != 1 || len(act.state.Items) != 0 || act.state.Draft.Text != "My answer" {
 		act.mu.Unlock()

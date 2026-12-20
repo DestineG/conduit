@@ -33,23 +33,52 @@ func (w *testOutput) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func TestRespondInputCompletionAfterWrite(t *testing.T) {
-	w := &testOutput{}
-	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
-	r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 1, sink: func(model.Fact) {}}
-	request := func(id, turn string) {
-		r.requestInput(1, []byte(id), []byte(`{"threadId":"a","turnId":"`+turn+`","itemId":"i","questions":[{"id":"q","question":"Name?"}]}`), 1)
-	}
-	request("1", "t")
-	w.afterWrite = func() {
-		r.handleNotification("turn/completed", []byte(`{"threadId":"a","turn":{"id":"t"}}`))
-		request("2", "next")
-	}
-	if err := r.RespondInput(t.Context(), "a", "rpc:1:i", "answer"); err != nil {
-		t.Fatal(err)
-	}
-	if p := r.pendingInputs[inputKey{"a", "i"}]; p == nil || string(p.id) != "2" || !strings.Contains(w.String(), `"answers":["answer"]`) {
-		t.Fatal(p, w.String())
+func TestRespondInputReusedItem(t *testing.T) {
+	for _, timing := range []string{"before admission", "after write"} {
+		t.Run(timing, func(t *testing.T) {
+			w := &testOutput{}
+			rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: w, done: make(chan struct{})}
+			var prompts []model.FactInputRequested
+			r := &Runtime{driver: New(Config{}), rpc: rpc, rpcGen: 1, sink: func(f model.Fact) {
+				if p, ok := f.(model.FactInputRequested); ok {
+					prompts = append(prompts, p)
+				}
+			}}
+			request := func(id, turn string) {
+				r.requestInput(1, []byte(id), []byte(`{"threadId":"a","turnId":"`+turn+`","itemId":"i","questions":[{"id":"q","question":"Name?"}]}`), 1)
+			}
+			request("1", "t")
+			request("1", "t")
+			request("3", "t")
+			if len(prompts) != 1 || strings.Count(w.String(), "\n") != 1 || !strings.Contains(w.String(), `"code":-32602`) || !strings.Contains(w.String(), `"id":3`) {
+				t.Fatal(prompts, w.String())
+			}
+			w.Reset()
+			first := prompts[0].RequestID
+			replace := func() {
+				r.handleNotification("turn/completed", []byte(`{"threadId":"a","turn":{"id":"t"}}`))
+				request("2", "next")
+			}
+			if timing == "before admission" {
+				replace()
+				if err := r.RespondInput(t.Context(), "a", first, "old"); err == nil || w.Len() != 0 {
+					t.Fatal("stale answer admitted", err, w.String())
+				}
+			} else {
+				w.afterWrite = replace
+				if err := r.RespondInput(t.Context(), "a", first, "old"); err != nil || !strings.Contains(w.String(), `"id":1`) || !strings.Contains(w.String(), `"answers":["old"]`) {
+					t.Fatal(err, w.String())
+				}
+				w.afterWrite = nil
+				w.Reset()
+			}
+			if len(prompts) != 2 || prompts[1].RequestID == first || prompts[1].TurnID != "next" {
+				t.Fatal(prompts)
+			}
+			if err := r.RespondInput(t.Context(), "a", prompts[1].RequestID, "fresh"); err != nil || !strings.Contains(w.String(), `"id":2`) || !strings.Contains(w.String(), `"answers":["fresh"]`) {
+				t.Fatal(err, w.String())
+			}
+		})
 	}
 }
 
@@ -92,24 +121,25 @@ func TestRequestUserInputLifecycle(t *testing.T) {
 	}
 	w.Reset()
 	w.fail = true
-	if r.RespondInput(ctx, "b", "rpc:2:item", "no") == nil {
+	requestID := facts[0].(model.FactInputRequested).RequestID
+	if r.RespondInput(ctx, "b", requestID, "no") == nil {
 		t.Fatal("accepted choice")
 	}
-	if r.RespondInput(ctx, "a", "rpc:2:item", "hello") == nil || len(r.pendingInputs) != 1 {
+	if r.RespondInput(ctx, "a", requestID, "hello") == nil || len(r.pendingInputs) != 1 {
 		t.Fatal("lost request on write failure")
 	}
 	w.fail = false
-	if err := r.RespondInput(ctx, "a", "rpc:2:item", "hello"); err != nil {
+	if err := r.RespondInput(ctx, "a", requestID, "hello"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(w.String(), `"id":"001"`) || !strings.Contains(w.String(), `"answers":{"q":{"answers":["hello"]}}`) || len(facts) != 2 {
 		t.Fatal(w.String(), facts)
 	}
-	if r.RespondInput(ctx, "a", "rpc:2:item", "twice") == nil {
+	if r.RespondInput(ctx, "a", requestID, "twice") == nil {
 		t.Fatal("sent duplicate")
 	}
 	r.disconnect(rpc, true)
-	if r.RespondInput(ctx, "a", "rpc:2:item", "stale") == nil {
+	if r.RespondInput(ctx, "a", requestID, "stale") == nil {
 		t.Fatal("accepted stale reply")
 	}
 	if len(r.pendingInputs) != 0 || r.rpc != nil || r.rpcGen == 2 {
@@ -137,15 +167,16 @@ func TestInputReservation(t *testing.T) {
 	rpc := &RPCClient{writeSem: make(chan struct{}, 1), stdin: writer, done: make(chan struct{})}
 	r := &Runtime{rpc: rpc, rpcGen: 1}
 	r.requestInput(1, []byte("77"), []byte(`{"threadId":"thread","itemId":"item","questions":[{"id":"q","question":"Name?"}]}`), 1)
+	requestID := r.pendingInputs[inputKey{"thread", "item"}].input.RequestID
 	result := make(chan error, 1)
-	go func() { result <- r.RespondInput(context.Background(), "thread", "rpc:1:item", "answer") }()
+	go func() { result <- r.RespondInput(context.Background(), "thread", requestID, "answer") }()
 	first := make([]byte, 1)
 	if _, err := io.ReadFull(reader, first); err != nil {
 		t.Fatal(err)
 	}
 	// The first transport write is still blocked. A second answer must
 	// acquire the runtime mutex and fail before writing to the same pipe.
-	if err := r.RespondInput(context.Background(), "thread", "rpc:1:item", "duplicate"); err == nil {
+	if err := r.RespondInput(context.Background(), "thread", requestID, "duplicate"); err == nil {
 		t.Fatal("duplicate reply accepted")
 	}
 	if _, err := reader.Read(make([]byte, 1024)); err != nil {
@@ -338,7 +369,7 @@ func TestServerReplyDeadlines(t *testing.T) {
 				ctx := context.Background()
 				if mode == "input" {
 					r.requestInput(1, []byte("1"), []byte(`{"threadId":"a","itemId":"i","questions":[{"id":"q","question":"Name?"}]}`), start.UnixMilli())
-					err = r.RespondInput(ctx, "a", "rpc:1:i", "answer")
+					err = r.RespondInput(ctx, "a", facts[0].(model.FactInputRequested).RequestID, "answer")
 					if r.pendingInputs[inputKey{"a", "i"}].inFlight {
 						t.Fatal("input stuck")
 					}
@@ -411,7 +442,8 @@ func TestTurnRetiresWaitingReplies(t *testing.T) {
 				go func() {
 					replies <- r.DecideApproval(t.Context(), id, model.ApprovalDecision{Action: model.ApprovalActionApproveOnce})
 				}()
-				go func() { replies <- r.RespondInput(t.Context(), "a", "rpc:1:i", "answer") }()
+				requestID := facts[1].(model.FactInputRequested).RequestID
+				go func() { replies <- r.RespondInput(t.Context(), "a", requestID, "answer") }()
 				synctest.Wait()
 				if !r.pendingApprovals[id].inFlight || !r.pendingInputs[inputKey{"a", "i"}].inFlight {
 					t.Fatal("missing waiters")

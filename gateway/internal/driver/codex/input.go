@@ -51,15 +51,16 @@ func (r *Runtime) RespondInput(ctx context.Context, nativeID, requestID, answer 
 		return err
 	}
 	r.mu.Lock()
-	item, ok := strings.CutPrefix(requestID, fmt.Sprintf("rpc:%d:", r.rpcGen))
-	if !ok {
+	suffix, currentGen := strings.CutPrefix(requestID, fmt.Sprintf("rpc:%d:", r.rpcGen))
+	_, item, ok := strings.Cut(suffix, ":")
+	if !currentGen || !ok {
 		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeConflict, "提问来自已结束的连接")
 	}
 	key := inputKey{nativeID, item}
 	p := r.pendingInputs[key]
 	rpc := r.rpc
-	if p == nil || p.gen != r.rpcGen || p.inFlight || rpc == nil {
+	if p == nil || p.input.RequestID != requestID || p.gen != r.rpcGen || p.inFlight || rpc == nil {
 		r.mu.Unlock()
 		return model.NewError(model.ErrorCodeConflict, "待回答请求已失效或正在提交")
 	}
@@ -226,7 +227,7 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 	}
 	key := inputKey{req.ThreadID, req.ItemID}
 	in := model.PendingInput{
-		RequestID: fmt.Sprintf("rpc:%d:%s", gen, req.ItemID), TurnID: req.TurnID, CreatedAtMs: now,
+		TurnID: req.TurnID, CreatedAtMs: now,
 		Source: model.InputSourceLiveRPC, Generation: gen, ReplyMode: model.InputReplyModeText,
 		Title: q.Header, Summary: q.Question, Questions: []model.InputQuestion{{ID: q.ID, Prompt: q.Question}},
 	}
@@ -249,6 +250,9 @@ func (r *Runtime) requestInput(gen uint64, id, params json.RawMessage, now int64
 		return
 	}
 	defer r.inputMu.Unlock()
+	// A later turn can reuse the same thread and item on this connection.
+	// Only the full ID identifies the prompt that the user actually saw.
+	in.RequestID = fmt.Sprintf("rpc:%d:%s:%s", gen, ids.NewUUID(), req.ItemID)
 	r.pendingInputs[key] = &pendingInput{id: bytes.Clone(id), input: in, gen: gen}
 	r.mu.Unlock()
 	r.emitFact(model.FactInputRequested{FactMeta: r.sessionMeta(req.ThreadID, now), RequestID: in.RequestID, TurnID: in.TurnID, Input: in})

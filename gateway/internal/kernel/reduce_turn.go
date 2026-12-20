@@ -444,8 +444,15 @@ func CheckCancellingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	if s.Foreground.Kind != FGCancelling || s.Foreground.DeadlineMs <= 0 || nowMs < s.Foreground.DeadlineMs {
 		return res
 	}
-	if s.Foreground.Saved != nil {
-		s.Foreground = *s.Foreground.Saved
+	if cancelling := s.Foreground; cancelling.Saved != nil {
+		s.Foreground = *cancelling.Saved
+		// SendTurn may have returned after the cancellation snapshot.
+		if s.Foreground.TurnID == cancelling.TurnID {
+			if s.Foreground.NativeTurnID == "" {
+				s.Foreground.NativeTurnID = cancelling.NativeTurnID
+			}
+			s.Foreground.Dispatched = s.Foreground.Dispatched || cancelling.Dispatched
+		}
 		if s.Foreground.Kind == FGDispatching && s.Foreground.HasEvidenceAfterDispatch {
 			s.Foreground.Kind = FGActive
 		}

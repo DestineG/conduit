@@ -494,10 +494,17 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	if matches(actor) {
 		// CLI acceptance alone is not evidence that the turn started.
-		if nativeTurnID != "" {
-			actor.state.Foreground.NativeTurnID = nativeTurnID
+		markAccepted := func(slot *ForegroundSlot) {
+			if nativeTurnID != "" {
+				slot.NativeTurnID = nativeTurnID
+			}
+			slot.Dispatched = true
 		}
-		actor.state.Foreground.Dispatched = true
+		fg := &actor.state.Foreground
+		markAccepted(fg)
+		if fg.Kind == FGCancelling && fg.Saved != nil && fg.Saved.TurnID == dr.TurnID {
+			markAccepted(fg.Saved)
+		}
 	}
 	actor.mu.Unlock()
 }

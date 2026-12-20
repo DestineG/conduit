@@ -126,6 +126,93 @@ func TestCancelTimeoutPreservesUnconfirmedDispatch(t *testing.T) {
 	}
 }
 
+func TestAcceptedDispatchDuringCancel(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		for _, event := range []string{"idle", "unrelated-start", "unrelated-completion"} {
+			t.Run(source+"/accepted-"+event, func(t *testing.T) {
+				caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, TurnLifecycleEvents: true}
+				k, rt, clk, st := newInvariantKernel(t, caps)
+				f := auditFact("s", rt.accID)
+				f.Capabilities = &caps
+				k.IngestFact(f)
+				a, _ := k.getActor("s")
+				a.mu.Lock()
+				spec := dispatchSpec{Text: "preserve"}
+				if source == "queued" {
+					a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: spec.Text}}
+					spec = dispatchSpec{QueueItemID: "q"}
+				}
+				dr, err := k.beginDispatchLocked(a, spec, clk.NowMs())
+				a.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rt.onSend = func(driver.SendTurnReq) {
+					if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
+						t.Fatal(ok, err)
+					}
+				}
+				k.dispatchTurnEffect(a, dr)
+				foreground := func() ForegroundSlot {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					return a.state.Foreground
+				}
+				native := "nt_" + dr.TurnID
+				fg := foreground()
+				if fg.Kind != FGCancelling || !fg.Dispatched || fg.NativeTurnID != native ||
+					fg.Saved == nil || !fg.Saved.Dispatched || fg.Saved.NativeTurnID != native {
+					t.Fatal(fg, fg.Saved)
+				}
+				clk.Advance(10 * time.Second)
+				k.reapLeases(clk.NowMs())
+				checkDispatch := func() {
+					t.Helper()
+					fg := foreground()
+					if fg.Kind != FGDispatching || !fg.Dispatched || fg.NativeTurnID != native ||
+						fg.DeadlineMs != dr.DeadlineMs || fg.HasEvidenceAfterDispatch {
+						t.Fatal(fg)
+					}
+				}
+				checkDispatch()
+				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				switch event {
+				case "idle":
+					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle})
+				case "unrelated-start":
+					k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"})
+				case "unrelated-completion":
+					k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"})
+				}
+				checkDispatch()
+				clk.Advance(5 * time.Second)
+				k.reapLeases(clk.NowMs())
+				q, err := st.LoadQueueState("s")
+				if err != nil || foreground().Kind != FGNone || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" ||
+					q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
+					t.Fatal(foreground(), q, err)
+				}
+			})
+		}
+	}
+}
+
+func TestCancelTimeoutMergesLateAcceptanceOnlyForSameTurn(t *testing.T) {
+	for _, savedID := range []string{"current", "other"} {
+		s := NewSessionState(model.SessionRecord{})
+		s.Foreground = ForegroundSlot{Kind: FGCancelling, TurnID: "current", NativeTurnID: "native", Dispatched: true, DeadlineMs: 10,
+			Saved: &ForegroundSlot{Kind: FGDispatching, TurnID: savedID, DeadlineMs: 15}}
+		CheckCancellingTimeout(s, 10)
+		wantNative := ""
+		if savedID == "current" {
+			wantNative = "native"
+		}
+		if fg := s.Foreground; fg.NativeTurnID != wantNative || fg.Dispatched != (savedID == "current") {
+			t.Fatal(fg)
+		}
+	}
+}
+
 func TestNilCatalogRejectsWithoutRevision(t *testing.T) {
 	k, rt, _, _ := newInvariantKernel(t, model.Capabilities{SendMessage: true})
 	k.IngestFact(auditFact("s", rt.accID))
