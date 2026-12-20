@@ -63,11 +63,20 @@ func (fg *ForegroundSlot) unwrapUnknown() *ForegroundSlot {
 
 // The original turn owns the dispatch token, payload and starting deadline.
 func (fg *ForegroundSlot) underlyingTurn() *ForegroundSlot {
-	fg = fg.unwrapUnknown()
+	return fg.unwrapUnknown().evidenceTurn()
+}
+
+// Delivery evidence updates the turn we would restore on cancel failure.
+// Transcript items alone do not resolve a disconnect.
+func (fg *ForegroundSlot) evidenceTurn() *ForegroundSlot {
 	if fg.Kind == FGCancelling && fg.Saved != nil {
 		return fg.Saved
 	}
 	return fg
+}
+
+func (fg *ForegroundSlot) predatesSend(ts int64) bool {
+	return fg.Kind == FGDispatching && fg.SendStarted && ts > 0 && ts < max(fg.StartedAtMs, fg.SendStartedAtMs)
 }
 
 // Cancellation can race SendTurn's reply. Use both copies of the identity,
@@ -467,6 +476,10 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
 	turnID := s.Foreground.TurnID
 	res.QueueDirty = preserveDispatchForConfirmation(s, nowMs)
+	// The starting deadline can retire a cancellation before its own timer.
+	if clearFlushOnIdle(&s.Queue, nowMs) {
+		res.QueueDirty = true
+	}
 	s.Foreground = ForegroundSlot{Kind: FGNone}
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = "启动超时，请确认状态后重试"

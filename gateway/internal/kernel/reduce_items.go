@@ -108,7 +108,7 @@ func findAbsorbableUserItem(s *SessionState, incoming model.Item, nowMs int64) i
 // A display match may include a formatted attachment trailer. Only an
 // unseen, fresh echo of the actual dispatch can release its queue entry.
 func confirmsUserDispatch(s *SessionState, item model.Item, observed int64) bool {
-	fg := &s.Foreground
+	fg := s.Foreground.evidenceTurn()
 	if fg.Kind != FGDispatching || !fg.SendStarted || item.Kind != model.ItemKindUserMessage || item.ItemID == "" || strings.HasPrefix(item.ItemID, "usr_") {
 		return false
 	}
@@ -208,7 +208,10 @@ func firstNonEmpty(vals ...string) string {
 // current send. Check the original item too, before a delta or upsert
 // replaces its timestamps.
 func observeOutput(s *SessionState, item model.Item, observed, now int64, res *ReduceResult) {
-	fg := &s.Foreground
+	fg := s.Foreground.evidenceTurn()
+	if fg.Kind == FGDispatching && !fg.SendStarted && s.Foreground.Kind == FGCancelling {
+		return
+	}
 	start := max(fg.StartedAtMs, fg.SendStartedAtMs)
 	if now < start || observed > 0 && observed < start {
 		return
@@ -265,7 +268,7 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			}
 		}
 		if confirmed {
-			fg := &s.Foreground
+			fg := s.Foreground.evidenceTurn()
 			fg.Kind = FGActive
 			fg.Dispatched = true
 			fg.HasEvidenceAfterDispatch = true

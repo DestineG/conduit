@@ -122,7 +122,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		// Pre-send activity still preempts a reservation. Once sending, do
 		// not bind a delayed start to a different, already known native turn.
 		fg := s.Foreground.unwrapUnknown()
-		if fg.Kind == FGDispatching && fg.SendStarted && f.TsMs > 0 && f.TsMs < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+		if fg.predatesSend(f.TsMs) {
 			return res
 		}
 		if (fg.Kind == FGActive || fg.Kind == FGDispatching && fg.SendStarted) && !matchesForegroundTurn(*fg, f.TurnID, f.NativeTurnID) {
@@ -133,7 +133,15 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			if !ok {
 				return res
 			}
-			s.Foreground = turn
+			// A start confirms delivery, not cancellation. Keep the click
+			// timestamp and deadline until completion, rollback or timeout.
+			s.Foreground = *fg
+			// cancelTurnSync identifies this reservation by its Saved pointer.
+			if s.Foreground.Saved == nil {
+				s.Foreground.Saved = &turn
+			} else {
+				*s.Foreground.Saved = turn
+			}
 		} else if s.Foreground.Kind == FGUnknown && s.Foreground.Saved != nil {
 			s.Foreground = *fg
 		}
@@ -156,16 +164,17 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 				Reason:                   "正在回复",
 			}
 		} else {
-			s.Foreground.Kind = FGActive
-			s.Foreground.Provenance = ProvenanceOurs
+			turn := s.Foreground.evidenceTurn()
+			turn.Kind = FGActive
+			turn.Provenance = ProvenanceOurs
 			if f.NativeTurnID != "" {
-				s.Foreground.NativeTurnID = f.NativeTurnID
+				turn.NativeTurnID = f.NativeTurnID
 			}
-			s.Foreground.Dispatched = true
-			s.Foreground.HasEvidenceAfterDispatch = true
-			s.Foreground.IdleConfirmCount = 0
-			s.Foreground.LastEvidenceMs = nowMs
-			s.Foreground.Reason = "正在回复"
+			turn.Dispatched = true
+			turn.HasEvidenceAfterDispatch = true
+			turn.IdleConfirmCount = 0
+			turn.LastEvidenceMs = nowMs
+			turn.Reason = "正在回复"
 		}
 		s.AttentionFlags &^= (model.AttentionError | model.AttentionQuota | model.AttentionAuthRequired)
 		s.AttentionSummary = ""
@@ -187,6 +196,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 
 	case model.FactTurnCompleted:
 		fg := s.Foreground.unwrapUnknown()
+		if fg.predatesSend(f.TsMs) {
+			return res
+		}
 		if fg.Kind == FGCancelling {
 			turn, ok := cancellingTurn(*fg, f.TurnID, f.NativeTurnID, f.TsMs)
 			if !ok {
@@ -284,14 +296,19 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryDirty = true
 	}
 
-	if s.Foreground.Kind == FGActive && s.Foreground.HasEvidenceAfterDispatch {
-		s.Foreground.Unsent = nil
-		if id := s.Foreground.QueueItemID; id != "" {
+	if turn := s.Foreground.evidenceTurn(); turn.Kind == FGActive && turn.HasEvidenceAfterDispatch {
+		turn.Unsent = nil
+		if id := turn.QueueItemID; id != "" {
 			if removeQueueItemByID(&s.Queue, id) {
 				res.QueueDirty = true
 				res.DirectoryDirty = true
 			}
-			s.Foreground.QueueItemID = ""
+			turn.QueueItemID = ""
+		}
+		if fg := &s.Foreground; fg.Kind == FGCancelling {
+			fg.TurnID, fg.NativeTurnID = turn.TurnID, turn.NativeTurnID
+			fg.Dispatched, fg.HasEvidenceAfterDispatch = turn.Dispatched, true
+			fg.Unsent, fg.QueueItemID = nil, ""
 		}
 	}
 	// Some transitions (completion, preemption) already emitted their queue.

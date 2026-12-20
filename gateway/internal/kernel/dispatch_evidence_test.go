@@ -167,7 +167,8 @@ func TestLifecycleCapturedBeforeCancel(t *testing.T) {
 			}
 			if event == "start" {
 				Reduce(s, start, 5002)
-				if fg := s.Foreground; fg.Kind != FGActive || !fg.HasEvidenceAfterDispatch || fg.TurnID != "local" {
+				if fg := s.Foreground; fg.Kind != FGCancelling || !fg.HasEvidenceAfterDispatch || fg.TurnID != "local" ||
+					fg.Saved == nil || fg.Saved.Kind != FGActive || !fg.Saved.HasEvidenceAfterDispatch {
 					t.Fatal(fg)
 				}
 			}
@@ -179,150 +180,177 @@ func TestLifecycleCapturedBeforeCancel(t *testing.T) {
 	}
 }
 
-func TestDispatchAcceptedWhileDisconnected(t *testing.T) {
+func TestInterruptWithDelayedStart(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
-		for _, mode := range []string{"no-cancel", "cancelling", "cancel-expired"} {
+		for _, mode := range []string{"rollback", "disconnect-rollback", "stale-idle"} {
 			t.Run(source+"/"+mode, func(t *testing.T) {
 				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
-				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
-				rt.onSend = func(driver.SendTurnReq) {
-					if mode != "no-cancel" {
-						if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
-							t.Fatal(ok, err)
-						}
-					}
-					if mode == "cancel-expired" {
-						clk.Advance(10 * time.Second)
-						k.reapLeases(clk.NowMs())
-					}
-					meta.TsMs = clk.NowMs()
-					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityUnknown})
-				}
 				k.dispatchTurnEffect(a, dr)
-				clk.Advance(time.Second)
+				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs() - 1}
+				oldIdle := model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle, SourceQuality: model.ActivityQualityLifecycle}
+				native := "nt_" + dr.TurnID
+				clk.Advance(time.Millisecond)
 				meta.TsMs = clk.NowMs()
-				k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"})
-				k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"})
-				a.mu.Lock()
-				disconnected := a.state.DriverUnhealthy && a.state.Foreground.Kind == FGUnknown
-				fg := *a.state.Foreground.underlyingTurn()
-				a.mu.Unlock()
-				if !disconnected || fg.Kind != FGDispatching || !fg.Dispatched || fg.NativeTurnID != "nt_"+dr.TurnID ||
-					fg.HasEvidenceAfterDispatch || fg.DeadlineMs != dr.DeadlineMs {
-					t.Fatal(disconnected, fg)
+				start := model.FactTurnStarted{FactMeta: meta, TurnID: native, NativeTurnID: native}
+				clk.Advance(time.Millisecond)
+				click := clk.NowMs()
+				rollback := mode != "stale-idle"
+				if rollback {
+					a.mu.Lock()
+					a.state.Draft = model.SessionDraft{SessionID: "s", Text: "urgent", Rev: 1}
+					a.mu.Unlock()
+					rt.failCancel.Store(true)
+					rt.onCancelHook = func() {
+						clk.Advance(time.Millisecond)
+						if mode == "disconnect-rollback" {
+							k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityUnknown})
+						}
+						k.IngestFact(start)
+					}
 				}
-				clk.Advance(time.Duration(dr.DeadlineMs-clk.NowMs()) * time.Millisecond)
-				k.reapLeases(clk.NowMs())
+				_, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Text: "urgent",
+					Mode: model.SubmitInputModeInterruptAndSend, ClearDraft: rollback, BaseDraftRev: 1})
+				if (err != nil) != rollback {
+					t.Fatal(err)
+				}
+				if !rollback {
+					clk.Advance(time.Millisecond)
+					k.IngestFact(start)
+					k.IngestFact(oldIdle)
+				}
+				a.mu.Lock()
+				fg, draft := a.state.Foreground, a.state.Draft.Text
+				turn := *fg.underlyingTurn()
+				a.mu.Unlock()
+				if turn.Kind != FGActive || !turn.HasEvidenceAfterDispatch || turn.Unsent != nil || turn.QueueItemID != "" ||
+					turn.NativeTurnID != native || turn.LastEvidenceMs != clk.NowMs() {
+					t.Fatal(turn)
+				}
 				q, err := k.st.LoadQueueState("s")
-				if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" ||
-					q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
-					t.Fatal(q, err)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rollback {
+					if fg.Kind != FGActive || draft != "urgent" || len(q.Items) != 0 {
+						t.Fatal(fg, draft, q)
+					}
+				} else if fg.Kind != FGCancelling || fg.StartedAtMs != click || fg.DeadlineMs != click+CancellingTimeoutMs ||
+					fg.QueueItemID != "" || len(q.Items) != 1 || !q.Items[0].FlushOnIdle || q.Items[0].Text != "urgent" {
+					t.Fatal(fg, q)
 				}
 			})
 		}
 	}
 }
 
-func TestAcceptedDispatchDuringCancel(t *testing.T) {
+func TestItemEvidenceDuringCancellation(t *testing.T) {
+	for _, kind := range []model.ItemKind{model.ItemKindUserMessage, model.ItemKindMarkdown} {
+		s := NewSessionState(model.SessionRecord{})
+		s.Queue.Items = []model.QueueItem{{ItemID: "q", Text: "preserve", State: model.QueueItemStateDispatching}}
+		s.Foreground = ForegroundSlot{Kind: FGDispatching, TurnID: "local", NativeTurnID: "native",
+			QueueItemID: "q", SendStarted: true, SendStartedAtMs: 10, DeadlineMs: 40, Provenance: ProvenanceOurs}
+		BeginCancel(s, 20)
+		saved := s.Foreground.Saved
+		res := Reduce(s, model.FactItemUpsert{FactMeta: model.FactMeta{TsMs: 15},
+			Item: model.Item{ItemID: "live", Kind: kind, TurnID: "native", Text: "preserve", StartedAtMs: 15}}, 30)
+		CheckStartingTimeout(s, 40)
+		if fg := s.Foreground; fg.Kind != FGCancelling || fg.Saved != saved || saved.Kind != FGActive ||
+			!fg.HasEvidenceAfterDispatch || !saved.HasEvidenceAfterDispatch || !res.QueueDirty ||
+			len(s.Queue.Items) != 0 || fg.QueueItemID != "" || saved.QueueItemID != "" {
+			t.Fatal(kind, fg, saved, s.Queue)
+		}
+	}
+}
+
+func TestStartingDeadlineDuringInterrupt(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
-		for _, event := range []string{
-			"idle", "unrelated-start", "unrelated-completion", "after-timeout",
-			"old-start", "old-start-complete", "old-completion", "stale-time", "history", "disconnect",
-		} {
-			t.Run(source+"/accepted-"+event, func(t *testing.T) {
-				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
-				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
-				rt.onSend = func(driver.SendTurnReq) {
-					if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
-						t.Fatal(ok, err)
+		t.Run(source, func(t *testing.T) {
+			k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
+			k.dispatchTurnEffect(a, dr)
+			clk.Advance(6 * time.Second)
+			if _, err := k.SubmitInput(t.Context(), SubmitInputParams{SessionID: "s", Text: "urgent", Mode: model.SubmitInputModeInterruptAndSend}); err != nil {
+				t.Fatal(err)
+			}
+			for range 6 {
+				clk.Advance(2 * time.Second)
+				k.reapLeases(clk.NowMs())
+			}
+			check := func() {
+				t.Helper()
+				q, err := k.st.LoadQueueState("s")
+				if err != nil || !q.Paused || len(q.Items) != 2 {
+					t.Fatal(q, err)
+				}
+				for _, it := range q.Items {
+					if it.FlushOnIdle || it.Text == "preserve" && it.State != model.QueueItemStateNeedsConfirm ||
+						it.Text == "urgent" && it.State != model.QueueItemStateQueued {
+						t.Fatal(q)
 					}
-					if event == "disconnect" {
+				}
+			}
+			check()
+			clk.Advance(time.Second)
+			meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s", TsMs: clk.NowMs()}
+			k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle, SourceQuality: model.ActivityQualityLifecycle})
+			// Simulate restoring the stale flag persisted by older versions.
+			a.mu.Lock()
+			for i, it := range a.state.Queue.Items {
+				if it.Text == "urgent" {
+					a.state.Queue.Items[i].FlushOnIdle = true
+				}
+			}
+			a.mu.Unlock()
+			k.tryFlushPendingOnIdle(a)
+			check()
+		})
+	}
+}
+
+func TestStaleLifecycleBeforeDispatchReply(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		for _, mode := range []string{"sending", "unknown", "cancel", "unknown-cancel"} {
+			t.Run(source+"/"+mode, func(t *testing.T) {
+				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
+				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				cancel := mode == "cancel" || mode == "unknown-cancel"
+				unknown := mode == "unknown" || mode == "unknown-cancel"
+				clk.Advance(2 * time.Millisecond)
+				rt.onSend = func(driver.SendTurnReq) {
+					old := meta
+					old.TsMs = clk.NowMs() - 1
+					id := "old"
+					if cancel {
+						id = dr.TurnID
+						if ok, _, err := k.CancelTurn(t.Context(), "s", ""); !ok || err != nil {
+							t.Fatal(ok, err)
+						}
+					}
+					if unknown {
+						meta.TsMs = clk.NowMs()
 						k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityUnknown})
 					}
+					k.IngestFact(model.FactTurnStarted{FactMeta: old, TurnID: id, NativeTurnID: "old"})
+					k.IngestFact(model.FactTurnCompleted{FactMeta: old, TurnID: id, NativeTurnID: "old", Outcome: "completed"})
 				}
 				k.dispatchTurnEffect(a, dr)
-				foreground := func() ForegroundSlot {
-					a.mu.Lock()
-					defer a.mu.Unlock()
-					return a.state.Foreground
+				a.mu.Lock()
+				fg, unhealthy := a.state.Foreground, a.state.DriverUnhealthy
+				turn := *fg.underlyingTurn()
+				a.mu.Unlock()
+				if unhealthy != unknown || (fg.Kind == FGUnknown) != unknown || (fg.unwrapUnknown().Kind == FGCancelling) != cancel ||
+					turn.Kind != FGDispatching || !turn.Dispatched || turn.NativeTurnID != "nt_"+dr.TurnID {
+					t.Fatal(fg, turn, unhealthy)
 				}
-				native := "nt_" + dr.TurnID
-				fg := foreground()
-				if event == "disconnect" {
-					if fg.Kind != FGUnknown || fg.Saved == nil {
-						t.Fatal(fg)
-					}
-					fg = *fg.Saved
-				}
-				if fg.Kind != FGCancelling || !fg.Dispatched || fg.NativeTurnID != native ||
-					fg.Saved == nil || !fg.Saved.Dispatched || fg.Saved.NativeTurnID != native {
-					t.Fatal(fg, fg.Saved)
-				}
-				clk.Advance(9 * time.Second)
-				meta.TsMs = clk.NowMs()
-				oldStart := model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"}
-				oldEnd := model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"}
-				switch event {
-				case "old-start":
-					k.IngestFact(oldStart)
-				case "old-start-complete":
-					k.IngestFact(oldStart)
-					k.IngestFact(oldEnd)
-				case "old-completion":
-					k.IngestFact(oldEnd)
-				case "stale-time":
-					stale := meta
-					stale.TsMs = fg.Saved.SendStartedAtMs - 1
-					k.IngestFact(model.FactTurnStarted{FactMeta: stale, TurnID: dr.TurnID, NativeTurnID: native})
-					k.IngestFact(model.FactTurnCompleted{FactMeta: stale, TurnID: dr.TurnID, NativeTurnID: native, Outcome: "completed"})
-					k.IngestFact(model.FactActivityObserved{FactMeta: stale, State: model.ActivityIdle})
-				case "history":
-					for _, kind := range []model.ItemKind{model.ItemKindUserMessage, model.ItemKindMarkdown, model.ItemKindArtifact} {
-						k.IngestFact(model.FactItemUpsert{FactMeta: meta, Item: model.Item{ItemID: "past", TurnID: "old", Kind: kind, Text: "preserve", StartedAtMs: meta.TsMs}})
-					}
-					k.IngestFact(model.FactItemDelta{FactMeta: meta, ItemID: "past", TurnID: "old", Kind: model.ItemKindMarkdown, TextDelta: "late"})
-					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityBusy})
-				case "disconnect":
-					k.IngestFact(oldStart)
-					k.IngestFact(oldEnd)
-					if foreground().Kind != FGUnknown {
-						t.Fatal("unrelated event restored connectivity")
-					}
-					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityBusy})
-				}
-				if mid := foreground(); mid.Kind != FGCancelling || mid.NativeTurnID != native || mid.HasEvidenceAfterDispatch ||
-					mid.Saved == nil || mid.Saved.NativeTurnID != native || mid.Saved.HasEvidenceAfterDispatch {
-					t.Fatal(mid, mid.Saved)
-				}
-				clk.Advance(time.Second)
-				k.reapLeases(clk.NowMs())
-				checkDispatch := func() {
-					t.Helper()
-					fg := foreground()
-					if fg.Kind != FGDispatching || !fg.Dispatched || fg.NativeTurnID != native ||
-						fg.DeadlineMs != dr.DeadlineMs || fg.HasEvidenceAfterDispatch {
-						t.Fatal(fg)
-					}
-				}
-				checkDispatch()
-				meta.TsMs = clk.NowMs()
-				switch event {
-				case "idle":
+				if !cancel {
+					clk.Advance(time.Second)
+					meta.TsMs = clk.NowMs()
 					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityIdle})
-				case "unrelated-start":
-					k.IngestFact(model.FactTurnStarted{FactMeta: meta, NativeTurnID: "old"})
-				case "after-timeout":
-					k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"})
-				case "unrelated-completion":
-					k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"})
 				}
-				checkDispatch()
-				clk.Advance(5 * time.Second)
+				clk.Advance(time.Duration(dr.DeadlineMs-clk.NowMs()) * time.Millisecond)
 				k.reapLeases(clk.NowMs())
 				q, err := k.st.LoadQueueState("s")
-				if err != nil || foreground().Kind != FGNone || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" ||
-					q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
-					t.Fatal(foreground(), q, err)
+				if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" || q.Items[0].State != model.QueueItemStateNeedsConfirm {
+					t.Fatal(q, err)
 				}
 			})
 		}
@@ -362,11 +390,11 @@ func TestCancellingTurnIdentity(t *testing.T) {
 				}
 			}
 			Reduce(s, model.FactTurnStarted{FactMeta: model.FactMeta{TsMs: 30}, TurnID: "native", NativeTurnID: "native"}, 30)
-			if fg := s.Foreground; fg.Kind != FGActive || !fg.HasEvidenceAfterDispatch || fg.TurnID != "local" ||
+			if fg := s.Foreground; fg.Kind != FGCancelling || !fg.HasEvidenceAfterDispatch || fg.TurnID != "local" ||
+				fg.Saved == nil || fg.Saved.Kind != FGActive || fg.Saved.QueueItemID != "" || fg.QueueItemID != "" ||
 				fg.NativeTurnID != "native" || len(s.Queue.Items) != 0 || s.DriverUnhealthy {
 				t.Fatal(fg, s.Queue)
 			}
-			BeginCancel(s, 40)
 			res := Reduce(s, model.FactTurnCompleted{FactMeta: model.FactMeta{TsMs: 41}, TurnID: "local", Outcome: "cancelled"}, 41)
 			if s.Foreground.Kind != FGNone || res.Notification != nil {
 				t.Fatal(s.Foreground, res)

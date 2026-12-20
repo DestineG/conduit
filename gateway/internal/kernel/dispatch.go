@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
@@ -209,7 +210,12 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 		return
 	}
 	// Boundary rule 1 (#515): re-check CanAcceptForegroundTurn before dispatching!
-	if !CanAcceptForegroundTurn(actor.state) {
+	// An explicit interrupt may bypass a manual pause, but a pending
+	// confirmation must also stop a persisted flush restored after restart.
+	needsConfirm := actor.state.Queue.Paused && slices.ContainsFunc(actor.state.Queue.Items, func(it model.QueueItem) bool {
+		return it.State == model.QueueItemStateNeedsConfirm
+	})
+	if needsConfirm || !CanAcceptForegroundTurn(actor.state) {
 		if clearFlushOnIdle(&actor.state.Queue, now) {
 			_ = k.st.SaveQueueState(actor.state.Queue)
 			qCopy := actor.state.Queue
