@@ -121,10 +121,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 	case model.FactTurnStarted:
 		// Pre-send activity still preempts a reservation. Once sending, do
 		// not bind a delayed start to a different, already known native turn.
-		fg := &s.Foreground
-		if fg.Kind == FGUnknown && fg.Saved != nil {
-			fg = fg.Saved
-		}
+		fg := s.Foreground.unwrapUnknown()
 		if fg.Kind == FGDispatching && fg.SendStarted && f.TsMs > 0 && f.TsMs < max(fg.StartedAtMs, fg.SendStartedAtMs) {
 			return res
 		}
@@ -189,7 +186,7 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryImmediate = true
 
 	case model.FactTurnCompleted:
-		fg := s.Foreground.unwrapUnknownCancel()
+		fg := s.Foreground.unwrapUnknown()
 		if fg.Kind == FGCancelling {
 			turn, ok := cancellingTurn(*fg, f.TurnID, f.NativeTurnID, f.TsMs)
 			if !ok {
@@ -198,6 +195,9 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.Foreground = turn
 		} else if !matchesForegroundTurn(*fg, f.TurnID, f.NativeTurnID) {
 			return res
+		} else {
+			// Completion needs the saved queue item and dispatch status.
+			s.Foreground = *fg
 		}
 		s.DriverUnhealthy = false
 		completeForeground(s, f.TurnID, f.Outcome, f.ErrorClass, f.ErrorMessage, f.Usage, nowMs, &res)

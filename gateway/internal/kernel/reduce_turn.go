@@ -53,9 +53,18 @@ func matchesForegroundTurn(fg ForegroundSlot, turnID, nativeTurnID string) bool 
 	return false
 }
 
-// A disconnect can suspend an in-flight cancellation until activity resumes.
-func (fg *ForegroundSlot) unwrapUnknownCancel() *ForegroundSlot {
-	if fg.Kind == FGUnknown && fg.Saved != nil && fg.Saved.Kind == FGCancelling {
+// Inspect the saved state without treating a disconnect as resolved.
+func (fg *ForegroundSlot) unwrapUnknown() *ForegroundSlot {
+	if fg.Kind == FGUnknown && fg.Saved != nil {
+		return fg.Saved
+	}
+	return fg
+}
+
+// The original turn owns the dispatch token, payload and starting deadline.
+func (fg *ForegroundSlot) underlyingTurn() *ForegroundSlot {
+	fg = fg.unwrapUnknown()
+	if fg.Kind == FGCancelling && fg.Saved != nil {
 		return fg.Saved
 	}
 	return fg
@@ -64,6 +73,7 @@ func (fg *ForegroundSlot) unwrapUnknownCancel() *ForegroundSlot {
 // Cancellation can race SendTurn's reply. Use both copies of the identity,
 // but never the dispatching wildcard while waiting for cancellation.
 func cancellingTurn(fg ForegroundSlot, turnID, nativeTurnID string, ts int64) (ForegroundSlot, bool) {
+	floor := max(fg.StartedAtMs, fg.SendStartedAtMs)
 	if saved := fg.Saved; saved != nil {
 		if fg.TurnID != "" && saved.TurnID != "" && fg.TurnID != saved.TurnID ||
 			fg.NativeTurnID != "" && saved.NativeTurnID != "" && fg.NativeTurnID != saved.NativeTurnID {
@@ -71,10 +81,12 @@ func cancellingTurn(fg ForegroundSlot, turnID, nativeTurnID string, ts int64) (F
 		}
 		fg.TurnID = firstNonEmpty(fg.TurnID, saved.TurnID)
 		fg.NativeTurnID = firstNonEmpty(fg.NativeTurnID, saved.NativeTurnID)
-		fg.SendStartedAtMs = max(fg.SendStartedAtMs, saved.SendStartedAtMs)
-		fg.StartedAtMs = max(fg.StartedAtMs, saved.StartedAtMs)
+		// Keyed lifecycle events can be captured before the cancel click.
+		if savedFloor := max(saved.StartedAtMs, saved.SendStartedAtMs); savedFloor > 0 {
+			floor = savedFloor
+		}
 	}
-	if ts > 0 && ts < max(fg.StartedAtMs, fg.SendStartedAtMs) {
+	if ts > 0 && ts < floor {
 		return fg, false
 	}
 	// Codex reports its native ID in both fields. A matching local ID
@@ -327,10 +339,7 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 	}
 
 	// A delayed snapshot cannot establish delivery or restore a newer send.
-	fg := &s.Foreground
-	if fg.Kind == FGUnknown && fg.Saved != nil {
-		fg = fg.Saved
-	}
+	fg := s.Foreground.unwrapUnknown()
 	if fg.Kind == FGDispatching && f.TsMs > 0 && (f.TsMs < fg.StartedAtMs || f.TsMs <= fg.SendStartedAtMs) {
 		return
 	}
@@ -446,12 +455,12 @@ func applyActivityObserved(s *SessionState, f model.FactActivityObserved, nowMs 
 // marks its queue item NEEDS_CONFIRM, clears Foreground to FGNone, sets AttentionError, and pauses queue.
 func CheckStartingTimeout(s *SessionState, nowMs int64) ReduceResult {
 	var res ReduceResult
-	if s.Foreground.Kind != FGDispatching ||
-		s.Foreground.HasEvidenceAfterDispatch ||
-		s.Foreground.DeadlineMs <= 0 ||
-		nowMs < s.Foreground.DeadlineMs {
+	fg := s.Foreground.underlyingTurn()
+	if fg.Kind != FGDispatching || fg.HasEvidenceAfterDispatch ||
+		fg.DeadlineMs <= 0 || nowMs < fg.DeadlineMs {
 		return res
 	}
+	s.Foreground = *fg
 	return expireDispatch(s, nowMs)
 }
 func expireDispatch(s *SessionState, nowMs int64) ReduceResult {

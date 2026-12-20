@@ -341,13 +341,10 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	accID, req := dr.AccountID, dr.SendReq
 	matches := func(a *SessionActor) bool {
 		s := a.state
-		fg := s.Foreground.unwrapUnknownCancel()
-		if fg.Kind == FGCancelling && fg.Saved != nil {
-			fg = fg.Saved
-		}
+		fg := s.Foreground.underlyingTurn()
 		return a == actor && a.generation == dr.Generation && k.currentActorLocked(a) &&
 			s.Record.AgentID == dr.AgentID && s.Record.AccountID == dr.OwnerAccountID &&
-			s.Record.NativeID == req.NativeID && fg.Kind != FGNone &&
+			s.Record.NativeID == req.NativeID && (fg.Kind == FGDispatching || fg.Kind == FGActive) &&
 			fg.TurnID == req.TurnID && fg.ClientTurnToken == req.ClientTurnToken
 	}
 	k.syncHotSessions()
@@ -364,8 +361,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		// Each fact reacquires the actor lock, so recheck the reservation at reduction time.
 		emit := func(f model.Fact) { k.ingestSessionFact(f, now, matches) }
 		var userItemCopy *model.Item
-		if actor.state.Foreground.Kind != FGNone && actor.state.Foreground.UserItemID != "" {
-			if idx, ok := actor.state.ItemIndex[actor.state.Foreground.UserItemID]; ok {
+		if id := actor.state.Foreground.underlyingTurn().UserItemID; id != "" {
+			if idx, ok := actor.state.ItemIndex[id]; ok {
 				cp := actor.state.Items[idx]
 				cp.Status = model.ItemStatusFailed
 				cp.UpdatedAtMs = now
@@ -416,6 +413,8 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		return
 	}
 	s := actor.state
+	// Only a live reservation may initiate a send. Wrappers can still receive
+	// the result of a send that was already committed under this lock.
 	valid := matches(actor) && s.Foreground.Kind == FGDispatching && !s.Foreground.SendStarted
 	if valid && (ctx.Err() != nil || k.clk.NowMs() >= dr.DeadlineMs || s.SwitchInFlight || s.PendingAccountSwitch != nil) {
 		changed := k.releaseUnsentDispatchLocked(actor)
@@ -450,10 +449,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		timedOut := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
 		if ambiguous || timedOut && (delivery == nil || !delivery.PreEffect) {
 			actor.mu.Lock()
-			fg := *s.Foreground.unwrapUnknownCancel()
-			if fg.Kind == FGCancelling && fg.Saved != nil {
-				fg = *fg.Saved
-			}
+			fg := *s.Foreground.underlyingTurn()
 			if matches(actor) && fg.Kind == FGDispatching && !fg.HasEvidenceAfterDispatch {
 				now := k.clk.NowMs()
 				s.Foreground = fg
@@ -494,16 +490,14 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	}
 	if matches(actor) {
 		// CLI acceptance alone is not evidence that the turn started.
-		markAccepted := func(slot *ForegroundSlot) {
+		for slot := &actor.state.Foreground; slot != nil; slot = slot.Saved {
+			if slot.TurnID != req.TurnID {
+				continue
+			}
 			if nativeTurnID != "" {
 				slot.NativeTurnID = nativeTurnID
 			}
 			slot.Dispatched = true
-		}
-		fg := actor.state.Foreground.unwrapUnknownCancel()
-		markAccepted(fg)
-		if fg.Kind == FGCancelling && fg.Saved != nil && fg.Saved.TurnID == dr.TurnID {
-			markAccepted(fg.Saved)
 		}
 	}
 	actor.mu.Unlock()

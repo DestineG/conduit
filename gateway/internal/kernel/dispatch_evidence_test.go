@@ -7,6 +7,7 @@ import (
 
 	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
+	"github.com/conduit-dev/conduit/gateway/internal/platform/clock"
 )
 
 func TestDispatchAcceptanceNeedsEvidence(t *testing.T) {
@@ -126,6 +127,102 @@ func TestCancelTimeoutPreservesUnconfirmedDispatch(t *testing.T) {
 	}
 }
 
+func beginLifecycleDispatch(t *testing.T, source string) (*Kernel, *SessionActor, *invFakeRuntime, *clock.FakeClock, dispatchResult) {
+	t.Helper()
+	caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, TurnLifecycleEvents: true}
+	k, rt, clk, _ := newInvariantKernel(t, caps)
+	f := auditFact("s", rt.accID)
+	f.Capabilities = &caps
+	k.IngestFact(f)
+	a, _ := k.getActor("s")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	spec := dispatchSpec{Text: "preserve"}
+	if source == "queued" {
+		a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: spec.Text}}
+		spec = dispatchSpec{QueueItemID: "q"}
+	}
+	dr, err := k.beginDispatchLocked(a, spec, clk.NowMs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k, a, rt, clk, dr
+}
+
+func TestLifecycleCapturedBeforeCancel(t *testing.T) {
+	for _, event := range []string{"start", "completion"} {
+		t.Run(event, func(t *testing.T) {
+			s := NewSessionState(model.SessionRecord{})
+			s.Foreground = ForegroundSlot{Kind: FGDispatching, TurnID: "local", NativeTurnID: "native",
+				StartedAtMs: 1000, SendStarted: true, SendStartedAtMs: 1050, Dispatched: true}
+			start := model.FactTurnStarted{FactMeta: model.FactMeta{TsMs: 1050}, TurnID: "native", NativeTurnID: "native"}
+			end := model.FactTurnCompleted{FactMeta: model.FactMeta{TsMs: 4999}, TurnID: "native", NativeTurnID: "native", Outcome: "completed"}
+			if event == "completion" {
+				Reduce(s, start, 1050)
+			}
+			BeginCancel(s, 5000)
+			Reduce(s, model.FactActivityObserved{FactMeta: end.FactMeta, State: model.ActivityIdle}, 5001)
+			if s.Foreground.Kind != FGCancelling {
+				t.Fatal("pre-cancel idle acknowledged cancellation")
+			}
+			if event == "start" {
+				Reduce(s, start, 5002)
+				if fg := s.Foreground; fg.Kind != FGActive || !fg.HasEvidenceAfterDispatch || fg.TurnID != "local" {
+					t.Fatal(fg)
+				}
+			}
+			Reduce(s, end, 5003)
+			if s.Foreground.Kind != FGNone {
+				t.Fatal(s.Foreground)
+			}
+		})
+	}
+}
+
+func TestDispatchAcceptedWhileDisconnected(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		for _, mode := range []string{"no-cancel", "cancelling", "cancel-expired"} {
+			t.Run(source+"/"+mode, func(t *testing.T) {
+				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
+				meta := model.FactMeta{SID: "s", OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
+				rt.onSend = func(driver.SendTurnReq) {
+					if mode != "no-cancel" {
+						if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
+							t.Fatal(ok, err)
+						}
+					}
+					if mode == "cancel-expired" {
+						clk.Advance(10 * time.Second)
+						k.reapLeases(clk.NowMs())
+					}
+					meta.TsMs = clk.NowMs()
+					k.IngestFact(model.FactActivityObserved{FactMeta: meta, State: model.ActivityUnknown})
+				}
+				k.dispatchTurnEffect(a, dr)
+				clk.Advance(time.Second)
+				meta.TsMs = clk.NowMs()
+				k.IngestFact(model.FactTurnStarted{FactMeta: meta, TurnID: "old", NativeTurnID: "old"})
+				k.IngestFact(model.FactTurnCompleted{FactMeta: meta, TurnID: "old", NativeTurnID: "old", Outcome: "completed"})
+				a.mu.Lock()
+				disconnected := a.state.DriverUnhealthy && a.state.Foreground.Kind == FGUnknown
+				fg := *a.state.Foreground.underlyingTurn()
+				a.mu.Unlock()
+				if !disconnected || fg.Kind != FGDispatching || !fg.Dispatched || fg.NativeTurnID != "nt_"+dr.TurnID ||
+					fg.HasEvidenceAfterDispatch || fg.DeadlineMs != dr.DeadlineMs {
+					t.Fatal(disconnected, fg)
+				}
+				clk.Advance(time.Duration(dr.DeadlineMs-clk.NowMs()) * time.Millisecond)
+				k.reapLeases(clk.NowMs())
+				q, err := k.st.LoadQueueState("s")
+				if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" ||
+					q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
+					t.Fatal(q, err)
+				}
+			})
+		}
+	}
+}
+
 func TestAcceptedDispatchDuringCancel(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
 		for _, event := range []string{
@@ -133,23 +230,7 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 			"old-start", "old-start-complete", "old-completion", "stale-time", "history", "disconnect",
 		} {
 			t.Run(source+"/accepted-"+event, func(t *testing.T) {
-				caps := model.Capabilities{SendMessage: true, Interrupt: model.InterruptCapabilityGracefulRPC, TurnLifecycleEvents: true}
-				k, rt, clk, st := newInvariantKernel(t, caps)
-				f := auditFact("s", rt.accID)
-				f.Capabilities = &caps
-				k.IngestFact(f)
-				a, _ := k.getActor("s")
-				a.mu.Lock()
-				spec := dispatchSpec{Text: "preserve"}
-				if source == "queued" {
-					a.state.Queue.Items = []model.QueueItem{{ItemID: "q", SessionID: "s", State: model.QueueItemStateQueued, Text: spec.Text}}
-					spec = dispatchSpec{QueueItemID: "q"}
-				}
-				dr, err := k.beginDispatchLocked(a, spec, clk.NowMs())
-				a.mu.Unlock()
-				if err != nil {
-					t.Fatal(err)
-				}
+				k, a, rt, clk, dr := beginLifecycleDispatch(t, source)
 				meta := model.FactMeta{SID: "s", TsMs: clk.NowMs(), OwnerAgentID: "inv", OwnerAccountID: rt.accID, OwnerNativeID: "s"}
 				rt.onSend = func(driver.SendTurnReq) {
 					if ok, _, err := k.CancelTurn(t.Context(), "s", ""); err != nil || !ok {
@@ -238,7 +319,7 @@ func TestAcceptedDispatchDuringCancel(t *testing.T) {
 				checkDispatch()
 				clk.Advance(5 * time.Second)
 				k.reapLeases(clk.NowMs())
-				q, err := st.LoadQueueState("s")
+				q, err := k.st.LoadQueueState("s")
 				if err != nil || foreground().Kind != FGNone || !q.Paused || len(q.Items) != 1 || q.Items[0].Text != "preserve" ||
 					q.Items[0].State != model.QueueItemStateNeedsConfirm || source == "queued" && q.Items[0].ItemID != "q" {
 					t.Fatal(foreground(), q, err)
