@@ -36,8 +36,13 @@ func (k *Kernel) reserve(id string) (func(), error) {
 	if d, ok := k.source(id); !ok || d.ReadOnly || !d.SessionsEnabled {
 		return nil, model.NewError(model.ErrorCodeForbidden, "enable standard sessions")
 	}
+	return k.reserveLocked(id), nil
+}
+
+// Caller holds bindingMu. Release outside any actor lock.
+func (k *Kernel) reserveLocked(id string) func() {
 	k.writes[id]++
-	return func() { k.bindingMu.Lock(); k.writes[id]--; k.bindingMu.Unlock() }, nil
+	return func() { k.bindingMu.Lock(); k.writes[id]--; k.bindingMu.Unlock() }
 }
 
 func (k *Kernel) CheckAccess(id string) error {

@@ -409,7 +409,7 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 	failTurn := func(err error, outcome, errClass string) {
 		now := k.clk.NowMs()
 		// #400 #5: Explicitly mark userItem as FAILED and append a visible SystemNotice error bubble!
-		if k.lockForSubmit(actor) != nil {
+		if k.lockForSettlement(actor, dr.OwnerSourceID, req.NativeID) != nil {
 			return
 		}
 		if !matches(actor) {
@@ -541,10 +541,12 @@ func (k *Kernel) dispatchTurnEffect(actor *SessionActor, dr dispatchResult) {
 		failTurn(err, outcome, errClass)
 		return
 	}
-	if k.lockForSubmit(actor) != nil {
+	if k.lockForSettlement(actor, dr.OwnerSourceID, req.NativeID) != nil {
 		return
 	}
 	if matches(actor) {
+		// matches verified the underlying token. Cancellation wrappers
+		// share its turn ID but do not carry the token themselves.
 		// CLI acceptance alone is not evidence that the turn started.
 		for slot := &actor.state.Foreground; slot != nil; slot = slot.Saved {
 			if slot.TurnID != req.TurnID {

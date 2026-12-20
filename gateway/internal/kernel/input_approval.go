@@ -242,7 +242,7 @@ func (k *Kernel) DecideApproval(ctx context.Context, dec model.ApprovalDecision,
 
 func (a *SessionActor) finishApproval() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	defer a.unlockAfterWrite()
 	a.inFlightApprovals--
 	if a.inFlightApprovals == 0 {
 		close(a.approvalsDone)

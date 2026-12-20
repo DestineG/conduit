@@ -94,6 +94,10 @@ func (k *Kernel) saveQueueWithDraftLocked(actor *SessionActor, q model.QueueStat
 	return nil
 }
 
+func queueItemReserved(item model.QueueItem) bool {
+	return item.State == model.QueueItemStateDispatching || item.State == model.QueueItemStateNeedsConfirm
+}
+
 func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, text string, blobIDs []string, cfgMode model.QueueConfigMode, cfgSnap *model.SessionConfig) (model.QueueState, uint64, error) {
 	actor, ok := k.getActor(sessionID)
 	if !ok {
@@ -117,9 +121,9 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 	found := false
 	for i := range q.Items {
 		if q.Items[i].ItemID == itemID {
-			if q.Items[i].State == model.QueueItemStateDispatching {
+			if queueItemReserved(q.Items[i]) {
 				actor.mu.Unlock()
-				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法编辑")
+				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送或等待确认，无法编辑")
 			}
 
 			q.Items[i].EditRev++
@@ -182,9 +186,9 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
-	if items[src].State == model.QueueItemStateDispatching {
+	if queueItemReserved(items[src]) {
 		actor.mu.Unlock()
-		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法移动")
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送或等待确认，无法移动")
 	}
 	dst := int(targetIdx)
 	if dst < 0 {
@@ -230,9 +234,9 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
 	}
 	for i := range actor.state.Queue.Items {
-		if actor.state.Queue.Items[i].ItemID == itemID && actor.state.Queue.Items[i].State == model.QueueItemStateDispatching {
+		if actor.state.Queue.Items[i].ItemID == itemID && queueItemReserved(actor.state.Queue.Items[i]) {
 			actor.mu.Unlock()
-			return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法删除")
+			return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送或等待确认，无法删除")
 		}
 	}
 	q := cloneQueue(actor.state.Queue)
@@ -277,9 +281,9 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	var pulled *model.QueueItem
 	for i := range actor.state.Queue.Items {
 		if actor.state.Queue.Items[i].ItemID == itemID {
-			if actor.state.Queue.Items[i].State == model.QueueItemStateDispatching {
+			if queueItemReserved(actor.state.Queue.Items[i]) {
 				actor.mu.Unlock()
-				return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法撤回草稿")
+				return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送或等待确认，无法撤回草稿")
 			}
 			cp := actor.state.Queue.Items[i]
 			pulled = &cp

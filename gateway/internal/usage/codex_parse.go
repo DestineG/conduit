@@ -20,6 +20,7 @@ type parser struct {
 	Native, Parent, Model, Turn, Header string
 	Total                               counters
 	Epoch, Ordinal                      int64
+	DeltaCounts                         map[string]uint64 `json:",omitempty"`
 	Gap                                 bool
 	Limits                              *model.QuotaSample
 }
@@ -185,16 +186,27 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 			}
 			p.Total = total
 			disc = fmt.Sprintf("cdx-total/%d/%s", p.Epoch, total.id())
-		} else {
-			p.Ordinal++
-			disc = sources.Hash("cdx-delta", fmt.Sprint(ts), p.Turn, last.id(), fmt.Sprint(p.Ordinal))
 		}
 		if last.Input < last.Cache {
 			p.Gap = true
 			return nil
 		}
 		last.Input -= last.Cache
-		return p.event(d, ts, disc, last)
+		if disc != "" {
+			return p.event(d, ts, disc, last)
+		}
+		// Copies can have different prefixes. Only earlier observations of
+		// this exact delta contribute to its ordinal across scan boundaries.
+		key := sources.Hash("cdx-delta", p.Native, p.Header, fmt.Sprint(ts), p.Turn, last.id())
+		ordinal := p.DeltaCounts[key] + 1
+		row := p.event(d, ts, sources.Hash(key, fmt.Sprint(ordinal)), last)
+		if row != nil {
+			if p.DeltaCounts == nil {
+				p.DeltaCounts = make(map[string]uint64)
+			}
+			p.DeltaCounts[key] = ordinal
+		}
+		return row
 	}
 	return nil
 }

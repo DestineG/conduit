@@ -105,6 +105,7 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 		}
 	}()
 	if len(disabled) > 0 {
+		u.WithdrawalHeads = make(map[string]uint64)
 		for _, id := range ids {
 			a, ok := k.getActor(id)
 			if !ok {
@@ -117,9 +118,12 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 				continue
 			}
 			locked = append(locked, a)
-			if a.inFlightWrites > 0 || (!s.Record.SourceReadOnly &&
-				(!SlotFree(s) || len(s.PendingInputs) > 0 || len(s.PendingApprovals) > 0 || a.inFlightApprovals > 0)) {
+			if a.hasPendingWritesLocked() || (!s.Record.SourceReadOnly &&
+				(!SlotFree(s) || len(s.PendingInputs) > 0 || len(s.PendingApprovals) > 0)) {
 				return zero, store.ErrConflict
+			}
+			if len(s.Queue.Items) > 0 {
+				u.WithdrawalHeads[id] = s.Record.HeadSeq
 			}
 		}
 	}
@@ -130,7 +134,7 @@ func (k *Kernel) apply(u store.DataSourceUpdate) (store.DataSourceResult, error)
 	k.install(result.State)
 	for _, a := range locked {
 		sid := a.state.Record.SessionID
-		a.retired = true
+		k.retireLocked(a)
 		a.mu.Unlock()
 		k.unregisterRetired(sid, a)
 		a.Close()

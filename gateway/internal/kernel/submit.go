@@ -56,6 +56,11 @@ func (k *Kernel) submitInput(ctx context.Context, p SubmitInputParams, call *cre
 				return nil, createError(model.NewError(model.ErrorCodeUnsupported, "this agent does not support mid-turn steer"), true)
 			}
 		}
+		if call == nil {
+			// Unkeyed commands execute synchronously without runCreate.
+			call = &createCall{}
+			defer call.release()
+		}
 		actor, dispatched, err := k.createManagedSession(ctx, *p.NewSession, p.Text, call)
 		if err != nil {
 			return nil, err
@@ -354,7 +359,11 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	if err != nil {
 		return nil, false, err
 	}
-	defer release()
+	if call == nil {
+		defer release() // Standalone creation has no first-turn handoff.
+	} else {
+		call.releaseSource = release
+	}
 	d, _ := k.source(sourceID)
 	drv, ok := k.agents.Driver(p.AgentID)
 	if !ok {
@@ -375,7 +384,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		title = truncateTitle(prompt, 48)
 	}
 	preEffect = false
-	if call != nil {
+	if call != nil && call.key != "" {
 		if err := k.claimCreate(call); err != nil {
 			return nil, false, err
 		}
@@ -389,7 +398,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 		InitialConfig: p.InitialConfig,
 	})
 	if err != nil {
-		if call != nil && created.NativeID == "" && created.SessionID == "" && definiteCreateFailure(err) {
+		if call != nil && call.key != "" && created.NativeID == "" && created.SessionID == "" && definiteCreateFailure(err) {
 			if e := k.st.DeleteCreateClaim(call.key); e != nil {
 				return nil, false, e
 			}
@@ -444,7 +453,7 @@ func (k *Kernel) createManagedSession(ctx context.Context, p NewSessionParams, p
 	if err != nil {
 		return nil, false, err
 	}
-	if call != nil {
+	if call != nil && call.key != "" {
 		call.sessionID = sid
 		if err := k.saveCreate(call, "created"); err != nil {
 			call.keep = true

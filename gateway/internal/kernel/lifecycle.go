@@ -545,6 +545,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	if len(st.Items) == 0 && rec.NativeID != "" {
 		st.History.HasOlder = true
 	}
+	RefreshDerivedFlags(st)
 	actor := NewSessionActor(k.st, st, k.tryDequeue)
 	actor.currentEvidence = k.quotas.EvidenceReader(rec.AgentID)
 	if st.Queue.QuotaBlocked {

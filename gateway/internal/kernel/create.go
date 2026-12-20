@@ -138,13 +138,23 @@ func (k *Kernel) recordInitialTurn(actor *SessionActor, text string) (*SubmitInp
 }
 
 type createCall struct {
-	key       string
-	done      chan struct{}
-	payload   [32]byte
-	sessionID string
-	result    *SubmitInputResult
-	err       error
-	keep      bool
+	// Owned by the command executor until first-turn settlement, including
+	// the final receipt write even if the requesting client disconnects.
+	releaseSource func()
+	key           string
+	done          chan struct{}
+	payload       [32]byte
+	sessionID     string
+	result        *SubmitInputResult
+	err           error
+	keep          bool
+}
+
+func (c *createCall) release() {
+	if c.releaseSource != nil {
+		c.releaseSource()
+		c.releaseSource = nil
+	}
 }
 
 type createReceipt struct {
@@ -203,6 +213,7 @@ func (k *Kernel) submitWithRecovery(ctx context.Context, p SubmitInputParams, re
 
 func (k *Kernel) runCreate(call *createCall, p SubmitInputParams, recoveryOnly bool) {
 	defer close(call.done)
+	defer call.release()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			k.logger.Printf("panic during session creation for %s: %T", call.key, recovered)
@@ -318,7 +329,7 @@ func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord, a *SessionA
 	}
 	if a != nil {
 		s := a.state
-		return s.Record.Origin != model.SessionOriginManaged &&
+		return !a.hasPendingWritesLocked() && s.Record.Origin != model.SessionOriginManaged &&
 			s.Record.HeadSeq == 0 &&
 			s.Annotation == nil &&
 			len(s.Items) == 0 &&
@@ -339,7 +350,7 @@ func (k *Kernel) isEmptyDiscoveryStub(conflict *model.SessionRecord, a *SessionA
 // bindingMu excludes discovery. Mark the stub unavailable before releasing
 // its lock so there is no writable gap before registry removal.
 func (k *Kernel) retireStubAndUnlock(id string, stub *SessionActor) {
-	stub.retired = true
+	k.retireLocked(stub)
 	stub.mu.Unlock()
 	k.unregisterRetired(id, stub)
 	stub.Close()

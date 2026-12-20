@@ -58,9 +58,10 @@ type SessionActor struct {
 	retired           bool
 	superseded        atomic.Bool // Set under the registry lock when hydration replaces this actor.
 
-	inFlightWrites    int // Guarded by mu through settlement, even after turn completion.
-	inFlightApprovals int
-	approvalsDone     chan struct{}
+	inFlightWrites       int // Guarded by mu through settlement, even after turn completion.
+	inFlightApprovals    int
+	approvalsDone        chan struct{}
+	releaseRetiredSource func()
 
 	state             *SessionState
 	deferredIdleFlush bool     // Idle observed while awaiting the startup input scan.
@@ -87,6 +88,30 @@ func (k *Kernel) currentActorLocked(a *SessionActor) bool {
 	return !a.superseded.Load() && !a.unavailableLocked()
 }
 
+func (a *SessionActor) hasPendingWritesLocked() bool {
+	return a.inFlightWrites > 0 || a.inFlightApprovals > 0
+}
+
+// With bindingMu then actor.mu held, transfer any outstanding work to a
+// source reservation before an authoritative deletion removes the actor.
+func (k *Kernel) retireLocked(a *SessionActor) {
+	a.retired = true
+	if a.hasPendingWritesLocked() && a.releaseRetiredSource == nil {
+		a.releaseRetiredSource = k.reserveLocked(a.state.Record.SourceID)
+	}
+}
+
+func (a *SessionActor) unlockAfterWrite() {
+	if a.releaseRetiredSource == nil || a.hasPendingWritesLocked() {
+		a.mu.Unlock()
+		return
+	}
+	release := a.releaseRetiredSource
+	a.releaseRetiredSource = nil
+	a.mu.Unlock()
+	release()
+}
+
 // Begin under mu before releasing the admission lock for driver I/O.
 // The deferred release runs after the caller has unlocked the actor.
 func (a *SessionActor) beginWriteLocked() func() {
@@ -94,7 +119,7 @@ func (a *SessionActor) beginWriteLocked() func() {
 	return func() {
 		a.mu.Lock()
 		a.inFlightWrites--
-		a.mu.Unlock()
+		a.unlockAfterWrite()
 	}
 }
 

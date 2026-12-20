@@ -88,14 +88,20 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 	}
 	k.mu.RUnlock()
 	now := k.clk.NowMs()
+	applied := true
 	var ids []string
 	candidates := make(map[string]string)
 	for sid, a := range actors {
 		a.mu.Lock()
 		if k.currentActorLocked(a) && missingCandidate(a.state, f, top, now) {
-			id := a.state.Record.NativeID
-			ids = append(ids, id)
-			candidates[id] = sid
+			if a.hasPendingWritesLocked() {
+				// A partial batch must not acknowledge this snapshot.
+				applied = false
+			} else {
+				id := a.state.Record.NativeID
+				ids = append(ids, id)
+				candidates[id] = sid
+			}
 		}
 		a.mu.Unlock()
 	}
@@ -112,7 +118,6 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 	k.bindingMu.Lock()
 	defer k.bindingMu.Unlock()
 	now = k.clk.NowMs()
-	applied := true
 	for id, sid := range candidates {
 		res := resp.Results[id]
 		a, ok := k.getActor(sid)
@@ -125,7 +130,7 @@ func (k *Kernel) reconcileTopLevelSnapshot(f model.FactTopLevelSnapshot, slot *r
 		k.reconcileMu.Lock()
 		stale := slot.seq != seq
 		k.reconcileMu.Unlock()
-		if !k.currentActorLocked(a) || stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
+		if !k.currentActorLocked(a) || a.hasPendingWritesLocked() || stale || !rt.IsReconcileFresh(req, resp.Token) || s.LastAuthoritativeSeenMs >= f.TsMs || s.Record.NativeID != id || !missingCandidate(s, f, top, now) {
 			applied = false
 			a.mu.Unlock()
 			continue

@@ -215,6 +215,7 @@ func hashAt(f *os.File, start, end int64) string {
 }
 
 const chunk = 1 << 20
+const rolloutParserVersion = 2 // Rebuild v1 file-wide delta ordinals.
 
 func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSource, l driver.SourceLayout, path string, count *atomic.Int64) (bool, error) {
 	f, id, e := x.File(path)
@@ -236,7 +237,7 @@ func (c *Collector) file(ctx context.Context, x *sources.Root, d model.DataSourc
 	if e != nil && e != store.ErrNotFound {
 		return false, e
 	}
-	cur := model.UsageScanCursor{SourceID: d.SourceID, SourceGen: gen, FileKey: key, Purpose: purpose, FileIdentity: id, RelPath: path, ParserVersion: 1, ScanGeneration: 1, ActiveGeneration: 1}
+	cur := model.UsageScanCursor{SourceID: d.SourceID, SourceGen: gen, FileKey: key, Purpose: purpose, FileIdentity: id, RelPath: path, ParserVersion: rolloutParserVersion, ScanGeneration: 1, ActiveGeneration: 1}
 	if l.Transcript {
 		cur.ParserVersion = 3
 		// Preserve the v1 -> v2 cursor transition for legacy transcripts.

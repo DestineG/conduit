@@ -497,7 +497,7 @@ func (k *Kernel) unloadSessionAndUnlock(sessionID string, now int64, actor *Sess
 		return false
 	}
 	if actor != nil {
-		actor.retired = true
+		k.retireLocked(actor)
 		if deleting {
 			actor.state.Record.DeletedAtMs = now
 		} else {

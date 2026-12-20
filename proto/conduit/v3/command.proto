@@ -204,24 +204,16 @@ message ResolveDispatchConfirmationResponse {
 }
 
 // GetDirectorySnapshotRequest fetches a fresh full DirectorySnapshot on demand.
-message GetDirectorySnapshotRequest {
-  bool include_archived = 1;
-}
+message GetDirectorySnapshotRequest { bool include_archived = 1; }
 
 // GetDirectorySnapshotResponse returns the complete current DirectorySnapshot.
-message GetDirectorySnapshotResponse {
-  DirectorySnapshot snapshot = 1;
-}
+message GetDirectorySnapshotResponse { DirectorySnapshot snapshot = 1; }
 
 // ListWorkspacesRequest lists all normalized cross-agent workspaces known to the gateway.
-message ListWorkspacesRequest {
-  bool include_hidden = 1;
-}
+message ListWorkspacesRequest { bool include_hidden = 1; }
 
 // ListWorkspacesResponse returns all normalized WorkspaceRows.
-message ListWorkspacesResponse {
-  repeated WorkspaceRow workspaces = 1;
-}
+message ListWorkspacesResponse { repeated WorkspaceRow workspaces = 1; }
 
 // AttachSessionRequest subscribes the client to a session starting strictly after after_seq.
 message AttachSessionRequest {
@@ -241,14 +233,10 @@ message AttachSessionResponse {
 }
 
 // DetachSessionRequest unsubscribes the client from live events for a session.
-message DetachSessionRequest {
-  string session_id = 1;
-}
+message DetachSessionRequest { string session_id = 1; }
 
 // DetachSessionResponse confirms unsubscription.
-message DetachSessionResponse {
-  string session_id = 1;
-}
+message DetachSessionResponse { string session_id = 1; }
 
 // FetchHistoryPageRequest retrieves one upward-paginated page of cold historical Items.
 message FetchHistoryPageRequest {
