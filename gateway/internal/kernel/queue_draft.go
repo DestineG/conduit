@@ -412,14 +412,8 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	actor.mu.Lock()
 	delete(actor.state.steering, version)
 	if k.currentActorLocked(actor) {
-		now = k.clk.NowMs()
-		if target.uncertain {
-			if idx := target.matchIndex(actor.state.Queue); idx >= 0 {
-				k.requireQueueConfirmationLocked(actor, idx, "插话结果未知，请确认消息是否已送达后再重试", now)
-			}
-		}
 		// The turn may have ended with this revision blocking the head.
-		actor.ensureDequeueScheduledLocked(now)
+		actor.ensureDequeueScheduledLocked(k.clk.NowMs())
 	}
 	actor.mu.Unlock()
 	if sErr != nil {

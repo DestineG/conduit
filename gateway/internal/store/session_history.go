@@ -266,7 +266,8 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 
 	rows, err := s.readDB.Query(`
 		SELECT item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
-		       state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle
+		       state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle,
+		       edit_rev, steer_rev
 		FROM queue_items WHERE session_id = ? ORDER BY position ASC, created_at_ms ASC`, sessionID)
 	if err != nil {
 		return qs, err
@@ -279,6 +280,7 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 		if err := rows.Scan(
 			&it.ItemID, &it.SessionID, &it.Position, &it.Text, &attJSON, &cfgMode, &cfgJSON,
 			&st, &it.TurnID, &it.ClientTurnToken, &it.CreatedByDevice, &it.CreatedAtMs, &it.UpdatedAtMs, &flushOnIdle,
+			&it.EditRev, &it.SteerRev,
 		); err != nil {
 			return qs, err
 		}
@@ -353,10 +355,12 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 		if _, err := tx.Exec(`
 			INSERT INTO queue_items (
 				item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
-				state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle,
+				edit_rev, steer_rev
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.ItemID, qs.SessionID, int64(i), it.Text, string(attJSON), int32(it.ConfigMode), cfgJSON,
 			int32(it.State), it.TurnID, it.ClientTurnToken, it.CreatedByDevice, it.CreatedAtMs, it.UpdatedAtMs, flushInt,
+			it.EditRev, it.SteerRev,
 		); err != nil {
 			_ = tx.Rollback()
 			return err

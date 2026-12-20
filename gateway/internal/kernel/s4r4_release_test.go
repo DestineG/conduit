@@ -140,7 +140,7 @@ func TestS4R4QuotaReadingMustFollowBlock(t *testing.T) {
 			if err != nil || !q.QuotaBlocked || !q.PausedForQuota || !q.Paused || q.BlockedAtMs != clk.NowMs() {
 				t.Fatal(err, q)
 			}
-			k.quotas.Push("inv", healthy, time.Now().UnixMilli())
+			k.quotas.Push("inv", healthy, max(time.Now().UnixMilli(), q.BlockedAtMs+1))
 			q, err = st.LoadQueueState("s")
 			if err != nil || q.QuotaBlocked || q.Paused || q.BlockedAtMs != 0 {
 				t.Fatal(err, q)

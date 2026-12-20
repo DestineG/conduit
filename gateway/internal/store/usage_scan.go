@@ -105,6 +105,10 @@ ON CONFLICT(source_id,file_key,generation,event_id) DO UPDATE SET
                (CASE WHEN counter_flags & 1 THEN excluded.counter_flags ELSE counter_flags END & 16)
 WHERE copy_key GLOB 'step/*' AND (counter_flags & ~excluded.counter_flags & 15) != 0`
 
+const stepSiblings = `
+ AND retained.agent_id=matched.agent_id AND retained.source_id=matched.source_id
+ AND retained.native_id=matched.native_id AND retained.event_id=matched.event_id`
+
 // CommitUsageBatch returns the number of inserted or enriched observations. A late
 // provisional sample is a successful no-op when disk already owns its stream.
 func (s *Store) CommitUsageBatch(b UsageBatch) (int64, error) {
@@ -193,10 +197,14 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 			}
 			count += n
 			// New files and appends have no previous generation to join.
-			// Normalize the base key only. selectedUsage compares merged counters.
+			// The timestamped v2 key can match only one file. Normalize
+			// the entire source-local step, including its compact/full sibling.
+			// selectedUsage still compares counters after merging the files.
 			if c.ParserVersion >= 3 && e.LegacyCopyKey != "" && e.LegacyCopyKey != e.CopyKey {
-				if _, err := tx.Exec(`UPDATE usage_ledger SET copy_key=?
- WHERE copy_key=? AND agent_id=? AND native_id=?`, e.CopyKey, e.LegacyCopyKey, agent, e.NativeID); err != nil {
+				if _, err := tx.Exec(`UPDATE usage_ledger AS retained SET copy_key=?
+ FROM usage_ledger AS matched
+ WHERE matched.copy_key=? AND matched.agent_id=? AND matched.native_id=?`+stepSiblings,
+					e.CopyKey, e.LegacyCopyKey, agent, e.NativeID); err != nil {
 					return err
 				}
 			}
@@ -209,10 +217,12 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 			// selectedUsage still distinguishes different merged counters.
 			if _, err := tx.Exec(`UPDATE usage_ledger AS retained SET copy_key=fresh.copy_key
  FROM usage_ledger AS prior JOIN usage_ledger AS fresh
- USING(source_id,file_key,agent_id,native_id,event_id)
+ ON fresh.source_id=prior.source_id AND fresh.file_key=prior.file_key AND fresh.agent_id=prior.agent_id
+ AND fresh.native_id=prior.native_id AND fresh.event_id=prior.event_id
+ JOIN usage_ledger AS matched ON matched.copy_key=prior.copy_key
+ AND matched.agent_id=prior.agent_id AND matched.native_id=prior.native_id
  WHERE prior.source_id=? AND prior.file_key=? AND prior.generation=? AND fresh.generation=?
- AND prior.copy_key GLOB 'step/*' AND fresh.copy_key GLOB 'step/*' AND prior.copy_key<>fresh.copy_key
- AND retained.copy_key=prior.copy_key AND retained.agent_id=prior.agent_id AND retained.native_id=prior.native_id`,
+ AND prior.copy_key GLOB 'step/*' AND fresh.copy_key GLOB 'step/*' AND prior.copy_key<>fresh.copy_key`+stepSiblings,
 				c.SourceID, c.FileKey, b.Previous.ActiveGeneration, c.ActiveGeneration); err != nil {
 				return err
 			}

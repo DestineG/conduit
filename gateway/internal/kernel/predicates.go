@@ -150,7 +150,8 @@ func ComputeActionBlockReason(s *SessionState) string {
 }
 
 func (s *SessionState) canDispatchItem(it model.QueueItem) bool {
-	return it.State == model.QueueItemStateQueued && !s.steering[queueVersion{it.ItemID, it.EditRev}]
+	// Edits are allowed during delivery, but cannot replace its reservation.
+	return it.State == model.QueueItemStateQueued && it.SteerRev == nil && !s.steering[queueVersion{it.ItemID, it.EditRev}]
 }
 
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):

@@ -60,8 +60,11 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		if !quotaBlocked && id == "" && s.Record.ActiveConfig.Model != nil {
 			id = s.Record.ActiveConfig.Model.ModelID
 		}
+		// Evidence revisions order delivery, not capture. A millisecond tie
+		// cannot prove freshness. Pushes have no separate refresh start.
+		block := s.Queue.BlockedAtMs
 		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) ||
-			q.ObservedMs < s.Queue.BlockedAtMs || (q.StartedAtMs > 0 && q.StartedAtMs < s.Queue.BlockedAtMs) ||
+			block > 0 && (q.ObservedMs <= block || q.StartedAtMs != 0 && q.StartedAtMs <= block) ||
 			q.EvidenceRev <= s.BlockedAtEvidenceRev || q.EvidenceRev != currentEvidence() {
 			a.mu.Unlock()
 			continue

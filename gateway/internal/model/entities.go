@@ -259,8 +259,10 @@ type AttachmentRef struct {
 }
 
 type QueueItem struct {
-	// Process-local edit count distinguishes same-millisecond edits during a steer.
-	EditRev        uint64 `json:"-"`
+	// SteerRev holds the submitted EditRev until delivery resolves. Zero is
+	// a valid first revision, and editing must not erase the reservation.
+	EditRev        uint64  `json:"-"`
+	SteerRev       *uint64 `json:"-"`
 	ItemID         string
 	SessionID      string
 	Position       int64
@@ -286,7 +288,7 @@ type QueueState struct {
 	PausedBySystem bool
 	PausedForQuota bool
 	QuotaBlocked   bool  // Independent of pause ownership and model availability.
-	BlockedAtMs    int64 // Earliest acceptable quota observation for this block.
+	BlockedAtMs    int64 // Recovery evidence must postdate this block.
 	NeedsReview    bool
 	BlockedModel   string
 	Version        uint64

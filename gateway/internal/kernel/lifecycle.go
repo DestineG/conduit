@@ -428,6 +428,36 @@ func (k *Kernel) syncHotSessions() {
 	}
 }
 
+const steerConfirmationReason = "插话结果未知，请确认消息是否已送达后再重试"
+
+// A lost reply cannot distinguish acceptance from rejection. Keep the latest
+// payload, including any edit made after the submitted revision, for review.
+func (k *Kernel) recoverQueuedSteers(q *model.QueueState) {
+	changed := false
+	for i := range q.Items {
+		it := &q.Items[i]
+		if it.SteerRev != nil {
+			it.SteerRev = nil
+			it.State = model.QueueItemStateNeedsConfirm
+			it.FlushOnIdle = false
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if !q.Paused {
+		q.Paused = true
+		q.PausedBySystem = true
+		q.PausedForQuota = false
+		q.PausedReason = steerConfirmationReason
+	}
+	q.Version++
+	if err := k.st.SaveQueueState(*q); err != nil {
+		k.logger.Printf("persist queued steer recovery: %v", err)
+	}
+}
+
 func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]model.SessionAnnotation) *SessionActor {
 	// #383 P0-3 + #534/#535: Always refresh capabilities from the registered driver for non-readonly
 	// sessions on startup and persist back to SQLite so upgraded gateways never retain stale
@@ -461,6 +491,7 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 		st.Annotation = &a
 	}
 	if qs, err := k.st.LoadQueueState(rec.SessionID); !rec.SourceReadOnly && err == nil {
+		k.recoverQueuedSteers(&qs)
 		st.Queue = qs
 		st.QueuePausedBySystem = qs.PausedBySystem
 		if qs.QuotaBlocked {

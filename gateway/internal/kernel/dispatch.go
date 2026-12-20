@@ -245,7 +245,6 @@ func isSteerDowngradeable(err error) bool {
 type queuedSteer struct {
 	generation uint64
 	item       model.QueueItem
-	uncertain  bool
 }
 
 // Edits replace the attachment list and pinned config. Moving the item or
@@ -257,6 +256,35 @@ func (t *queuedSteer) matchIndex(q model.QueueState) int {
 			it.EditRev == want.EditRev && it.Text == want.Text && slices.Equal(it.Attachments, want.Attachments) &&
 			it.ConfigMode == want.ConfigMode && it.ConfigSnapshot == want.ConfigSnapshot
 	})
+}
+
+// Release only this delivery, even if an edit or move raced with the RPC.
+// The caller saves the result together with any removal or confirmation.
+func (t *queuedSteer) release(q model.QueueState) bool {
+	for i := range q.Items {
+		it := &q.Items[i]
+		if it.ItemID == t.item.ItemID && it.SteerRev != nil && *it.SteerRev == t.item.EditRev {
+			it.SteerRev = nil
+			return true
+		}
+	}
+	return false
+}
+
+func (k *Kernel) resolveSteerFailure(actor *SessionActor, target *queuedSteer, rpcErr error) {
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+	q := &actor.state.Queue
+	if !k.currentActorLocked(actor) || !target.release(*q) {
+		return
+	}
+	var de *model.DomainError
+	rejected := isSteerDowngradeable(rpcErr) || errors.As(rpcErr, &de) && de.PreEffect && !de.AmbiguousDelivery
+	if idx := target.matchIndex(*q); !rejected && idx >= 0 {
+		k.requireQueueConfirmationLocked(actor, idx, steerConfirmationReason, k.clk.NowMs())
+	} else if err := k.st.SaveQueueState(*q); err != nil {
+		k.logger.Printf("persist queued steer release: %v", err)
+	}
 }
 
 func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, target *queuedSteer, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
@@ -274,9 +302,20 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		valid := k.currentActorLocked(actor) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
 			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
 		sid := s.Record.SessionID
-		if valid && target != nil && (actor.desktopGeneration != target.generation || s.Queue.NeedsReview || target.matchIndex(s.Queue) < 0) {
-			actor.mu.Unlock()
-			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "排队消息已变更，请重新确认")
+		if valid && target != nil {
+			idx := target.matchIndex(s.Queue)
+			if actor.desktopGeneration != target.generation || s.Queue.NeedsReview || idx < 0 {
+				actor.mu.Unlock()
+				return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "排队消息已变更，请重新确认")
+			}
+			// Runtime acquisition is reversible. From here on a crash can
+			// leave delivery unknown, so commit before releasing the lock.
+			s.Queue.Items[idx].SteerRev = new(target.item.EditRev)
+			if err := k.st.SaveQueueState(s.Queue); err != nil {
+				s.Queue.Items[idx].SteerRev = nil
+				actor.mu.Unlock()
+				return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeInternal, "failed to reserve queued steer")
+			}
 		}
 		actor.mu.Unlock()
 		if !valid {
@@ -290,9 +329,8 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 			Attachments:          atts,
 			Config:               cfg,
 		})
-		if target != nil && err != nil && !isSteerDowngradeable(err) {
-			var de *model.DomainError
-			target.uncertain = !errors.As(err, &de) || de.AmbiguousDelivery || !de.PreEffect
+		if target != nil && err != nil {
+			k.resolveSteerFailure(actor, target, err)
 		}
 	}
 	if err != nil {
@@ -320,9 +358,14 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 	}
 	draftCopy := actor.state.Draft
 	// A successful RPC consumes only the version actually submitted.
-	removed := target != nil && target.matchIndex(actor.state.Queue) >= 0 && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
-	if removed {
-		_ = k.st.SaveQueueState(actor.state.Queue)
+	removed := false
+	if target != nil && target.release(actor.state.Queue) {
+		removed = target.matchIndex(actor.state.Queue) >= 0 && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
+		if err := k.st.SaveQueueState(actor.state.Queue); err != nil {
+			// Keep the acknowledged revision out of the live queue. The
+			// durable reservation still forces confirmation on restart.
+			k.logger.Printf("persist queued steer acknowledgment: %v", err)
+		}
 	}
 	if !skipUserItem {
 		userItem := model.Item{
