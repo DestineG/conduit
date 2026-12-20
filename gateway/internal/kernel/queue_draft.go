@@ -456,7 +456,7 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 	version := queueVersion{it.ItemID, it.EditRev}
 	actor.state.steering[version] = true
 	actor.mu.Unlock()
-	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, model.SubmitInputModeSteer, false, 0, "", false, now)
+	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, model.SubmitInputModeSteer, draftSubmission{}, false, now)
 	actor.mu.Lock()
 	delete(actor.state.steering, version)
 	if k.currentActorLocked(actor) {
@@ -604,6 +604,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, err
 	}
+	actor.state.receipts[queueVersion{it.ItemID, it.EditRev}].resetDelivery()
 	actor.state.AttentionFlags &^= model.AttentionError
 	actor.state.AttentionSummary = ""
 	qCopy := cloneQueue(actor.state.Queue)

@@ -108,6 +108,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	}
 
 	sid := actor.state.Record.SessionID
+	draft := p.captureDraft(actor.state.Draft)
 
 	// Only a single unambiguous plain-text request can consume AUTO.
 	// Clear draft ONLY AFTER RespondInput RPC succeeds so failed replies never lose draft text!
@@ -128,7 +129,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		if err := k.lockForSubmit(actor); err != nil {
 			return nil, err
 		}
-		if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
+		if nextDraft, cleared := draft.clear(actor.state.Draft, p.Text, now); cleared {
 			actor.state.Draft = nextDraft
 			_ = k.st.SaveDraft(&nextDraft)
 		}
@@ -178,7 +179,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			isLifecycle := caps.TurnLifecycleEvents
 			actor.mu.Unlock()
 
-			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, mode, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, foregroundGen, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, mode, draft, p.SkipUserItem, now)
 			if sErr != nil {
 				return nil, sErr
 			}
@@ -208,7 +209,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			mode = model.SubmitInputModeEnqueue
 			downgraded = true
 		} else if CanAcceptForegroundTurn(actor.state) {
-			if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now); cleared {
+			if nextDraft, cleared := draft.clear(actor.state.Draft, p.Text, now); cleared {
 				actor.state.Draft = nextDraft
 				_ = k.st.SaveDraft(&nextDraft)
 			}
@@ -244,7 +245,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 
 	// Clear draft atomically for DISPATCH_NOW / AUTO dispatch / ENQUEUE paths.
 	if mode == model.SubmitInputModeAuto && (actor.state.AwaitingInputScan || len(actor.state.PendingInputs) > 0) {
-		p.ClearDraft = false
+		draft.clearDraft = false
 	}
 	// Prepare the resume and the draft clear without publishing either. A
 	// rejected append must leave existing work paused and the draft intact.
@@ -256,7 +257,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		q.Paused, q.PausedBySystem, q.PausedForQuota = false, false, false
 		q.PausedReason = ""
 	}
-	draftCopy, cleared := ClearDraftOnSubmit(s.Draft, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.Text, now)
+	draftCopy, cleared := draft.clear(s.Draft, p.Text, now)
 	var draftUpdate *model.SessionDraft
 	if cleared {
 		draftUpdate = &draftCopy

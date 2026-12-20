@@ -93,6 +93,9 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		if err := k.saveQueueWithDraftLocked(actor, q, spec.Draft); err != nil {
 			return dispatchResult{}, err
 		}
+		if spec.Resend != nil {
+			receipt.resetDelivery()
+		}
 		receipt.record(model.SubmitDispositionDispatching, turnID)
 
 		head := actor.state.Queue.Items[0]
@@ -244,7 +247,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	k.autoDispatchAndUnlock(actor, idx, now)
 }
 
-func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundGen uint64, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, target *queuedSteer, mode model.SubmitInputMode, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
+func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundGen uint64, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, target *queuedSteer, mode model.SubmitInputMode, draft draftSubmission, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
 	timeout := 10 * time.Second // CLI snapshot drivers (e.g. Antigravity agentapi cold start)
 	if isLifecycle {
 		timeout = 5 * time.Second
@@ -320,7 +323,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, foregroundG
 		return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
 	}
 	var draftPatch *model.SessionDraft
-	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, clearDraft, baseDraftRev, deviceID, text, now); cleared {
+	if nextDraft, cleared := draft.clear(actor.state.Draft, text, now); cleared {
 		actor.state.Draft = nextDraft
 		_ = k.st.SaveDraft(&nextDraft)
 		cp := nextDraft

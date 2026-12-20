@@ -359,6 +359,7 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 	defer actor.mu.Unlock()
 	s := actor.state
 	joining := s.Foreground.Kind == FGCancelling
+	submitted := p.captureDraft(s.Draft)
 	item, attempt, err := k.enqueueCancelThenDispatchLocked(actor, existingItemID, p, atts, now)
 	if err != nil {
 		return nil, err
@@ -369,15 +370,12 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 		v := attempt.version
 		receipt = s.receipts[v]
 		if receipt == nil {
-			receipt = &deliveryReceipt{
-				inserted: existingItemID == "", clearDraft: p.ClearDraft, expectedDraftRev: s.Draft.Rev,
-				baseRev: p.BaseDraftRev, deviceID: p.DeviceID,
-			}
+			receipt = &deliveryReceipt{inserted: existingItemID == "", draftSubmission: submitted}
 			s.receipts[v] = receipt
 		}
 		// Only a queued revision can start a new stop. Any earlier
 		// reservation (including a confirmed retry) no longer applies.
-		receipt.disposition, receipt.turnID = model.SubmitDispositionUnspecified, ""
+		receipt.resetDelivery()
 		attempt.rollbackEpoch = receipt.rollbackEpoch
 		receipt.waiters++
 		err := k.cancelTurnSync(ctx, actor, s.Foreground.NativeTurnID, attempt)
@@ -387,7 +385,7 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 			return nil, err
 		}
 		receipt.acknowledge()
-		p.ClearDraft = p.ClearDraft && receipt.ownsDraft(s.Draft)
+		submitted.clearDraft = submitted.clearDraft && receipt.ownsDraft(s.Draft)
 		now = k.clk.NowMs()
 	} else if existingItemID != "" {
 		// Acknowledging an existing revision gives it an independent
@@ -419,10 +417,10 @@ func (k *Kernel) interruptAndSendLocked(ctx context.Context, actor *SessionActor
 		}
 	}
 	// Successful settlement may retire the reservation without changing the item.
-	if !p.ClearDraft || !CanEnqueue(s) || !unchanged {
+	if !submitted.clearDraft || !CanEnqueue(s) || !unchanged {
 		return out, nil
 	}
-	if draft, ok := ClearDraftOnSubmit(s.Draft, true, p.BaseDraftRev, p.DeviceID, p.Text, now); ok {
+	if draft, ok := submitted.clear(s.Draft, p.Text, now); ok {
 		if err := k.st.SaveDraft(&draft); err != nil {
 			// The interrupt was accepted. A retry could duplicate the send.
 			k.logger.Printf("persist interrupt draft clear: %v", err)
