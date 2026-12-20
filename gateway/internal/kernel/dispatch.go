@@ -13,6 +13,7 @@ import (
 )
 
 type dispatchSpec struct {
+	Resend       *model.QueueState // prepared confirmation, committed with the dispatch reservation
 	QueueItemID  string
 	Text         string
 	Attachments  []model.AttachmentRef
@@ -50,20 +51,20 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 	atts := spec.Attachments
 
 	if spec.QueueItemID != "" {
-		idx := -1
-		for i := range actor.state.Queue.Items {
-			if actor.state.Queue.Items[i].ItemID == spec.QueueItemID {
-				idx = i
-				break
-			}
+		var q model.QueueState
+		if spec.Resend != nil {
+			q = *spec.Resend
+		} else {
+			q = cloneQueue(actor.state.Queue)
 		}
+		idx := slices.IndexFunc(q.Items, func(it model.QueueItem) bool { return it.ItemID == spec.QueueItemID })
 		if idx < 0 {
 			return dispatchResult{}, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 		}
-		if !actor.state.canDispatchItem(actor.state.Queue.Items[idx]) {
+		if !actor.state.canDispatchItem(q.Items[idx]) {
 			return dispatchResult{}, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
 		}
-		item := actor.state.Queue.Items[idx]
+		item := q.Items[idx]
 		// Manual flush and RESEND already validated under this same actor lock.
 		if atts == nil {
 			var err error
@@ -72,20 +73,20 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 				return dispatchResult{}, err
 			}
 		}
-		if idx > 0 {
-			actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
-			actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
+		copy(q.Items[1:idx+1], q.Items[:idx])
+		q.Items[0] = item
+		q.Items[0].State = model.QueueItemStateDispatching
+		q.Items[0].FlushOnIdle = false
+		q.Items[0].TurnID = turnID
+		q.Items[0].ClientTurnToken = clientToken
+		q.Items[0].UpdatedAtMs = now
+		for i := range q.Items {
+			q.Items[i].Position = int64(i)
 		}
-		actor.state.Queue.Items[0].State = model.QueueItemStateDispatching
-		actor.state.Queue.Items[0].FlushOnIdle = false
-		actor.state.Queue.Items[0].TurnID = turnID
-		actor.state.Queue.Items[0].ClientTurnToken = clientToken
-		actor.state.Queue.Items[0].UpdatedAtMs = now
-		for i := range actor.state.Queue.Items {
-			actor.state.Queue.Items[i].Position = int64(i)
+		q.Version++
+		if err := k.saveQueueLocked(actor, q); err != nil {
+			return dispatchResult{}, err
 		}
-		actor.state.Queue.Version++
-		_ = k.st.SaveQueueState(actor.state.Queue)
 
 		head := actor.state.Queue.Items[0]
 		if head.ConfigMode == model.QueueConfigModePinned && head.ConfigSnapshot != nil {
@@ -260,27 +261,35 @@ func (t *queuedSteer) matchIndex(q model.QueueState) int {
 
 // Release only this delivery, even if an edit or move raced with the RPC.
 // The caller saves the result together with any removal or confirmation.
-func (t *queuedSteer) release(q model.QueueState) bool {
+func (t *queuedSteer) release(q model.QueueState) (idx int, released bool) {
 	for i := range q.Items {
 		it := &q.Items[i]
 		if it.ItemID == t.item.ItemID && it.SteerRev != nil && *it.SteerRev == t.item.EditRev {
 			it.SteerRev = nil
-			return true
+			if it.EditRev == t.item.EditRev {
+				return i, true
+			}
+			// A later edit survives settlement of the submitted revision.
+			return -1, true
 		}
 	}
-	return false
+	return -1, false
 }
 
 func (k *Kernel) resolveSteerFailure(actor *SessionActor, target *queuedSteer, rpcErr error) {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 	q := &actor.state.Queue
-	if !k.currentActorLocked(actor) || !target.release(*q) {
+	if !k.currentActorLocked(actor) {
+		return
+	}
+	idx, released := target.release(*q)
+	if !released {
 		return
 	}
 	var de *model.DomainError
 	rejected := isSteerDowngradeable(rpcErr) || errors.As(rpcErr, &de) && de.PreEffect && !de.AmbiguousDelivery
-	if idx := target.matchIndex(*q); !rejected && idx >= 0 {
+	if !rejected && idx >= 0 {
 		k.requireQueueConfirmationLocked(actor, idx, steerConfirmationReason, k.clk.NowMs())
 	} else if err := k.st.SaveQueueState(*q); err != nil {
 		k.logger.Printf("persist queued steer release: %v", err)
@@ -296,31 +305,36 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 	defer cancel()
 	rt, err := k.agents.AcquireRuntime(steerCtx, sourceID)
 	if err == nil {
-		actor.mu.Lock()
+		if err := k.lockForSubmit(actor); err != nil {
+			return model.QueueState{}, model.SessionDraft{}, 0, false, err
+		}
 		s := actor.state
-
-		valid := k.currentActorLocked(actor) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
-			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
 		sid := s.Record.SessionID
-		if valid && target != nil {
+		if s.Record.SourceID != sourceID || s.Record.NativeID != nativeID || k.agents.Standard(s.Record.AgentID) != sourceID {
+			actor.mu.Unlock()
+			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
+		}
+		if !CanSteer(s) || s.Foreground.TurnID != turnID || s.Foreground.NativeTurnID != nativeTurnID {
+			reason := firstNonEmpty(ComputeActionBlockReason(s), "active turn changed")
+			actor.mu.Unlock()
+			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, reason)
+		}
+		if target != nil {
 			idx := target.matchIndex(s.Queue)
-			if actor.desktopGeneration != target.generation || s.Queue.NeedsReview || idx < 0 {
+			if actor.desktopGeneration != target.generation || s.Queue.NeedsReview || idx < 0 || s.Queue.Items[idx].SteerRev != nil {
 				actor.mu.Unlock()
 				return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "排队消息已变更，请重新确认")
 			}
 			// Runtime acquisition is reversible. From here on a crash can
 			// leave delivery unknown, so commit before releasing the lock.
-			s.Queue.Items[idx].SteerRev = new(target.item.EditRev)
-			if err := k.st.SaveQueueState(s.Queue); err != nil {
-				s.Queue.Items[idx].SteerRev = nil
+			q := cloneQueue(s.Queue)
+			q.Items[idx].SteerRev = new(target.item.EditRev)
+			if err := k.saveQueueLocked(actor, q); err != nil {
 				actor.mu.Unlock()
-				return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeInternal, "failed to reserve queued steer")
+				return model.QueueState{}, model.SessionDraft{}, 0, false, err
 			}
 		}
 		actor.mu.Unlock()
-		if !valid {
-			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
-		}
 		err = rt.SteerTurn(steerCtx, driver.SteerTurnReq{
 			SessionID:            sid,
 			NativeID:             nativeID,
@@ -346,8 +360,12 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		}
 		return model.QueueState{}, model.SessionDraft{}, 0, false, err
 	}
-	if err := k.lockForSubmit(actor); err != nil {
-		return model.QueueState{}, model.SessionDraft{}, 0, false, err
+	// The driver has accepted this revision. Only actor replacement or
+	// removal can invalidate the owner, even if new submissions are blocked.
+	actor.mu.Lock()
+	if !k.currentActorLocked(actor) {
+		actor.mu.Unlock()
+		return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
 	}
 	var draftPatch *model.SessionDraft
 	if nextDraft, cleared := ClearDraftOnSubmit(actor.state.Draft, clearDraft, baseDraftRev, deviceID, text, now); cleared {
@@ -359,12 +377,15 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 	draftCopy := actor.state.Draft
 	// A successful RPC consumes only the version actually submitted.
 	removed := false
-	if target != nil && target.release(actor.state.Queue) {
-		removed = target.matchIndex(actor.state.Queue) >= 0 && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
-		if err := k.st.SaveQueueState(actor.state.Queue); err != nil {
-			// Keep the acknowledged revision out of the live queue. The
-			// durable reservation still forces confirmation on restart.
-			k.logger.Printf("persist queued steer acknowledgment: %v", err)
+	if target != nil {
+		idx, released := target.release(actor.state.Queue)
+		removed = idx >= 0 && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
+		if released {
+			if err := k.st.SaveQueueState(actor.state.Queue); err != nil {
+				// Keep the acknowledged revision out of the live queue. The
+				// durable reservation still forces confirmation on restart.
+				k.logger.Printf("persist queued steer acknowledgment: %v", err)
+			}
 		}
 	}
 	if !skipUserItem {
@@ -586,17 +607,24 @@ func (k *Kernel) tryDequeue(sessionID string) {
 	k.autoDispatchAndUnlock(actor, 0, now)
 }
 
-// autoDispatchAndUnlock consumes the actor lock. Both automatic paths pick a
-// QUEUED item under this lock, so only attachment validation can fail here.
+// autoDispatchAndUnlock consumes the actor lock. A failed reservation leaves
+// the item queued. Only attachment failures require user confirmation.
 func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) {
 	if !k.currentActorLocked(actor) {
 		actor.mu.Unlock()
 		return
 	}
 	s := actor.state
-	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: s.Queue.Items[idx].ItemID}, now)
+	item := s.Queue.Items[idx]
+	atts, err := k.refreshAttachments(s.Record.SessionID, item.Attachments)
 	if err != nil {
 		k.requireQueueConfirmationLocked(actor, idx, "附件不可用或不属于当前会话，请重新上传或移除附件后确认重发", now)
+		actor.mu.Unlock()
+		return
+	}
+	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: item.ItemID, Attachments: atts}, now)
+	if err != nil {
+		k.logger.Printf("reserve automatic dispatch: %v", err)
 		actor.mu.Unlock()
 		return
 	}
@@ -620,7 +648,9 @@ func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, re
 	s.AttentionFlags |= model.AttentionError
 	s.AttentionSummary = reason
 	RefreshDerivedFlags(s)
-	_ = k.st.SaveQueueState(s.Queue)
+	if err := k.st.SaveQueueState(s.Queue); err != nil {
+		k.logger.Printf("persist dispatch confirmation: %v", err)
+	}
 	actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(s.Queue, now)})
 	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
 }

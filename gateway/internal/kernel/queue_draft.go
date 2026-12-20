@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/conduit-dev/conduit/gateway/internal/model"
@@ -33,8 +34,11 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 		actor.mu.Unlock()
 		return next, merged, nil
 	}
+	if err := k.st.SaveDraft(&next); err != nil {
+		actor.mu.Unlock()
+		return model.SessionDraft{}, false, model.NewError(model.ErrorCodeInternal, "failed to persist draft")
+	}
 	actor.state.Draft = next
-	_ = k.st.SaveDraft(&next)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
 		Kind:        model.EventDetailPatch,
@@ -45,6 +49,25 @@ func (k *Kernel) PutDraft(sessionID, deviceID, text string, blobIDs []string, ba
 	k.proj.UpsertSessionRow(row, canSend, false)
 	actor.mu.Unlock()
 	return next, merged, nil
+}
+
+// Queue mutations replace nested values without modifying them in place.
+// Copy the items so edits, moves and removals cannot touch the live slice.
+func cloneQueue(q model.QueueState) model.QueueState {
+	q.Items = slices.Clone(q.Items)
+	return q
+}
+
+// The caller holds actor.mu. Publish a requested mutation only after SQLite
+// commits, before emitting any events or scheduling work.
+func (k *Kernel) saveQueueLocked(actor *SessionActor, q model.QueueState) error {
+	if err := k.st.SaveQueueState(q); err != nil {
+		k.logger.Printf("persist queue: %v", err)
+		return model.NewError(model.ErrorCodeInternal, "failed to persist queue")
+	}
+	actor.state.Queue = q
+	actor.state.QueuePausedBySystem = q.PausedBySystem
+	return nil
 }
 
 func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, text string, blobIDs []string, cfgMode model.QueueConfigMode, cfgSnap *model.SessionConfig) (model.QueueState, uint64, error) {
@@ -66,24 +89,25 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
 	}
+	q := cloneQueue(actor.state.Queue)
 	found := false
-	for i := range actor.state.Queue.Items {
-		if actor.state.Queue.Items[i].ItemID == itemID {
-			if actor.state.Queue.Items[i].State == model.QueueItemStateDispatching {
+	for i := range q.Items {
+		if q.Items[i].ItemID == itemID {
+			if q.Items[i].State == model.QueueItemStateDispatching {
 				actor.mu.Unlock()
 				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法编辑")
 			}
 
-			actor.state.Queue.Items[i].EditRev++
-			actor.state.Queue.Items[i].Text = text
-			actor.state.Queue.Items[i].Attachments = atts
+			q.Items[i].EditRev++
+			q.Items[i].Text = text
+			q.Items[i].Attachments = atts
 			if cfgMode != model.QueueConfigModeUnspecified {
-				actor.state.Queue.Items[i].ConfigMode = cfgMode
+				q.Items[i].ConfigMode = cfgMode
 			}
-			actor.state.Queue.Items[i].ConfigSnapshot = cfgSnap
+			q.Items[i].ConfigSnapshot = cfgSnap
 
-			actor.state.Queue.Items[i].FlushOnIdle = false // #526 P1-GW-4 boundary rule 2
-			actor.state.Queue.Items[i].UpdatedAtMs = now
+			q.Items[i].FlushOnIdle = false // #526 P1-GW-4 boundary rule 2
+			q.Items[i].UpdatedAtMs = now
 			found = true
 			break
 		}
@@ -92,10 +116,12 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	q.Version++
+	if err := k.saveQueueLocked(actor, q); err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, err
+	}
+	qCopy := cloneQueue(actor.state.Queue)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
 		Kind:        model.EventDetailPatch,
@@ -118,7 +144,8 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "queue version mismatch")
 	}
-	items := actor.state.Queue.Items
+	q := cloneQueue(actor.state.Queue)
+	items := q.Items
 	src := -1
 	for i := range items {
 		if items[i].ItemID == itemID {
@@ -147,12 +174,14 @@ func (k *Kernel) MoveQueueItem(sessionID, itemID string, targetIdx int32, expect
 	for i := range items {
 		items[i].Position = int64(i)
 	}
-	actor.state.Queue.Items = items
-	clearFlushOnIdle(&actor.state.Queue, now) // #526 P1-GW-4 boundary rule 2
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	q.Items = items
+	clearFlushOnIdle(&q, now) // #526 P1-GW-4 boundary rule 2
+	q.Version++
+	if err := k.saveQueueLocked(actor, q); err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, err
+	}
+	qCopy := cloneQueue(actor.state.Queue)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
 		Kind:        model.EventDetailPatch,
@@ -181,14 +210,17 @@ func (k *Kernel) RemoveQueueItem(sessionID, itemID string, expectedVer uint64) (
 			return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法删除")
 		}
 	}
-	if !removeQueueItemByID(&actor.state.Queue, itemID) {
+	q := cloneQueue(actor.state.Queue)
+	if !removeQueueItemByID(&q, itemID) {
 		actor.mu.Unlock()
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
 
-	_ = k.st.SaveQueueState(actor.state.Queue)
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	if err := k.saveQueueLocked(actor, q); err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, err
+	}
+	qCopy := cloneQueue(actor.state.Queue)
 	RefreshDerivedFlags(actor.state)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
@@ -234,8 +266,8 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 	}
 
-	removeQueueItemByID(&actor.state.Queue, itemID)
-	_ = k.st.SaveQueueState(actor.state.Queue)
+	q := cloneQueue(actor.state.Queue)
+	removeQueueItemByID(&q, itemID)
 
 	// Merge into draft non-destructively (append if draft non-empty).
 	mergedText := pulled.Text
@@ -266,11 +298,14 @@ func (k *Kernel) PullQueueItemToDraft(sessionID, itemID, deviceID string, baseDr
 	if hasDraft && draft.UpdatedByDevice != deviceID {
 		nextDraft.UpdatedByDevice = ""
 	}
+	if err := k.st.SaveQueueAndDraft(q, &nextDraft); err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, model.SessionDraft{}, 0, model.NewError(model.ErrorCodeInternal, "failed to persist queue and draft")
+	}
+	actor.state.Queue = q
 	actor.state.Draft = nextDraft
 	actor.state.LastPullRev = nextDraft.Rev
-	_ = k.st.SaveDraft(&nextDraft)
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	qCopy := cloneQueue(actor.state.Queue)
 	RefreshDerivedFlags(actor.state)
 	actor.appendEventsLocked([]model.SessionEvent{{
 		TsMs:        now,
@@ -350,9 +385,12 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
-			_, needCancel, sourceID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
-			qCopy := actor.state.Queue
-			qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+			_, needCancel, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, it.ItemID, "", nil, "", nil, now)
+			if saveErr != nil {
+				actor.mu.Unlock()
+				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, saveErr
+			}
+			qCopy := cloneQueue(actor.state.Queue)
 			row := BuildSessionRow(actor.state)
 			canSend := actor.state.Record.Capabilities.SendMessage
 			cancelSaved := actor.state.Foreground.Saved
@@ -434,17 +472,22 @@ func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (m
 	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
-	actor.state.Queue.Paused = paused
-	actor.state.setQueuePauseSource(false, false)
-	actor.state.Queue.PausedReason = reason
-	actor.state.Queue.Version++
+	q := cloneQueue(actor.state.Queue)
+	q.Paused = paused
+	q.PausedBySystem, q.PausedForQuota = false, false
+	q.PausedReason = reason
+	q.Version++
 	if !paused {
-		actor.state.Queue.NeedsReview = false
+		q.NeedsReview = false
+	}
+	if err := k.saveQueueLocked(actor, q); err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, err
+	}
+	if !paused {
 		actor.state.AttentionFlags &^= (model.AttentionError | model.AttentionQueuePaused)
 	}
-	_ = k.st.SaveQueueState(actor.state.Queue)
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	qCopy := cloneQueue(actor.state.Queue)
 	RefreshDerivedFlags(actor.state)
 	actor.ensureDequeueScheduledLocked(now)
 	actor.appendEventsLocked([]model.SessionEvent{{
@@ -488,10 +531,13 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该消息无需确认重发")
 	}
 	if action == model.DispatchConfirmActionDiscard {
-		removeQueueItemByID(&actor.state.Queue, itemID)
-		_ = k.st.SaveQueueState(actor.state.Queue)
-		qCopy := actor.state.Queue
-		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+		q := cloneQueue(actor.state.Queue)
+		removeQueueItemByID(&q, itemID)
+		if err := k.saveQueueLocked(actor, q); err != nil {
+			actor.mu.Unlock()
+			return model.QueueState{}, 0, err
+		}
+		qCopy := cloneQueue(actor.state.Queue)
 		RefreshDerivedFlags(actor.state)
 		actor.appendEventsLocked([]model.SessionEvent{{
 			TsMs:        now,
@@ -515,29 +561,22 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 
 	// #520 N5 (RESEND): Lift system pause, clear AttentionError, move item to head, and dispatch immediately
 	// if CanAcceptForegroundTurn is true (otherwise leave QUEUED at head and schedule dequeue).
-	if actor.state.QueuePausedBySystem && !actor.state.Queue.NeedsReview {
-		actor.state.Queue.Paused = false
-		actor.state.setQueuePauseSource(false, false)
-		actor.state.Queue.PausedReason = ""
+	q := cloneQueue(actor.state.Queue)
+	if actor.state.QueuePausedBySystem && !q.NeedsReview {
+		q.Paused, q.PausedBySystem, q.PausedForQuota = false, false, false
+		q.PausedReason = ""
 	}
-	actor.state.AttentionFlags &^= model.AttentionError
-	actor.state.AttentionSummary = ""
 	it.State = model.QueueItemStateQueued
 	it.UpdatedAtMs = now
-	if idx > 0 {
-		actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
-		actor.state.Queue.Items = append([]model.QueueItem{it}, actor.state.Queue.Items...)
-	} else {
-		actor.state.Queue.Items[0] = it
+	copy(q.Items[1:idx+1], q.Items[:idx])
+	q.Items[0] = it
+	for i := range q.Items {
+		q.Items[i].Position = int64(i)
 	}
-	for i := range actor.state.Queue.Items {
-		actor.state.Queue.Items[i].Position = int64(i)
-	}
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
+	q.Version++
 
 	if CanAcceptForegroundTurn(actor.state) {
-		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID, Attachments: atts}, now)
+		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID, Attachments: atts, Resend: &q}, now)
 		if err != nil {
 			actor.mu.Unlock()
 			return model.QueueState{}, 0, err
@@ -548,8 +587,13 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return dr.Queue, rev, nil
 	}
 
-	qCopy := actor.state.Queue
-	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
+	if err := k.saveQueueLocked(actor, q); err != nil {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, err
+	}
+	actor.state.AttentionFlags &^= model.AttentionError
+	actor.state.AttentionSummary = ""
+	qCopy := cloneQueue(actor.state.Queue)
 	RefreshDerivedFlags(actor.state)
 	actor.ensureDequeueScheduledLocked(now)
 	actor.appendEventsLocked([]model.SessionEvent{{

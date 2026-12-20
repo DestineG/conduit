@@ -105,9 +105,43 @@ ON CONFLICT(source_id,file_key,generation,event_id) DO UPDATE SET
                (CASE WHEN counter_flags & 1 THEN excluded.counter_flags ELSE counter_flags END & 16)
 WHERE copy_key GLOB 'step/*' AND (counter_flags & ~excluded.counter_flags & 15) != 0`
 
-const stepSiblings = `
- AND retained.agent_id=matched.agent_id AND retained.source_id=matched.source_id
- AND retained.native_id=matched.native_id AND retained.event_id=matched.event_id`
+// Keep the old cursor live while finding the entire component of each
+// incoming step. A retained copy can link to another timestamp through its
+// local compact/full sibling, and from there to yet another source. UNION
+// terminates cycles. Materialize before replacing any of those links.
+// Only published rows participate in the walk. Staged rows retain their
+// legacy keys so even an empty final batch can publish all steps together.
+func normalizeSteps(tx *sql.Tx, c model.UsageScanCursor, swapped bool, events []string) error {
+	seed := ""
+	args := []any{c.SourceID, c.FileKey, c.ScanGeneration}
+	if !swapped {
+		if len(events) == 0 {
+			return nil
+		}
+		ids, err := json.Marshal(events)
+		if err != nil {
+			return err
+		}
+		seed = " AND event_id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(ids))
+	}
+	_, err := tx.Exec(`WITH RECURSIVE linked(id,canonical) AS MATERIALIZED (
+ SELECT rowid,copy_key FROM usage_ledger
+ WHERE source_id=? AND file_key=? AND generation=? AND copy_key GLOB 'step/*'`+seed+`
+ UNION
+ SELECT l.rowid,x.canonical FROM linked x JOIN usage_ledger m ON m.rowid=x.id
+ JOIN usage_ledger l INDEXED BY idx_usage_copy ON l.copy_key IN (m.copy_key,m.legacy_copy_key)
+ AND l.agent_id=m.agent_id AND l.native_id=m.native_id`+activeFile+`
+ UNION
+ SELECT l.rowid,x.canonical FROM linked x JOIN usage_ledger m ON m.rowid=x.id
+ JOIN usage_ledger l ON l.agent_id=m.agent_id AND l.source_id=m.source_id
+ AND l.native_id=m.native_id AND l.event_id=m.event_id`+activeFile+`
+ WHERE l.copy_key GLOB 'step/*'
+)
+UPDATE usage_ledger SET copy_key=linked.canonical FROM linked
+WHERE usage_ledger.rowid=linked.id AND usage_ledger.copy_key<>linked.canonical`, args...)
+	return err
+}
 
 // CommitUsageBatch returns the number of inserted or enriched observations. A late
 // provisional sample is a successful no-op when disk already owns its stream.
@@ -175,18 +209,16 @@ WHERE l.agent_id=? AND l.native_id=? AND l.file_key NOT GLOB '@rpc/*')`, agent, 
 		if err := verifyCursor(tx, b); err != nil {
 			return err
 		}
-		if err := saveCursor(tx, c); err != nil {
-			return err
-		}
+		var steps []string
 		for _, e := range b.Observations {
 			if e.AgentID != agent || e.SourceID != c.SourceID || e.EventID == "" || e.CopyKey == "" || e.NativeID == "" ||
 				rpc && c.NativeID != e.NativeID || min(e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls) < 0 {
 				return ErrConflict
 			}
-			res, err := tx.Exec(`INSERT INTO usage_ledger(source_id,file_key,generation,event_id,copy_key,agent_id,native_id,
+			res, err := tx.Exec(`INSERT INTO usage_ledger(source_id,file_key,generation,event_id,copy_key,legacy_copy_key,agent_id,native_id,
 parent_native_id,session_id,turn_id,ts_ms,model_id,model_label,model_group,input_tokens,cache_read_tokens,
-output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`+fillStepCounters,
-				c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, e.CopyKey, agent, e.NativeID, e.ParentNativeID, e.SessionID, e.TurnID,
+output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`+fillStepCounters,
+				c.SourceID, c.FileKey, c.ScanGeneration, e.EventID, e.CopyKey, e.LegacyCopyKey, agent, e.NativeID, e.ParentNativeID, e.SessionID, e.TurnID,
 				e.TsMs, e.ModelID, e.ModelLabel, e.ModelGroup, e.InputTokens, e.CacheReadTokens, e.OutputTokens, e.ReasoningTokens, e.Calls, e.CounterFlags)
 			if err != nil {
 				return err
@@ -196,36 +228,18 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 				return err
 			}
 			count += n
-			// New files and appends have no previous generation to join.
-			// The timestamped v2 key can match only one file. Normalize
-			// the entire source-local step, including its compact/full sibling.
-			// selectedUsage still compares counters after merging the files.
-			if c.ParserVersion >= 3 && e.LegacyCopyKey != "" && e.LegacyCopyKey != e.CopyKey {
-				if _, err := tx.Exec(`UPDATE usage_ledger AS retained SET copy_key=?
- FROM usage_ledger AS matched
- WHERE matched.copy_key=? AND matched.agent_id=? AND matched.native_id=?`+stepSiblings,
-					e.CopyKey, e.LegacyCopyKey, agent, e.NativeID); err != nil {
-					return err
-				}
+			if n > 0 && strings.HasPrefix(e.CopyKey, "step/") {
+				steps = append(steps, e.EventID)
 			}
 		}
 		swapped := b.Previous != nil && b.Previous.ActiveGeneration != c.ActiveGeneration
-		if swapped && c.ParserVersion >= 3 && b.Previous.ActiveGeneration != 0 {
-			// Event IDs are source-specific but stable across parser versions.
-			// Before dropping the old generation, use its v2 copy keys to
-			// normalize retained copies (including missing files) atomically.
-			// selectedUsage still distinguishes different merged counters.
-			if _, err := tx.Exec(`UPDATE usage_ledger AS retained SET copy_key=fresh.copy_key
- FROM usage_ledger AS prior JOIN usage_ledger AS fresh
- ON fresh.source_id=prior.source_id AND fresh.file_key=prior.file_key AND fresh.agent_id=prior.agent_id
- AND fresh.native_id=prior.native_id AND fresh.event_id=prior.event_id
- JOIN usage_ledger AS matched ON matched.copy_key=prior.copy_key
- AND matched.agent_id=prior.agent_id AND matched.native_id=prior.native_id
- WHERE prior.source_id=? AND prior.file_key=? AND prior.generation=? AND fresh.generation=?
- AND prior.copy_key GLOB 'step/*' AND fresh.copy_key GLOB 'step/*' AND prior.copy_key<>fresh.copy_key`+stepSiblings,
-				c.SourceID, c.FileKey, b.Previous.ActiveGeneration, c.ActiveGeneration); err != nil {
+		if c.ParserVersion >= 3 && c.ScanGeneration == c.ActiveGeneration {
+			if err := normalizeSteps(tx, c, swapped, steps); err != nil {
 				return err
 			}
+		}
+		if err := saveCursor(tx, c); err != nil {
+			return err
 		}
 		if b.Previous != nil && (swapped || b.Previous.ScanGeneration != c.ScanGeneration) {
 			if _, err := tx.Exec("DELETE FROM usage_ledger WHERE source_id=? AND file_key=? AND generation NOT IN (?,?)", c.SourceID, c.FileKey, c.ActiveGeneration, c.ScanGeneration); err != nil {

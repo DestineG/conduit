@@ -360,120 +360,50 @@ func (k *Kernel) syncInputNotifications(s *SessionState, prev map[string]model.P
 // enqueueCancelThenDispatchLocked persists the message at queue head with FlushOnIdle=true and begins
 // FGCancelling (or places it at position 1 without overwriting if a pending FlushOnIdle item already exists).
 // Caller MUST hold actor.mu. (#515, #526 P1-GW-2)
-func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID, text string, atts []model.AttachmentRef, deviceID string, draftCopy *model.SessionDraft, now int64) (model.QueueItem, bool, string, string, string) {
+func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingItemID, text string, atts []model.AttachmentRef, deviceID string, draftCopy *model.SessionDraft, now int64) (model.QueueItem, bool, string, string, string, error) {
 	pendingIdx, alreadyPending := FindPendingFlushItem(actor.state)
 	alreadyCancelling := actor.state.Foreground.Kind == FGCancelling
+	q := cloneQueue(actor.state.Queue)
 
 	var item model.QueueItem
-	if alreadyPending {
-		// P1-GW-2(b): Idempotently preserve #1 FlushOnIdle if caller re-triggers the SAME pending item!
-		if existingItemID != "" && actor.state.Queue.Items[pendingIdx].ItemID == existingItemID {
-			return actor.state.Queue.Items[pendingIdx], false, "", "", ""
-		}
-		// Boundary rule 3 (#515): second interrupt-and-send does NOT overwrite the #1 pending item; place at pos 1.
-		insertPos := 1
-		if len(actor.state.Queue.Items) == 0 {
-			insertPos = 0
-		}
-		if existingItemID != "" {
-			idx := -1
-			for i := range actor.state.Queue.Items {
-				if actor.state.Queue.Items[i].ItemID == existingItemID {
-					idx = i
-					break
-				}
-			}
-			if idx >= 0 {
-				item = actor.state.Queue.Items[idx]
-				item.FlushOnIdle = false
-				item.UpdatedAtMs = now
-				actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
-				if insertPos > len(actor.state.Queue.Items) {
-					insertPos = len(actor.state.Queue.Items)
-				}
-				actor.state.Queue.Items = append(actor.state.Queue.Items[:insertPos], append([]model.QueueItem{item}, actor.state.Queue.Items[insertPos:]...)...)
-			}
-		} else {
-			item = model.QueueItem{
-				ItemID:          ids.NewPrefixed("qi"),
-				SessionID:       actor.state.Record.SessionID,
-				Position:        int64(insertPos),
-				Text:            text,
-				Attachments:     atts,
-				ConfigMode:      model.QueueConfigModeInherit,
-				State:           model.QueueItemStateQueued,
-				CreatedByDevice: deviceID,
-				CreatedAtMs:     now,
-				UpdatedAtMs:     now,
-				FlushOnIdle:     false,
-			}
-			actor.state.Queue.Items = append(actor.state.Queue.Items[:insertPos], append([]model.QueueItem{item}, actor.state.Queue.Items[insertPos:]...)...)
-		}
-		for i := range actor.state.Queue.Items {
-			actor.state.Queue.Items[i].Position = int64(i)
-			if actor.state.Queue.Items[i].ItemID == item.ItemID {
-				item.Position = int64(i)
-			}
-		}
-		actor.state.Queue.Version++
-		_ = k.st.SaveQueueState(actor.state.Queue)
-		qCopy := actor.state.Queue
-		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-		actor.appendEventsLocked([]model.SessionEvent{{
-			TsMs:        now,
-			Kind:        model.EventDetailPatch,
-			DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: draftCopy},
-		}})
-		RefreshDerivedFlags(actor.state)
-		return item, false, "", "", ""
-	}
-
-	// !alreadyPending: Place at head (position 0) with FlushOnIdle = true and persist to SQLite.
 	if existingItemID != "" {
-		idx := -1
-		for i := range actor.state.Queue.Items {
-			if actor.state.Queue.Items[i].ItemID == existingItemID {
-				idx = i
-				break
-			}
+		// Preserve the pending flush if the same request is repeated.
+		if alreadyPending && q.Items[pendingIdx].ItemID == existingItemID {
+			return q.Items[pendingIdx], false, "", "", "", nil
 		}
-		if idx >= 0 {
-			item = actor.state.Queue.Items[idx]
-			item.FlushOnIdle = true
-			item.UpdatedAtMs = now
-			if idx > 0 {
-				actor.state.Queue.Items = append(actor.state.Queue.Items[:idx], actor.state.Queue.Items[idx+1:]...)
-				actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
-			} else {
-				actor.state.Queue.Items[0] = item
-			}
+		idx := slices.IndexFunc(q.Items, func(it model.QueueItem) bool { return it.ItemID == existingItemID })
+		if idx < 0 {
+			return item, false, "", "", "", model.NewError(model.ErrorCodeNotFound, "queue item not found")
 		}
+		item = q.Items[idx]
+		q.Items = slices.Delete(q.Items, idx, idx+1)
 	} else {
 		item = model.QueueItem{
-			ItemID:          ids.NewPrefixed("qi"),
-			SessionID:       actor.state.Record.SessionID,
-			Position:        0,
-			Text:            text,
-			Attachments:     atts,
-			ConfigMode:      model.QueueConfigModeInherit,
-			State:           model.QueueItemStateQueued,
-			CreatedByDevice: deviceID,
-			CreatedAtMs:     now,
-			UpdatedAtMs:     now,
-			FlushOnIdle:     true,
+			ItemID: ids.NewPrefixed("qi"), SessionID: actor.state.Record.SessionID,
+			Text: text, Attachments: atts, ConfigMode: model.QueueConfigModeInherit,
+			State: model.QueueItemStateQueued, CreatedByDevice: deviceID, CreatedAtMs: now,
 		}
-		actor.state.Queue.Items = append([]model.QueueItem{item}, actor.state.Queue.Items...)
 	}
-	for i := range actor.state.Queue.Items {
-		actor.state.Queue.Items[i].Position = int64(i)
+	// A second interrupt queues behind the original pending flush.
+	if alreadyPending {
+		item.Position = 1
+	} else {
+		item.Position = 0
 	}
-	item.Position = 0
-	actor.state.Queue.Version++
-	_ = k.st.SaveQueueState(actor.state.Queue)
+	item.UpdatedAtMs = now
+	item.FlushOnIdle = !alreadyPending
+	q.Items = slices.Insert(q.Items, int(item.Position), item)
+	for i := range q.Items {
+		q.Items[i].Position = int64(i)
+	}
+	q.Version++
+	if err := k.saveQueueLocked(actor, q); err != nil {
+		return model.QueueItem{}, false, "", "", "", err
+	}
 
 	var needCancel bool
 	var sourceID, nativeID, nativeTurnID string
-	if !alreadyCancelling {
+	if !alreadyPending && !alreadyCancelling {
 		sourceID = actor.state.Record.SourceID
 		nativeID = actor.state.Record.NativeID
 		nativeTurnID = actor.state.Foreground.NativeTurnID
@@ -488,7 +418,10 @@ func (k *Kernel) enqueueCancelThenDispatchLocked(actor *SessionActor, existingIt
 		Kind:        model.EventDetailPatch,
 		DetailPatch: &model.SessionDetailPatch{Queue: &qCopy, Draft: draftCopy},
 	}})
-	return item, needCancel, sourceID, nativeID, nativeTurnID
+	if alreadyPending {
+		RefreshDerivedFlags(actor.state)
+	}
+	return item, needCancel, sourceID, nativeID, nativeTurnID, nil
 }
 
 // cancelTurnSync is the single bounded synchronous cancel primitive reused by all 4 cancel entry points
@@ -545,7 +478,9 @@ func (k *Kernel) cancelTurnSync(ctx context.Context, actor *SessionActor, cancel
 		queueChanged = true
 	}
 	if queueChanged {
-		_ = k.st.SaveQueueState(actor.state.Queue)
+		if saveErr := k.st.SaveQueueState(actor.state.Queue); saveErr != nil {
+			k.logger.Printf("persist cancellation rollback: %v", saveErr)
+		}
 		qCopy := actor.state.Queue
 		qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
 		actor.appendEventsLocked([]model.SessionEvent{{

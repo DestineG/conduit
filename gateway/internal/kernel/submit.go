@@ -159,11 +159,14 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 	}
 	// #373 P1-8: Resume auto-paused queue on AUTO submit when the runtime is healthy.
 	if mode == model.SubmitInputModeAuto && !actor.state.Queue.NeedsReview && actor.state.Queue.Paused && actor.state.QueuePausedBySystem && actor.state.AttentionFlags&model.AttentionNeedsConfirm == 0 && !actor.state.RuntimeBlocked {
-		actor.state.Queue.Paused = false
-		actor.state.setQueuePauseSource(false, false)
-		actor.state.Queue.PausedReason = ""
-		actor.state.Queue.Version++
-		_ = k.st.SaveQueueState(actor.state.Queue)
+		q := cloneQueue(actor.state.Queue)
+		q.Paused, q.PausedBySystem, q.PausedForQuota = false, false, false
+		q.PausedReason = ""
+		q.Version++
+		if err := k.saveQueueLocked(actor, q); err != nil {
+			actor.mu.Unlock()
+			return nil, err
+		}
 	}
 
 	downgraded := false
@@ -242,7 +245,11 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			}, nil
 		} else if CanInterruptAndSend(actor.state) || actor.state.Foreground.Kind == FGCancelling {
 			// Do NOT clear draft until cancelTurnSync succeeds!
-			item, needCancel, sourceID, nativeID, nativeTurnID := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
+			item, needCancel, sourceID, nativeID, nativeTurnID, saveErr := k.enqueueCancelThenDispatchLocked(actor, "", p.Text, atts, p.DeviceID, nil, now)
+			if saveErr != nil {
+				actor.mu.Unlock()
+				return nil, saveErr
+			}
 			row := BuildSessionRow(actor.state)
 			canSend := caps.SendMessage
 			cancelSaved := actor.state.Foreground.Saved
@@ -338,14 +345,13 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 		UpdatedAtMs:     now,
 	}
 
-	q := actor.state.Queue
+	q := cloneQueue(actor.state.Queue)
 	q.Items = append(q.Items, item)
 	q.Version++
-	if err := k.st.SaveQueueState(q); err != nil {
+	if err := k.saveQueueLocked(actor, q); err != nil {
 		actor.mu.Unlock()
-		return nil, model.NewError(model.ErrorCodeInternal, "failed to persist queued input")
+		return nil, err
 	}
-	actor.state.Queue = q
 	draftCopy := clearDraft()
 
 	qCopy := actor.state.Queue

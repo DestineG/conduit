@@ -210,8 +210,10 @@ func (s *Store) GetDraft(sessionID string) (*model.SessionDraft, error) {
 }
 
 func (s *Store) SaveDraft(d *model.SessionDraft) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	return s.write(func(tx *sql.Tx) error { return saveDraft(tx, d) })
+}
+
+func saveDraft(tx *sql.Tx, d *model.SessionDraft) error {
 	atts := d.Attachments
 	if atts == nil {
 		atts = []model.AttachmentRef{}
@@ -220,7 +222,7 @@ func (s *Store) SaveDraft(d *model.SessionDraft) error {
 	if d.UpdatedAtMs == 0 {
 		d.UpdatedAtMs = time.Now().UnixMilli()
 	}
-	_, err := s.writeDB.Exec(`
+	_, err := tx.Exec(`
 		INSERT INTO drafts (session_id, text, attachments_json, rev, updated_by_device, updated_at_ms)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
@@ -300,12 +302,21 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 }
 
 func (s *Store) SaveQueueState(qs model.QueueState) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	tx, err := s.writeDB.Begin()
-	if err != nil {
-		return err
-	}
+	return s.write(func(tx *sql.Tx) error { return saveQueueState(tx, qs) })
+}
+
+// SaveQueueAndDraft moves an item into the draft in a single transaction.
+func (s *Store) SaveQueueAndDraft(qs model.QueueState, d *model.SessionDraft) error {
+	return s.write(func(tx *sql.Tx) error {
+		if err := saveQueueState(tx, qs); err != nil {
+			return err
+		}
+		return saveDraft(tx, d)
+	})
+}
+
+func saveQueueState(tx *sql.Tx, qs model.QueueState) error {
+	var err error
 	paused := 0
 	if qs.Paused {
 		paused = 1
@@ -325,7 +336,6 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 		qs.SessionID, paused, qs.PausedReason, qs.PausedBySystem, qs.PausedForQuota,
 		qs.QuotaBlocked || qs.PausedForQuota || qs.BlockedModel != "", qs.BlockedModel, qs.NeedsReview, qs.Version,
 	); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if qs.QuotaBlocked && qs.BlockedAtMs > 0 {
@@ -334,11 +344,9 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 		_, err = tx.Exec(`DELETE FROM queue_quota_blocks WHERE session_id=?`, qs.SessionID)
 	}
 	if err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM queue_items WHERE session_id = ?`, qs.SessionID); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	for i, it := range qs.Items {
@@ -362,11 +370,10 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 			int32(it.State), it.TurnID, it.ClientTurnToken, it.CreatedByDevice, it.CreatedAtMs, it.UpdatedAtMs, flushInt,
 			it.EditRev, it.SteerRev,
 		); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // --- Runs ---
