@@ -52,7 +52,8 @@ var nextActorGeneration atomic.Uint64
 // 64-event / 40ms SQLite group-commit buffer, and live subscriber fan-out.
 type SessionActor struct {
 	generation        uint64
-	desktopGeneration uint64 // Guarded by mu. Invalidates pre-review reservations.
+	desktopGeneration uint64        // Guarded by mu. Invalidates pre-review reservations.
+	currentEvidence   func() uint64 // Bound before publication. Safe under mu.
 	mu                sync.Mutex
 	retired           bool
 	superseded        atomic.Bool // Set under the registry lock when hydration replaces this actor.

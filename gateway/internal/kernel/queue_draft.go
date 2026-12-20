@@ -74,6 +74,7 @@ func (k *Kernel) EditQueueItem(sessionID, itemID string, expectedVer uint64, tex
 				return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息正在发送中，无法编辑")
 			}
 
+			actor.state.Queue.Items[i].EditRev++
 			actor.state.Queue.Items[i].Text = text
 			actor.state.Queue.Items[i].Attachments = atts
 			if cfgMode != model.QueueConfigModeUnspecified {
@@ -328,24 +329,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			actor.mu.Unlock()
 			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
 		}
-		sourceID := actor.state.Record.SourceID
-		nativeID := actor.state.Record.NativeID
-		nativeTurnID := actor.state.Foreground.NativeTurnID
-		turnID := actor.state.Foreground.TurnID
-		cfg := actor.state.Record.ActiveConfig
-		if it.ConfigMode == model.QueueConfigModePinned && it.ConfigSnapshot != nil {
-			cfg = *it.ConfigSnapshot
-		}
-		isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
-		actor.mu.Unlock()
-		qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
-		if sErr != nil {
-			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
-		}
-		if !shouldDowngrade {
-			return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
-		}
-		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "当前轮次已结束，请重试")
+		return k.steerQueueItemLocked(ctx, actor, idx, it, now)
 
 	case model.SubmitInputModeInterruptAndSend:
 		// #526 P1-GW-2(a): Strictly guard HardGate & PendingApprovals/PendingInputs BEFORE FGCancelling!
@@ -400,29 +384,36 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 			return dr.TurnID, model.SubmitDispositionDispatching, dr.Queue, rev, nil
 		}
 		if mode != model.SubmitInputModeDispatchNow && CanSteer(actor.state) {
-			sourceID := actor.state.Record.SourceID
-			nativeID := actor.state.Record.NativeID
-			nativeTurnID := actor.state.Foreground.NativeTurnID
-			turnID := actor.state.Foreground.TurnID
-			cfg := actor.state.Record.ActiveConfig
-			if it.ConfigMode == model.QueueConfigModePinned && it.ConfigSnapshot != nil {
-				cfg = *it.ConfigSnapshot
-			}
-			isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
-			actor.mu.Unlock()
-			qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, it.ItemID, false, 0, "", false, now)
-			if sErr != nil {
-				return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
-			}
-			if !shouldDowngrade {
-				return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
-			}
-			return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "当前轮次已结束，请重试")
+			return k.steerQueueItemLocked(ctx, actor, idx, it, now)
 		}
 		reason := firstNonEmpty(ComputeActionBlockReason(actor.state), "主对话正在回复中，请确认中断当前回复并立即发送")
 		actor.mu.Unlock()
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, reason)
 	}
+}
+
+// steerQueueItemLocked consumes the actor lock. Capture the stored item
+// before unlocking, separately from the refreshed attachments sent to the driver.
+func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, idx int, it model.QueueItem, now int64) (string, model.SubmitDisposition, model.QueueState, uint64, error) {
+	sourceID := actor.state.Record.SourceID
+	nativeID := actor.state.Record.NativeID
+	nativeTurnID := actor.state.Foreground.NativeTurnID
+	turnID := actor.state.Foreground.TurnID
+	cfg := actor.state.Record.ActiveConfig
+	if it.ConfigMode == model.QueueConfigModePinned && it.ConfigSnapshot != nil {
+		cfg = *it.ConfigSnapshot
+	}
+	isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
+	target := &queuedSteer{actor.desktopGeneration, actor.state.Queue.Items[idx]}
+	actor.mu.Unlock()
+	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, false, 0, "", false, now)
+	if sErr != nil {
+		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
+	}
+	if !shouldDowngrade {
+		return firstNonEmpty(nativeTurnID, turnID), model.SubmitDispositionSteered, qCopy, rev, nil
+	}
+	return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "当前轮次已结束，请重试")
 }
 
 func (k *Kernel) SetQueuePaused(sessionID string, paused bool, reason string) (model.QueueState, uint64, error) {
@@ -470,8 +461,24 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	if err := k.lockForSubmit(actor); err != nil {
 		return model.QueueState{}, 0, err
 	}
-	if action == model.DispatchConfirmActionDiscard {
+	idx := -1
+	for i := range actor.state.Queue.Items {
+		if actor.state.Queue.Items[i].ItemID == itemID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
+	}
 
+	it := actor.state.Queue.Items[idx]
+	if it.State != model.QueueItemStateNeedsConfirm || (action != model.DispatchConfirmActionResend && action != model.DispatchConfirmActionDiscard) {
+		actor.mu.Unlock()
+		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该消息无需确认重发")
+	}
+	if action == model.DispatchConfirmActionDiscard {
 		removeQueueItemByID(&actor.state.Queue, itemID)
 		_ = k.st.SaveQueueState(actor.state.Queue)
 		qCopy := actor.state.Queue
@@ -489,23 +496,6 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 		return qCopy, rev, nil
 	}
 
-	idx := -1
-	for i := range actor.state.Queue.Items {
-		if actor.state.Queue.Items[i].ItemID == itemID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		actor.mu.Unlock()
-		return model.QueueState{}, 0, model.NewError(model.ErrorCodeNotFound, "queue item not found")
-	}
-
-	it := actor.state.Queue.Items[idx]
-	if action != model.DispatchConfirmActionResend || it.State != model.QueueItemStateNeedsConfirm {
-		actor.mu.Unlock()
-		return model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该消息无需确认重发")
-	}
 	atts, err := k.refreshAttachments(sessionID, it.Attachments)
 	if err != nil {
 		actor.mu.Unlock()
@@ -537,7 +527,7 @@ func (k *Kernel) ResolveDispatchConfirmation(sessionID, itemID string, action mo
 	actor.state.Queue.Version++
 	_ = k.st.SaveQueueState(actor.state.Queue)
 
-	if !actor.state.Queue.NeedsReview && CanAcceptForegroundTurn(actor.state) {
+	if CanAcceptForegroundTurn(actor.state) {
 		dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: itemID, Attachments: atts}, now)
 		if err != nil {
 			actor.mu.Unlock()

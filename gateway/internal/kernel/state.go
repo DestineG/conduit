@@ -121,6 +121,7 @@ type SessionState struct {
 	RuntimeBlockKind      string
 	RuntimeBlockReason    string
 	BlockedModel          string
+	BlockedAtEvidenceRev  uint64 // Process-local, like the quota service revision.
 
 	Phase            model.SessionPhase
 	PhaseSinceMs     int64
@@ -177,6 +178,7 @@ type ReduceResult struct {
 	DirectoryDirty     bool
 	DirectoryImmediate bool
 	QueueDirty         bool
+	QuotaExhausted     bool
 	Events             []model.SessionEvent
 	Notification       *model.HostNotification
 

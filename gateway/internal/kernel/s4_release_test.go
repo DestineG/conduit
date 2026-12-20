@@ -272,14 +272,13 @@ func TestS4LegacyQuotaBlockNeedsAllGroups(t *testing.T) {
 	a := k.hydrateSession(rec, nil)
 	now := time.Now().UnixMilli()
 	w := model.QuotaWindow{HasOfficialQuota: true, Source: model.QuotaSourceOfficialQuota, GroupLabel: "Claude and GPT models", RemainingPercent: 80}
-	q := &model.AgentQuota{SourceID: rt.accID, Signal: model.QuotaSignalDesktopCLI, ObservedMs: now, Windows: []model.QuotaWindow{w}}
-	k.recoverQuota("inv", q)
+	windows := []model.QuotaWindow{w}
+	k.quotas.Push("inv", windows, now)
 	if !a.state.RuntimeBlocked {
 		t.Fatal("only next model recovered")
 	}
 	w.GroupLabel = "Gemini"
-	q.Windows = append(q.Windows, w)
-	k.recoverQuota("inv", q)
+	k.quotas.Push("inv", append(windows, w), now)
 	if a.state.RuntimeBlocked || a.state.Queue.Paused {
 		t.Fatal("all groups recovered")
 	}

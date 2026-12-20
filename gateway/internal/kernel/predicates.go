@@ -19,10 +19,11 @@ func SlotFree(s *SessionState) bool {
 }
 
 // CanAcceptForegroundTurn (ActionDispatchNow = 8): explicit user dispatch ("立即发送" / queue flush).
-// Intentionally allows bypassing ChildrenBusy > 0, Queue.Paused, and len(Queue.Items) > 0!
+// Explicit dispatch may bypass a manual pause, queued work and busy children,
+// but desktop identity changes require review even for an idle session.
 func CanAcceptForegroundTurn(s *SessionState) bool {
 	return HardGate(s) &&
-		SlotFree(s) &&
+		!s.Queue.NeedsReview && SlotFree(s) &&
 		len(s.PendingApprovals) == 0 &&
 		len(s.PendingInputs) == 0
 }
@@ -32,7 +33,7 @@ func CanAcceptForegroundTurn(s *SessionState) bool {
 // explicit queued items still wait for ChildrenBusy == 0 via ShouldScheduleDequeue / DequeuePredicate!
 func CanAutoDispatch(s *SessionState) bool {
 	return CanAcceptForegroundTurn(s) &&
-		!s.Queue.Paused && !s.Queue.NeedsReview &&
+		!s.Queue.Paused &&
 		len(s.Queue.Items) == 0
 }
 
@@ -127,6 +128,9 @@ func ComputeActionBlockReason(s *SessionState) string {
 	if s.RuntimeBlocked {
 		return firstNonEmpty(s.RuntimeBlockReason, "请在桌面端检查登录和额度")
 	}
+	if s.Queue.NeedsReview {
+		return "请先确认并恢复队列"
+	}
 	if s.DriverUnhealthy {
 		return "桌面端未连接，恢复后将自动发送"
 	}
@@ -151,7 +155,7 @@ func ShouldScheduleDequeue(s *SessionState) bool {
 	if !CanDispatchNow(s) {
 		return false
 	}
-	return !s.Queue.Paused && !s.Queue.NeedsReview &&
+	return !s.Queue.Paused &&
 		len(s.Queue.Items) > 0 &&
 		s.Queue.Items[0].State == model.QueueItemStateQueued
 }

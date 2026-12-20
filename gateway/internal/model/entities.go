@@ -259,6 +259,8 @@ type AttachmentRef struct {
 }
 
 type QueueItem struct {
+	// Process-local edit count distinguishes same-millisecond edits during a steer.
+	EditRev        uint64 `json:"-"`
 	ItemID         string
 	SessionID      string
 	Position       int64

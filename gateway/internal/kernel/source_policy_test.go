@@ -130,7 +130,7 @@ func TestDesktopGenerationRequiresQueueReview(t *testing.T) {
 	a.state.RuntimeBlockKind = "quota"
 	now := time.Now().UnixMilli()
 	k.reviewDesktopQueues("inv", now)
-	k.recoverQuota("inv", &model.AgentQuota{Signal: model.QuotaSignalDesktopRPC, SourceID: rt.accID, ObservedMs: now, Windows: []model.QuotaWindow{{HasOfficialQuota: true, RemainingPercent: 50, Source: model.QuotaSourceOfficialQuota}}})
+	k.quotas.Push("inv", []model.QuotaWindow{{HasOfficialQuota: true, RemainingPercent: 50, Source: model.QuotaSourceOfficialQuota}}, now)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.state.Queue.Paused || a.state.QueuePausedBySystem || a.state.Queue.PausedForQuota || a.state.RuntimeBlocked {

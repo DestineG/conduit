@@ -517,6 +517,10 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 		st.History.HasOlder = true
 	}
 	actor := NewSessionActor(k.st, st, k.tryDequeue)
+	actor.currentEvidence = k.quotas.EvidenceReader(rec.AgentID)
+	if st.Queue.QuotaBlocked {
+		st.BlockedAtEvidenceRev = actor.currentEvidence()
+	}
 	k.mu.Lock()
 	if old := k.actors[rec.SessionID]; old != nil {
 		old.superseded.Store(true)

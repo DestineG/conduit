@@ -185,7 +185,7 @@ func (k *Kernel) submitToActor(ctx context.Context, actor *SessionActor, p Submi
 			isLifecycle := caps.TurnLifecycleEvents
 			actor.mu.Unlock()
 
-			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, "", p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
+			qCopy, draftOut, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, p.Text, atts, cfg, isLifecycle, nil, p.ClearDraft, p.BaseDraftRev, p.DeviceID, p.SkipUserItem, now)
 			if sErr != nil {
 				return nil, sErr
 			}

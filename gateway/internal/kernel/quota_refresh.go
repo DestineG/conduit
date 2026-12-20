@@ -60,7 +60,8 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		if !quotaBlocked && id == "" && s.Record.ActiveConfig.Model != nil {
 			id = s.Record.ActiveConfig.Model.ModelID
 		}
-		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) || q.EvidenceRev != currentEvidence() {
+		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) ||
+			q.EvidenceRev <= s.BlockedAtEvidenceRev || q.EvidenceRev != currentEvidence() {
 			a.mu.Unlock()
 			continue
 		}
@@ -68,6 +69,7 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		s.RuntimeBlocked = false
 		s.RuntimeBlockKind = ""
 		s.BlockedModel = ""
+		s.BlockedAtEvidenceRev = 0
 		if s.AttentionSummary == s.RuntimeBlockReason {
 			s.AttentionSummary = ""
 		}

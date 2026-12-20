@@ -108,6 +108,11 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
 	res := Reduce(actor.state, fact, now)
+	if res.QuotaExhausted {
+		// Sample acceptance can precede publication. Fence each exhaustion,
+		// including a second one while an earlier block is still active.
+		actor.state.BlockedAtEvidenceRev = actor.currentEvidence()
+	}
 
 	obs, observed := fact.(model.FactInputsObserved)
 	if observed {

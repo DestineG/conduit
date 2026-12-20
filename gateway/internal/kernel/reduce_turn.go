@@ -172,6 +172,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		s.AttentionFlags |= model.AttentionQuota
 		s.AttentionSummary = s.RuntimeBlockReason
 		// Persist the failed turn even when the first queued item arrives later.
+		res.QuotaExhausted = true
 		s.Queue.QuotaBlocked = true
 		s.Queue.BlockedModel = fg.ModelID
 		if !s.Queue.Paused {

@@ -194,6 +194,21 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 			count += n
 		}
 		swapped := b.Previous != nil && b.Previous.ActiveGeneration != c.ActiveGeneration
+		if swapped && c.ParserVersion >= 3 && b.Previous.ActiveGeneration != 0 {
+			// Event IDs are source-specific but stable across parser versions.
+			// Before dropping the old generation, use its v2 copy keys to
+			// normalize retained copies (including missing files) atomically.
+			// selectedUsage still distinguishes different merged counters.
+			if _, err := tx.Exec(`UPDATE usage_ledger AS retained SET copy_key=fresh.copy_key
+ FROM usage_ledger AS prior JOIN usage_ledger AS fresh
+ USING(source_id,file_key,agent_id,native_id,event_id)
+ WHERE prior.source_id=? AND prior.file_key=? AND prior.generation=? AND fresh.generation=?
+ AND prior.copy_key GLOB 'step/*' AND fresh.copy_key GLOB 'step/*' AND prior.copy_key<>fresh.copy_key
+ AND retained.copy_key=prior.copy_key AND retained.agent_id=prior.agent_id AND retained.native_id=prior.native_id`,
+				c.SourceID, c.FileKey, b.Previous.ActiveGeneration, c.ActiveGeneration); err != nil {
+				return err
+			}
+		}
 		if b.Previous != nil && (swapped || b.Previous.ScanGeneration != c.ScanGeneration) {
 			if _, err := tx.Exec("DELETE FROM usage_ledger WHERE source_id=? AND file_key=? AND generation NOT IN (?,?)", c.SourceID, c.FileKey, c.ActiveGeneration, c.ScanGeneration); err != nil {
 				return err

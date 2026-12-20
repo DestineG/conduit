@@ -215,7 +215,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 	needsConfirm := actor.state.Queue.Paused && slices.ContainsFunc(actor.state.Queue.Items, func(it model.QueueItem) bool {
 		return it.State == model.QueueItemStateNeedsConfirm
 	})
-	if actor.state.Queue.NeedsReview || needsConfirm || !CanAcceptForegroundTurn(actor.state) {
+	if needsConfirm || !CanAcceptForegroundTurn(actor.state) {
 		if clearFlushOnIdle(&actor.state.Queue, now) {
 			_ = k.st.SaveQueueState(actor.state.Queue)
 			qCopy := actor.state.Queue
@@ -242,7 +242,23 @@ func isSteerDowngradeable(err error) bool {
 	return false
 }
 
-func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, queueItemID string, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
+type queuedSteer struct {
+	generation uint64
+	item       model.QueueItem
+}
+
+// Edits replace the attachment list and pinned config. Moving the item or
+// appending unrelated work does not change its identity or payload.
+func (t *queuedSteer) matches(q model.QueueState) bool {
+	want := t.item
+	return slices.ContainsFunc(q.Items, func(it model.QueueItem) bool {
+		return it.ItemID == want.ItemID && it.State == model.QueueItemStateQueued &&
+			it.EditRev == want.EditRev && it.Text == want.Text && slices.Equal(it.Attachments, want.Attachments) &&
+			it.ConfigMode == want.ConfigMode && it.ConfigSnapshot == want.ConfigSnapshot
+	})
+}
+
+func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, nativeID, nativeTurnID, turnID, text string, atts []model.AttachmentRef, cfg model.SessionConfig, isLifecycle bool, target *queuedSteer, clearDraft bool, baseDraftRev uint64, deviceID string, skipUserItem bool, now int64) (model.QueueState, model.SessionDraft, uint64, bool, error) {
 	timeout := 10 * time.Second // CLI snapshot drivers (e.g. Antigravity agentapi cold start)
 	if isLifecycle {
 		timeout = 5 * time.Second
@@ -254,14 +270,19 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		actor.mu.Lock()
 		s := actor.state
 
-		valid := k.currentActorLocked(actor) && (queueItemID == "" || !s.Queue.NeedsReview) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
+		valid := k.currentActorLocked(actor) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
 			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
+		sid := s.Record.SessionID
+		if valid && target != nil && (actor.desktopGeneration != target.generation || s.Queue.NeedsReview || !target.matches(s.Queue)) {
+			actor.mu.Unlock()
+			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "排队消息已变更，请重新确认")
+		}
 		actor.mu.Unlock()
 		if !valid {
 			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeNotFound, "session unavailable")
 		}
 		err = rt.SteerTurn(steerCtx, driver.SteerTurnReq{
-			SessionID:            actor.SessionID(),
+			SessionID:            sid,
 			NativeID:             nativeID,
 			ExpectedNativeTurnID: nativeTurnID,
 			Text:                 text,
@@ -293,10 +314,10 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		draftPatch = &cp
 	}
 	draftCopy := actor.state.Draft
-	if queueItemID != "" {
-		if removeQueueItemByID(&actor.state.Queue, queueItemID) {
-			_ = k.st.SaveQueueState(actor.state.Queue)
-		}
+	// A successful RPC consumes only the version actually submitted.
+	removed := target != nil && target.matches(actor.state.Queue) && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
+	if removed {
+		_ = k.st.SaveQueueState(actor.state.Queue)
 	}
 	if !skipUserItem {
 		userItem := model.Item{
@@ -321,9 +342,9 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 	}
 	qCopy := actor.state.Queue
 	qCopy.Items = append([]model.QueueItem(nil), actor.state.Queue.Items...)
-	if queueItemID != "" || draftPatch != nil {
+	if removed || draftPatch != nil {
 		patch := &model.SessionDetailPatch{Draft: draftPatch}
-		if queueItemID != "" {
+		if removed {
 			patch.Queue = &qCopy
 		}
 		actor.appendEventsLocked([]model.SessionEvent{{
@@ -559,8 +580,16 @@ func (k *Kernel) releaseUnsentDispatchLocked(actor *SessionActor, review bool) b
 	wasBusy := s.IsExternallyBusy()
 	var res ReduceResult
 	if review {
-		clearFlushOnIdle(&s.Queue, now)
+		cleared := clearFlushOnIdle(&s.Queue, now)
 		restoreUnsent(s, now, &res)
+		// Review itself is a durable change, even if the reservation vanished.
+		if !res.QueueDirty {
+			if !cleared {
+				s.Queue.Version++
+			}
+			res.QueueDirty = true
+			res.Events = append(res.Events, confirmationPatch(s.Queue, now))
+		}
 	} else if preserveDispatchForConfirmation(s, now) {
 		res.QueueDirty = true
 		res.Events = append(res.Events, confirmationPatch(s.Queue, now))
