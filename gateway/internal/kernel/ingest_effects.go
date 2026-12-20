@@ -107,6 +107,10 @@ func (k *Kernel) ingestSessionFact(fact model.Fact, now int64, guard func(*Sessi
 
 	wasExtBusy := actor.state.IsExternallyBusy()
 	wasTasks := collectDisplayTasks(actor.state)
+	if f, ok := fact.(model.FactTurnCompleted); ok && f.Outcome == "quota_exhausted" {
+		// Record the block under the actor lock, after any wait to enter it.
+		now = k.clk.NowMs()
+	}
 	res := Reduce(actor.state, fact, now)
 	if res.QuotaExhausted {
 		// Sample acceptance can precede publication. Fence each exhaustion,

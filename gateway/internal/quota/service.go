@@ -113,7 +113,7 @@ func (s *Service) Push(id string, w []model.QuotaWindow, at int64) {
 	s.accept(id, f, w, at)
 	rev := f.evidence.Load()
 	s.mu.Unlock()
-	s.notify(id, rev)
+	s.notify(id, rev, 0)
 }
 
 func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) {
@@ -131,7 +131,7 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) 
 	_ = s.db.UpsertQuotaSample(f.latest)
 }
 
-func (s *Service) notify(id string, rev uint64) {
+func (s *Service) notify(id string, rev uint64, startedAtMs int64) {
 	s.publish(id)
 	// Display election may favor an external rollout. Recovery uses only
 	// the accepted desktop observation, unless superseded during publication.
@@ -146,7 +146,7 @@ func (s *Service) notify(id string, rev uint64) {
 	if sample.Origin == "cli" {
 		signal = model.QuotaSignalDesktopCLI
 	}
-	s.recover(id, &model.AgentQuota{EvidenceRev: rev, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
+	s.recover(id, &model.AgentQuota{EvidenceRev: rev, StartedAtMs: startedAtMs, Signal: signal, SourceID: sample.SourceID, ObservedMs: sample.ObservedMs, Windows: sample.Windows})
 }
 
 func (s *Service) Refresh(ctx context.Context, id string, post bool) {
@@ -174,6 +174,7 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	gen := f.generation
 	f.startGen = gen
 	f.last = time.Now()
+	startedAtMs := f.last.UnixMilli()
 	f.done = make(chan struct{})
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); close(f.done); f.done = nil; s.mu.Unlock() }()
@@ -197,6 +198,6 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	rev := f.evidence.Load()
 	s.mu.Unlock()
 	if valid {
-		s.notify(id, rev)
+		s.notify(id, rev, startedAtMs)
 	}
 }

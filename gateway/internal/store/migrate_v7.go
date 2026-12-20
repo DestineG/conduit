@@ -47,7 +47,12 @@ func ensureV7Columns(tx *sql.Tx) error {
 			}
 		}
 	}
-	return nil
+	// Keep the shared queue_meta layout compatible with legacy v7 writers.
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS queue_quota_blocks (
+ session_id TEXT PRIMARY KEY REFERENCES queue_meta(session_id) ON DELETE CASCADE,
+ blocked_at_ms INTEGER NOT NULL
+)`)
+	return err
 }
 
 func (s *Store) migrateV7(fresh bool) error {

@@ -88,6 +88,11 @@ func (f ForegroundSlot) clone() *ForegroundSlot {
 	return &cp
 }
 
+type queueVersion struct {
+	itemID  string
+	editRev uint64
+}
+
 // SessionState is the single-writer authoritative in-memory state of one SessionActor.
 type SessionState struct {
 	LastAuthoritativeSeenMs int64
@@ -103,6 +108,7 @@ type SessionState struct {
 	PendingInputs           map[string]model.PendingInput
 	AwaitingInputScan       bool // Unread transcript notifications recovered before first authoritative scan.
 	Queue                   model.QueueState
+	steering                map[queueVersion]bool // In-flight queued steers, guarded by actor.mu.
 	QueuePausedBySystem     bool
 	Draft                   model.SessionDraft
 	LastPullRev             uint64
@@ -147,6 +153,7 @@ func NewSessionState(rec model.SessionRecord) *SessionState {
 		PendingApprovals:  make(map[string]model.Approval),
 		PendingInputs:     make(map[string]model.PendingInput),
 		Queue:             model.QueueState{SessionID: rec.SessionID},
+		steering:          make(map[queueVersion]bool),
 		Draft:             model.SessionDraft{SessionID: rec.SessionID},
 		ItemIndex:         make(map[string]int),
 		AbsorbedUserItems: make(map[string]bool),
@@ -506,7 +513,7 @@ func clearFlushOnIdle(q *model.QueueState, nowMs int64) bool {
 // FindPendingFlushItem returns the index of the first QUEUED item marked FlushOnIdle (#520).
 func FindPendingFlushItem(s *SessionState) (int, bool) {
 	for i, it := range s.Queue.Items {
-		if it.FlushOnIdle && it.State == model.QueueItemStateQueued {
+		if it.FlushOnIdle && s.canDispatchItem(it) {
 			return i, true
 		}
 	}

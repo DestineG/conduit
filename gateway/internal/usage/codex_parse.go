@@ -83,11 +83,12 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 	}
 	// A compact step with explicit zeroes can still override a later sibling.
 	// Its final copy key includes the reconciled counters in selectedUsage.
-	var copyKey string
+	var copyKey, legacyCopyKey string
 	if strings.HasPrefix(disc, "step/") {
 		// Indexed steps have stable identities even when compact and full
 		// timestamps differ. Unindexed discriminators already include time.
 		copyKey = "step/" + sources.Hash("copy-v3", d.AgentID, p.Native, disc)
+		legacyCopyKey = "step/" + sources.Hash("copy-v2", d.AgentID, p.Native, fmt.Sprint(ts), disc)
 	} else {
 		if v.Input+v.Cache+v.Output == 0 {
 			return nil
@@ -95,7 +96,7 @@ func (p *parser) event(d model.DataSource, ts int64, disc string, v counters) *m
 		copyKey = sources.Hash("copy-v1", d.AgentID, p.Native, p.Header, fmt.Sprint(ts), disc, v.id())
 	}
 	return &model.UsageObservation{AgentID: d.AgentID, NativeID: p.Native, SourceID: d.SourceID, ParentNativeID: p.Parent, TurnID: p.Turn, TsMs: ts, ModelID: p.Model, ModelLabel: p.Model, Calls: 1, InputTokens: v.Input, OutputTokens: v.Output, CacheReadTokens: v.Cache, ReasoningTokens: v.Reasoning,
-		EventID: sources.Hash("event-v1", d.AgentID, d.SourceID, p.Native, disc), CopyKey: copyKey}
+		EventID: sources.Hash("event-v1", d.AgentID, d.SourceID, p.Native, disc), CopyKey: copyKey, LegacyCopyKey: legacyCopyKey}
 }
 
 func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64) []model.QuotaWindow) *model.UsageObservation {

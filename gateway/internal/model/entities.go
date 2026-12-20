@@ -285,7 +285,8 @@ type QueueState struct {
 	PausedReason   string
 	PausedBySystem bool
 	PausedForQuota bool
-	QuotaBlocked   bool // Independent of pause ownership and model availability.
+	QuotaBlocked   bool  // Independent of pause ownership and model availability.
+	BlockedAtMs    int64 // Earliest acceptable quota observation for this block.
 	NeedsReview    bool
 	BlockedModel   string
 	Version        uint64

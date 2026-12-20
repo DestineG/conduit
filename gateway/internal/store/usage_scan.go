@@ -192,6 +192,14 @@ output_tokens,reasoning_tokens,calls,counter_flags) VALUES(?,?,?,?,?,?,?,?,?,?,?
 				return err
 			}
 			count += n
+			// New files and appends have no previous generation to join.
+			// Normalize the base key only. selectedUsage compares merged counters.
+			if c.ParserVersion >= 3 && e.LegacyCopyKey != "" && e.LegacyCopyKey != e.CopyKey {
+				if _, err := tx.Exec(`UPDATE usage_ledger SET copy_key=?
+ WHERE copy_key=? AND agent_id=? AND native_id=?`, e.CopyKey, e.LegacyCopyKey, agent, e.NativeID); err != nil {
+					return err
+				}
+			}
 		}
 		swapped := b.Previous != nil && b.Previous.ActiveGeneration != c.ActiveGeneration
 		if swapped && c.ParserVersion >= 3 && b.Previous.ActiveGeneration != 0 {

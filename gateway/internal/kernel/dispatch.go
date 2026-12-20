@@ -60,7 +60,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		if idx < 0 {
 			return dispatchResult{}, model.NewError(model.ErrorCodeNotFound, "queue item not found")
 		}
-		if actor.state.Queue.Items[idx].State != model.QueueItemStateQueued {
+		if !actor.state.canDispatchItem(actor.state.Queue.Items[idx]) {
 			return dispatchResult{}, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
 		}
 		item := actor.state.Queue.Items[idx]
@@ -237,7 +237,7 @@ func (k *Kernel) tryFlushPendingOnIdle(actor *SessionActor) {
 
 func isSteerDowngradeable(err error) bool {
 	if de, ok := err.(*model.DomainError); ok {
-		return de.Code == model.ErrorCodeConflict || de.Code == model.ErrorCodeUnsupported
+		return !de.AmbiguousDelivery && (de.Code == model.ErrorCodeConflict || de.Code == model.ErrorCodeUnsupported)
 	}
 	return false
 }
@@ -245,13 +245,14 @@ func isSteerDowngradeable(err error) bool {
 type queuedSteer struct {
 	generation uint64
 	item       model.QueueItem
+	uncertain  bool
 }
 
 // Edits replace the attachment list and pinned config. Moving the item or
 // appending unrelated work does not change its identity or payload.
-func (t *queuedSteer) matches(q model.QueueState) bool {
+func (t *queuedSteer) matchIndex(q model.QueueState) int {
 	want := t.item
-	return slices.ContainsFunc(q.Items, func(it model.QueueItem) bool {
+	return slices.IndexFunc(q.Items, func(it model.QueueItem) bool {
 		return it.ItemID == want.ItemID && it.State == model.QueueItemStateQueued &&
 			it.EditRev == want.EditRev && it.Text == want.Text && slices.Equal(it.Attachments, want.Attachments) &&
 			it.ConfigMode == want.ConfigMode && it.ConfigSnapshot == want.ConfigSnapshot
@@ -273,7 +274,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 		valid := k.currentActorLocked(actor) && s.Record.SourceID == sourceID && s.Record.NativeID == nativeID &&
 			s.Foreground.Kind == FGActive && s.Foreground.TurnID == turnID && s.Foreground.NativeTurnID == nativeTurnID
 		sid := s.Record.SessionID
-		if valid && target != nil && (actor.desktopGeneration != target.generation || s.Queue.NeedsReview || !target.matches(s.Queue)) {
+		if valid && target != nil && (actor.desktopGeneration != target.generation || s.Queue.NeedsReview || target.matchIndex(s.Queue) < 0) {
 			actor.mu.Unlock()
 			return model.QueueState{}, model.SessionDraft{}, 0, false, model.NewError(model.ErrorCodeConflict, "排队消息已变更，请重新确认")
 		}
@@ -289,6 +290,10 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 			Attachments:          atts,
 			Config:               cfg,
 		})
+		if target != nil && err != nil && !isSteerDowngradeable(err) {
+			var de *model.DomainError
+			target.uncertain = !errors.As(err, &de) || de.AmbiguousDelivery || !de.PreEffect
+		}
 	}
 	if err != nil {
 		// #534/#535/#539 P1-GW4-1: Three-way error classification:
@@ -315,7 +320,7 @@ func (k *Kernel) steerSync(ctx context.Context, actor *SessionActor, sourceID, n
 	}
 	draftCopy := actor.state.Draft
 	// A successful RPC consumes only the version actually submitted.
-	removed := target != nil && target.matches(actor.state.Queue) && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
+	removed := target != nil && target.matchIndex(actor.state.Queue) >= 0 && removeQueueItemByID(&actor.state.Queue, target.item.ItemID)
 	if removed {
 		_ = k.st.SaveQueueState(actor.state.Queue)
 	}
@@ -548,29 +553,33 @@ func (k *Kernel) autoDispatchAndUnlock(actor *SessionActor, idx int, now int64) 
 	s := actor.state
 	dr, err := k.beginDispatchLocked(actor, dispatchSpec{QueueItemID: s.Queue.Items[idx].ItemID}, now)
 	if err != nil {
-		it := &s.Queue.Items[idx]
-		it.State = model.QueueItemStateNeedsConfirm
-		it.FlushOnIdle = false
-		it.UpdatedAtMs = now
-		s.Queue.Paused = true
-		s.setQueuePauseSource(true, false)
-		s.Queue.PausedReason = "附件不可用或不属于当前会话，请重新上传或移除附件后确认重发"
-		s.Queue.Version++
-		s.AttentionFlags |= model.AttentionError
-		s.AttentionSummary = s.Queue.PausedReason
-		RefreshDerivedFlags(s)
-		_ = k.st.SaveQueueState(s.Queue)
-		q := s.Queue
-		q.Items = append([]model.QueueItem(nil), q.Items...)
-		actor.appendEventsLocked([]model.SessionEvent{{TsMs: now, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Queue: &q}}})
-		row, canSend := BuildSessionRow(s), s.Record.Capabilities.SendMessage
-		k.proj.UpsertSessionRow(row, canSend, true)
+		k.requireQueueConfirmationLocked(actor, idx, "附件不可用或不属于当前会话，请重新上传或移除附件后确认重发", now)
 		actor.mu.Unlock()
 		return
 	}
 	k.proj.UpsertSessionRow(dr.Row, dr.CanSend, true)
 	actor.mu.Unlock()
 	go k.dispatchTurnEffect(actor, dr)
+}
+
+func (k *Kernel) requireQueueConfirmationLocked(actor *SessionActor, idx int, reason string, now int64) {
+	s := actor.state
+	it := &s.Queue.Items[idx]
+	it.State = model.QueueItemStateNeedsConfirm
+	it.FlushOnIdle = false
+	it.UpdatedAtMs = now
+	if !s.Queue.Paused {
+		s.Queue.Paused = true
+		s.setQueuePauseSource(true, false)
+		s.Queue.PausedReason = reason
+	}
+	s.Queue.Version++
+	s.AttentionFlags |= model.AttentionError
+	s.AttentionSummary = reason
+	RefreshDerivedFlags(s)
+	_ = k.st.SaveQueueState(s.Queue)
+	actor.appendEventsLocked([]model.SessionEvent{confirmationPatch(s.Queue, now)})
+	k.proj.UpsertSessionRow(BuildSessionRow(s), s.Record.Capabilities.SendMessage, true)
 }
 
 // releaseUnsentDispatchLocked returns whether child busy propagation is needed.

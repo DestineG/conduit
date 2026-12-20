@@ -255,8 +255,10 @@ func (s *Store) ListNonEmptyDraftSessions() (map[string]bool, error) {
 func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	qs := model.QueueState{SessionID: sessionID}
 	var paused int
-	err := s.readDB.QueryRow(`SELECT paused, paused_reason, paused_by_system, paused_for_quota, quota_blocked, blocked_model, needs_review, version FROM queue_meta WHERE session_id = ?`, sessionID).
-		Scan(&paused, &qs.PausedReason, &qs.PausedBySystem, &qs.PausedForQuota, &qs.QuotaBlocked, &qs.BlockedModel, &qs.NeedsReview, &qs.Version)
+	err := s.readDB.QueryRow(`SELECT paused, paused_reason, paused_by_system, paused_for_quota, quota_blocked,
+		coalesce(blocked_at_ms,0), blocked_model, needs_review, version
+		FROM queue_meta LEFT JOIN queue_quota_blocks USING(session_id) WHERE session_id = ?`, sessionID).
+		Scan(&paused, &qs.PausedReason, &qs.PausedBySystem, &qs.PausedForQuota, &qs.QuotaBlocked, &qs.BlockedAtMs, &qs.BlockedModel, &qs.NeedsReview, &qs.Version)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return qs, err
 	}
@@ -321,6 +323,15 @@ func (s *Store) SaveQueueState(qs model.QueueState) error {
 		qs.SessionID, paused, qs.PausedReason, qs.PausedBySystem, qs.PausedForQuota,
 		qs.QuotaBlocked || qs.PausedForQuota || qs.BlockedModel != "", qs.BlockedModel, qs.NeedsReview, qs.Version,
 	); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if qs.QuotaBlocked && qs.BlockedAtMs > 0 {
+		_, err = tx.Exec(`INSERT OR REPLACE INTO queue_quota_blocks(session_id, blocked_at_ms) VALUES(?,?)`, qs.SessionID, qs.BlockedAtMs)
+	} else {
+		_, err = tx.Exec(`DELETE FROM queue_quota_blocks WHERE session_id=?`, qs.SessionID)
+	}
+	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}

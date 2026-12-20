@@ -72,6 +72,7 @@ type CustomSource struct {
 
 type AgentQuota struct {
 	EvidenceRev            uint64 // Process-local revision of standard desktop evidence.
+	StartedAtMs            int64  // Refresh start. Zero for unsolicited pushes.
 	Windows                []QuotaWindow
 	Signal                 QuotaSignal
 	SourceID, SourceLabel  string
@@ -93,6 +94,7 @@ const (
 type UsageObservation struct {
 	CounterFlags                                uint8
 	EventID, CopyKey                            string
+	LegacyCopyKey                               string // Equivalent v2 transcript key, for reconciliation on ingest.
 	TsMs                                        int64
 	AgentID, SourceID, NativeID, ParentNativeID string
 	SessionID, TurnID                           string

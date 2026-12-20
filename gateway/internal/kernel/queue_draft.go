@@ -311,7 +311,7 @@ func (k *Kernel) FlushQueueItem(ctx context.Context, sessionID, itemID string, m
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "请先确认并恢复队列")
 	}
 	// #520 N4: Strictly require State == QUEUED to prevent double-dispatch of DISPATCHING/NEEDS_CONFIRM items!
-	if actor.state.Queue.Items[idx].State != model.QueueItemStateQueued {
+	if !actor.state.canDispatchItem(actor.state.Queue.Items[idx]) {
 		actor.mu.Unlock()
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, model.NewError(model.ErrorCodeConflict, "该排队消息已在发送或等待确认中")
 	}
@@ -404,9 +404,24 @@ func (k *Kernel) steerQueueItemLocked(ctx context.Context, actor *SessionActor, 
 		cfg = *it.ConfigSnapshot
 	}
 	isLifecycle := actor.state.Record.Capabilities.TurnLifecycleEvents
-	target := &queuedSteer{actor.desktopGeneration, actor.state.Queue.Items[idx]}
+	target := &queuedSteer{generation: actor.desktopGeneration, item: actor.state.Queue.Items[idx]}
+	version := queueVersion{it.ItemID, it.EditRev}
+	actor.state.steering[version] = true
 	actor.mu.Unlock()
 	qCopy, _, rev, shouldDowngrade, sErr := k.steerSync(ctx, actor, sourceID, nativeID, nativeTurnID, turnID, it.Text, it.Attachments, cfg, isLifecycle, target, false, 0, "", false, now)
+	actor.mu.Lock()
+	delete(actor.state.steering, version)
+	if k.currentActorLocked(actor) {
+		now = k.clk.NowMs()
+		if target.uncertain {
+			if idx := target.matchIndex(actor.state.Queue); idx >= 0 {
+				k.requireQueueConfirmationLocked(actor, idx, "插话结果未知，请确认消息是否已送达后再重试", now)
+			}
+		}
+		// The turn may have ended with this revision blocking the head.
+		actor.ensureDequeueScheduledLocked(now)
+	}
+	actor.mu.Unlock()
 	if sErr != nil {
 		return "", model.SubmitDispositionUnspecified, model.QueueState{}, 0, sErr
 	}

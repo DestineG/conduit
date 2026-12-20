@@ -149,6 +149,10 @@ func ComputeActionBlockReason(s *SessionState) string {
 	return "桌面外部轮次运行中，结束后将自动发送"
 }
 
+func (s *SessionState) canDispatchItem(it model.QueueItem) bool {
+	return it.State == model.QueueItemStateQueued && !s.steering[queueVersion{it.ItemID, it.EditRev}]
+}
+
 // ShouldScheduleDequeue is the level-triggered condition for scheduling queue dispatch (#459/#520):
 // CanAcceptForegroundTurn && children_busy==0 && !paused && head item is QUEUED.
 func ShouldScheduleDequeue(s *SessionState) bool {
@@ -157,7 +161,7 @@ func ShouldScheduleDequeue(s *SessionState) bool {
 	}
 	return !s.Queue.Paused &&
 		len(s.Queue.Items) > 0 &&
-		s.Queue.Items[0].State == model.QueueItemStateQueued
+		s.canDispatchItem(s.Queue.Items[0])
 }
 
 // DequeuePredicate controls immediate queue dispatch after settle window elapses.

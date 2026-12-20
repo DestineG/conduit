@@ -61,6 +61,7 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 			id = s.Record.ActiveConfig.Model.ModelID
 		}
 		if !quota.Recovery(q, sourceID, id, time.Now().UnixMilli()) ||
+			q.ObservedMs < s.Queue.BlockedAtMs || (q.StartedAtMs > 0 && q.StartedAtMs < s.Queue.BlockedAtMs) ||
 			q.EvidenceRev <= s.BlockedAtEvidenceRev || q.EvidenceRev != currentEvidence() {
 			a.mu.Unlock()
 			continue
@@ -77,6 +78,7 @@ func (k *Kernel) recoverQuota(agentID string, q *model.AgentQuota) {
 		s.AttentionFlags &^= model.AttentionQuota
 		dirty := s.Queue.QuotaBlocked || s.Queue.BlockedModel != "" || s.Queue.PausedForQuota
 		s.Queue.QuotaBlocked = false
+		s.Queue.BlockedAtMs = 0
 		s.Queue.BlockedModel = ""
 		if quotaBlocked && !s.Queue.NeedsReview && s.Queue.Paused && s.QueuePausedBySystem && s.Queue.PausedForQuota && s.AttentionFlags&model.AttentionNeedsConfirm == 0 {
 			s.Queue.Paused = false
