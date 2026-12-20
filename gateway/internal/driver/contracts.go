@@ -48,9 +48,18 @@ type AutomationProvider interface {
 	TriggerAutomation(ctx context.Context, automationID string) (string, error)
 }
 
+type LiveApprovalReporter interface {
+	LiveApprovals(nativeID string) []model.Approval
+}
+
 // LiveInputReporter returns only requests still owned by the current connection.
 type LiveInputReporter interface {
 	LiveInputs(nativeID string) []model.PendingInput
+}
+
+// ConnectedTurns snapshots the keys and their retirement signal atomically.
+type ConnectedTurns interface {
+	LiveTurnSnapshot(nativeID string) ([]string, model.Retirement)
 }
 
 // LiveTurnReporter snapshots confirmed, keyed work without starting a runtime.
@@ -68,4 +77,18 @@ type Runtime interface {
 	GraphReader
 	QuotaReader
 	AutomationProvider
+}
+
+type quotaReadKey struct{}
+
+// CaptureQuotaRead carries the lifetime of the actual RPC through runtime
+// decorators. It is written synchronously by the driver before the request.
+func CaptureQuotaRead(ctx context.Context, lifetime *model.Retirement) context.Context {
+	return context.WithValue(ctx, quotaReadKey{}, lifetime)
+}
+
+func BindQuotaRead(ctx context.Context, lifetime model.Retirement) {
+	if out, ok := ctx.Value(quotaReadKey{}).(*model.Retirement); ok {
+		*out = lifetime
+	}
 }

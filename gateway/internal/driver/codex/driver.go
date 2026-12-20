@@ -360,6 +360,12 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 		return
 	}
 	r.rpc = nil
+	// Even a connection with no start notification yet needs an
+	// identity when its loss races a replacement start.
+	if r.connectionDone == nil {
+		r.connectionDone = make(chan struct{})
+	}
+	connection := r.connectionDone
 	retireGeneration(&r.connectionDone)
 	retireGeneration(&r.desktopDone)
 	r.authGen++
@@ -372,7 +378,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	clear(r.activeRPCTurns)
 	// The file cursor and represented messages outlive the RPC connection.
 	for id, o := range r.turnOwners {
-		o.epoch++
+		o.advance()
 		clear(o.sends)
 		// Lost RPC ownership is a replay boundary, not a represented end.
 		if _, seeded := r.rolloutOffsets[id]; !seeded {
@@ -385,7 +391,7 @@ func (r *Runtime) disconnect(rpc *RPCClient, unexpected bool) {
 	}
 	r.mu.Unlock()
 	if unexpected || pending || len(approvals) > 0 {
-		r.emitFact(model.FactRuntimeLost{FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli(), AgentID: AgentID, SourceID: r.env.StandardSourceID}, Reason: "Codex 进程已断开"})
+		r.emitFact(model.FactRuntimeLost{Connection: connection, FactMeta: model.FactMeta{TsMs: time.Now().UnixMilli(), AgentID: AgentID, SourceID: r.env.StandardSourceID}, Reason: "Codex 进程已断开"})
 	}
 	for _, p := range approvals {
 		r.emitExpiredApproval(p)

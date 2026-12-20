@@ -162,11 +162,18 @@ func (s *SessionState) importLiveTurns(rt driver.Runtime, now int64) {
 	if !ok || s.Record.SourceReadOnly {
 		return
 	}
-	for _, id := range reporter.LiveTurnIDs(s.Record.NativeID) {
+	var ids []string
+	var connection model.Retirement
+	if connected, ok := rt.(driver.ConnectedTurns); ok {
+		ids, connection = connected.LiveTurnSnapshot(s.Record.NativeID)
+	} else {
+		ids = reporter.LiveTurnIDs(s.Record.NativeID)
+	}
+	for _, id := range ids {
 		s.retireNative(id)
 		s.liveNative = append(s.liveNative, model.FactTurnStarted{
-			FactMeta:     model.FactMeta{SID: s.Record.SessionID, AgentID: s.Record.AgentID, SourceID: s.Record.SourceID, NativeID: s.Record.NativeID, TsMs: now},
-			NativeTurnID: id, TurnID: id, KeyedCompletion: true,
+			FactMeta:   model.FactMeta{SID: s.Record.SessionID, AgentID: s.Record.AgentID, SourceID: s.Record.SourceID, NativeID: s.Record.NativeID, TsMs: now},
+			Connection: connection, NativeTurnID: id, TurnID: id, KeyedCompletion: true,
 		})
 	}
 	if len(s.liveNative) > 0 && s.Foreground.Kind == FGNone {

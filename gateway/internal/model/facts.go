@@ -92,6 +92,7 @@ const (
 
 // FactActivityObserved is the single level-triggered activity fact emitted by drivers (#459).
 type FactActivityObserved struct {
+	Superseded Retirement `json:"-"`
 	FactMeta
 	NativeTurnID  string
 	SourceQuality ActivityQuality
@@ -104,6 +105,7 @@ func (FactActivityObserved) factMarker() {}
 // FactRuntimeLost notifies the kernel that a stateful driver runtime (e.g. Codex app-server)
 // exited unexpectedly so Dispatching/Active(Ours) turns fail cleanly instead of hanging (#459 M4).
 type FactRuntimeLost struct {
+	Connection Retirement `json:"-"`
 	FactMeta
 	Reason string
 }
@@ -149,6 +151,7 @@ type FactTurnCompleted struct {
 func (FactTurnCompleted) factMarker() {}
 
 type FactItemUpsert struct {
+	Rollout    bool // An unkeyed file reply has no proven link to a local send.
 	Historical bool // Hydration is not dispatch evidence.
 	FactMeta
 	Item Item

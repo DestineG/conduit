@@ -276,3 +276,21 @@ func (r *Runtime) LiveInputs(id string) []model.PendingInput {
 	}
 	return inputs
 }
+
+func (r *Runtime) LiveApprovals(id string) []model.Approval {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped || r.rpc == nil {
+		return nil
+	}
+	now := time.Now().UnixMilli()
+	var live []model.Approval
+	for _, p := range r.pendingApprovals {
+		ap := p.fact.Approval
+		if p.gen == r.rpcGen && p.fact.NativeID == id && !p.inFlight && !p.writing &&
+			ap.State == model.ApprovalStatePending && (ap.ExpiresAtMs == 0 || ap.ExpiresAtMs > now) {
+			live = append(live, ap)
+		}
+	}
+	return live
+}

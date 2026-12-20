@@ -218,7 +218,7 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 		resolveActiveRetryNotices(s, false, nowMs, res)
 		s.AttentionFlags |= model.AttentionError
 		s.AttentionSummary = firstNonEmpty(errMsg, "本轮执行出错")
-		if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview {
+		if len(s.Queue.Items) > 0 && !s.Queue.NeedsReview && (!s.Queue.Paused || s.QueuePausedBySystem) {
 			s.Queue.Paused = true
 			s.setQueuePauseSource(true, false)
 			s.Queue.PausedReason = "上一轮出错，队列已自动暂停"
@@ -534,7 +534,7 @@ func expireDispatch(s *SessionState, nowMs int64) ReduceResult {
 		s.Queue.Version++
 		res.QueueDirty = true
 	}
-	s.rememberExpired(expired, !paused)
+	s.rememberAccepted(expired, !paused)
 	res.Events = append(res.Events, model.SessionEvent{
 		SchemaVersion: 3,
 		SessionID:     s.Record.SessionID,

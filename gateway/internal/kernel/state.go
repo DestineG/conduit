@@ -179,7 +179,7 @@ type SessionState struct {
 	Foreground              ForegroundSlot
 	liveNative              []model.FactTurnStarted
 	observed                *model.FactActivityObserved
-	expired                 map[string]expiredSend
+	provisional             map[string]model.Item
 	streamFloor             uint64                      // Last sequence before this runtime could mutate items.
 	ForegroundGen           uint64                      // Distinguishes successive turns even without driver IDs.
 	ChildrenBusy            map[string]string           // childSessionID -> childDisplayName (recursively aggregated; #459)
@@ -466,7 +466,7 @@ func (k *Kernel) FetchHistoryPage(ctx context.Context, sessionID, beforeCursor s
 		page.Items = append([]model.Item(nil), page.Items...)
 		for i, it := range page.Items {
 			if _, ok := actor.state.ItemIndex[it.ItemID]; !ok {
-				if bindMessageAlias(actor.state, it) < 0 && it.MessageOccurrence > 0 && it.TurnID != "" && !it.FallbackID {
+				if bindPageAlias(actor.state, it, rec.HeadSeq) < 0 && it.MessageOccurrence > 0 && it.TurnID != "" && !it.FallbackID {
 					if actor.state.pagedMessages == nil {
 						actor.state.pagedMessages = make(map[messageIdentity]string)
 					}

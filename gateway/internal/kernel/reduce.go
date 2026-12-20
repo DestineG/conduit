@@ -75,6 +75,7 @@ func updatePhase(s *SessionState, nowMs int64, res *ReduceResult) {
 // Both the RPC error and runtime loss can arrive first. Detach the
 // preserved queue entry before normal turn cleanup can restore or drop it.
 func failLostForeground(s *SessionState, reason string, nowMs int64, res *ReduceResult) {
+	paused := s.Queue.Paused
 	fg := s.Foreground
 	if fg.Kind == FGCancelling && fg.Saved != nil {
 		fg = *fg.Saved
@@ -85,6 +86,7 @@ func failLostForeground(s *SessionState, reason string, nowMs int64, res *Reduce
 		s.Foreground.QueueItemID = ""
 	}
 	completeForeground(s, s.Foreground.TurnID, "failed", "fatal", firstNonEmpty(reason, "驱动进程意外退出"), nil, nowMs, res)
+	s.rememberAccepted(fg, !paused && !fg.HasEvidenceAfterDispatch)
 }
 
 // Reduce applies one immutable model.Fact to SessionState purely (no IO, no locks).
@@ -114,8 +116,20 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		nowMs = fact.TimestampMs()
 	}
 
+	// Exact lifecycle evidence settles even if another turn owns the foreground.
+	switch fact.(type) {
+	case model.FactTurnStarted, model.FactTurnCompleted:
+		s.settleExpired(fact, &res)
+		if res.QueueDirty {
+			ensureQueuePatch(s, nowMs, &res)
+			updatePhase(s, nowMs, &res)
+		}
+	}
 	switch f := fact.(type) {
 	case model.FactActivityObserved:
+		if f.Superseded.Retired() {
+			return res
+		}
 		// A queued reply can release the poller before SendTurn publishes
 		// its native identity. Compare keyed activity only after that reply.
 		if !replaying && s.Foreground.underlyingTurn().deferNative("", f.NativeTurnID, f) {
@@ -127,7 +141,21 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		applyTasksObserved(s, f, nowMs, &res)
 
 	case model.FactRuntimeLost:
-		s.liveNative = nil
+		// A replacement start may already be waiting behind the old
+		// foreground. Keep it available to restore after failing that owner.
+		live := s.liveNative[:0]
+		current := false
+		for _, start := range s.liveNative {
+			if f.Connection != nil && start.Connection != nil && start.Connection != f.Connection && !start.Connection.Retired() {
+				live = append(live, start)
+				current = current || start.NativeTurnID == s.Foreground.underlyingTurn().NativeTurnID
+			}
+		}
+		s.liveNative = live
+		if current {
+			return res
+		}
+		clear(s.provisional)
 		s.streamFloor = s.Record.HeadSeq
 		clearInputs(s, model.InputSourceLiveRPC)
 		// #459 M4: Only fail Dispatching / Active(Ours) / Cancelling(Ours); NEVER touch Active(Observed)!
@@ -193,6 +221,11 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			s.retireObserved(f.NativeTurnID)
 		}
 		if !replaying {
+			for id, it := range s.provisional {
+				if it.TurnID == f.NativeTurnID || it.TurnID == f.TurnID {
+					delete(s.provisional, id)
+				}
+			}
 			s.retireNative(f.NativeTurnID)
 		}
 		turn := s.Foreground.underlyingTurn()
@@ -321,7 +354,10 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.DirectoryDirty = true
 	}
 
-	s.settleExpired(fact, &res)
+	switch fact.(type) {
+	case model.FactActivityObserved, model.FactItemUpsert:
+		s.settleExpired(fact, &res)
+	}
 	if turn := s.Foreground.evidenceTurn(); turn.Kind == FGActive && turn.HasEvidenceAfterDispatch {
 		turn.Unsent = nil
 		if id := turn.QueueItemID; id != "" {

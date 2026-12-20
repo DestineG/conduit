@@ -293,7 +293,7 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	rows, err := s.readDB.Query(`
 		SELECT item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
 		       state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle,
-		       edit_rev, steer_rev, cancel_rev
+		       edit_rev, steer_rev, cancel_rev, accepted_send_json
 		FROM queue_items WHERE session_id = ? ORDER BY position ASC, created_at_ms ASC`, sessionID)
 	if err != nil {
 		return qs, err
@@ -301,14 +301,19 @@ func (s *Store) LoadQueueState(sessionID string) (model.QueueState, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var it model.QueueItem
-		var attJSON, cfgJSON string
+		var attJSON, cfgJSON, accepted string
 		var cfgMode, st, flushOnIdle int
 		if err := rows.Scan(
 			&it.ItemID, &it.SessionID, &it.Position, &it.Text, &attJSON, &cfgMode, &cfgJSON,
 			&st, &it.TurnID, &it.ClientTurnToken, &it.CreatedByDevice, &it.CreatedAtMs, &it.UpdatedAtMs, &flushOnIdle,
-			&it.EditRev, &it.SteerRev, &it.CancelRev,
+			&it.EditRev, &it.SteerRev, &it.CancelRev, &accepted,
 		); err != nil {
 			return qs, err
+		}
+		if accepted != "" {
+			if err := json.Unmarshal([]byte(accepted), &it.Accepted); err != nil {
+				return qs, err
+			}
 		}
 		it.ConfigMode = model.QueueConfigMode(cfgMode)
 		it.State = model.QueueItemState(st)
@@ -374,6 +379,14 @@ func saveQueueState(tx *sql.Tx, qs model.QueueState) error {
 		return err
 	}
 	for i, it := range qs.Items {
+		accepted := ""
+		if it.Accepted != nil {
+			b, err := json.Marshal(it.Accepted)
+			if err != nil {
+				return err
+			}
+			accepted = string(b)
+		}
 		attJSON, _ := json.Marshal(it.Attachments)
 		cfgJSON := ""
 		if it.ConfigSnapshot != nil {
@@ -388,11 +401,11 @@ func saveQueueState(tx *sql.Tx, qs model.QueueState) error {
 			INSERT INTO queue_items (
 				item_id, session_id, position, text, attachments_json, config_mode, config_snapshot_json,
 				state, turn_id, client_turn_token, created_by_device, created_at_ms, updated_at_ms, flush_on_idle,
-				edit_rev, steer_rev, cancel_rev
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				edit_rev, steer_rev, cancel_rev, accepted_send_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			it.ItemID, qs.SessionID, int64(i), it.Text, string(attJSON), int32(it.ConfigMode), cfgJSON,
 			int32(it.State), it.TurnID, it.ClientTurnToken, it.CreatedByDevice, it.CreatedAtMs, it.UpdatedAtMs, flushInt,
-			it.EditRev, it.SteerRev, it.CancelRev,
+			it.EditRev, it.SteerRev, it.CancelRev, accepted,
 		); err != nil {
 			return err
 		}

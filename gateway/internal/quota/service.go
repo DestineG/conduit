@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/conduit-dev/conduit/gateway/internal/agent"
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 	"github.com/conduit-dev/conduit/gateway/internal/sources"
 	"github.com/conduit-dev/conduit/gateway/internal/store"
@@ -128,13 +129,13 @@ func (s *Service) PushDesktop(push model.FactQuotaUpdated) {
 		return
 	}
 	f.generation++
-	s.accept(id, f, w, at)
+	s.accept(id, f, w, at, selection, push.Desktop)
 	rev := f.evidence.Load()
 	s.mu.Unlock()
 	s.notify(id, rev, 0, selection, push.Desktop)
 }
 
-func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) {
+func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64, selection uint64, desktop model.Retirement) {
 	f.evidence.Add(1) // A failed refresh also supersedes earlier recovery.
 	f.authRequired = false
 	f.failed = len(w) == 0
@@ -145,8 +146,12 @@ func (s *Service) accept(id string, f *flight, w []model.QuotaWindow, at int64) 
 	if d, ok := s.reg.Driver(id); ok && sources.Layout(d).Transcript {
 		origin = "cli"
 	}
-	f.latest = model.QuotaSample{SourceID: s.reg.Standard(id), Origin: origin, Windows: w, ObservedMs: at, ActivityMs: f.activity}
-	_ = s.db.UpsertQuotaSample(f.latest)
+	sample := model.QuotaSample{SourceID: s.reg.Standard(id), Origin: origin, Windows: w, ObservedMs: at, ActivityMs: f.activity}
+	if err := s.db.UpsertDesktopQuota(sample, selection, desktop); err != nil {
+		f.failed = true
+		return
+	}
+	f.latest = sample
 }
 
 func (s *Service) notify(id string, rev uint64, startedAtMs int64, selection uint64, desktop model.Retirement) {
@@ -194,6 +199,10 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 		return
 	}
 	gen := f.generation
+	var selection uint64
+	if gate := s.reg.Env(id).QuotaSelection; gate != nil {
+		selection = gate.Load()
+	}
 	f.startGen = gen
 	f.last = time.Now()
 	startedAtMs := f.last.UnixMilli()
@@ -202,25 +211,26 @@ func (s *Service) Refresh(ctx context.Context, id string, post bool) {
 	defer func() { s.mu.Lock(); close(f.done); f.done = nil; s.mu.Unlock() }()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	var desktop model.Retirement
 	var w []model.QuotaWindow
 	rt, err := s.reg.AcquireRuntime(ctx, s.reg.Standard(id))
 	if err == nil && s.db.StandardQuotaEnabled(id) {
-		w, err = rt.RefreshQuota(ctx)
+		w, err = rt.RefreshQuota(driver.CaptureQuotaRead(ctx, &desktop))
 	}
 	if err != nil {
 		w = nil
 	}
 	s.mu.Lock()
-	valid := gen == f.generation && s.db.StandardQuotaEnabled(id)
+	valid := gen == f.generation && s.db.StandardQuotaEnabled(id) && !desktop.Retired() && s.CurrentSelection(id, selection)
 	if valid {
-		s.accept(id, f, w, time.Now().UnixMilli())
+		s.accept(id, f, w, time.Now().UnixMilli(), selection, desktop)
 		var de *model.DomainError
 		f.authRequired = errors.As(err, &de) && de.Code == model.ErrorCodeDesktopAuthRequired
 	}
 	rev := f.evidence.Load()
 	s.mu.Unlock()
 	if valid {
-		s.notify(id, rev, startedAtMs, 0, nil)
+		s.notify(id, rev, startedAtMs, selection, desktop)
 	}
 }
 

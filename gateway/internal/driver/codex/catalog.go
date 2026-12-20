@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conduit-dev/conduit/gateway/internal/driver"
 	"github.com/conduit-dev/conduit/gateway/internal/model"
 )
 
@@ -185,6 +186,17 @@ func (r *Runtime) RefreshQuota(ctx context.Context) ([]model.QuotaWindow, error)
 	if err != nil {
 		return nil, classifyCodexError(err)
 	}
+	r.mu.Lock()
+	if r.rpcGen != rpc.gen || r.rpc != rpc.RPCClient {
+		r.mu.Unlock()
+		return nil, model.NewError(model.ErrorCodeAgentUnavailable, "Codex 已断开")
+	}
+	// Both a login change and a disconnect retire this signal.
+	if r.desktopDone == nil {
+		r.desktopDone = make(chan struct{})
+	}
+	driver.BindQuotaRead(ctx, r.desktopDone)
+	r.mu.Unlock()
 	return r.quotaWithRPC(ctx, rpc)
 }
 

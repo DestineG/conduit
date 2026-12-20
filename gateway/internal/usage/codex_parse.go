@@ -209,6 +209,9 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 		if disc != "" {
 			row := p.event(d, ts, disc, last)
 			if row != nil {
+				// Keep reset epochs in EventID. Copies can start at different
+				// offsets, so use the epoch-zero namespace across files.
+				row.CopyKey = p.rolloutCopyKey(d.AgentID, ts, "cdx-total/0/"+total.id(), last)
 				row.CounterFlags |= model.CumulativeUsage
 			}
 			return row
@@ -236,7 +239,7 @@ func (p *parser) rollout(d model.DataSource, o object, limits func([]byte, int64
 				p.DeltaCounts = make(map[string]uint64)
 			}
 			p.DeltaCounts[key] = ordinal
-			if wait := p.PendingDeltas[key]; wait != nil {
+			if wait := p.PendingDeltas[key]; wait != nil && len(wait.Rows) < wait.Search.Unresolved {
 				wait.Rows = append(wait.Rows, *row)
 				return nil
 			}
@@ -301,6 +304,7 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 	}
 	// Missing active metadata gives no upper bound. Continue each
 	// uncertain peer in bounded batches, independently of file progress.
+	unresolved := 0
 	for id, r := range unknown {
 		if !wanted[id] {
 			continue
@@ -343,6 +347,8 @@ func (p *parser) deltaAliases(agent string, ts int64, key string, gross, net cou
 		}
 		pending.Through[id] = end
 		if wanted[id] {
+			unresolved++
+			pending.Unresolved = unresolved
 			p.DeltaSearch = pending
 		}
 	}
@@ -354,11 +360,13 @@ const deltaSearchBatch = 1024
 type deltaSearch struct {
 	Key, LineHash string
 	Through       map[string]int64
+	Unresolved    int
 }
 
 // The verified file prefix owns these rows. A replacement discards the
-// group along with its parser state. Keep all equal occurrences together
-// so a late alias cannot change their relative rank.
+// group along with its parser state. Reserve at most one occurrence per
+// uncertain peer. Published surplus and later releases share a DeltaGroup,
+// so the ledger ranks them together when aliases arrive.
 type pendingDelta struct {
 	Search     *deltaSearch
 	Header     string
@@ -380,6 +388,10 @@ func (p *parser) resumeDeltas(agent string) []model.UsageObservation {
 		first.DeltaAliases = verifier.deltaAliases(agent, first.TsMs, key, group.Gross, group.Net)
 		if verifier.DeltaSearch != nil {
 			group.Search = verifier.DeltaSearch
+			if n := group.Search.Unresolved; n < len(group.Rows) {
+				ready = append(ready, group.Rows[n:]...)
+				group.Rows = group.Rows[:n]
+			}
 			continue
 		}
 		ready = append(ready, group.Rows...)

@@ -277,6 +277,15 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 	switch f := fact.(type) {
 	case model.FactItemUpsert:
 		item := f.Item.Clone()
+		if item.Kind == model.ItemKindMarkdown && !item.FallbackID {
+			if held, ok := s.provisional[item.ItemID]; ok && held.TurnID == item.TurnID && item.Text == "" && item.Status == model.ItemStatusCompleted {
+				item.Text = held.Text
+			}
+			delete(s.provisional, item.ItemID)
+			if item.Status == model.ItemStatusInProgress && s.holdStream(item) {
+				return
+			}
+		}
 		if item.FallbackID {
 			if messageAlias(s, item) >= 0 {
 				return
@@ -293,7 +302,9 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 		// Display defaults below are read time, never delivery evidence.
 		confirmed := !f.Historical && confirmsUserDispatch(s, item, f.TsMs)
 		if isAgentOutputItemKind(item.Kind) {
-			observeOutput(s, item, f.TsMs, nowMs, res)
+			if !f.Rollout || item.TurnID != "" || !s.Foreground.underlyingTurn().SendStarted {
+				observeOutput(s, item, f.TsMs, nowMs, res)
+			}
 		} else {
 			if item.UpdatedAtMs == 0 {
 				item.UpdatedAtMs = nowMs
@@ -345,7 +356,11 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 			if fg.Kind == FGDispatching && fg.UserItemID == prev.ItemID && item.TurnID != "" && item.TurnID == fg.NativeTurnID && (blank || f.Historical) && fg.freshEcho(f.Item, f.TsMs) {
 				fg.tentativeEcho = item.ItemID
 			}
-			prev.ProviderItemID = item.ItemID
+			if item.FallbackID {
+				prev.FallbackID = true
+			} else {
+				prev.ProviderItemID = item.ItemID
+			}
 			prev.MessageOccurrence = item.MessageOccurrence
 			if item.TurnID != "" {
 				prev.TurnID = item.TurnID
@@ -409,6 +424,25 @@ func reduceItems(s *SessionState, fact model.Fact, nowMs int64, res *ReduceResul
 				res.DirectoryImmediate = true
 			}
 			observeOutput(s, model.Item{ItemID: f.ItemID, TurnID: f.TurnID}, f.TsMs, nowMs, res)
+		}
+		if f.Kind == model.ItemKindMarkdown {
+			if idx, ok := s.ItemIndex[f.ItemID]; ok {
+				f.ItemID = s.Items[idx].ItemID
+			} else {
+				partial, held := s.provisional[f.ItemID]
+				if !held || partial.TurnID != f.TurnID {
+					partial = model.Item{ItemID: f.ItemID, TurnID: f.TurnID, Kind: f.Kind, Status: model.ItemStatusInProgress, StartedAtMs: nowMs}
+				}
+				partial.Text += f.TextDelta
+				partial.UpdatedAtMs = nowMs
+				if s.holdStream(partial) {
+					return
+				}
+				if held {
+					delete(s.provisional, f.ItemID)
+					f.TextDelta = partial.Text
+				}
+			}
 		}
 		applyItemDelta(s, f, nowMs)
 		if f.Kind == model.ItemKindMarkdown {
@@ -524,4 +558,28 @@ func applyItemDelta(s *SessionState, f model.FactItemDelta, nowMs int64) {
 		s.ItemIndex[f.ItemID] = len(s.Items)
 		s.Items = append(s.Items, it)
 	}
+}
+
+// A blank start or prefix cannot distinguish a replay from a new answer.
+// While the entire prefix is already visible, delay publishing a second
+// identity. Divergence releases the accumulated text as an independent
+// stream. Completion binds by exact text and occurrence in reduceItems.
+func (s *SessionState) holdStream(it model.Item) bool {
+	if it.TurnID == "" || it.ItemID == "" {
+		return false
+	}
+	if _, known := s.ItemIndex[it.ItemID]; known {
+		return false
+	}
+	for _, row := range s.Items {
+		if row.FallbackID && row.ProviderItemID == "" && row.TurnID == it.TurnID && row.Kind == it.Kind &&
+			strings.HasPrefix(strings.TrimSpace(row.Text), strings.TrimSpace(it.Text)) {
+			if s.provisional == nil {
+				s.provisional = make(map[string]model.Item)
+			}
+			s.provisional[it.ItemID] = it
+			return true
+		}
+	}
+	return false
 }

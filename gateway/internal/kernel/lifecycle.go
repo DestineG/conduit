@@ -536,6 +536,14 @@ func (k *Kernel) hydrateSession(rec model.SessionRecord, annotations map[string]
 	// Publish with ownership already installed. Runtime loss takes
 	// the same registry lock when snapshotting its target actors.
 	st.importLiveTurns(rt, k.clk.NowMs())
+	if reporter, ok := rt.(driver.LiveApprovalReporter); ok && !rec.SourceReadOnly {
+		for _, ap := range reporter.LiveApprovals(rec.NativeID) {
+			ap.SessionID = rec.SessionID
+			st.PendingApprovals[ap.ApprovalID] = ap
+			_ = k.st.UpsertApproval(&ap)
+		}
+		updatePhase(st, k.clk.NowMs(), &ReduceResult{})
+	}
 	if reporter, ok := rt.(driver.LiveInputReporter); ok && !rec.SourceReadOnly {
 		for _, in := range reporter.LiveInputs(rec.NativeID) {
 			st.PendingInputs[in.RequestID] = cloneInput(in)

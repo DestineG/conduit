@@ -70,7 +70,22 @@ func (r *Runtime) rolloutPollOnce() {
 		// send invalidates the sample, including any remaining items or idle.
 		emit := func(f model.Fact) bool {
 			r.mu.Lock()
-			valid := r.turnOwners[id] == owner && owner.epoch == epoch && !r.activeRPCTurns[id] && r.threadToSession[id] == session
+			valid := r.turnOwners[id] == owner && owner.epoch == epoch && !r.activeRPCTurns[id] && sameRolloutSession(session, r.threadToSession[id])
+			if act, ok := f.(model.FactActivityObserved); valid && ok {
+				if act.State == model.ActivityBusy {
+					if owner.superseded == nil {
+						owner.superseded = make(chan struct{})
+					}
+					act.Superseded = owner.superseded
+					f = act
+				} else if act.State == model.ActivityIdle && act.NativeTurnID != "" {
+					if slices.Contains(owner.recent, act.NativeTurnID) {
+						r.mu.Unlock()
+						return true
+					}
+					owner.remember(act.NativeTurnID)
+				}
+			}
 			r.mu.Unlock()
 			if valid {
 				sink(f)
@@ -84,16 +99,7 @@ func (r *Runtime) rolloutPollOnce() {
 				r.mu.Unlock()
 				continue
 			}
-			known := make(map[string]bool)
-			for _, turn := range owner.replay {
-				known[turn] = true
-			}
-			for turn := range owner.native {
-				known[turn] = true
-			}
-			for _, turn := range owner.recent {
-				known[turn] = true
-			}
+			known := owner.replayTurns()
 			r.mu.Unlock()
 			// Start at the first relevant RPC boundary, or just after the
 			// last complete line with its still-open desktop context.
@@ -103,7 +109,7 @@ func (r *Runtime) rolloutPollOnce() {
 			}
 			r.mu.Lock()
 			_, exists := r.rolloutOffsets[id]
-			if exists || owner.epoch != epoch || r.turnOwners[id] != owner || r.threadToSession[id] != session {
+			if exists || owner.epoch != epoch || r.turnOwners[id] != owner || !sameRolloutSession(session, r.threadToSession[id]) {
 				r.mu.Unlock()
 				continue
 			}
@@ -127,11 +133,12 @@ func (r *Runtime) rolloutPollOnce() {
 		}
 		// The file cursor owns parsed occurrences. Keep unpublished
 		// content separately so an epoch change cannot replay lifecycle.
-		retry := owner.pendingItems
-		if owner.pendingSession != session {
+		retry, ends := owner.pendingItems, owner.pendingEnds
+		if !sameRolloutSession(owner.pendingSession, session) {
+			ends = nil
 			retry = nil
 		}
-		owner.pendingItems = nil
+		owner.pendingItems, owner.pendingEnds = nil, nil
 		cursor := rolloutCursor{occurrences: maps.Clone(owner.occurrences), turn: owner.rolloutTurn, lifecycle: make(map[string]bool, len(owner.recent)), messages: slices.Clone(owner.messages)}
 		for _, turn := range owner.recent {
 			cursor.lifecycle[turn] = true
@@ -140,10 +147,10 @@ func (r *Runtime) rolloutPollOnce() {
 
 		publish := func(items []model.Item) bool {
 			for i, it := range items {
-				if !emit(model.FactItemUpsert{FactMeta: r.sessionMeta(id, time.Now().UnixMilli()), Item: it}) {
+				if !emit(model.FactItemUpsert{Rollout: true, FactMeta: r.sessionMeta(id, time.Now().UnixMilli()), Item: it}) {
 					r.mu.Lock()
-					if r.turnOwners[id] == owner && r.threadToSession[id] == session {
-						owner.pendingSession = session
+					if r.turnOwners[id] == owner && sameRolloutSession(session, r.threadToSession[id]) {
+						owner.pendingSession = r.threadToSession[id]
 						owner.pendingItems = append(owner.pendingItems, items[i:]...)
 					}
 					r.mu.Unlock()
@@ -152,7 +159,21 @@ func (r *Runtime) rolloutPollOnce() {
 			}
 			return true
 		}
+		publishBoundaries := func(events []model.FactActivityObserved) bool {
+			for i, act := range events {
+				act.FactMeta = r.sessionMeta(id, act.TsMs)
+				if !emit(act) {
+					r.deferEnds(id, session, owner, events[i:])
+					return false
+				}
+			}
+			return true
+		}
 		if !publish(retry) {
+			r.deferEnds(id, session, owner, ends)
+			continue
+		}
+		if !publishBoundaries(ends) {
 			continue
 		}
 		if info.Size() <= off {
@@ -171,7 +192,7 @@ func (r *Runtime) rolloutPollOnce() {
 		_, items, newOff := cursor.tail(m.Path, sid, m.ThreadID, off)
 		if newOff != off {
 			r.mu.Lock()
-			if owner.epoch != epoch || r.rolloutOffsets[id] != off || r.turnOwners[id] != owner || r.threadToSession[id] != session {
+			if owner.epoch != epoch || r.rolloutOffsets[id] != off || r.turnOwners[id] != owner || !sameRolloutSession(session, r.threadToSession[id]) {
 				r.mu.Unlock()
 				continue
 			}
@@ -183,14 +204,10 @@ func (r *Runtime) rolloutPollOnce() {
 			emit(model.FactUsageObserved{FactMeta: r.sessionMeta(m.ThreadID, time.Now().UnixMilli())})
 		}
 		if !publish(items) {
+			r.deferEnds(id, session, owner, cursor.boundaries)
 			continue
 		}
-		for _, act := range cursor.boundaries {
-			act.FactMeta = r.sessionMeta(id, act.TsMs)
-			if !emit(act) {
-				break
-			}
-		}
+		publishBoundaries(cursor.boundaries)
 	}
 }
 
@@ -636,13 +653,16 @@ func seedRollout(path string, size int64, known map[string]bool) (rolloutSeed, e
 // When a send has no native ID yet, only the complete-line boundary
 // before sending can distinguish prior history from its potential reply.
 func (r *Runtime) captureSendBoundary(id string, token *sendToken) {
+	r.mu.Lock()
+	known := r.ownersLocked(id).replayTurns()
+	r.mu.Unlock()
 	var boundary rolloutSeed
 	for _, m := range scanRecentRollouts(r.homeDir, 30, false, 0, map[string]bool{id: true}) {
 		if m.ThreadID != id {
 			continue
 		}
 		if info, err := os.Stat(m.Path); err == nil {
-			boundary, _ = seedRollout(m.Path, info.Size(), nil)
+			boundary, _ = seedRollout(m.Path, info.Size(), known)
 		}
 		break
 	}

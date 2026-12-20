@@ -79,6 +79,7 @@ func (k *Kernel) beginDispatchLocked(actor *SessionActor, spec dispatchSpec, now
 		q.Items[0].State = model.QueueItemStateDispatching
 		q.Items[0].FlushOnIdle = false
 		q.Items[0].CancelRev = nil
+		q.Items[0].Accepted = nil
 		q.Items[0].TurnID = turnID
 		q.Items[0].ClientTurnToken = clientToken
 		q.Items[0].UpdatedAtMs = now

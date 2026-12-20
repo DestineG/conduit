@@ -421,7 +421,17 @@ class SessionMirror extends ChangeNotifier {
     }
   }
 
+  // Preserve accumulated content when a partial live update promotes a row.
+  bool _promoteOlder(String id) {
+    if (!_olderIds.remove(id)) return false;
+    final index = _olderItems.indexWhere((item) => item.itemId == id);
+    _liveIndexById[id] = _liveItems.length;
+    _liveItems.add(_olderItems.removeAt(index));
+    return true;
+  }
+
   bool _upsertLiveItem(Item incoming) {
+    final promoted = _promoteOlder(incoming.itemId);
     final idx = _liveIndexById[incoming.itemId];
     if (idx != null) {
       final prev = _liveItems[idx];
@@ -459,7 +469,7 @@ class SessionMirror extends ChangeNotifier {
         notifier.value = incoming;
       }
       // Status change (e.g. IN_PROGRESS -> COMPLETED) may allow step grouping!
-      return statusChanged || retryChanged;
+      return promoted || statusChanged || retryChanged;
     }
 
     _liveIndexById[incoming.itemId] = _liveItems.length;
@@ -472,6 +482,7 @@ class SessionMirror extends ChangeNotifier {
   }
 
   bool _applyItemDelta(ItemDeltaEvent delta, Int64 seq) {
+    final promoted = _promoteOlder(delta.itemId);
     final idx = _liveIndexById[delta.itemId];
     if (idx == null) {
       final created = Item(
@@ -507,8 +518,7 @@ class SessionMirror extends ChangeNotifier {
     if (notifier != null) {
       notifier.value = updated;
     }
-    // Zero list-level rebuilds for pure streaming deltas!
-    return false;
+    return promoted;
   }
 
   bool _isStale(SessionDetail next) =>

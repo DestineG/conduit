@@ -258,7 +258,16 @@ type AttachmentRef struct {
 	IsImage   bool
 }
 
+// AcceptedSend ties late native evidence to the original queue revision.
+// It is private to queue persistence, never exposed in a client snapshot.
+type AcceptedSend struct {
+	NativeID, TurnID, DisplayID string
+	EditRev, PauseVersion       uint64
+	StartedAtMs                 int64
+}
+
 type QueueItem struct {
+	Accepted *AcceptedSend `json:"-"`
 	// SteerRev holds the submitted EditRev until delivery resolves. Zero is
 	// a valid first revision, and editing must not erase the reservation.
 	EditRev        uint64  `json:"-"`

@@ -16,6 +16,9 @@ func indexWindow(s *SessionState) {
 	clear(s.AbsorbedUserItems)
 	for i, it := range s.Items {
 		s.ItemIndex[it.ItemID] = i
+		if it.FallbackID && strings.HasPrefix(it.ItemID, "usr_") {
+			s.AbsorbedUserItems[it.ItemID] = true
+		}
 		if it.ProviderItemID != "" {
 			s.ItemIndex[it.ProviderItemID] = i
 			s.AbsorbedUserItems[it.ItemID] = true
@@ -159,6 +162,10 @@ func liveOccurrence(s *SessionState, it model.Item) int {
 }
 
 func protectsStream(prev, it model.Item, page driver.HistoryPageResult, floor uint64) bool {
+	if prev.Status == model.ItemStatusCompleted && page.TerminalTurns != nil && !page.TerminalTurns[it.TurnID] &&
+		len(it.Text) < len(prev.Text) && strings.HasPrefix(prev.Text, it.Text) {
+		return true
+	}
 	if prev.Status == model.ItemStatusCompleted && (it.Status == model.ItemStatusInProgress || it.Kind == model.ItemKindUserMessage && strings.TrimSpace(it.Text) == "" && strings.TrimSpace(prev.Text) != "") {
 		return true
 	}
@@ -280,4 +287,28 @@ func (a *SessionActor) hydrateLocked(page driver.HistoryPageResult, head uint64,
 
 func (s *SessionState) hasReservedHead() bool {
 	return s.reservedHead != 0 && s.reservedHead == s.Record.HeadSeq
+}
+
+// Older pages share the same optimistic display rows as the hydrated
+// window. Only bind an exact turn that existed before the unlocked read.
+func bindPageAlias(s *SessionState, it model.Item, head uint64) int {
+	if idx := bindMessageAlias(s, it); idx >= 0 {
+		return idx
+	}
+	if it.TurnID == "" || it.FallbackID || it.ItemID == "" {
+		return -1
+	}
+	i := findAbsorbableUserItem(s, it, it.StartedAtMs)
+	if i < 0 {
+		return -1
+	}
+	row := &s.Items[i]
+	if row.LastSeq > head || row.TurnID != it.TurnID || row.ProviderItemID != "" ||
+		it.MessageOccurrence > 1 && row.MessageOccurrence != it.MessageOccurrence {
+		return -1
+	}
+	row.ProviderItemID, row.MessageOccurrence = it.ItemID, it.MessageOccurrence
+	s.AbsorbedUserItems[row.ItemID] = true
+	s.ItemIndex[it.ItemID] = i
+	return i
 }

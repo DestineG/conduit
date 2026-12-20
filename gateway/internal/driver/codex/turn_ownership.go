@@ -16,6 +16,8 @@ type sendToken struct {
 
 type turnOwnership struct {
 	pendingItems   []model.Item
+	pendingEnds    []model.FactActivityObserved
+	superseded     chan struct{}
 	pendingSession string
 	sends          map[*sendToken]bool
 	native         map[string]bool
@@ -43,7 +45,7 @@ func (r *Runtime) ownersLocked(id string) *turnOwnership {
 }
 
 func (r *Runtime) updateExclusionLocked(id string, o *turnOwnership) {
-	o.epoch++
+	o.advance()
 	if len(o.sends)+len(o.native) == 0 {
 		delete(r.activeRPCTurns, id)
 		return
@@ -117,6 +119,11 @@ func (r *Runtime) nativeTurnLocked(id, turn string, started bool) {
 }
 
 func (r *Runtime) LiveTurnIDs(id string) []string {
+	ids, _ := r.LiveTurnSnapshot(id)
+	return ids
+}
+
+func (r *Runtime) LiveTurnSnapshot(id string) ([]string, model.Retirement) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var live []string
@@ -127,7 +134,10 @@ func (r *Runtime) LiveTurnIDs(id string) []string {
 			}
 		}
 	}
-	return live
+	if len(live) > 0 && r.connectionDone == nil {
+		r.connectionDone = make(chan struct{})
+	}
+	return live, r.connectionDone
 }
 
 // Only identities matter. Equal text in another turn remains visible.
@@ -181,7 +191,7 @@ func (o *turnOwnership) observeMessage(it model.Item, delta bool) {
 	if it.TurnID == "" || it.ItemID == "" || (it.Kind != model.ItemKindUserMessage && it.Kind != model.ItemKindMarkdown) {
 		return
 	}
-	o.epoch++
+	o.advance()
 	for i, m := range o.messages {
 		if m.turn == it.TurnID && m.id == it.ItemID {
 			if delta {
@@ -206,4 +216,45 @@ func (c *rolloutCursor) consume(turn, id string, kind model.ItemKind, text strin
 		}
 	}
 	return false
+}
+
+func (o *turnOwnership) advance() {
+	o.epoch++
+	retireGeneration(&o.superseded)
+}
+
+func (o *turnOwnership) replayTurns() map[string]bool {
+	known := make(map[string]bool)
+	for _, turn := range o.replay {
+		known[turn] = true
+	}
+	for turn := range o.native {
+		known[turn] = true
+	}
+	for _, turn := range o.recent {
+		known[turn] = true
+	}
+	return known
+}
+
+// An unmapped thread is already routed by its native ID. The first
+// explicit binding refines that route. Never transfer between two bindings.
+func sameRolloutSession(previous, current string) bool {
+	return previous == "" || previous == current
+}
+
+// Only exact ends can be safely retried after a change in RPC ownership.
+// A stale start must never resurrect the previous owner.
+func (r *Runtime) deferEnds(id, session string, owner *turnOwnership, events []model.FactActivityObserved) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.turnOwners[id] != owner || !sameRolloutSession(session, r.threadToSession[id]) {
+		return
+	}
+	for _, act := range events {
+		if act.State == model.ActivityIdle && act.NativeTurnID != "" {
+			owner.pendingSession = r.threadToSession[id]
+			owner.pendingEnds = append(owner.pendingEnds, act)
+		}
+	}
 }

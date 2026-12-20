@@ -10,6 +10,11 @@ import (
 func (a *SessionActor) bindAcceptedUserLocked(native string, now int64) {
 	s := a.state
 	fg := s.Foreground.underlyingTurn()
+	// Bootstrap converts an interrupted durable dispatch to NEEDS_CONFIRM.
+	// Save its receipt now, even if no loss or timeout callback runs.
+	if fg.QueueItemID != "" && s.rememberAccepted(*fg, false) {
+		_ = a.st.SaveQueueState(s.Queue)
+	}
 	idx, ok := s.ItemIndex[fg.UserItemID]
 	if !ok || native == "" || native == fg.TurnID || s.Items[idx].TurnID != fg.TurnID || s.Items[idx].ProviderItemID != "" {
 		return
@@ -21,41 +26,31 @@ func (a *SessionActor) bindAcceptedUserLocked(native string, now int64) {
 
 // The starting lease owns only this revision and, optionally, the pause
 // installed by that timeout. A resend can reuse both the text and item ID.
-type expiredSend struct {
-	version       queueVersion
-	turn, display string
-	start         int64
-	pauseVersion  uint64
-}
-
-func (s *SessionState) rememberExpired(fg ForegroundSlot, ownsPause bool) {
+func (s *SessionState) rememberAccepted(fg ForegroundSlot, ownsPause bool) bool {
 	if fg.NativeTurnID == "" || !fg.Dispatched {
-		return
+		return false
 	}
-	e := expiredSend{version: queueVersion{fg.QueueItemID, fg.queueRev}, turn: fg.TurnID, display: fg.UserItemID, start: fg.SendStartedAtMs}
+	id, rev, turn := fg.QueueItemID, fg.queueRev, fg.TurnID
 	if fg.Unsent != nil {
-		e.version = queueVersion{fg.Unsent.ItemID, fg.Unsent.EditRev}
-		e.turn = fg.Unsent.TurnID
+		id, rev, turn = fg.Unsent.ItemID, fg.Unsent.EditRev, fg.Unsent.TurnID
 	}
-	if e.version.itemID == "" {
-		return
-	}
-	if ownsPause {
-		e.pauseVersion = s.Queue.Version
-	}
-	if s.expired == nil {
-		s.expired = make(map[string]expiredSend)
-	}
-	for id, old := range s.expired {
-		if old.version.itemID == e.version.itemID {
-			delete(s.expired, id)
+	for i := range s.Queue.Items {
+		it := &s.Queue.Items[i]
+		if it.ItemID != id || it.EditRev != rev || it.TurnID != turn || !queueItemReserved(*it) {
+			continue
 		}
+		e := &model.AcceptedSend{NativeID: fg.NativeTurnID, TurnID: turn, EditRev: rev, DisplayID: fg.UserItemID, StartedAtMs: fg.SendStartedAtMs}
+		if ownsPause {
+			e.PauseVersion = s.Queue.Version
+		}
+		it.Accepted = e
+		return true
 	}
-	s.expired[fg.NativeTurnID] = e
+	return false
 }
 
 func (s *SessionState) settleExpired(fact model.Fact, res *ReduceResult) {
-	if len(s.expired) == 0 {
+	if len(s.Queue.Items) == 0 {
 		return
 	}
 	var native string
@@ -78,21 +73,19 @@ func (s *SessionState) settleExpired(fact model.Fact, res *ReduceResult) {
 	default:
 		return
 	}
-	e, ok := s.expired[native]
-	if !ok || fact.TimestampMs() > 0 && fact.TimestampMs() < e.start {
-		return
-	}
 	for _, it := range s.Queue.Items {
-		if it.ItemID != e.version.itemID || it.EditRev != e.version.editRev || it.TurnID != e.turn || it.State != model.QueueItemStateNeedsConfirm {
+		e := it.Accepted
+		if e == nil || native != e.NativeID || it.EditRev != e.EditRev || it.TurnID != e.TurnID || it.State != model.QueueItemStateNeedsConfirm ||
+			fact.TimestampMs() > 0 && fact.TimestampMs() < e.StartedAtMs {
 			continue
 		}
 		if echo != nil {
 			idx, linked := s.ItemIndex[echo.ItemID]
-			if !linked || s.Items[idx].ItemID != e.display || !exactInput(&it, *echo) || echo.StartedAtMs > 0 && echo.StartedAtMs < e.start {
+			if !linked || s.Items[idx].ItemID != e.DisplayID || !exactInput(&it, *echo) || echo.StartedAtMs > 0 && echo.StartedAtMs < e.StartedAtMs {
 				return
 			}
 		}
-		if e.pauseVersion == s.Queue.Version && s.QueuePausedBySystem && !s.Queue.NeedsReview && !s.Queue.QuotaBlocked && !s.RuntimeBlocked {
+		if e.PauseVersion != 0 && e.PauseVersion == s.Queue.Version && s.QueuePausedBySystem && !s.Queue.NeedsReview && !s.Queue.QuotaBlocked && !s.RuntimeBlocked {
 			if s.AttentionSummary == timeoutAttention {
 				s.AttentionSummary = ""
 				s.AttentionFlags &^= model.AttentionError
@@ -105,7 +98,6 @@ func (s *SessionState) settleExpired(fact model.Fact, res *ReduceResult) {
 		res.QueueDirty, res.DirectoryDirty = true, true
 		break
 	}
-	delete(s.expired, native)
 }
 
 // Rollout activity alongside a known send remains independent. Project it
@@ -133,7 +125,7 @@ func (s *SessionState) retireObserved(id string) {
 // original confirmation without changing any later queue revision.
 func (k *Kernel) settleHistoryLocked(a *SessionActor, page driver.HistoryPageResult, now int64) {
 	s := a.state
-	if len(s.expired) == 0 {
+	if len(s.Queue.Items) == 0 {
 		return
 	}
 	var res ReduceResult

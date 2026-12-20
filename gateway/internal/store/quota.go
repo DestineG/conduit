@@ -11,6 +11,29 @@ func (s *Store) UpsertQuotaSample(q model.QuotaSample) error {
 	return s.write(func(tx *sql.Tx) error { return upsertQuota(tx, q) })
 }
 
+// UpsertDesktopQuota rechecks ownership after waiting for the writer.
+// A selection transaction may have committed before its callbacks ran.
+func (s *Store) UpsertDesktopQuota(q model.QuotaSample, selection uint64, desktop model.Retirement) error {
+	return s.write(func(tx *sql.Tx) error {
+		if selection != 0 {
+			var rev uint64
+			if err := tx.QueryRow("SELECT config_rev FROM agent_data_state JOIN data_sources USING(agent_id) WHERE source_id=? AND kind='standard'", q.SourceID).Scan(&rev); err != nil {
+				return err
+			}
+			if rev != selection {
+				return ErrInvalidSource
+			}
+		}
+		if err := upsertQuota(tx, q); err != nil {
+			return err
+		}
+		if desktop.Retired() {
+			return ErrInvalidSource
+		}
+		return nil
+	})
+}
+
 func upsertQuota(tx *sql.Tx, q model.QuotaSample) error {
 	if (q.Origin == "rollout") != (q.FileKey != "") || len(q.Windows) == 0 {
 		return ErrInvalidSource
