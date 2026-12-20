@@ -322,20 +322,8 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 			fg.Unsent, fg.QueueItemID = nil, ""
 		}
 	}
-	// Cancellation expiry or preemption may already have emitted this queue.
 	// Turn or item evidence may also finish dispatch before SendTurn returns.
-	if res.QueueDirty {
-		patched := false
-		for _, ev := range res.Events {
-			if p := ev.DetailPatch; p != nil && p.Queue != nil && p.Queue.Version == s.Queue.Version {
-				patched = true
-				break
-			}
-		}
-		if !patched {
-			res.Events = append(res.Events, confirmationPatch(s.Queue, nowMs))
-		}
-	}
+	ensureQueuePatch(s, nowMs, &res)
 	updatePhase(s, nowMs, &res)
 	if (len(before) > 0 || len(s.PendingInputs) > 0) && !reflect.DeepEqual(before, s.PendingInputs) {
 		if before == nil {
@@ -349,6 +337,22 @@ func Reduce(s *SessionState, fact model.Fact, nowMs int64) ReduceResult {
 		res.Events = append(res.Events, model.SessionEvent{TsMs: nowMs, Kind: model.EventDetailPatch, DetailPatch: &model.SessionDetailPatch{Detail: &detail}})
 	}
 	return res
+}
+
+// Cancellation expiry, preemption or foreground completion may already have emitted this queue.
+func ensureQueuePatch(s *SessionState, nowMs int64, res *ReduceResult) {
+	if res.QueueDirty {
+		patched := false
+		for _, ev := range res.Events {
+			if p := ev.DetailPatch; p != nil && p.Queue != nil && p.Queue.Version == s.Queue.Version {
+				patched = true
+				break
+			}
+		}
+		if !patched {
+			res.Events = append(res.Events, confirmationPatch(s.Queue, nowMs))
+		}
+	}
 }
 
 // BuildSessionRow projects a compact SessionRow from SessionState (#459).

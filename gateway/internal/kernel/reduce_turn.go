@@ -267,6 +267,8 @@ func completeForeground(s *SessionState, turnID, outcome, errClass, errMsg strin
 			res.QueueDirty = true
 		}
 	}
+	// Ambiguous SendTurn failures complete directly, outside Reduce.
+	ensureQueuePatch(s, nowMs, res)
 	res.DirectoryDirty = true
 	res.DirectoryImmediate = true
 	if s.PendingAccountSwitch != nil {

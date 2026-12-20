@@ -47,6 +47,60 @@ func TestObservedRolloutCompletionNotBlocked(t *testing.T) {
 	}
 }
 
+func TestAmbiguousDeliveryQueuePatch(t *testing.T) {
+	for _, source := range []string{"direct", "queued"} {
+		for _, order := range []string{"rpc-only", "rpc-first"} {
+			t.Run(source+"/"+order, func(t *testing.T) {
+				k, a, rt, _, dr := beginLifecycleDispatch(t, source)
+				sub := a.Subscribe("live")
+				defer a.Unsubscribe(sub.ID)
+				a.mu.Lock()
+				head := a.state.Record.HeadSeq
+				a.mu.Unlock()
+
+				rt.sendErr = &model.DomainError{Code: model.ErrorCodeAgentUnavailable, AmbiguousDelivery: true}
+				k.dispatchTurnEffect(a, dr)
+				if order == "rpc-first" {
+					k.IngestFact(model.FactRuntimeLost{AgentID: "inv", AccountID: rt.accID})
+				}
+				q, err := k.st.LoadQueueState("s")
+				if err != nil || !q.Paused || len(q.Items) != 1 || q.Items[0].State != model.QueueItemStateNeedsConfirm {
+					t.Fatal("expected paused queue awaiting confirmation", q, err)
+				}
+				var live []model.SessionEvent
+				for len(sub.Ch) > 0 {
+					live = append(live, <-sub.Ch)
+				}
+				replay, err := k.AttachSession("replay", "s", head, false, 100)
+				if err != nil || replay.WillSendSnapshot {
+					t.Fatal("expected incremental replay", err)
+				}
+				defer k.DetachSession("replay", "s")
+				check := func(path string, events []model.SessionEvent) {
+					t.Helper()
+					patches := 0
+					for _, ev := range events {
+						if ev.Kind != model.EventDetailPatch || ev.DetailPatch == nil || ev.DetailPatch.Queue == nil {
+							continue
+						}
+						patches++
+						got := ev.DetailPatch.Queue
+						if got.Version != q.Version || !got.Paused || len(got.Items) != 1 ||
+							got.Items[0].ItemID != q.Items[0].ItemID || got.Items[0].State != model.QueueItemStateNeedsConfirm {
+							t.Errorf("%s queue patch = %+v, want %+v", path, got, q)
+						}
+					}
+					if patches != 1 {
+						t.Errorf("%s received %d queue patches, want 1", path, patches)
+					}
+				}
+				check("live", live)
+				check("replay", replay.ReplayEvents)
+			})
+		}
+	}
+}
+
 func TestCancelDeadlineBetweenSweeps(t *testing.T) {
 	for _, source := range []string{"direct", "queued"} {
 		for _, connection := range []string{"connected", "disconnected"} {
