@@ -96,13 +96,16 @@ func (d *Driver) convsToFacts(sourceID string, convs []Conversation, fromLS bool
 			title = c.ID
 		}
 		parentNat := strings.TrimSpace(c.Metadata.ParentConversationID)
-		if strings.EqualFold(parentNat, "swarm") {
-			// #459: Treat LS parent="swarm" as parentless; real parent is bound via members.json T3 topology.
+		isSwarm := strings.EqualFold(parentNat, "swarm")
+		if isSwarm {
+			// "swarm" identifies a worker. Only T3 members.json supplies its real parent.
 			parentNat = ""
 		}
 		kind := model.SessionKindUser
 		if c.FallbackKind != model.SessionKindUnspecified {
 			kind = c.FallbackKind
+		} else if isSwarm {
+			kind = model.SessionKindSwarmWorker
 		} else if parentNat != "" {
 			kind = model.SessionKindSubagent
 		} else if strings.HasPrefix(title, "@[Quote]") {
@@ -390,6 +393,31 @@ func deriveSwarmMemberStatus(phase, wakeMode string, killed bool) model.Subagent
 	return model.SubagentStatusWaiting
 }
 
+type swarmMembers struct {
+	Title   string `json:"title"`
+	Members map[string]struct {
+		ConversationID string `json:"conversation_id"`
+		Role           string `json:"role"`
+		Phase          string `json:"phase"`
+		WakeMode       string `json:"wake_mode"`
+		Killed         bool   `json:"killed"`
+		Model          string `json:"model"`
+		AppliedModel   string `json:"applied_model"`
+	} `json:"members"`
+}
+
+func readSwarmMembers(path string) *swarmMembers {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var doc swarmMembers
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	return &doc
+}
+
 // ParseSwarmFromDir parses Antigravity's local swarm files (members.json, plan.json, board.jsonl)
 // into a pure model.SubagentGraph.
 func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int) (*model.SubagentGraph, error) {
@@ -438,47 +466,33 @@ func ParseSwarmFromDir(parentSessionID, swarmDir string, boardLimit int) (*model
 	if st, err := os.Stat(membersPath); err == nil {
 		membersMtimeMs = st.ModTime().UnixMilli()
 	}
-	if rawMembers, err := os.ReadFile(membersPath); err == nil {
-		var mDoc struct {
-			Title   string `json:"title"`
-			Members map[string]struct {
-				ConversationID string `json:"conversation_id"`
-				Role           string `json:"role"`
-				Phase          string `json:"phase"`
-				WakeMode       string `json:"wake_mode"`
-				Killed         bool   `json:"killed"`
-				Model          string `json:"model"`
-				AppliedModel   string `json:"applied_model"`
-			} `json:"members"`
+	if mDoc := readSwarmMembers(membersPath); mDoc != nil {
+		graph.Title = mDoc.Title
+		names := make([]string, 0, len(mDoc.Members))
+		for name := range mDoc.Members {
+			names = append(names, name)
 		}
-		if json.Unmarshal(rawMembers, &mDoc) == nil {
-			graph.Title = mDoc.Title
-			names := make([]string, 0, len(mDoc.Members))
-			for name := range mDoc.Members {
-				names = append(names, name)
+		sort.Strings(names)
+		for _, name := range names {
+			m := mDoc.Members[name]
+			mdl := m.AppliedModel
+			if mdl == "" {
+				mdl = m.Model
 			}
-			sort.Strings(names)
-			for _, name := range names {
-				m := mDoc.Members[name]
-				mdl := m.AppliedModel
-				if mdl == "" {
-					mdl = m.Model
-				}
-				sid := ""
-				if m.ConversationID != "" {
-					sid = CanonicalSessionID(m.ConversationID)
-				}
-				graph.Nodes = append(graph.Nodes, model.SubagentNode{
-					SessionID:     sid,
-					Name:          name,
-					Role:          m.Role,
-					Model:         mdl,
-					Status:        deriveSwarmMemberStatus(m.Phase, m.WakeMode, m.Killed),
-					TaskSummary:   taskSummaries[name],
-					UpdatedAtMs:   membersMtimeMs,
-					IsCoordinator: strings.EqualFold(m.Role, "coordinator"),
-				})
+			sid := ""
+			if m.ConversationID != "" {
+				sid = CanonicalSessionID(m.ConversationID)
 			}
+			graph.Nodes = append(graph.Nodes, model.SubagentNode{
+				SessionID:     sid,
+				Name:          name,
+				Role:          m.Role,
+				Model:         mdl,
+				Status:        deriveSwarmMemberStatus(m.Phase, m.WakeMode, m.Killed),
+				TaskSummary:   taskSummaries[name],
+				UpdatedAtMs:   membersMtimeMs,
+				IsCoordinator: strings.EqualFold(m.Role, "coordinator"),
+			})
 		}
 	}
 

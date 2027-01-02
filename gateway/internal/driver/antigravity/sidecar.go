@@ -604,9 +604,29 @@ func (c *SidecarClient) NewConversationViaAgentAPI(ctx context.Context, title, m
 }
 
 func (c *SidecarClient) scanBrainDirFallback() []Conversation {
-	entries, err := os.ReadDir(c.BrainDir())
+	brainDir := c.BrainDir()
+	entries, err := os.ReadDir(brainDir)
 	if err != nil {
 		return nil
+	}
+	// A worker may sort before its coordinator or outlive its own membership.
+	// Include killed workers here even though T3 excludes them from live topology.
+	workers := make(map[string]string)
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		doc := readSwarmMembers(filepath.Join(swarmDirForConv(brainDir, e.Name()), "members.json"))
+		if doc == nil {
+			continue
+		}
+		for name, member := range doc.Members {
+			id := strings.TrimSpace(member.ConversationID)
+			if id == "" || strings.EqualFold(id, e.Name()) || strings.EqualFold(strings.TrimSpace(member.Role), "coordinator") {
+				continue
+			}
+			workers[strings.ToLower(id)] = strings.TrimSpace(name)
+		}
 	}
 	var out []Conversation
 	for _, e := range entries {
@@ -614,26 +634,28 @@ func (c *SidecarClient) scanBrainDirFallback() []Conversation {
 		if !e.IsDir() || strings.HasPrefix(name, ".") || !isUUIDLike(name) {
 			continue
 		}
-		tPath := TranscriptPath(c.BrainDir(), name)
+		tPath := TranscriptPath(brainDir, name)
 		tInfo, tErr := os.Stat(tPath)
 		if tErr != nil || tInfo.IsDir() {
 			continue
 		}
 		var conv Conversation
 		conv.ID = name
-		title, isSwarmChild, isQuote, hasExplicitUserReq := peekTranscriptSummary(tPath)
-		if title == "" {
-			title = name
-		}
-		conv.Annotations.Title = title
-		if isQuote {
-			conv.FallbackKind = model.SessionKindBranch
-		} else if isSwarmChild {
-			conv.Metadata.ParentConversationID = "swarm"
+		if workerName, ok := workers[strings.ToLower(name)]; ok {
+			conv.Annotations.Title = firstNonEmptyStr(workerName, name)
+			conv.FallbackKind = model.SessionKindSwarmWorker
 		} else {
-			_, pbErr := os.Stat(filepath.Join(c.dataDir, "annotations", name+".pbtxt"))
-			if pbErr != nil && !hasExplicitUserReq {
+			title, isSwarmChild, isQuote, hasUserInput := peekTranscriptSummary(tPath)
+			conv.Annotations.Title = firstNonEmptyStr(title, name)
+			switch {
+			case isSwarmChild:
+				conv.FallbackKind = model.SessionKindSwarmWorker
+			case isQuote:
+				conv.FallbackKind = model.SessionKindBranch
+			case !hasUserInput:
 				conv.FallbackKind = model.SessionKindSubagent
+			default:
+				conv.FallbackKind = model.SessionKindUser
 			}
 		}
 		conv.State.UpdateTime = tInfo.ModTime().UTC().Format(time.RFC3339)

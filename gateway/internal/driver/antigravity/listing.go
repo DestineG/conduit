@@ -45,7 +45,7 @@ func (c *SidecarClient) listRound(ctx context.Context, scan *conversationScan, p
 			}
 			scan.ids[cv.ID] = true
 			rows = append(rows, cv)
-			if parent := strings.TrimSpace(cv.Metadata.ParentConversationID); parent == "" || strings.EqualFold(parent, "swarm") {
+			if strings.TrimSpace(cv.Metadata.ParentConversationID) == "" {
 				scan.top = append(scan.top, cv.ID)
 			}
 		}

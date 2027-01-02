@@ -157,6 +157,8 @@ const (
 	SessionKindBackground  SessionKind = 2
 	SessionKindBranch      SessionKind = 3
 	SessionKindSubagent    SessionKind = 4
+	// Swarm workers use the existing subagent kind on the wire and in storage.
+	SessionKindSwarmWorker = SessionKindSubagent
 )
 
 type WorkspaceKind int32

@@ -119,9 +119,20 @@ func runServe(args []string) error {
 	return serve(ctx, args)
 }
 
+func shouldWatchSidecarParent() bool {
+	return strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS")) != "" ||
+		strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDR")) != ""
+}
+
 func serve(parent context.Context, args []string) error {
 	ctx, stop := context.WithCancel(parent)
-	defer stop()
+	var watcherDone <-chan struct{}
+	defer func() {
+		stop()
+		if watcherDone != nil {
+			<-watcherDone
+		}
+	}()
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	adminAddr := fs.String("admin-addr", envDefault("CONDUIT_ADMIN_ADDR", "127.0.0.1:0"), "loopback admin and hook listener")
 	discoveryPort := fs.Int("discovery-port", envInt("CONDUIT_DISCOVERY_PORT", access.DefaultDiscoveryPort), "UDP discovery port")
@@ -160,6 +171,12 @@ func serve(parent context.Context, args []string) error {
 	listenAddr, err := gatewayAddress(*addr, *lan, *relayURL)
 	if err != nil {
 		return err
+	}
+	if shouldWatchSidecarParent() {
+		watcherDone = watchSidecarParent(ctx, stop, os.Getppid)
+		if ctx.Err() != nil {
+			return nil
+		}
 	}
 	// #375 P1-2: Anchor master.key, accounts/, inbox/, runtime.json to dataDir so -db <tmp> never pollutes ~/.conduit!
 	dataDir, resolvedDB := profilePaths(*dataDirFlag, *dbPath)

@@ -39,8 +39,8 @@ var (
 	procProcess32FirstW          = modKernel32.NewProc("Process32FirstW")
 	procProcess32NextW           = modKernel32.NewProc("Process32NextW")
 
-	modIphlpapi              = syscall.NewLazyDLL("iphlpapi.dll")
-	procGetExtendedTcpTable  = modIphlpapi.NewProc("GetExtendedTcpTable")
+	modIphlpapi             = syscall.NewLazyDLL("iphlpapi.dll")
+	procGetExtendedTcpTable = modIphlpapi.NewProc("GetExtendedTcpTable")
 )
 
 // QueryLSProcessStartTimeMsForAddr returns the Unix epoch millisecond start time of the process

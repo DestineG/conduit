@@ -460,7 +460,7 @@ func DiscoverUserArtifacts(brainDir, convID string) []model.ArtifactData {
 	return out
 }
 
-func peekTranscriptSummary(path string) (title string, isSwarmChild bool, isQuote bool, hasExplicitUserReq bool) {
+func peekTranscriptSummary(path string) (title string, isSwarmChild bool, isQuote bool, hasUserInput bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", false, false, false
@@ -469,9 +469,11 @@ func peekTranscriptSummary(path string) (title string, isSwarmChild bool, isQuot
 	return transcriptSummary(f, true)
 }
 
-func transcriptSummary(src io.Reader, local bool) (title string, isSwarmChild, isQuote, hasExplicitUserReq bool) {
+func transcriptSummary(src io.Reader, local bool) (title string, isSwarmChild, isQuote, hasUserInput bool) {
 	reader := bufio.NewReaderSize(src, 32*1024)
-	for i := 0; i < 6; i++ {
+	// Keep header detection bounded, but a local transcript can have a long
+	// system preamble. Do not infer a worker from just the first six steps.
+	for i := 0; i < 6 || (local && !hasUserInput && !isSwarmChild); i++ {
 		b, rErr := reader.ReadBytes('\n')
 		if len(b) > 0 {
 			var raw map[string]any
@@ -482,9 +484,7 @@ func transcriptSummary(src io.Reader, local bool) (title string, isSwarmChild, i
 					isSwarmChild = true
 				}
 				if typ == "USER_INPUT" && !isInternalSystemWakeup(content) {
-					if strings.Contains(content, "<USER_REQUEST>") {
-						hasExplicitUserReq = true
-					}
+					hasUserInput = true
 					cleaned := cleanUserRequestText(content)
 					if local {
 						cleaned, _ = ExtractUserAttachments(cleaned)
@@ -507,7 +507,7 @@ func transcriptSummary(src io.Reader, local bool) (title string, isSwarmChild, i
 			break
 		}
 	}
-	return title, isSwarmChild, isQuote, hasExplicitUserReq
+	return title, isSwarmChild, isQuote, hasUserInput
 }
 
 func strField(m map[string]any, keys ...string) string {
